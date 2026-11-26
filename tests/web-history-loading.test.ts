@@ -400,6 +400,54 @@ test('task history advances sparse scans, replaces revoked rows, and distinguish
  }finally{f.close();}
 });
 
+test('task range refresh reads process headers in bounded batches before following the tail',async t=>{
+ for(const total of [0,80,81,120])await t.test(`${total} process IDs`,async()=>{
+  const f=historyFixture(total);
+  try{
+   const thread='synthetic-history',db=f.store.db;
+   f.store.setMeta('mainAgentId','main:synthetic');
+   const title='Synthetic sparse task';
+   const {taskId,version}=f.tasks.createTask({agentId:'main:synthetic',threadId:thread},
+    {operationId:'sparse-task',goal:title,title,workingDirectory:process.cwd()});
+   const taskReference={taskId,version,title};
+   if(total){
+    db.prepare("UPDATE conversation_messages SET quote=? WHERE id='user-0'").run(JSON.stringify({taskReference}));
+    updateSyntheticPublicText(f,'node-0','Older task answer');
+   }
+   const bridge=bridgeFixture(f);
+   const read=(request:import('../src/web-history-pages.js').HistoryPageRequest)=>
+    bridge.history!.page({readEpoch:'synthetic-epoch',request:{...request,taskId}});
+   const original=await read({});
+   assert.deepEqual(original.messages.map(message=>message.id),total?['user-0','node-0']:[]);
+   const {range,tail}=original.scope!;
+   f.history.accept(thread,{requestId:'new-task-input',text:'New task message',taskReference});
+
+   const headers=f.processes.headers.bind(f.processes);
+   const batchSizes:number[]=[];
+   let failSecondBatch=total===120;
+   f.processes.headers=(ids,details)=>{
+    if(ids.length)batchSizes.push(ids.length);
+    if(failSecondBatch&&batchSizes.length===2)throw Error('synthetic_second_batch_failed');
+    return headers(ids,details);
+   };
+   if(failSecondBatch){
+    await assert.rejects(read({range}),/synthetic_second_batch_failed/);
+    assert.deepEqual(batchSizes,[80,40]);
+    failSecondBatch=false;
+    batchSizes.length=0;
+   }
+   const refreshed=await read({range});
+   assert.deepEqual(batchSizes,total>80?[80,total-80]:total?[total]:[]);
+   assert.deepEqual(refreshed.messages,original.messages);
+   assert.deepEqual(refreshed.scope,original.scope);
+   assert.ok(refreshed.revision>original.revision);
+   const appended=await read({after:tail});
+   assert.deepEqual(appended.messages.map(message=>message.requestId),['new-task-input']);
+   assert.equal(appended.revision,refreshed.revision);
+  }finally{f.close();}
+ });
+});
+
 test('task ranges follow moved public finals and never derive resources for another task',async()=>{
  const f=historyFixture(9);try{
   const thread='synthetic-history',db=f.store.db;

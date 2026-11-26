@@ -4,6 +4,8 @@ import {publicActivityName,type PublicActivity} from './activity-facts.js';
 import { PROGRESS_LABELS } from './main-progress.js';
 import type {ToolContent} from './tool-content.js';
 
+export const PROCESS_HEADER_BATCH_LIMIT=80;
+
 export type ProcessTiming = { startedAtMs?: number; endedAtMs?: number; durationMs?: number; timingSource?: 'native' | 'hostObserved'; timingState?: 'running' | 'terminal' | 'unknown' };
 export type TurnTimingEvidence = { startedAtMs?: number; endedAtMs?: number; durationMs?: number; observedAtMs?: number };
 export type NativeToolCategory = 'readFiles' | 'search' | 'listFiles' | 'inspectFiles' | 'command' | 'fileChange' | 'webSearch' | 'imageView' | 'imageGeneration' | 'externalTool';
@@ -101,7 +103,7 @@ export class MainProcessHistory {
     return this.hydrate([node])[0]!;
   }
   headers(ids:readonly string[],details=false):ProcessNode[]{
-    if(!ids.length)return [];if(ids.length>80)throw Error('process_ids_limit');
+    if(!ids.length)return [];if(ids.length>PROCESS_HEADER_BATCH_LIMIT)throw Error('process_ids_limit');
     const selection=details?'value':`CASE WHEN json_extract(value,'$.state')='working' THEN value ELSE json_set(json_remove(value,'$.completedItemIds','$.itemPhases','$.finalCandidate','$.turnClocks','$.itemClocks','$.uncertainTurnIds'),'$.items',json(coalesce((SELECT json_group_array(json(CASE WHEN json_extract(item.value,'$.kind')='tool' THEN json_object('id',json_extract(item.value,'$.id'),'seq',json_extract(item.value,'$.seq'),'revision',json_extract(item.value,'$.revision'),'kind','tool','label',json_extract(item.value,'$.label'),'status',json_extract(item.value,'$.status'),'activity',json_extract(item.value,'$.activity')) ELSE item.value END)) FROM json_each(meta.value,'$.items') item WHERE json_extract(item.value,'$.kind') IN ('worker','workerEvent') OR (json_extract(item.value,'$.kind')='tool' AND json_extract(item.value,'$.activity.action') IN ('update_task','stop_task','continue_task','create_task')) OR (json_extract(meta.value,'$.sourceKind')='user' AND json_extract(item.value,'$.kind')='commentary' AND json_extract(item.value,'$.phase')='final_answer')),'[]')),'$.details','unloaded') END`;
     return this.hydrate(this.db.prepare(`SELECT ${selection} value FROM meta WHERE key IN (${ids.map(()=>'?').join(',')})`).all(...ids.map(id=>prefix+id)).map(row=>{
       const {finalCandidate:_candidate,completedItemIds:_ids,itemPhases:_phases,uncertainTurnIds:_uncertain,turnClocks:_clocks,itemClocks:_itemClocks,...node}=JSON.parse(String(row.value)) as Stored;return node;

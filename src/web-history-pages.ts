@@ -1,6 +1,6 @@
 import {DatabaseSync} from 'node:sqlite';
 import type {ConversationHistory} from './web-history.js';
-import {mainInputProcessingSql,type MainProcessHistory,type ProcessNode} from './main-process.js';
+import {mainInputProcessingSql,PROCESS_HEADER_BATCH_LIMIT,type MainProcessHistory,type ProcessNode} from './main-process.js';
 import type {MainInputs} from './recursive-main-inputs.js';
 import {isScheduleId,scheduleTitle} from './schedule-display.js';
 import {projectConversation,type DisplayMessage,type ConversationBoundary} from './conversation-projection.js';
@@ -165,7 +165,11 @@ export class WebHistoryPages{
   const found=this.db.prepare(sql).all(...bindings) as {id:string;position:number;requestId:string|null}[];
   const more=found.length>limit,selected=found.slice(0,limit);if(!forward)selected.reverse();
   const selectedIds=selected.map(row=>row.id),nodeRows=selectedIds.length?this.db.prepare(`SELECT * FROM web_process_ids WHERE threadId=? AND messageId IN (${marks(selectedIds)})`).all(threadId,...selectedIds) as Identity[]:[];
-  const nodes=this.processes.headers(nodeRows.map(row=>row.id),details);
+  const nodeIds=nodeRows.map(row=>row.id);
+  const nodes:ProcessNode[]=[];
+  for(let offset=0;offset<nodeIds.length;offset+=PROCESS_HEADER_BATCH_LIMIT){
+   nodes.push(...this.processes.headers(nodeIds.slice(offset,offset+PROCESS_HEADER_BATCH_LIMIT),details));
+  }
   const requests=[...new Set([...selected.flatMap(row=>row.requestId?[row.requestId]:[]),...nodeRows.flatMap(row=>row.requestId?[row.requestId]:[])])];
   const boundary:ConversationBoundary={visibleIds:new Set(selectedIds),requestsWithNodes:new Set(),outcomes:new Set(),legacyReplies:new Set(),nodeRequests:new Map(nodeRows.flatMap(n=>n.requestId?[[n.id,n.requestId] as const]:[])),continuedNodes:new Set()};
   const requestsWithNodes=boundary.requestsWithNodes as Set<string>,outcomes=boundary.outcomes as Set<string>,legacyReplies=boundary.legacyReplies as Set<string>,continuedNodes=boundary.continuedNodes as Set<string>;
