@@ -35,14 +35,15 @@ const ReferenceCard=productionFunction(new URL('../ui/reference-card.tsx',import
 function nodes(tree){if(tree?.type===ReferenceCard)return nodes(ReferenceCard(tree.props));return !tree||typeof tree!=='object'?[]:Array.isArray(tree)?tree.flatMap(nodes):[tree,...nodes(tree.props?.children)];}
 const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return {promise,resolve,reject};};
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
-function fixture({text='draft',draft,queueEditor,request,queueRead,collections=2,capture=false,acceptCapture=async()=>true,staleAttachmentSnapshot=false,connected=true,running=true,upgrade={phase:'running'},pending=[],completeQuote=async value=>value.quote}={}){
+function fixture({text='draft',draft,queueEditor,request,queueRead,collections=2,capture=false,acceptCapture=async()=>true,staleAttachmentSnapshot=false,connected=true,running=true,upgrade={phase:'running'},pending=[],desktopDraft,mainDraft,onSend,isDraftCurrent=()=>true,completeQuote=async value=>value.quote}={}){
   const state={threadId:'synthetic-composer',conversationView:CONVERSATION_VIEW,messages:[],isRunning:running,activeMessageId:running?'active':null,generation:running?{messageId:'active',generationId:'generation'}:null,work:[],interactions:[],features:{draftUpload:true,previewReferenceCollections:collections},upgrade};
   const cache=new Map(),calls=[],sends=[],hooks=[],effects=[],revoked=[];let cursor=0,dirty=false,tree,stops=0,focuses=0,preview,startFeedback;
-  if(draft)cache.set('homer-draft:'+state.threadId,draft);
+  if(draft)cache.set('homer-draft:'+state.threadId+(desktopDraft?':'+desktopDraft.key:''),draft);
   if(queueEditor)cache.set('homer-queue-editor:'+state.threadId,queueEditor);
   if(pending.length)cache.set('homer-unconfirmed:'+state.threadId,pending);
   let previousAttachments;
-  const runtime={text,quote:undefined,attachments:[]};const composer={setText(value){runtime.text=value;dirty=true;},setQuote(value){runtime.quote=value;dirty=true;},getState:()=>previousAttachments?{...runtime,attachments:previousAttachments}:runtime};
+  const listeners=new Set();
+  const runtime={get text(){return text;},set text(value){text=value;for(const listener of listeners)listener();},quote:undefined,attachments:[]};const composer={setText(value){runtime.text=value;dirty=true;},setQuote(value){runtime.quote=value;dirty=true;},getState:()=>previousAttachments?{...runtime,attachments:previousAttachments}:runtime};
   const useState=initial=>{const i=cursor++;if(!hooks[i])hooks[i]={value:typeof initial==='function'?initial():initial};return [hooks[i].value,value=>{hooks[i].value=typeof value==='function'?value(hooks[i].value):value;dirty=true;}];};
   const useRef=initial=>{const i=cursor++;return hooks[i]??(hooks[i]={current:initial});};
   const useMemo=(factory,deps)=>{const i=cursor++,previous=hooks[i];if(!previous||deps.some((d,n)=>!Object.is(d,previous.deps[n])))hooks[i]={deps,value:factory()};return hooks[i].value;};
@@ -60,9 +61,9 @@ function fixture({text='draft',draft,queueEditor,request,queueRead,collections=2
   const annotationDraft=createAnnotationDraft();annotationDraft.subscribe(()=>{dirty=true;});
   const ArtifactsContext={},BrowserPreviewContext={};const ComposerInputFocusContext={},inputRef={current:()=>{focuses++;}},useContext=context=>{if(context===ArtifactsContext)return {open(){}};if(context===BrowserPreviewContext)return {openLink:()=>false,openReference(){}};assert.equal(context,ComposerInputFocusContext);return inputRef;};
   const useComposerInputFocus=productionFunction(new URL('../ui/homer-composer-input.tsx',import.meta.url),'useComposerInputFocus',{useContext,ComposerInputFocusContext,useCallback:(callback,deps)=>useMemo(()=>callback,deps)});
-  const MainComposer=productionFunction(appPath,'MainComposer',{flushSync:callback=>callback(),...client,...references,CONVERSATION_VIEW,ReferenceCard,ScheduleChip:'schedule-chip',ScreenshotDialog:'screenshot-dialog',mobileView:false,ContextOrder,contextKey,previewIntentTooLong,annotationValidationReferences,Popover:{Root:'popover',Portal:'portal',Positioner:'positioner',Popup:'popup'},AnnotationCommentForm:'quote-form',QuoteBlock:{Root:'quote-block',Text:'quote-text'},completeSourceQuote:completeQuote,locateSourceQuote:async()=>undefined,AnnotationChips:'annotation-chips',MessageCirclePlus:'quote-icon',ExecutionUsage:'usage',QueueDraftRecovery:'legacy-panel',useAnnotationDraft:owner=>owner.read(),ArtifactsContext,BrowserPreviewContext,useState,useRef,useEffect,useLayoutEffect:useEffect,useMemo,useCallback:(callback,deps)=>useMemo(()=>callback,deps),useContext,interactionDraft:key=>({text:storage.read(key+':draft')??'',answers:{}}),ComposerInputFocusContext,useComposerInputFocus,useAui:()=>({composer:()=>composer}),useAuiState:selector=>selector({composer:runtime}),attachmentAsset,HomerAttachmentByIndex:'attachment',ComposerPrimitive:{Root:'form'},ComposerQuotePreview:{Root:'quote-root',Icon:'quote-icon',Text:'quote-text',Dismiss:'quote-dismiss'},requestAnimationFrame:fn=>fn(),Node:class {static [Symbol.hasInstance](node){return !!node&&typeof node==='object';}},document:{querySelector:()=>null},CSS:{escape:value=>value},HomerComposerInput:'editor',ComposerIcon:()=>null,storage,fetch,post,window:{homerDesktopCapture,addEventListener(){},removeEventListener(){}},URL:{createObjectURL:()=> 'blob:synthetic',revokeObjectURL:url=>revoked.push(url)}});
-  const composerRuntime={...composer,getState:()=>runtime,getAttachmentByIndex:index=>composer.attachment({id:runtime.attachments[index].id})};
-  const props={state,connected,annotationDraft,bindPreview(value){preview=value;},bindFeedback(value){startFeedback=value;},interactionsVerified:true,onAnswerTarget:item=>{props.answerTarget=item;dirty=true;},attachmentOwner,composerRuntime,bindAttachments:read=>{attachmentRead=read;},stopping:null,onSend:async(...args)=>{sends.push(args);},onStop:()=>{stops++;}};
+  const MainComposer=productionFunction(appPath,'MainComposer',{flushSync:callback=>callback(),...client,...references,CONVERSATION_VIEW,ReferenceCard,ScheduleChip:'schedule-chip',ScreenshotDialog:'screenshot-dialog',mobileView:false,ContextOrder,contextKey,previewIntentTooLong,annotationValidationReferences,Popover:{Root:'popover',Portal:'portal',Positioner:'positioner',Popup:'popup'},AnnotationCommentForm:'quote-form',QuoteBlock:{Root:'quote-block',Text:'quote-text'},completeSourceQuote:completeQuote,locateSourceQuote:async()=>undefined,AnnotationChips:'annotation-chips',MessageCirclePlus:'quote-icon',ExecutionUsage:'usage',QueueDraftRecovery:'legacy-panel',useAnnotationDraft:owner=>owner.read(),ArtifactsContext,BrowserPreviewContext,useState,useRef,useEffect,useLayoutEffect:useEffect,useMemo,useCallback:(callback,deps)=>useMemo(()=>callback,deps),useContext,interactionDraft:key=>({text:storage.read(key+':draft')??'',answers:{}}),ComposerInputFocusContext,useComposerInputFocus,useAui:()=>({composer:()=>composer}),useAuiState:selector=>selector({composer:runtime}),attachmentAsset,HomerAttachmentByIndex:'attachment',ComposerPrimitive:{Root:'form'},ComposerQuotePreview:{Root:'quote-root',Icon:'quote-icon',Text:'quote-text',Dismiss:'quote-dismiss'},requestAnimationFrame:fn=>fn(),Node:class {static [Symbol.hasInstance](node){return !!node&&typeof node==='object';}},document:{querySelector:()=>null},CSS:{escape:value=>value},HomerComposerInput:'editor',ComposerIcon:()=>null,storage,fetch,post,window:{homerDesktopCapture,homerMainDraft:mainDraft,addEventListener(){},removeEventListener(){}},URL:{createObjectURL:()=> 'blob:synthetic',revokeObjectURL:url=>revoked.push(url)}});
+  const composerRuntime={...composer,subscribe:listener=>{listeners.add(listener);return ()=>listeners.delete(listener);},getState:()=>runtime,getAttachmentByIndex:index=>composer.attachment({id:runtime.attachments[index].id})};
+  const props={state,connected,desktopDraft,isDraftCurrent,annotationDraft,bindPreview(value){preview=value;},bindFeedback(value){startFeedback=value;},interactionsVerified:true,onAnswerTarget:item=>{props.answerTarget=item;dirty=true;},attachmentOwner,composerRuntime,bindAttachments:read=>{attachmentRead=read;},stopping:null,onSend:async(...args)=>{sends.push(args);return onSend?.(...args);},onStop:()=>{stops++;}};
   const queueEvents=new EventTarget();
   const queueModule={};
   if(queueRead){
@@ -87,6 +88,107 @@ const screenshotNote={id:'area',region:{x:1,y:1,width:5,height:5},comment:'解�
 const ok=value=>({ok:true,json:async()=>value});
 const captureHandoff=(action='send')=>({...screenshotResult,draft:{id:'floating-capture',action,annotations:[screenshotNote]}});
 
+
+for(const error of [undefined,'quote_source_mismatch','web_request_failed'])test('desktop body waits for clear before handoff and restores only confirmed rejection: '+error,async t=>{
+ const scope={generation:1,key:'synthetic-a'},clear=deferred(),writes=[],body='  保存我\n第二行  ';
+ const f=fixture({desktopDraft:scope,mainDraft:{read:async()=>body,write:async(_generation,_thread,text)=>{writes.push(text);return text?true:await clear.promise;}},onSend:()=>{if(error)throw Error(error);}});
+ t.after(()=>f.close());
+ await tick();f.render();assert.equal(f.runtime.text,body);assert.equal(f.sends.length,0);
+ submit(f);assert.deepEqual(writes,['']);assert.equal(f.sends.length,0);
+ clear.resolve(true);await tick();f.render();await tick();f.render();
+ assert.equal(f.sends.length,1);
+ assert.equal(f.runtime.text,error==='quote_source_mismatch'?body:'');
+ assert.deepEqual(writes,error==='quote_source_mismatch'?['',body]:['']);
+});
+test('desktop body preserves session text and skips delayed restore after a newer edit or scope change',async t=>{
+ const scope={generation:1,key:'synthetic-a'},read=deferred();let reads=0;
+ const f=fixture({desktopDraft:scope,mainDraft:{read:()=>{reads++;return read.promise;},write:async()=>true}});
+ t.after(()=>f.close());
+ f.runtime.text='new typing';f.runtime.text='';read.resolve('old text');await tick();f.render();
+ assert.equal(f.runtime.text,'');assert.equal(reads,1);
+ const session=fixture({desktopDraft:scope,draft:{text:''},mainDraft:{read:async()=>{assert.fail('empty session draft has precedence');},write:async()=>true}});
+ t.after(()=>session.close());assert.equal(session.runtime.text,'');
+ const late=deferred();
+ const obsolete=fixture({desktopDraft:scope,mainDraft:{read:()=>late.promise,write:async()=>assert.fail('obsolete write')}});
+ t.after(()=>obsolete.close());
+ // Unmount the old scope while its read is still pending.
+ obsolete.close();late.resolve('old account');await tick();
+ assert.equal(obsolete.runtime.text,'');
+});
+
+test('desktop body coalesces typing and never lets a pending save follow the send clear',async t=>{
+ const writes=[],scope={generation:1,key:'synthetic-a'};
+ const f=fixture({desktopDraft:scope,mainDraft:{read:async()=>undefined,write:async(_generation,_thread,text)=>{writes.push(text);return true;}}});
+ t.after(()=>f.close());
+ await tick();f.render();
+ f.runtime.text='a';f.render();f.runtime.text='abc';f.render();
+ assert.deepEqual(writes,[]);
+ await new Promise(resolve=>setTimeout(resolve,180));assert.deepEqual(writes,['abc']);
+ f.runtime.text='next';f.render();submit(f);
+ await new Promise(resolve=>setTimeout(resolve,180));
+ assert.deepEqual(writes,['abc','']);assert.equal(f.sends[0][0].text,'next');
+});
+test('desktop clear failures surface a notice and keep existing send semantics',async t=>{
+ const f=fixture({desktopDraft:{generation:1,key:'synthetic-a'},mainDraft:{read:async()=>'body',write:async()=>{throw Error('PRIVATE_STORAGE_FAILURE');}}});
+ t.after(()=>f.close());
+ await tick();f.render();submit(f);await tick();f.render();
+ assert.equal(f.sends.length,1);
+ f.find(node=>node.props?.children?.includes?.('正文跨退出清理未确认。'));
+});
+
+for(const newer of [undefined,'newer',''])test('desktop clear refusal preserves unsent or newer text: '+JSON.stringify(newer),async t=>{
+ const clear=deferred(),original='  latest body\nnext line  ';
+ const f=fixture({desktopDraft:{generation:1,key:'synthetic-a'},mainDraft:{read:async()=>'old disk copy',write:async(_generation,_thread,body)=>body?true:clear.promise}});
+ t.after(()=>f.close());
+ await tick();f.render();f.runtime.text=original;f.render();submit(f);
+ if(newer!==undefined){f.runtime.text='newer';f.runtime.text=newer;f.render();}
+ clear.resolve(false);await tick();f.render();
+ assert.equal(f.sends.length,0);
+ assert.equal(f.runtime.text,newer??original);
+ assert.equal(f.cache.has('homer-unconfirmed:synthetic-composer:synthetic-a'),false);
+ f.find(node=>node.props?.children?.some?.(child=>typeof child==='string'&&child.includes('消息未发送')));
+});
+
+test('desktop clear refusal leaves a newer explicit clear durable on cold start',async t=>{
+ const firstClear=deferred(),scope={generation:1,key:'synthetic-a'};
+ let disk='old disk copy',clears=0;
+ const mainDraft={read:async()=>disk,write:async(_generation,_thread,body)=>{
+   if(!body&&++clears===1)return firstClear.promise;
+   disk=body||undefined;return true;
+ }};
+ const f=fixture({desktopDraft:scope,mainDraft});t.after(()=>f.close());
+ await tick();f.render();submit(f);
+ f.runtime.text='new text';f.render();f.runtime.text='';f.render();
+ firstClear.resolve(false);await tick();f.render();
+ await new Promise(resolve=>setTimeout(resolve,220));
+ assert.equal(f.sends.length,0);assert.equal(f.runtime.text,'');assert.equal(disk,undefined);assert.equal(clears,2);
+ const reopened=fixture({desktopDraft:scope,mainDraft});t.after(()=>reopened.close());
+ await tick();reopened.render();assert.equal(reopened.runtime.text,'');
+});
+
+test('desktop body ignores a late write acknowledgement after a newer body was saved',async t=>{
+ const firstWrite=deferred(),writes=[],scope={generation:1,key:'synthetic-a'};
+ const f=fixture({desktopDraft:scope,mainDraft:{read:async()=>undefined,write:async(_generation,_thread,body)=>{
+   writes.push(body);return writes.length===1?firstWrite.promise:true;
+ }}});
+ t.after(()=>f.close());await tick();f.render();
+ const enter=async body=>{f.runtime.text=body;f.render();await new Promise(resolve=>setTimeout(resolve,180));};
+ await enter('older');await enter('newer');firstWrite.resolve(true);await tick();
+ await enter('older');
+ assert.deepEqual(writes,['older','newer','older']);
+});
+
+test('same-thread account change prevents a send waiting for durable clear',async t=>{
+ const clear=deferred(),writes=[];let current=true;
+ const f=fixture({desktopDraft:{generation:1,key:'synthetic-a'},isDraftCurrent:()=>current,mainDraft:{read:async()=>'original',write:(_generation,_thread,body)=>{writes.push(body);return clear.promise;}}});
+ t.after(()=>f.close());
+ await tick();f.render();submit(f);
+ f.runtime.text='new text';f.render();f.runtime.text='';f.render();
+ current=false;clear.resolve(false);await tick();
+ await new Promise(resolve=>setTimeout(resolve,180));
+ assert.equal(f.sends.length,0);
+ assert.deepEqual(writes,['']);
+});
 
 test('feedback prefills the ordinary draft without sending and requires feedback content',()=>{
  const ui=fixture({text:''});

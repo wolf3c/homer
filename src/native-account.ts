@@ -1,7 +1,9 @@
+import {createHash} from 'node:crypto';
+
 type NativeRpc = (method: string, params: any, signal?:AbortSignal) => Promise<any>;
 type Phase='idle'|'waiting'|'unconfirmed'|'cancelled'|'failed'|'timed_out'|'cancel_unconfirmed'|'logout_unconfirmed';
 type Completion={loginId?:unknown;success?:unknown;error?:unknown};
-export type NativeAccountState={account:'none'|'chatgpt'|'other'|'unknown';connected:boolean;phase:Phase;loginId?:string;authUrl?:string;expiresAt?:number;planType?:string};
+export type NativeAccountState={account:'none'|'chatgpt'|'other'|'unknown';connected:boolean;phase:Phase;loginId?:string;authUrl?:string;expiresAt?:number;planType?:string;chatgptIdentity?:string};
 type NativeUsageWindow={remainingPercent:number;windowDurationMins:number|null;resetsAt:number|null};
 export type NativeUsageSnapshot={windows:NativeUsageWindow[];credits:{hasCredits:boolean|null;unlimited:boolean|null;balance:string|null}|null};
 type Attempt={id?:string;authUrl?:string;expiresAt:number;completed?:boolean;early?:Completion};
@@ -21,13 +23,16 @@ export class NativeAccount{
  invalidateUsage(){this.usageAbort?.abort();this.usageAbort=undefined;this.usageRead=undefined;}
  disconnected(){this.invalidateUsage();const pending=this.pending;this.clear();if(pending)this.phase='failed';this.notifyIdle();}
  private async read(refreshToken=false):Promise<NativeAccountState>{
-  let account:NativeAccountState['account']='unknown',planType:string|undefined;
-  try{const r=await this.rpc('account/read',{refreshToken});account=r?.account===null?'none':r?.account?.type==='chatgpt'?'chatgpt':typeof r?.account?.type==='string'?'other':'unknown';if(account==='chatgpt'&&typeof r.account.planType==='string')planType=r.account.planType;}catch{}
+  let account:NativeAccountState['account']='unknown',planType:string|undefined,chatgptIdentity:string|undefined;
+  try{const r=await this.rpc('account/read',{refreshToken});account=r?.account===null?'none':r?.account?.type==='chatgpt'?'chatgpt':typeof r?.account?.type==='string'?'other':'unknown';if(account==='chatgpt'){
+   if(typeof r.account.planType==='string')planType=r.account.planType;
+   if(typeof r.userId==='string'&&r.userId)chatgptIdentity=createHash('sha256').update(r.userId).digest('hex');
+  }}catch{}
   if(account==='chatgpt'){this.clear();if(this.phase!=='logout_unconfirmed')this.phase='idle';}
   else if(this.attempt?.completed===false){this.clear();this.phase='failed';}
   else if(this.attempt?.completed===true)this.phase='unconfirmed';
   const a=this.attempt;
-  return {account,connected:account==='chatgpt',phase:this.phase,...(planType?{planType}:{}),...(a?.id?{loginId:a.id,expiresAt:a.expiresAt,...(this.phase==='waiting'&&a.authUrl?{authUrl:a.authUrl}:{})}:{} )};
+  return {account,connected:account==='chatgpt',phase:this.phase,...(chatgptIdentity?{chatgptIdentity}:{}),...(planType?{planType}:{}),...(a?.id?{loginId:a.id,expiresAt:a.expiresAt,...(this.phase==='waiting'&&a.authUrl?{authUrl:a.authUrl}:{})}:{} )};
  }
  state(refreshToken=false){return this.serial(()=>this.read(refreshToken));}
  usage(){

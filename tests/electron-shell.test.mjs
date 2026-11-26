@@ -7,6 +7,7 @@ import {createHash} from 'node:crypto';
 import {readFileSync,writeFileSync,mkdirSync,mkdtempSync,realpathSync,rmSync,statSync,existsSync} from 'node:fs';
 import {resolve,join} from 'node:path';
 import {createServer} from 'node:http';
+import {tmpdir} from 'node:os';
 import {transpileModule,ModuleKind,ScriptTarget} from 'typescript';
 import vm from 'node:vm';
 import {createRequire} from 'node:module';
@@ -85,6 +86,8 @@ async function fixture(args=['Homer','--test-profile','/synthetic/profile'],open
  modules['../homer/dist/browser-preview.js']=await import('../src/browser-preview.ts');
  modules['./preview-pages.mjs']={registerPreviewScheme(){},createBrowserPreview(){return{close(){},expirePermissions(){},releaseAll(){},async execute(...args){if(native.previewExecute)return native.previewExecute(...args);throw Error('preview_unavailable');}};}};
  Object.assign(modules['../homer/scripts/desktop-profile.mjs'],{
+  readMainComposerDraft:root=>native.mainDraft?.read(root),
+  saveMainComposerDraft:(root,draft)=>native.mainDraft?.write(root,draft),
   readDesktopCaptureShortcut:()=>native.captureShortcut,
   saveDesktopCaptureShortcut:(_root,shortcut)=>{if(native.shortcutWriteError)throw Error('private_write_failure');native.captureShortcut=shortcut;},
   readDesktopNotificationPreferences:()=>native.notifications,
@@ -765,6 +768,78 @@ test('real account preload forwards one complete role payload and keeps other ac
  const count=calls.length;await assert.rejects(api.applyCodex(roles,roles),/arguments/);await assert.rejects(api.state(roles),/arguments/);await assert.rejects(api.nativeModels(roles),/arguments/);assert.equal(calls.length,count);
 });
 async function accountFixture(native={}){const f=await fixture(['Homer'],undefined,undefined,{adopted:true,published:true,...native});f.event({kind:'url',url:'http://127.0.0.1:56789/',desktopAccessToken:'a'.repeat(64)});await f.tick();return f;}
+test('main composer profile slot survives a new desktop port and rejects obsolete account generations',async t=>{
+ const root=realpathSync(mkdtempSync(join(tmpdir(),'homer-main-draft-')));
+ t.after(()=>rmSync(root,{recursive:true,force:true}));
+ if(process.platform==='win32')(await import('../scripts/windows-security.mjs')).secureWindowsDirectory(root);
+ const {readMainComposerDraft,saveMainComposerDraft}=await import('../scripts/desktop-profile.mjs');
+ const mainDraft={read:()=>readMainComposerDraft(root),write:(_profile,draft)=>saveMainComposerDraft(root,draft)};
+ const account=id=>({account:'chatgpt',connected:true,phase:'idle',chatgptIdentity:id});
+ let identity='synthetic-account-a';
+ const start=async port=>{
+  const f=await fixture(['Homer'],undefined,undefined,{adopted:true,published:true,modelSource:'codex',mainDraft,nativeAction:()=>account(identity)});
+  f.event({kind:'url',url:'http://127.0.0.1:'+port+'/',desktopAccessToken:'a'.repeat(64)});await f.tick();
+  const call=(action,...args)=>f.handlers.get('homer:main-draft:'+action)(accountEvent(f),...args);
+  return {f,call,scope:await call('scope')};
+ };
+ const first=await start(56789),thread='same-thread',body='  第一行\n\nsecond  ';
+ assert.equal(await first.call('write',first.scope.generation,thread,body),true);
+ if(process.platform!=='win32')assert.equal(statSync(join(root,'main-composer-draft.json')).mode&0o777,0o600);
+ assert.deepEqual(Object.keys(readMainComposerDraft(root)).sort(),['key','text','thread']);
+ const second=await start(56790),generation=second.scope.generation;
+ assert.equal(await second.call('read',generation,thread),body);
+ assert.equal(await second.call('read',generation,'different-thread'),undefined);
+ assert.throws(()=>second.f.handlers.get('homer:main-draft:read')({...accountEvent(second.f),senderFrame:{}},generation,thread),/desktop_draft_forbidden/);
+ identity='synthetic-account-b';
+ second.f.event({kind:'native-account-changed'});await second.f.tick();
+ const other=await second.call('scope');
+ assert.notEqual(other.generation,generation);
+ assert.equal(await second.call('read',other.generation,thread),undefined);
+ assert.equal(await second.call('write',generation,thread,'late A'),false);
+ assert.equal(await second.call('write',other.generation,thread,''),true);
+ assert.equal(readMainComposerDraft(root).text,body);
+ identity='synthetic-account-a';
+ second.f.event({kind:'native-account-changed'});await second.f.tick();
+ const again=await second.call('scope');
+ assert.equal(again.key,second.scope.key);
+ assert.equal(await second.call('write',generation,thread,'older A'),false);
+ assert.equal(await second.call('read',again.generation,thread),body);
+ assert.equal(await second.call('write',again.generation,thread,''),true);
+ assert.equal(readMainComposerDraft(root),undefined);
+});
+
+test('main draft scope retries a temporary native read failure and shares concurrent reads',async()=>{
+ let attempts=0,ready=false;
+ const f=await accountFixture({modelSource:'codex',nativeAction:()=>{
+  if(!ready)return {account:'unknown',connected:false,phase:'idle'};
+  attempts++;
+  if(attempts===1)throw Error('native_account_unconfirmed');
+  if(attempts===2)return {account:'unknown',connected:false,phase:'idle'};
+  return {account:'chatgpt',connected:true,phase:'idle',chatgptIdentity:'synthetic-native-identity'};
+ }});
+ ready=true;
+ const scope=()=>f.handlers.get('homer:main-draft:scope')(accountEvent(f));
+ assert.equal((await scope()).key,undefined);
+ assert.equal((await scope()).key,undefined);
+ const [first,second]=await Promise.all([scope(),scope()]);
+ assert.ok(first.key);assert.equal(second.key,first.key);assert.equal(attempts,3);
+});
+
+test('website draft scope follows the applied member and is invalidated before switching runtime accounts',async()=>{
+ const records=new Map();
+ const mainDraft={read:root=>records.get(root),write:(root,value)=>records.set(root,value)};
+ const f=await accountFixture({modelSource:'website',connection:{...websiteConnection(),subject:'member-a'},mainDraft,
+  authorize:async()=>({...websiteConnection(),subject:'member-b'})});
+ const call=(action,...args)=>f.handlers.get('homer:main-draft:'+action)(accountEvent(f),...args);
+ const {generation,key}=await call('scope');assert.ok(key);
+ assert.equal(await call('write',generation,'main','member-a body'),true);
+ await accountCall(f,'connect');await f.tick();
+ const during=await call('scope');assert.equal(during.key,undefined);
+ assert.equal(await call('read',during.generation,'main'),undefined);
+ assert.equal(await call('write',generation,'main','late member-a write'),false);
+ assert.equal([...records.values()][0].text,'member-a body');
+});
+
 test('native login uses the private account channel and never exposes its URL or login ID to the page',async()=>{
  const f=await accountFixture({nativeAction:action=>action==='connect'?{account:'none',connected:false,phase:'waiting',loginId:'synthetic-private-id',authUrl:'https://auth.openai.com/synthetic-login'}:{account:'none',connected:false,phase:action==='cancel'?'cancelled':'idle'}});
  const result=await accountCall(f,'nativeConnect');assert.equal(result.native.pending,true);assert.equal(result.native.canReopen,true);
@@ -1786,7 +1861,12 @@ test('preload exposes fixed Promise methods and allowlisted settings tokens in t
  for(const isMainFrame of [true,false,undefined]){
   const exposed=[],calls=[],userActivation={isActive:false};vm.runInNewContext(source,{process:{isMainFrame,platform:'linux'},navigator:{userActivation},require:name=>{assert.equal(name,'electron');return {contextBridge:{exposeInMainWorld:(...args)=>exposed.push(args)},ipcRenderer:{invoke:async(...args)=>{calls.push(args);return {synthetic:true};}}};}});
   if(isMainFrame!==true){assert.equal(exposed.length,0);continue;}
-  assert.equal(exposed.length,9);
+  assert.equal(exposed.length,10);
+  const draft=exposed.find(([name])=>name==='homerMainDraft')[1];
+  assert.deepEqual(Object.keys(draft),['scope','read','write','onScope']);
+  await draft.scope();assert.deepEqual(calls.at(-1),['homer:main-draft:scope']);
+  await draft.read(2,'thread');assert.deepEqual(calls.at(-1),['homer:main-draft:read',2,'thread']);
+  await draft.write(2,'thread','body');assert.deepEqual(calls.at(-1),['homer:main-draft:write',2,'thread','body']);
   const notifications=exposed.find(([name])=>name==='homerDesktopNotifications')[1];
   assert.deepEqual(Object.keys(notifications),['preferences','set','openSystemSettings','subscribe','visibility']);
   await notifications.set('attention',false);

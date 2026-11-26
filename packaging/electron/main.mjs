@@ -10,7 +10,7 @@ import {types} from 'node:util';
 import{registerPreviewScheme,createBrowserPreview}from'./preview-pages.mjs';
 registerPreviewScheme();
 // This entry is copied to Resources/app.asar/main.mjs by Forge.
-import {prepareDesktopProfile,recoverDesktopOwner,assertDesktopControlPaths,readDesktopModelSource,saveDesktopModelSource,readDesktopChatGPTConfig,readDesktopCaptureShortcut,saveDesktopCaptureShortcut,readDesktopPowerConfig,saveDesktopPowerConfig,readDesktopNotificationPreferences,saveDesktopNotificationPreferences} from '../homer/scripts/desktop-profile.mjs';
+import {prepareDesktopProfile,recoverDesktopOwner,assertDesktopControlPaths,readDesktopModelSource,saveDesktopModelSource,readDesktopChatGPTConfig,readDesktopCaptureShortcut,saveDesktopCaptureShortcut,readDesktopPowerConfig,saveDesktopPowerConfig,readDesktopNotificationPreferences,saveDesktopNotificationPreferences,readMainComposerDraft,saveMainComposerDraft} from '../homer/scripts/desktop-profile.mjs';
 import {DesktopPowerCoordinator,POWER_DEFAULTS,validatePowerPreferences} from '../homer/dist/desktop-power.js';
 import {createMacWakeAdapter} from '../homer/scripts/macos-power.mjs';
 import {createWindowsWakeAdapter} from '../homer/scripts/windows-power.mjs';
@@ -110,6 +110,7 @@ async function preparePowerUpdate(){
  powerUpdateReady=true;
 }
 let desktopProfile,modelSource='codex',switchSource,nativeStatus,nativeError,nativeSequence=0,nativeRead;
+let draftIdentity,draftIdentityRevision=0,draftAccountRequested=false;
 const nativeRequests=new Map();
 function nativeAccount(action,input){
  if(!child||closed||quitPending)return Promise.reject(Error('native_account_unconfirmed'));
@@ -120,8 +121,18 @@ function nativeAccount(action,input){
  });
 }
 async function readNativeAccount(action='state'){
- try{nativeStatus=await nativeAccount(action);nativeError=undefined;}catch{nativeStatus=undefined;nativeError='Codex 登录状态未能确认，请重试。';}
+ const revision=++draftIdentityRevision;
+ try{nativeStatus=await nativeAccount(action);nativeError=undefined;}
+ catch{nativeStatus=undefined;nativeError='Codex 登录状态未能确认，请重试。';}
+ if(revision===draftIdentityRevision){
+  draftIdentity=nativeStatus?.phase!=='logout_unconfirmed'?nativeStatus?.chatgptIdentity:undefined;
+  updateDraftScope();
+ }
  return accountState();
+}
+function getNativeAccountState(){
+ if(!nativeRead)nativeRead=readNativeAccount().finally(()=>{nativeRead=undefined;});
+ return nativeRead;
 }
 let dailyTokenFile,accountOrigins,accountSynthetic=false,connection,activeConnection,connectionError,pendingConnection,wallet,walletError,walletUpdatedAt;
 let configAbort;
@@ -134,7 +145,42 @@ const memberSettingsActive=()=>modelSource==='website'&&connectionReady(activeCo
  !pendingConnection&&!quitPending&&connectionError!=='TOKEN_UNAVAILABLE'&&walletError!=='TOKEN_UNAVAILABLE'&&(!wallet?.expiresAt||wallet.expiresAt>Date.now()/1000);
 const accountCode=error=>['INVALID_REQUEST','UNAUTHORIZED','FORBIDDEN','ACCOUNT_UNAVAILABLE','CONFLICT','RATE_LIMITED','UNAVAILABLE','ACCOUNT_MISMATCH','CONNECTION_FILE_INVALID','CONNECTION_WRITE_FAILED','CONNECTION_CANCELLED','MODEL_CONFIG_UNAVAILABLE','TOKEN_UNAVAILABLE','USAGE_UNAVAILABLE','NOT_CONNECTED'].includes(error?.message)?error.message:'UNAVAILABLE';
 const accountState=()=>({supported:!!dailyTokenFile,configured:!!accountOrigins,source:modelSource,memberRevision:accountRevision,websiteReady:connectionReady(connection),native:nativeStatus?{account:nativeStatus.account,connected:nativeStatus.connected,phase:nativeStatus.phase,pending:!!nativeStatus.loginId,canReopen:!!nativeStatus.authUrl}:undefined,nativeError,connection:connectionKind(connection),active:connectionKind(modelSource==='website'?activeConnection:null),pending:!!pendingConnection,canReopen:!!pendingConnection&&!!pendingLoginUrl,needsRestart:connectionReady(connection)&&JSON.stringify(connection)!==JSON.stringify(activeConnection),error:connectionError,...(wallet?{wallet,updatedAt:walletUpdatedAt}:{}),walletError,stale:walletDirty||!!wallet?.expiresAt&&wallet.expiresAt<=Date.now()/1000});
+let draftScope={generation:0,key:undefined};
+function updateDraftScope(){
+ const subject=modelSource==='website'
+  ?(connectionReady(activeConnection)&&activeConnection.subject===connection?.subject?activeConnection.subject:undefined)
+  :draftIdentity;
+ const key=subject?createHash('sha256').update(JSON.stringify([modelSource,subject])).digest('hex'):undefined;
+ if(key===draftScope.key)return;
+ draftScope={generation:draftScope.generation+1,key};
+ const frame=window?.webContents.mainFrame;
+ if(permissionCaller({sender:window?.webContents,senderFrame:frame},frame))frame.send('homer:main-draft:scope',draftScope);
+}
+function registerMainDraft(profile){
+ ipcMain.handle('homer:main-draft:scope',async(event)=>{
+  const frame=event.senderFrame,navigation=permissionNavigation;
+  if(!permissionCaller(event,frame))throw Error('desktop_draft_forbidden');
+  draftAccountRequested=true;
+  if(desktopProfile&&modelSource==='codex'&&!draftScope.key)await getNativeAccountState();
+  if(navigation!==permissionNavigation||!permissionCaller(event,frame))throw Error('desktop_draft_forbidden');
+  return draftScope;
+ });
+ for(const operation of ['read','write'])ipcMain.handle('homer:main-draft:'+operation,(event,generation,thread,text)=>{
+  if(!permissionCaller(event,event.senderFrame)||!Number.isSafeInteger(generation)||typeof thread!=='string'||!thread||thread.length>256
+   ||(operation==='write'?(typeof text!=='string'||text.length>96*1024):text!==undefined))throw Error('desktop_draft_forbidden');
+  if(quitPending||closed||generation!==draftScope.generation)return false;
+  const {key}=draftScope;
+  if(!key)return operation==='write'?true:undefined;
+  if(operation==='write'&&text){saveMainComposerDraft(profile,{key,thread,text});return true;}
+  const saved=readMainComposerDraft(profile);
+  const matches=saved?.key===key&&saved.thread===thread;
+  if(operation==='read')return matches&&typeof saved.text==='string'?saved.text:undefined;
+  if(matches)saveMainComposerDraft(profile,undefined);
+  return true;
+ });
+}
 function accountChanged(reason){
+ updateDraftScope();
  if(!window||window.isDestroyed()||!origin)return;
  const frame=window.webContents.mainFrame,event={sender:window.webContents,senderFrame:frame};
  if(permissionCaller(event,frame)){
@@ -157,7 +203,7 @@ async function loadWebsiteConnection(){
 }
 function registerDesktopAccount(){
  const actions={
-  state:()=>{if(!nativeRead)nativeRead=readNativeAccount().finally(()=>{nativeRead=undefined;});return nativeRead;},
+  state:getNativeAccountState,
   nativeConnect:async()=>{await readNativeAccount('connect');if(nativeStatus?.authUrl){try{await shell.openExternal(nativeStatus.authUrl);}catch{nativeError='登录页面未能打开，请重试。';}}return accountState();},
   nativeCancel:()=>readNativeAccount('cancel'),
   nativeReopen:async()=>{if(nativeStatus?.authUrl){try{await shell.openExternal(nativeStatus.authUrl);}catch{nativeError='登录页面未能打开，请重试。';}}return accountState();},
@@ -1207,9 +1253,10 @@ try{
   const updateReady=setupDesktopUpdate(manifest,test);
   if(process.platform!=='win32')await updateReady;
   const accountActions=registerDesktopAccount();
+  registerMainDraft(profile);
   app.setAboutPanelOptions({applicationName:'荷马',applicationVersion:app.getVersion(),version:String(manifest.build),copyright:'本机候选 · Electron / Node 22.22.0 / Codex 0.171.0-alpha.7'});
   createWindow();
-  if(dailyTokenFile){try{await loadWebsiteConnection();}catch(error){connectionError=accountCode(error);}activeConnection=connectionReady(connection)?connection:null;}
+  if(dailyTokenFile){try{await loadWebsiteConnection();}catch(error){connectionError=accountCode(error);}activeConnection=connectionReady(connection)?connection:null;updateDraftScope();}
   if(daily&&modelSource==='website'&&activeConnection&&accountOrigins)void accountActions.refresh();
   const runtime=spawn(process.platform==='win32'?join(resources,'node.exe'):join(bundle,'Contents/MacOS/node'),['--disable-warning=ExperimentalWarning',join(resources,'homer/scripts/desktop-runtime.mjs'),'--profile',profile,...(test?['--test-profile']:[]),...(deepseek?['--deepseek-daily']:[])],{cwd:profile,env:{...(process.platform==='win32'?{SystemRoot:process.env.SystemRoot,LOCALAPPDATA:process.env.LOCALAPPDATA,APPDATA:app.getPath('appData'),USERPROFILE:userHome,TEMP:join(profile,'tmp'),TMP:join(profile,'tmp')}:{ }),PATH:process.platform==='win32'?resources+';'+join(process.env.SystemRoot,'System32'):join(bundle,'Contents/MacOS')+':/usr/bin:/bin:/usr/sbin:/sbin',HOME:userHome,TMPDIR:join(profile,'tmp'),LANG:'zh_CN.UTF-8'},stdio:['pipe','pipe','ignore',...(deepseek?['pipe']:[])]});
   if(deepseek){runtime.stdio[3].on('error',()=>{});runtime.stdio[3].end(JSON.stringify(activeConnection));}
@@ -1240,7 +1287,12 @@ try{
       if(value.kind==='power_acquire'&&Number.isSafeInteger(value.id)&&value.id>0)runtime.stdin.write(JSON.stringify({kind:'power_ack',id:value.id})+'\n');
      }catch{void showError('电源状态未能确认，当前任务会沿原流程继续。');}
     }
-    else if(value.kind==='native-account-changed'||value.kind==='native-account-disconnected'||value.kind==='member-models-changed')accountChanged(value.kind);
+    else if(value.kind==='native-account-changed'||value.kind==='native-account-disconnected'){
+     draftIdentityRevision++;draftIdentity=undefined;
+     accountChanged(value.kind);
+     if(draftAccountRequested&&value.kind==='native-account-changed'&&modelSource==='codex')void readNativeAccount();
+    }
+    else if(value.kind==='member-models-changed')accountChanged(value.kind);
     else if(value.kind==='account_usage_dirty'){walletRevision++;walletDirty=true;accountChanged();}
     else if(value.kind==='update-busy'&&(updateStopping||updateStopUnconfirmed)){updateStopUnconfirmed=false;updateFailed('update_busy');}
     else if(value.kind==='update-stopped'&&(updateStopping||updateStopUnconfirmed)){updateAcknowledged=true;if(updateStopping)finishQuit();}

@@ -38,12 +38,35 @@ export function readDesktopNotificationPreferences(root){return JSON.parse(priva
 export function saveDesktopNotificationPreferences(root,notifications){writeDesktopProfile(root,{notifications});}
 export function readDesktopPowerConfig(root){return JSON.parse(privateFile(join(root,markerName))).power;}
 export function saveDesktopPowerConfig(root,power){writeDesktopProfile(root,{power});}
+export function readMainComposerDraft(root){
+ const file=join(root,'main-composer-draft.json');
+ try{return JSON.parse(privateFile(file));}
+ catch(error){if(!existsSync(file))return undefined;throw error;}
+}
+export function saveMainComposerDraft(root,draft){
+ const file=join(root,'main-composer-draft.json');
+ // A forced exit may leave the temporary file, but the single profile owner
+ // can discard it before the next write.
+ unlinkIfPresent(file+'.pending');
+ if(draft)writePrivateJson(file,()=>draft);
+ else unlinkIfPresent(file);
+}
+function unlinkIfPresent(file){
+ try{unlinkSync(file);}catch(error){if(error?.code!=='ENOENT')throw error;}
+}
 function writeDesktopProfile(root,fields){
- const file=join(root,markerName),temporary=file+'.pending';
+ const file=join(root,markerName);
+ writePrivateJson(file,()=>{
+  const value=JSON.parse(privateFile(file));
+  return {...value,...(typeof fields==='function'?fields(value):fields)};
+ });
+}
+function writePrivateJson(file,value){
+ const temporary=file+'.pending';
  let fd,created=false;
  try{
   fd=openSync(temporary,'wx',0o600);created=true;
-  const value=JSON.parse(privateFile(file));writeFileSync(fd,JSON.stringify({...value,...(typeof fields==='function'?fields(value):fields)})+'\n');fsyncSync(fd);closeSync(fd);fd=undefined;
+  writeFileSync(fd,JSON.stringify(value())+'\n');fsyncSync(fd);closeSync(fd);fd=undefined;
   renameSync(temporary,file);created=false;
  }finally{if(fd!==undefined)closeSync(fd);if(created)unlinkSync(temporary);}
 }

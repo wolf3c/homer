@@ -47,6 +47,17 @@ if(process.isMainFrame===true){
    ?ipcRenderer.invoke('homer:desktop-permissions:open-system-settings',args[0])
    :invoke('homer:desktop-permissions:open-system-settings',args),
  });
+ contextBridge.exposeInMainWorld('homerMainDraft',{
+  scope:()=>ipcRenderer.invoke('homer:main-draft:scope'),
+  read:(generation,thread)=>ipcRenderer.invoke('homer:main-draft:read',generation,thread),
+  write:(generation,thread,text)=>ipcRenderer.invoke('homer:main-draft:write',generation,thread,text),
+  onScope:callback=>{
+   if(typeof callback!=='function')throw new TypeError('desktop_draft_callback');
+   const listener=(_event,scope)=>callback(scope);
+   ipcRenderer.on('homer:main-draft:scope',listener);
+   return ()=>ipcRenderer.removeListener('homer:main-draft:scope',listener);
+  },
+ });
  contextBridge.exposeInMainWorld('homerDesktopAccount',{
   ...Object.fromEntries(['state','connect','cancel','reopen','refresh','openWebsite','disconnect','restart','nativeConnect','nativeCancel','nativeReopen','nativeModels','memberModels','nativeUsage','applyWebsite'].map(name=>[name,(...args)=>invoke('homer:account:'+name,args)])),
   ...Object.fromEntries(['applyCodex','applyMemberModel'].map(name=>[name,(...args)=>args.length<=1?ipcRenderer.invoke('homer:account:'+name,...args):Promise.reject(new Error('desktop_permissions_arguments'))])),
