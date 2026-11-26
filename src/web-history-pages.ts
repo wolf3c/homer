@@ -96,6 +96,8 @@ export class WebHistoryPages{
   }
   execute(`CREATE INDEX IF NOT EXISTS conversation_insert_order ON conversation_messages(threadId);
     CREATE INDEX IF NOT EXISTS main_input_request_identity ON agent_messages(recipientAgentId,json_extract(payloadJson,'$.requestId')) WHERE kind='user_input';
+    CREATE INDEX IF NOT EXISTS confirmed_worker_message_input ON operations(actorAgentId,json_extract(detailsJson,'$.inputMessageId'))
+      WHERE kind='worker_message' AND state='confirmed';
     CREATE INDEX IF NOT EXISTS conversation_request_identity ON conversation_messages(requestId,role);
     CREATE INDEX IF NOT EXISTS conversation_outcome_identity ON conversation_messages(threadId,requestId) WHERE id GLOB 'input-outcome:*';
     CREATE INDEX IF NOT EXISTS web_interaction_state ON worker_interactions(state);
