@@ -3385,6 +3385,9 @@ export class Homer {
         });
         const delivered=(source:string,id:string|number)=>{const key=created.requests.get(JSON.stringify([source,id]));if(key)try{this.interactions.markDelivered(key);}catch{}};
         engine.on('agentMessage',event=>{if(event.completed===true)this.tasks.recordWorkerOutput(run.id,created.epoch,event);});
+        engine.on('turnTerminal',event=>{
+          if(this.workers.get(run.id)===created&&event.threadId===engine.threadId&&event.turnId===engine.turnId)this.invalidateState();
+        });
         engine.on('nativeCompleted',event=>{if(event.result&&event.threadId===created.engine.threadId&&event.turnId===created.engine.turnId)this.tasks.recordWorkerTerminal(run.id,created.epoch,event.result);});
         engine.on('usage',usage=>this.store.usage(run.id,usage));
         engine.on('interactionWaiting',()=>this.syncInteractionWaiting(created));

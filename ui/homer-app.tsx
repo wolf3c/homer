@@ -2711,7 +2711,7 @@ function HomerApp() {
        let cache=taskViews.current.get(historyKey);
        if(!cache){cache={pages:[],before:null,revision:-1,details:false,task:tab.task};taskViews.current.set(historyKey,cache);}
        const original=(id:string,quote?:MessageQuote)=>{if(narrowPreview){canvasTrigger.current=null;closeCanvas();}locateMessage(id,quote);};
-       return <TaskConversation key={historyKey} cache={cache} readEpoch={state.history.readEpoch} threadId={state.threadId} revision={state.history.page.revision} connected={connected}
+       return <TaskConversation key={historyKey} cache={cache} readEpoch={state.history.readEpoch} threadId={state.threadId} revision={state.history.page.revision} connected={connected} hostStateFrame={hostStateFrame.current}
         onTask={task=>setPreviewTabs(old=>({...old,tabs:old.tabs.map(item=>item.id===tab.id&&'kind'in item&&item.kind==='task'&&(item.task.revision!==task.revision||item.title!==taskName(task).text)?{...item,task,title:taskName(task).text}:item)}))}
         onOriginal={original} render={(page,view,locate,task,refresh,onScroll,onRows)=><TaskReader key={task.id} page={page} view={view} locate={locate}
          original={(id,source,onUnavailable)=>locateMessage(id,undefined,{generation:previewScope.current.generation,source,onUnavailable})} task={task} state={state}

@@ -5,7 +5,7 @@ import {taskName} from './task-presentation.js';
 // Read-only Web facts. Task decisions and Worker execution have separate owners.
 export type OverviewRun={id:string;taskId:string;workerId:string;status:string;phase:string;version:number;epoch:number;sourceRequestId:string|null;createdAt?:number;startedAt?:number|null;endedAt?:number|null;stopRequestedAt?:number|null;replacesRunId?:string|null;errorCode?:string|null;threadId?:string|null;turnId?:string|null};
 export type WorkAssignment={workerId:string;runId:string;messageId:string;title:string};
-export type OverviewWorker={id:string;taskId:string;title?:string|null;workTitle?:string;assignments?:WorkAssignment[];run:OverviewRun;pendingMain:number;pendingMainApprovals?:number;pendingMainQuestions?:number};
+export type OverviewWorker={id:string;taskId:string;title?:string|null;workTitle?:string;assignments?:WorkAssignment[];run:OverviewRun;isExecuting?:boolean;pendingMain:number;pendingMainApprovals?:number;pendingMainQuestions?:number};
 export type OverviewTask={id:string;title?:string|null;goal:string|null;notes:string;headVersion:number;revision:number;state:'open'|'paused';historyState:'visible'|'archived';hasExecutingWorker?:boolean;archiveBlocker?:string|null;archiveReviewIssue?:'failed'|'unknown';sourceRequestId:string|null;sourceRequestIds?:string[];creationOrder?:number;createdAt?:number;workers:OverviewWorker[]};
 export type OverviewPage={view?:'visible'|'archived';before?:number};
 export type TaskOverview={tasks:OverviewTask[];nextCursor?:number;progressRevision?:number};

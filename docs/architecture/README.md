@@ -14,6 +14,8 @@
 
 2026-11-26 [事项对话旧页刷新批量上限](task-conversation-design.md#旧页刷新批量上限)已用桌面 0.1.26（build 314）读取器复现。源码候选按每批最多 80 个过程 ID 合并读取，50 项定向离线回归和隔离 Chrome 三宽度刷新验证通过，安装版待验。
 
+2026-11-26 [事项详情的 Worker 运行状态](task-conversation-design.md#事项详情的-worker-运行状态)已接入源码。复用宿主实时判定、事项摘要和状态通知，定向宿主和隔离 Chrome 专项通过，待独立复审及安装版验收。
+
 2026-11-25 [对话气泡事项标题打开 Preview 的实施方案](../superpowers/plans/2026-11-25-message-task-preview.md)。源码已实现并通过独立复审。隔离 Chrome 99 项通过，安装版与真机待验。
 
 2026-11-25 [对话中的处理中标题](../superpowers/specs/2026-11-25-message-bubble-design.md#处理中标题)源码候选已让事项和定时标题共用末行间距。隔离 Chrome 已验证桌面、窄屏触控与流式切换，独立复审及安装版待验。

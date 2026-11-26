@@ -18,7 +18,9 @@ test('only a matching, currently executing Worker sets the matter badge',async()
  try{
   const workers=new Map();
   const app={...f,workers,registerWebSurface(){},isWorkerExecuting:Homer.prototype.isWorkerExecuting,runningTaskIds:Homer.prototype.runningTaskIds} as unknown as Homer;
-  const list=homerWebBridge(app).taskOverview!.list;
+  const {list,summary}=homerWebBridge(app).taskOverview!;
+  assert.ok(summary);
+  const flags=async()=> (await summary(f.taskId)).overview!.workers.map(worker=>worker.isExecuting);
   const targetPage=()=>list({view:'visible',before:2});
   const running=async()=>(await targetPage()).tasks[0]!.hasExecutingWorker===true;
   const start=(runId:string)=>{
@@ -30,12 +32,20 @@ test('only a matching, currently executing Worker sets the matter badge',async()
   };
   const a=f.open('Research'),b=f.open('Review');
   assert.equal(await running(),false);
+  assert.deepEqual(await flags(),[false,false],'queued Workers are not executing');
   const first=start(a.runId);
   assert.equal(await running(),false,'starting has not received an engine turn');
+  assert.deepEqual(await flags(),[false,false]);
   first.bind();
   assert.equal(await running(),true);
+  f.store.db.exec('PRAGMA query_only=ON');
+  const before=f.store.db.prepare('SELECT total_changes() n').get();
+  assert.deepEqual(await flags(),[true,false],'summary reports each Worker independently');
+  assert.deepEqual(f.store.db.prepare('SELECT total_changes() n').get(),before);
+  f.store.db.exec('PRAGMA query_only=OFF');
   f.tasks.rpc(first.run.id,first.run.epoch,true);
   assert.equal(await running(),false,'the native turn can remain open during approval');
+  assert.deepEqual(await flags(),[false,false]);
   f.tasks.rpc(first.run.id,first.run.epoch,false);
   first.slot.activeSince=undefined;
   assert.equal(await running(),false,'host-side approvals can pause execution without changing its phase');
@@ -48,6 +58,7 @@ test('only a matching, currently executing Worker sets the matter badge',async()
   f.tasks.workerStop(f.actor,{operationId:'stop-research',workerId:a.workerId});
   assert.equal(f.tasks.run(a.runId).phase,'executing','a stop request does not prove the engine has exited');
   assert.equal(await running(),true,'another Worker is still executing');
+  assert.deepEqual(await flags(),[false,true]);
   second.slot.engine.available=false;
   assert.equal(await running(),false,'unavailable engines and stop requests prove no current execution');
   assert.deepEqual(app.runningTaskIds(),[]);
@@ -55,6 +66,7 @@ test('only a matching, currently executing Worker sets the matter badge',async()
   const turnId=second.slot.engine.turnId;
   second.slot.engine.turnId='other-turn';
   assert.equal(await running(),false,'the engine turn must match the current Run');
+  assert.deepEqual(await flags(),[false,false]);
   second.slot.engine.turnId=turnId;
   workers.delete(b.runId);
   assert.equal(await running(),false,'a restarted host cannot use the database phase alone');
@@ -62,11 +74,14 @@ test('only a matching, currently executing Worker sets the matter badge',async()
   second.slot.engine.turnActive=false;
   assert.equal(await running(),false,'terminal settlement is no longer execution');
   f.tasks.endSegment(second.run.id,second.run.epoch,{status:'completed',text:'answer'},true);
+  assert.deepEqual(await flags(),[false,false],'ended Workers are not executing');
   f.tasks.workerMessage(f.actor,{operationId:'review-followup',workerId:b.workerId,text:'Follow up'});
   const task=(await targetPage()).tasks[0]!;
   assert.equal(task.workers.length,2);
   assert.equal(task.workers[1]!.id,b.workerId);
   assert.notEqual(task.workers[1]!.run.id,b.runId);
   assert.equal(await running(),false,'the follow-up is only queued');
+  assert.equal((await summary(f.taskId)).overview!.workers[1]!.run.id,task.workers[1]!.run.id);
+  assert.deepEqual(await flags(),[false,false]);
  }finally{f.close();}
 });

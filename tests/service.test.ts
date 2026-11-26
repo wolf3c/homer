@@ -6,6 +6,7 @@ import { mkdirSync, mkdtempSync, writeFileSync, rmSync, copyFileSync } from "nod
 import { resolve, join } from "node:path";
 import {pathToFileURL} from 'node:url';
 import { Homer, type Message } from "../src/service.js";
+import { homerWebBridge } from "../src/web-homer.js";
 import { Store } from "../src/store.js";
 import { mainProcessSourceSql } from "../src/main-process.js";
 import type { Config } from "../src/config.js";
@@ -180,6 +181,36 @@ function fixture(
     releaseDelivery(){releaseDelivery?.();},get deliveryWaiting(){return deliveryWaiting;},
   };
 }
+
+test('worker terminal notification refreshes execution before diagnostic settlement',async()=>{
+ const {app,workerEngines}=fixture('worker-terminal','hang');
+ await app.start();
+ await app.message(JSON.stringify({action:'dispatch'}),'worker-terminal');
+ await until(()=>!!workerEngines[0]?.pendingResolve);
+ const worker=Object.assign(workerEngines[0]!,{available:true,turnActive:true});
+ const run=app.store.runs()[0]!;
+ const summary=homerWebBridge(app).taskOverview!.summary!;
+ const executing=async()=>(await summary(run.taskId)).overview!.workers[0]!.isExecuting;
+ assert.equal(await executing(),true);
+ const notices:(string|undefined)[]=[];
+ const unsubscribe=app.onStateChange(reason=>notices.push(reason));
+ try{
+  worker.emit('turnTerminal',{threadId:worker.threadId,turnId:'previous-turn'});
+  assert.deepEqual(notices,[],'a different turn does not request a refresh');
+
+  // The native engine emits after turnActive clears and before diagnostics settle turn().
+  worker.turnActive=false;
+  worker.emit('turnTerminal',{threadId:worker.threadId,turnId:worker.turnId});
+  assert.deepEqual(notices,[undefined],'one ordinary refresh reaches observers while diagnostics are pending');
+  assert.equal(await executing(),false);
+  assert.equal(app.tasks.run(run.id).phase,'executing','terminal diagnostics have not settled the Run');
+ }finally{
+  unsubscribe();
+  worker.pendingResolve!({status:'failed',text:'',errorCode:'engine_quota_insufficient'});
+  await app.idle();
+ }
+ assert.equal(app.tasks.run(run.id).phase,'ended');
+});
 
 test("HMR-MEETING-001: offline host regression runs dispatch, live query, delivery and immutable revision", async () => {
   const scenario = MEETING_REVISION;

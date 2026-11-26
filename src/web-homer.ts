@@ -588,6 +588,9 @@ export function homerWebBridge(app: Homer,{draftUpload=true}:{draftUpload?:boole
       },
       summary:async id=>{
         const detail=readTaskSummary(app.store.db,id);
+        if(detail.overview?.historyState==='visible'&&app.isWorkerExecuting){
+          for(const worker of detail.overview.workers)worker.isExecuting=app.isWorkerExecuting(worker.run);
+        }
         const sources=app.store.db.prepare(`SELECT v.taskId,c.id,c.threadId FROM tasks t JOIN task_versions v ON v.taskId=t.id AND v.version=t.headVersion JOIN conversation_inputs input ON input.requestId=v.sourceRequestId JOIN conversation_messages c ON c.threadId=input.threadId AND c.requestId=input.requestId AND c.role='user' WHERE t.id=?`).all(id);
         const source=sources.length===1?sources[0]:undefined;
         return {...detail,requirements:detail.requirements!.map(r=>({...r,...(source?{sourceMessageId:String(source.id),threadId:String(source.threadId)}:{})})),...taskFiles(id)};

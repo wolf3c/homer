@@ -12,9 +12,11 @@
 .task-conversation-info h3{font-size:14px;margin:18px 0 6px;border-top:1px solid var(--line);padding-top:14px}
 .task-conversation-info p{white-space:pre-wrap;margin:0}
 .task-detail-workers,.task-worker-timeline{list-style:none;margin:0;padding:0}
-.task-detail-workers>li{display:grid;grid-template-columns:92px minmax(0,1fr);gap:8px;padding-block:7px}
+.task-detail-workers>li{display:grid;grid-template-columns:132px minmax(0,1fr);gap:8px;padding-block:7px}
 .task-detail-workers>li+li{border-block-start:1px solid var(--line)}
 .task-detail-workers>li>span,.task-history-notice,.task-history-empty{font-size:13px;color:var(--muted)}
+.task-worker-heading{display:flex;flex-wrap:wrap;align-content:start;column-gap:6px}
+.task-worker-status{white-space:nowrap}
 .task-worker-timeline>li{position:relative;padding-inline-start:18px}
 .task-worker-timeline>li+li{margin-block-start:7px}
 .task-worker-timeline>li::before{content:"";position:absolute;inset-inline-start:0;inset-block-start:calc(.75em - 4px);width:8px;height:8px;border:1px solid var(--muted);border-radius:50%;background:var(--canvas)}
