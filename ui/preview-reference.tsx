@@ -82,7 +82,7 @@ export function ResourceReferenceBlock({reference,children,hideScreenshotDetails
     {children&&<div className="image-reference-image" style={{maxWidth:Math.min(reference.height>reference.width?220:320,360*reference.width/reference.height)}}>{children}<ImageReferenceRegions width={reference.width} height={reference.height} notes={notes.map((note,i)=>({...note,number:i+1}))}/></div>}
     <ol className="image-reference-notes" aria-label="图片区域批注">{notes.map(note=><li key={note.id}>{note.comment.length>240||note.comment.split('\n').length>4?<details className="image-reference-long-comment"><summary>{note.comment.slice(0,60).trimEnd()}… <span>全文</span></summary><p className="image-reference-comment">{note.comment}</p></details>:<p className="image-reference-comment">{note.comment}</p>}</li>)}</ol>
    </div>
-   {!isDraftImageReference(reference)&&source.kind==='message-file'&&window.homerBrowserPreview&&notes.map((note,i)=><Button key={note.id} type="button" className="annotation-chip-open" onClick={()=>browser.openReference(reference,note.id,true)}>打开批注 {i+1}</Button>)}
+   {!isDraftImageReference(reference)&&(source.kind==='message-file'||source.kind==='attachment')&&window.homerBrowserPreview&&notes.map((note,i)=><Button key={note.id} type="button" className="annotation-chip-open" onClick={()=>browser.openReference(reference,note.id,true)}>打开批注 {i+1}</Button>)}
    {!(hideScreenshotDetails&&screenshot)&&<><details className="image-reference-details"><summary>{screenshot?'截图来源与区域':'图片来源与区域'}</summary>
     <QuoteBlock.Root><QuoteBlock.Icon/><QuoteBlock.Text className="image-reference-source">{'来源：'+title+'\n图片尺寸：'+reference.width+' × '+reference.height}</QuoteBlock.Text></QuoteBlock.Root>
     <ol>{notes.map((note,i)=><li key={note.id}>区域 {i+1}：{coordinates(note.region)}</li>)}</ol>
@@ -94,7 +94,7 @@ export function ResourceReferenceBlock({reference,children,hideScreenshotDetails
  return <ReferenceCard className="preview-reference" aria-label="预览引用">
   <span className="preview-reference-source" title={source.kind==='web'?source.url:title}>来源：{title}</span>
   {excerpt&&<QuoteBlock.Root><MessageCirclePlus data-slot="quote-block-icon" className="text-muted-foreground/60 mt-0.5 size-3 shrink-0" aria-hidden/><QuoteBlock.Text className={reference.kind!=='web'&&reference.annotations?'resource-annotations-text':undefined}>{excerpt}</QuoteBlock.Text></QuoteBlock.Root>}
-  {source.kind==='message-file'&&reference.kind!=='image'&&(window.homerBrowserPreview
+  {(source.kind==='message-file'||source.kind==='attachment'&&window.homerBrowserPreview)&&reference.kind!=='image'&&(window.homerBrowserPreview
    ?reference.annotations?.map((note,index)=><Button key={note.id} type="button" className="annotation-chip-open" onClick={()=>browser.openReference(reference,note.id,true)}>打开批注 {index+1}</Button>)
    :<span className="preview-reference-source">原文件可在桌面打开。</span>)}
   {isDraftImageReference(reference)&&reference.ax&&<WindowAXExcerpt ax={reference.ax}/>}

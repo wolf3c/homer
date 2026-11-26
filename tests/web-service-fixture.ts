@@ -55,6 +55,10 @@ export function fixture(sink: (message: Message) => Promise<void> = async () => 
     async close() { this.closed++; this.pending?.({ status: "interrupted", text: "" }); this.pending = undefined; return this.closeConfirmed; }
   }
   app = new Homer({ workspace: join(base, "workspace"), runtime: join(base, "runtime"), codexBin: "/usr/bin/false", codexHome: join(base, "home"), nativeCodexHome:join(base,"home"), model: "synthetic", effort: "medium", requiresOpenaiAuth: false, stopGraceMs: 100 }, sink, (options, tool) => new Fake(options, tool));
+  const staging=app as unknown as {stageFinalFiles(context:{requestId?:string},text:string,transferLocalFiles:boolean):unknown};
+  const stageFinalFiles=staging.stageFinalFiles.bind(app);
+  staging.stageFinalFiles=(context,text,transferLocalFiles)=>stageFinalFiles(context,text,transferLocalFiles||
+    !!context.requestId&&attachments.has('附上合成文件 '+context.requestId));
   async function attach(requestId:string,files:readonly {filename:string;content:string|Buffer}[]):Promise<Extract<PreviewSource,{kind:'attachment'}>[]>{
     const text='附上合成文件 '+requestId;
     const links=files.map(({filename,content})=>{

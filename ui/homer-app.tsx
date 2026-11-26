@@ -127,7 +127,7 @@ const messageUrlTransform:UrlTransform=(url,key,node)=>{
     node.properties.homerImageDestination=url;
     return '';
   }
-  if(key==='href'&&node.tagName==='a'&&(mobileView||window.homerBrowserPreview)&&(isMessageFileLink(url)||messageAttachmentDestination(url))){
+  if(key==='href'&&node.tagName==='a'&&(isMessageFileLink(url)||messageAttachmentDestination(url))){
     node.properties.homerFileDestination=url;
     return '#';
   }
@@ -144,7 +144,6 @@ const MessageMarkdownLink:NonNullable<Components['a']>=({children,href,node})=>{
 };
 const MessageMarkdownImage:NonNullable<Components['img']>=({src,alt,node})=>{
   const message=useAuiState(s=>s.message.metadata.custom.original) as WebState['messages'][number]|undefined;
-  const {files}=useContext(ArtifactsContext);
   const destination=node?.properties.homerImageDestination;
   if(typeof destination!=='string'){
     if(!src||!/^(?:https?:\/\/|\/)/i.test(src))return <span>{alt}</span>;
@@ -152,9 +151,6 @@ const MessageMarkdownImage:NonNullable<Components['img']>=({src,alt,node})=>{
   }
   if(message?.status==='running')return <span>{alt}</span>;
   if(message?.status==='completed'){
-    const decoded=decodeMessageLink(destination);
-    const file=decoded===undefined?undefined:files.find(file=>file.messageId===message.id&&file.destination&&decodeMessageLink(file.destination)===decoded);
-    if(file)return <LazyMarkdownImage src={`/api/media/${file.messageId}/${file.assetId}/${file.revision}`} alt={alt}/>;
     if(!mobileView&&window.homerBrowserPreview)return <LazyMarkdownImage src="/api/preview/message-file" alt={alt}
       body={JSON.stringify({threadId:message.threadId,messageId:message.id,destination,inlineImage:true})}/>;
   }
@@ -1400,7 +1396,7 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
       }}/>);
       for(const reference of chipReferences)for(const note of reference.annotations??[{id:'legacy'}]){
         const key=contextKey('ref',referenceKey(reference),note.id);
-        items.set(key,<AnnotationChips key={key} references={[reference]} noteId={note.id} preparingKeys={preparingKeys} onOpen={(ref,id)=>{if(isDraftImageReference(ref)){openScreenshot(ref,id);return;}const source=ref.source;if(ref.kind==='web'&&window.homerBrowserPreview){browserPreview.openReference(ref,id);return;}if(source.kind==='attachment')openReferenceArtifact({...source,id:JSON.stringify([source.messageId,source.assetId,source.revision])},undefined,{key:referenceKey(ref),id});else browserPreview.openReference(ref,id);}} onRemove={(_,id)=>!scopedPending&&void removeComposerNote(reference,id).catch(error=>setDraftNotice(error.message))}/>);
+        items.set(key,<AnnotationChips key={key} references={[reference]} noteId={note.id} preparingKeys={preparingKeys} onOpen={(ref,id)=>{if(isDraftImageReference(ref)){openScreenshot(ref,id);return;}const source=ref.source;if(window.homerBrowserPreview){browserPreview.openReference(ref,id);return;}if(source.kind==='attachment')openReferenceArtifact({...source,id:JSON.stringify([source.messageId,source.assetId,source.revision])},undefined,{key:referenceKey(ref),id});else browserPreview.openReference(ref,id);}} onRemove={(_,id)=>!scopedPending&&void removeComposerNote(reference,id).catch(error=>setDraftNotice(error.message))}/>);
       }
       quotes.forEach((quote,i)=>{const key=contextKey('quote',quote.draftId),comment=quote.annotation?.trim();items.set(key,<ReferenceCard key={key} summary={{
         icon:<MessageCirclePlus size={15} aria-hidden/>,title:comment||quote.text,subtitle:comment?'消息批注':'消息引用',
@@ -2458,7 +2454,16 @@ function HomerApp() {
     void openBrowserPreview(state.threadId,source,url,false)
       .then(page=>{if(current())show(page);}).catch(error=>{if(current()){if(onError)onError(error);else setPageNotice(error.message);}});
   }
-  const openArtifact=(file:CanvasArtifact,trigger?:HTMLElement,annotation?:{key:string;id:string})=>{
+  function artifactOriginal(file:CanvasArtifact){
+    if(file.destination&&isMessageFileLink(file.destination))return file.destination;
+    if(file.localOriginal)return '/api/media/'+[file.messageId,file.assetId,file.revision].map(encodeURIComponent).join('/');
+  }
+  const openArtifact=(file:CanvasArtifact,trigger?:HTMLElement,annotation?:{key:string;id:string;history?:PreviewRequest})=>{
+    const destination=window.homerBrowserPreview&&!mobileView?artifactOriginal(file):undefined;
+    if(destination){
+      openLocalFile(file.messageId,destination,file.title,trigger,annotation);
+      return;
+    }
     const active=trigger??document.activeElement;
     const returnTo=taskOrigin(active);
     const origin=active instanceof HTMLElement&&!active.closest('#canvas-panel')?active:undefined;
@@ -2495,14 +2500,14 @@ function HomerApp() {
       return {...old,tabs:tabs.some(tab=>tab.id===id)?tabs.map(tab=>tab.id===id&&returnTo?{...tab,returnTo}:tab):[...tabs,{kind:'browser',id,title:page.title,page,returnTo}],activeId:id};
     });setCanvasOpen(true);
   }
-  function openLocalFile(messageId:string,destination:string,title:string,trigger?:HTMLElement,annotation?:{key:string;id:string;history?:PreviewRequest}){
+  function openLocalFile(messageId:string,destination:string,title:string,trigger?:HTMLElement,annotation?:{key:string;id:string;history?:PreviewRequest},resource?:string){
     claimPreviewOpen();
-    const id=JSON.stringify(['message-file',messageId,destination]);
+    const id=JSON.stringify(['message-file',messageId,destination,resource]);
     if(trigger)canvasTrigger.current=trigger;
     updatePreviewScope(true,id);setAnnotationFocus(annotation?{...annotation,nonce:crypto.randomUUID()}:undefined);if(!canvasOpen)captureAnchor();
     setPreviewTabs(old=>{
       const existing=old.tabs.find(tab=>tab.id===id);
-      const tab={kind:'message-file' as const,id,title,trigger,returnTo:taskOrigin(trigger),messageId,destination,reload:existing&&'kind'in existing&&existing.kind==='message-file'?existing.reload+1:0};
+      const tab={kind:'message-file' as const,id,title,trigger,returnTo:taskOrigin(trigger),messageId,destination,resource,reload:existing&&'kind'in existing&&existing.kind==='message-file'?existing.reload+1:0};
       return {...old,tabs:existing?old.tabs.map(item=>item.id===id?tab:item):[...old.tabs,tab],activeId:id};
     });setCanvasOpen(true);
   }
@@ -2531,7 +2536,7 @@ function HomerApp() {
         setPreviewTabs(old=>({...old,tabs:old.tabs.some(item=>item.id===tab.id)?old.tabs:[...old.tabs,tab],activeId:tab.id}));
         return;
       }
-      openLocalFile(result.messageId,result.destination,result.title);
+      openLocalFile(result.messageId,result.destination,result.title,undefined,undefined,result.resource);
     }).catch(error=>{
       if(claimed())setPageNotice(error.message==='message_file_scope_denied'?'这个文件未单独交付或链接，无法在预览中打开。':'链接无法打开（'+error.message+'）。');
     });
@@ -2540,15 +2545,17 @@ function HomerApp() {
     const returnTo=taskOrigin(trigger);
     const messageId=trigger.closest<HTMLElement>('[data-conversation-message]')?.dataset.conversationMessage;
     if(messageId&&(isMessageFileLink(destination)||messageAttachmentDestination(destination))){
-      const file=resources.find(item=>item.messageId===messageId&&item.destination&&decodeMessageLink(item.destination)===decodeMessageLink(destination));
-      if(!mobileView&&window.homerBrowserPreview&&isMessageFileLink(destination)&&messageFileLineSuffix.test(decodeMessageLink(destination)??'')){
-        const title=(decodeMessageLink(destination)??destination).split(/[\\/]/).pop()||destination;
-        openLocalFile(messageId,destination,file?.title??title,trigger);
+      const attachment=messageAttachmentDestination(destination);
+      if(attachment){
+        const file=resources.find(item=>item.messageId===messageId&&(item.destination&&decodeMessageLink(item.destination)===decodeMessageLink(destination)||item.assetId===attachment.assetId&&item.revision===attachment.revision&&item.messageId===attachment.messageId));
+        if(file)openArtifact(file,trigger);
+        else setPageNotice('这个文件的交付版本不可用。');
         return true;
       }
-      if(file){openArtifact(file,trigger);return true;}
-      if(messageAttachmentDestination(destination)){setPageNotice('这个文件的交付版本不可用。');return true;}
-      if(mobileView){setPageNotice('手机无法直接读取电脑上的本地路径，请在电脑端打开该消息。');return true;}
+      if(!window.homerBrowserPreview||mobileView){
+        setPageNotice('请在电脑端打开此本地文件。');
+        return true;
+      }
     }
     const local=!mobileView&&isMessageFileLink(destination);
     if(!window.homerBrowserPreview||!messageId||!local&&!/^https?:/.test(trigger.href))return false;
@@ -2564,13 +2571,35 @@ function HomerApp() {
       page=>showBrowser(page,undefined,false,returnTo));
     return true;
   }
-  function openBrowserReference(reference:PreviewRequest,id:string,history=false){
+  function openBrowserReference(reference:PreviewRequest,id:string,history=false,known?:CanvasArtifact){
     if(!window.homerBrowserPreview)return;
     const focus={key:referenceKey(reference),id,...(history?{history:reference}:{})};
     if(reference.kind!=='web'&&reference.source.kind==='message-file'){
       const {messageId,destination,title}=reference.source;
-      openLocalFile(messageId,destination,title,undefined,focus);
+      openLocalFile(messageId,destination,title,undefined,focus,reference.source.resource);
       return;
+    }
+    if(reference.source.kind==='attachment'){
+      const source=reference.source;
+      const matches=(item:CanvasArtifact)=>item.messageId===source.messageId&&item.assetId===source.assetId&&item.revision===source.revision;
+      const file=known??artifacts.find(matches);
+      if(!file){
+        const current=claimPreviewOpen();
+        const path='/api/media/'+[source.messageId,source.assetId,source.revision].map(encodeURIComponent).join('/')+'/origin';
+        void fetch(path).then(async response=>{
+          if(!response.ok)throw Error('preview_source_unavailable');
+          const origin=await response.json() as {files:CanvasArtifact[]};
+          if(current())openBrowserReference(reference,id,history,origin.files.find(matches)??{...source,id:JSON.stringify([source.messageId,source.assetId,source.revision])});
+        }).catch(()=>{if(current())setPageNotice('批注来源已不可用，原备注仍保留。');});
+        return;
+      }
+      const destination=artifactOriginal(file);
+      if(destination){
+        const local={...reference,source:{kind:'message-file' as const,messageId:source.messageId,destination,title:source.title,...(reference.kind==='image'?{sha256:source.sha256}:{})}};
+        openBrowserReference(local,id,history);
+        return;
+      }
+      if(reference.kind!=='web'){openArtifact(file,undefined,focus);return;}
     }
     if(reference.kind!=='web')return;
     const keepFileTab=reference.source.kind==='message-file'&&messageFileLineSuffix.test(decodeMessageLink(reference.source.destination)??'');

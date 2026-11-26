@@ -15,6 +15,7 @@ import {memberRuntimeConfig,resolveMemberSelection} from '../src/member-models.j
 import type {Config} from '../src/config.js';
 import type {EngineOptions,ToolCall,TurnResult} from '../src/engine.js';
 import {Homer} from '../src/service.js';
+import {messageFileDestinations} from '../src/message-links.js';
 import {MAIN_TOOLS_HASH} from '../src/recursive-tools.js';
 import type {AttachmentRef} from '../src/media-store.js';
 import {INTERACTION_LIMITS} from '../src/interaction-limits.js';
@@ -333,7 +334,8 @@ test('membership video submits only after user approval and retrieves the origin
     await app.close();await start();
     const message=await turn({key:'resume',args:{receipt:'latest'},publish:true});
     assert.deepEqual(readFileSync(results.resume.path),mp4);
-    assert.deepEqual(Buffer.from(app.readAttachment({messageId:message.id,...message.attachments![0]!}).data,'base64'),mp4);
+    assert.equal(message.attachments,undefined);
+    assert.deepEqual(app.readMessageFile({threadId:message.threadId,messageId:message.id,destination:pathToFileURL(results.resume.path).href}).bytes,mp4);
     assert.doesNotMatch(JSON.stringify(results),/task_[AB]+|example.invalid|sk-synthetic/);
     const count=getCalls.length;
     await turn({key:'repeat',args:{receipt:results.resume.receipt}});assert.equal(results.repeat.path,results.resume.path);
@@ -375,7 +377,7 @@ test('membership video submits only after user approval and retrieves the origin
   }finally{await app?.close();}
 });
 
-test('membership images generate and edit through MCP and publish the exact PNG',async t=>{
+test('membership images generate and edit through MCP and publish a link to the PNG original',async t=>{
   const token='sk-synthetic-image-membership-only';
   const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEElEQVR4nGOI6tkCRwzEcQCU8hmhmgeEcAAAAABJRU5ErkJggg==','base64');
   const models=['gpt-image-2.5-sunburst','gpt-image-2.5-flare'];
@@ -519,7 +521,8 @@ test('membership images generate and edit through MCP and publish the exact PNG'
     await app.idle();
     assert.deepEqual(errors,[]);
     const imageMessage=app.history.message(replyId)!;
-    assert.deepEqual(Buffer.from(app.readAttachment({messageId:imageMessage.id,...imageMessage.attachments![0]!}).data,'base64'),png);
+    assert.equal(imageMessage.attachments,undefined);
+    assert.deepEqual(app.readMessageFile({threadId:imageMessage.threadId,messageId:imageMessage.id,destination:messageFileDestinations(imageMessage.text)[0]!}).bytes,png);
     const files=readdirSync(config.workspace);
     app.submitMessage({requestId:'synthetic-image-stop',text:'Stop a synthetic generation.'});
     await app.idle();
@@ -610,6 +613,11 @@ test('membership audio is gated by the Token catalog and approval, then delivers
   let turnCount=0;
   const turn=async(input:object,decision?:boolean)=>{
     const host=app!,sourceRequestId='audio-fixture-'+ ++turnCount;
+    const transfer='publish' in input&&input.publish===true;
+    const staging=host as unknown as {stageFinalFiles(context:{requestId?:string},text:string,transferLocalFiles:boolean):unknown};
+    const stageFinalFiles=staging.stageFinalFiles;
+    // Keep native approval local while exercising the authorized transport of an audio result.
+    staging.stageFinalFiles=(context,text,send)=>stageFinalFiles.call(host,context,text,send||transfer&&context.requestId===sourceRequestId);
     const {replyId}=host.submitMessage({requestId:sourceRequestId,text:'AUDIO_FIXTURE '+JSON.stringify(input)});
     const completed=host.idle();
     if(decision!==undefined){
@@ -631,8 +639,8 @@ test('membership audio is gated by the Token catalog and approval, then delivers
         host.submitMessage({requestId:sourceRequestId+'-decision',interactionId:id,text:decision?'允许本次操作':'拒绝本次操作'});
       }finally{unwatch();}
     }
-    await completed;assert.deepEqual(errors,[]);
-    return host.history.message(replyId)!;
+    try{await completed;assert.deepEqual(errors,[]);return host.history.message(replyId)!;}
+    finally{staging.stageFinalFiles=stageFinalFiles;}
   };
   try{
     await start();

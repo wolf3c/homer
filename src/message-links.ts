@@ -85,7 +85,7 @@ export function messageFileDestination(markdown:string,destination:string,image=
   if(decoded!==undefined)return fileLinks(parse(markdown),image).find(link=>decodeMessageLink(link.destination)===decoded)?.destination;
 }
 
-export function externalFileMessage(markdown:string,stripLocalLinks:boolean){
+export function externalFileMessage(markdown:string,stripLocalLinks:boolean,keepLabels=true){
   if(!stripLocalLinks)return hasNonWebMessageLink(markdown)?undefined:markdown;
   let links:ReturnType<typeof fileLinks>;
   try{links=fileLinks(parse(markdown));}catch{return;}
@@ -93,7 +93,7 @@ export function externalFileMessage(markdown:string,stripLocalLinks:boolean){
   for(const {node,definition} of links){
     if(!node.position)continue;
     const name=label(node).trim();
-    edits.set(node.position.start.offset,{end:node.position.end.offset,text:!name||/[\\/]/.test(name)?'附件':name});
+    edits.set(node.position.start.offset,{end:node.position.end.offset,text:keepLabels?(!name||/[\\/]/.test(name)?'附件':name):''});
     if(definition?.position)edits.set(definition.position.start.offset,{end:definition.position.end.offset,text:''});
   }
   let text=markdown;

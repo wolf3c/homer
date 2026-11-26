@@ -50,13 +50,15 @@ test('message hook observes committed natural, file, and background messages onl
   worker.finish!({status:'completed',text:'Internal Worker result'});
   await f.app.idle();await until(()=>seen.length===4);await tick();
   await until(()=>desktopBodies.length===4);
-  assert.deepEqual(desktopBodies,[undefined,'收到附件',undefined,'Background message']);
+  assert.deepEqual(desktopBodies,[undefined,undefined,undefined,'Background message']);
   assert.equal(new Set(seen.map(e=>e.messageId)).size,4);
   assert.ok(seen.every(e=>!e.inTransaction&&e.status==='completed'));
   const fileId=seen[1]!.messageId;
   const message=f.app.readCommittedMessage(fileId,{requestId:'send'});
-  assert.equal(message?.status,'completed');
-  assert.equal(message?.status==='completed'&&message.attachments?.length,1);
+  assert.equal(message,undefined);
+  assert.equal(f.app.history.message(fileId)?.status,'completed');
+  assert.equal(f.app.history.message(fileId)?.attachments,undefined);
+  assert.equal(f.app.readMessageFile({threadId:f.app.store.meta('mainThread')!,messageId:fileId,destination:pathToFileURL(path).href}).bytes.toString(),'# Synthetic report');
   assert.equal(f.app.readCommittedMessage(fileId,{requestId:'wrong'}),undefined);
   f.app.history.revokeMessage(f.app.store.meta('mainThread')!,fileId);
   assert.equal(f.app.readCommittedMessage(fileId,{requestId:'send'}),undefined);

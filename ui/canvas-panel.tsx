@@ -30,7 +30,7 @@ import {PreviewSelectionToolbar} from './preview-selection-toolbar';
 import{BrowserPreview,AttachmentBrowserPreview}from'./browser-preview';
 import{PreviewToolbar}from'./preview-toolbar';
 import{PreviewImageViewport}from'./preview-image-viewport';
-import{attachmentMoreItems,attachmentRevealItems,localMoreItems,PreviewMoreMenu,runPreviewMore,type PreviewMoreItem}from'./preview-more';
+import{attachmentMoreItems,attachmentResourceItems,localMoreItems,PreviewMoreMenu,runPreviewMore,type PreviewMoreItem}from'./preview-more';
 import{AnnotationButton}from'./annotation-button';
 import type{BrowserPage}from'../src/browser-preview';
 import type {ImageAnnotationControl} from './image-annotation';
@@ -49,8 +49,8 @@ class PatchPreviewBoundary extends Component<{children:ReactNode;fallback:ReactN
   render(){return this.state.failed?this.props.fallback:this.props.children;}
 }
 
-export type CanvasArtifact = {id:string;title:string;messageId:string;assetId:string;revision:number;sha256:string;size?:number;resource?:string};
-type MessageFileTab={kind:'message-file';id:string;title:string;messageId:string;destination:string;reload:number};
+export type CanvasArtifact = {id:string;title:string;messageId:string;assetId:string;revision:number;sha256:string;size?:number;resource?:string;destination?:string;localOriginal?:true};
+type MessageFileTab={kind:'message-file';id:string;title:string;messageId:string;destination:string;reload:number;resource?:string};
 export type PreviewTab={kind:'task';id:string;title:string;task:import('../src/task-overview').OverviewTask}|CanvasArtifact|MessageFileTab|{kind:'schedules';id:'schedules';title:string}|{kind:'browser';id:string;title:string;page:BrowserPage};
 type LocalFileInfo=Extract<MessageFileInfo,{kind:'local'}>;
 const messageFileErrors:Record<string,string>={
@@ -249,11 +249,12 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
   const body=useRef<HTMLDivElement>(null),webFrame=useRef<HTMLIFrameElement>(null);
   const bridge=useRef({onReference});bridge.current={onReference};
   const [readError,setReadError]=useState<FileReadFailure>(),[retry,setRetry]=useState(0),[notice,setNotice]=useState('');
-  const [file,setFile]=useState<{url:string;mime:string;text:string;name:string;blob:Blob;sha256:string|null;sourceLines?:SourceLines;attachment?:CanvasArtifact;hasOriginal:boolean}|null>(null),[loading,setLoading]=useState(false);
+  const [file,setFile]=useState<{url:string;mime:string;text:string;name:string;blob:Blob;sha256:string|null;sourceLines?:SourceLines}|null>(null),[loading,setLoading]=useState(false);
   const [sourceView,setSourceView]=useState<boolean>();
-  const artifact=tabArtifact??file?.attachment;
+  const artifact=tabArtifact;
   const desktopMore=!mobileView&&window.homerBrowserPreview?.more;
   const fixedAttachment=desktopMore&&file?.sha256&&artifact&&!artifact.resource;
+  const localFile=!!local||!!artifact?.resource;
   const [mediaError,setMediaError]=useState('');
   const [localInfo,setLocalInfo]=useState<LocalFileInfo>();
   const [acting,setActing]=useState(false);
@@ -262,7 +263,7 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
   const mobileTransferLimit='此交付版本超过手机传输上限，请在电脑端下载。';
   function requestLocal(action:''|'/info',signal?:AbortSignal){
     return connectionFetch('/api/preview/message-file'+action,{signal,method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({threadId,messageId:local!.messageId,destination:local!.destination})});
+      body:JSON.stringify({threadId,messageId:local!.messageId,destination:local!.destination,resource:local!.resource})});
   }
   async function loadLocalInfo(signal:AbortSignal){
     const response=await requestLocal('/info',signal);
@@ -281,10 +282,13 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
   const annotationLabel=annotationLoading?'取消批注加载，返回预览':interactive?'退出批注，返回预览':'启用批注';
   const token=useMemo(()=>crypto.randomUUID(),[artifact?.id,local?.reload,webSource?.url,retry,interactive,runtime,frameRevision]);
   const attachmentPath=artifact?'/api/media/'+[artifact.messageId,artifact.assetId,artifact.revision].map(encodeURIComponent).join('/') : '';
-  const source=useMemo<PreviewSource|undefined>(()=>webSource??(artifact&&file?.sha256?{kind:'attachment',messageId:artifact.messageId,assetId:artifact.assetId,revision:artifact.revision,sha256:file.sha256,title:file.name}:local&&file?{kind:'message-file',messageId:local.messageId,destination:local.destination,title:file.name,...(file.sha256?{sha256:file.sha256}:{})}:undefined),[webSource,artifact?.id,file,local]);
+  const source=useMemo<PreviewSource|undefined>(()=>webSource??(artifact&&file?.sha256?{kind:'attachment',messageId:artifact.messageId,assetId:artifact.assetId,revision:artifact.revision,sha256:file.sha256,title:file.name}:local&&file?{kind:'message-file',messageId:local.messageId,destination:local.destination,resource:local.resource,title:file.name,...(file.sha256?{sha256:file.sha256}:{})}:undefined),[webSource,artifact?.id,file,local]);
   const openLink=useRef(onOpenLink);openLink.current=onOpenLink;
   const canOpenLinks=!!onOpenLink&&!!window.homerBrowserPreview;
   const previewMarkdownComponents=useMemo<Components>(()=>({...markdownComponents,
+    ...(local&&!local.resource?{img:({src,alt})=>src&&!/^(?:[a-z][a-z\d+.-]*:|[\\/]|[?#])/i.test(src)
+      ?<LazyMarkdownImage src="/api/preview/message-file" alt={alt} body={JSON.stringify({threadId,messageId:local.messageId,destination:local.destination,resource:src})}/>
+      :<LazyMarkdownImage src={src} alt={alt}/>} : {}),
     ...(attachmentPath?{img:({src,alt})=><LazyMarkdownImage src={src&&!/^(?:[a-z][a-z\d+.-]*:|[\\/]|[?#])/i.test(src)?attachmentPath+'/resource/'+encodeURIComponent(src):src} alt={alt}/>} : {}),
     ...(source&&canOpenLinks?{a:({href,children,node})=>{
       const raw=node?.properties.href;
@@ -292,7 +296,7 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
       if(typeof raw!=='string'||(!isMessageFileLink(raw)&&/^(?!https?:)[a-z][a-z\d+.-]*:/i.test(raw)))return <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>;
       return <a href={isMessageFileLink(raw)?'#':href||'#'} onClick={event=>{event.preventDefault();if(event.isTrusted)openLink.current?.(source,raw);}}>{children}</a>;
     }} : {}),
-  }),[attachmentPath,source,canOpenLinks]);
+  }),[attachmentPath,source,canOpenLinks,local,threadId]);
   const imageFile=useMemo(()=>file&&source&&(source.kind==='attachment'||source.kind==='message-file'&&source.sha256)?new File([file.blob],file.name,{type:file.mime}):undefined,[file,source]);
   useLayoutEffect(()=>{
     generation.current++;setFile(null);setSourceView(undefined);setLocalInfo(undefined);setReadError(undefined);setMediaError('');actionPending.current=false;setActing(false);setNotice('');setRuntime('');setReady(false);setSelection('idle');
@@ -328,14 +332,7 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
       const coordinate=(':'+response.headers.get('X-Homer-Source-Line')).match(messageFileLineSuffix);
       const start=Number(coordinate?.[1]),end=Number(coordinate?.[3]??coordinate?.[1]);
       const sourceLines=coordinate?.index===0&&start>0&&end>=start&&Number.isSafeInteger(start)&&Number.isSafeInteger(end)?{start,end}:undefined;
-      let attachment:CanvasArtifact|undefined;
-      const identity=response.headers.get('X-Homer-Artifact-Source');
-      if(local&&identity&&sha256)try{
-        const {messageId,assetId,revision}=JSON.parse(decodeURIComponent(identity));
-        if(typeof messageId==='string'&&typeof assetId==='string'&&Number.isSafeInteger(revision)&&revision>0)
-          attachment={messageId,assetId,revision,sha256,title:name,id:JSON.stringify([messageId,assetId,revision])};
-      }catch{}
-      objectUrl=URL.createObjectURL(blob);setFile({url:objectUrl,mime,text,name,blob,sha256,sourceLines,attachment,hasOriginal:response.headers.get('X-Homer-Artifact-Original')==='1'});
+      objectUrl=URL.createObjectURL(blob);setFile({url:objectUrl,mime,text,name,blob,sha256,sourceLines});
     }catch(error){if(!controller.signal.aborted&&readerCurrent())setReadError(error instanceof FileReadFailure?error:new FileReadFailure('成果读取失败，请重试。',true));}
     finally{if(!controller.signal.aborted&&readerCurrent())setLoading(false);}})();
     return()=>{
@@ -429,9 +426,9 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
   const isPatch=!!file&&isPatchFile(file.name,file.mime);
   const patchFallback=useMemo(()=>{
     if(!file||!isPatchFile(file.name,file.mime))return '';
-    if(file.blob.size>MAX_PATCH_BYTES)return '补丁较大，仅显示开头 128 KiB 的解码文本；下载查看完整原文件。';
+    if(file.blob.size>MAX_PATCH_BYTES)return '补丁较大，仅显示开头 128 KiB 的解码文本；可用默认应用查看原件。';
     if(!file.text.trim())return '补丁为空或仅含空白。';
-    if(/[\0\uFFFD]/.test(file.text))return '内容可能不是 UTF-8 文本，显示解码结果；可下载原文件。';
+    if(/[\0\uFFFD]/.test(file.text))return '内容可能不是 UTF-8 文本，显示解码结果。';
     if(/^(GIT binary patch|Binary files .+ differ)\r?$/m.test(file.text))return '包含二进制差异，显示原文。';
     if(/^diff --(cc|combined) |^@@@/m.test(file.text))return '暂不支持 combined 差异，显示原文。';
     let lines=1;
@@ -439,7 +436,7 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
     if(!/^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/m.test(file.text))return '未发现支持的 unified hunk，显示原文。';
     return '';
   },[file]);
-  const patchRaw=file&&<>{!downloadNotice&&!fixedAttachment&&<a href={file.url} download={file.name} onClick={event=>{event.preventDefault();void saveBlob(file.blob,file.name).then(()=>{if(readerCurrent())setNotice('');},()=>{if(readerCurrent())setNotice('下载未完成，请重新连接后重试。');});}}>下载原文件</a>}<pre>{file.text}</pre></>;
+  const patchRaw=file&&<>{!localFile&&!downloadNotice&&!fixedAttachment&&<a href={file.url} download={file.name} onClick={event=>{event.preventDefault();void saveBlob(file.blob,file.name).then(()=>{if(readerCurrent())setNotice('');},()=>{if(readerCurrent())setNotice('下载未完成，请重新连接后重试。');});}}>下载原文件</a>}<pre>{file.text}</pre></>;
   const mediaKind=file?.mime.startsWith('audio/')?'audio':file?.mime.startsWith('video/')?'video':null;
   const isHtml=file?.mime==='text/html',isText=!!file&&!mediaKind&&(textPreviewMime(file.mime)||!!file.text);
   const isMarkdown=file?.mime==='text/markdown'||!!file&&(!local||isText)&&/\.md$/i.test(file.name);
@@ -488,13 +485,13 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
   let moreItems:PreviewMoreItem[]=[];
   if(desktopMore&&!nativeHtml){
     const platform=window.homerBrowserPreview?.platform;
-    if(fixedSource)moreItems=attachmentMoreItems({threadId,attachment:fixedSource},file?.hasOriginal,platform);
+    if(fixedSource)moreItems=attachmentMoreItems({threadId,attachment:fixedSource});
     else if(file&&artifact?.resource){
       const {messageId,assetId,revision,resource}=artifact;
-      moreItems=attachmentRevealItems({threadId,attachment:{messageId,assetId,revision},resource},platform);
+      moreItems=attachmentResourceItems({threadId,attachment:{messageId,assetId,revision},resource},file.name,platform);
     }
     else if(local&&!artifact&&(file||localInfo))
-      moreItems=localMoreItems({threadId,file:{messageId:local.messageId,destination:local.destination}},
+      moreItems=localMoreItems({threadId,file:{messageId:local.messageId,destination:local.destination,resource:local.resource}},
         localInfo?.filename??file!.name,platform,fileFallback||readError?!!localInfo?.reveal:undefined);
     if(readError)moreItems=moreItems.filter(item=>item.input.action==='reveal');
   }
@@ -505,12 +502,9 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
     const current=()=>readerCurrent()&&epoch===generation.current;
     try{
       if(item){
-        const showingOriginal=item.input.action==='reveal'&&'attachment'in item.input&&!item.input.resource;
         await runPreviewMore(item.input,current,(message,code)=>{
           if(item.input.action==='open'&&'file'in item.input&&code==='artifact_path_denied')
             setNotice('无法用默认应用打开此文件。');
-          else if(showingOriginal&&['artifact_missing','artifact_path_denied','file_type_or_size_denied'].includes(code??''))
-            setNotice(message);
           else if(code==='file_type_or_size_denied')invalidateFile(new FileReadFailure(message,false));
           else if(code&&(unavailableFileCodes.has(code)||code==='artifact_missing'))invalidateFile(readFailure(code,message));
           else setNotice(message);
@@ -549,7 +543,7 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
     (local&&!artifact&&!moreItems.length&&(localInfo||!desktopMore)?'请在电脑的文件管理器中查看此文件。':'');
   const onImageError=()=>{if(readerCurrent())setMediaError('此图片无法在当前预览中显示。');};
   return <CanvasSplitDocument>
-    {actions&&file&&!fileFallback&&!downloadNotice&&!fixedAttachment&&createPortal(<FileDownload data={file.url} mimeType={file.mime} filename={file.name} onClick={event=>{
+    {actions&&file&&!fileFallback&&!localFile&&!downloadNotice&&!fixedAttachment&&createPortal(<FileDownload data={file.url} mimeType={file.mime} filename={file.name} onClick={event=>{
       event.preventDefault();
       void saveBlob(file.blob,file.name).then(()=>{if(readerCurrent())setNotice('');},error=>{
         if(readerCurrent())setNotice(error instanceof Error&&error.message==='mobile_file_size_limit'
@@ -598,12 +592,12 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
       {savedCount>0&&!interactive&&<p className="canvas-note html-notes-status">已保存 {savedCount} 条网页批注到输入草稿</p>}</>:
       mediaKind?<div className="canvas-media">
         <p className="canvas-note">{file.name}</p>
-        {mediaKind==='audio'?<audio ref={node=>{if(node)mediaElement.current=node;}} controls preload="none" src={file.url} aria-label={'音频预览：'+file.name} onError={event=>{
+        {mediaKind==='audio'?<audio ref={node=>{if(node)mediaElement.current=node;}} controls controlsList={localFile?'nodownload':undefined} preload="none" src={file.url} aria-label={'音频预览：'+file.name} onError={event=>{
           if(readerCurrent()&&mediaElement.current===event.currentTarget&&event.currentTarget.getAttribute('src')===file.url)setMediaError('此音频无法在当前预览中播放。');
         }}/>:<video ref={node=>{if(node)mediaElement.current=node;}} controls playsInline preload="none" src={file.url} aria-label={'视频预览：'+file.name} onError={event=>{
           if(readerCurrent()&&mediaElement.current===event.currentTarget&&event.currentTarget.getAttribute('src')===file.url)setMediaError('此视频无法在当前预览中播放。');
         }}/>}
-        {!downloadNotice&&!fixedAttachment&&<a href={file.url} download={file.name} onClick={event=>{event.preventDefault();void saveBlob(file.blob,file.name).catch(()=>setNotice('下载未完成，请重新连接后重试。'));}}>下载文件</a>}
+        {!localFile&&!downloadNotice&&!fixedAttachment&&<a href={file.url} download={file.name} onClick={event=>{event.preventDefault();void saveBlob(file.blob,file.name).catch(()=>setNotice('下载未完成，请重新连接后重试。'));}}>下载文件</a>}
       </div>:
       isMarkdown?<div data-preview-text className="markdown canvas-markdown"><ReactMarkdown remarkPlugins={[remarkGfm,remarkMath,remarkPreviewMath]} rehypePlugins={markdownLinePlugin?[markdownLinePlugin,rehypeKatex]:[rehypeKatex]} urlTransform={(url,key)=>key==='href'&&source&&canOpenLinks&&isMessageFileLink(url)?url:defaultUrlTransform(url)} components={previewMarkdownComponents}>{file.text}</ReactMarkdown></div>:
       isText?rawText:
@@ -616,7 +610,7 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
           }
           annotationDraft.remove(noteKey,id);
         }} focusAnnotation={historicImage?undefined:focusId} focusRequest={annotationFocus?.nonce}/></Suspense>:<PreviewImageViewport key={file.url} actions={imageActions}><ImageRoot className="canvas-image-root"><ImagePreview draggable={false} onStatusChange={status=>{if(status==='error')onImageError();}} src={file.url} alt={local?file.name:artifact?.title??'成果图片'}/></ImageRoot></PreviewImageViewport>:
-      file.mime==='application/pdf'?<iframe title="PDF 成果" src={file.url}/>:null}
+      file.mime==='application/pdf'?<iframe title="PDF 成果" src={file.url+(localFile?'#toolbar=0':'')}/>:null}
     </>:<p className="canvas-note">从对话中选择网页或成果进行预览。</p>}
     {hasFrame&&<div className="canvas-frame-exit"><p className="canvas-note">预览内部的快捷键由网页处理，可用 Tab 移到“收起预览”按钮。</p><button type="button" onClick={onClose}>收起预览</button></div>}
     </CanvasSplitBody></CanvasSplitDocument>;

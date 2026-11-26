@@ -6,8 +6,8 @@ import{saveBlob}from'./file-download';
 
 export type PreviewMoreItem={label:string;input:PreviewMoreAction};
 type LocalInput=Extract<PreviewMoreAction,{file:unknown}>;
-type AttachmentInput=Extract<PreviewMoreAction,{action:'download'|'open';attachment:unknown}>;
-type AttachmentReveal=Extract<PreviewMoreAction,{action:'reveal';attachment:unknown}>;
+type AttachmentInput=Extract<PreviewMoreAction,{action:'download';attachment:unknown}>;
+type AttachmentReveal=Extract<PreviewMoreAction,{action:'reveal'|'open';attachment:unknown}>;
 
 const folderLabel=(platform?:string)=>platform==='darwin'?'在 Finder 中显示':platform==='win32'?'在文件资源管理器中显示':'在文件夹中显示';
 
@@ -19,17 +19,15 @@ export function localMoreItems(input:Omit<LocalInput,'action'>,filename:string,p
  if(previewFileCanOpen(filename))items.push({label:'用默认应用打开',input:{...input,action:'open'}});
  return items;
 }
-export function attachmentMoreItems(input:Omit<AttachmentInput,'action'>,hasOriginal=false,platform?:string):PreviewMoreItem[]{
- const items:PreviewMoreItem[]=[{label:'下载',input:{...input,action:'download'}}];
- if(previewFileCanOpen(input.attachment.title))items.push({label:'用默认应用打开',input:{...input,action:'open'}});
- if(hasOriginal)items.push(...attachmentRevealItems(input,platform));
- return items;
+export function attachmentMoreItems(input:Omit<AttachmentInput,'action'>):PreviewMoreItem[]{
+ return [{label:'下载',input:{...input,action:'download'}}];
 }
 
-export function attachmentRevealItems(input:Omit<AttachmentReveal,'action'>,platform?:string):PreviewMoreItem[]{
- return previewFileCanReveal(platform)?[{
-  label:input.resource?folderLabel(platform):'在文件夹中显示原件',input:{...input,action:'reveal'},
- }]:[];
+export function attachmentResourceItems(input:Omit<AttachmentReveal,'action'>,filename:string,platform?:string):PreviewMoreItem[]{
+ const items:PreviewMoreItem[]=[];
+ if(previewFileCanReveal(platform))items.push({label:folderLabel(platform),input:{...input,action:'reveal'}});
+ if(previewFileCanOpen(filename))items.push({label:'用默认应用打开',input:{...input,action:'open'}});
+ return items;
 }
 
 const actionErrors:Record<string,string>={
@@ -41,7 +39,6 @@ const actionErrors:Record<string,string>={
  media_file_missing:'此文件的交付版本不可用。',
  media_scope_denied:'此文件的交付版本不可用。',
  preview_source_mismatch:'此文件的交付版本不可用，请重新打开。',
- preview_original_changed:'本地原件已改动，可下载当前交付版本。',
  preview_page_unavailable:'网页已关闭。',
  preview_document_changed:'预览内容已切换，请从当前页面重试。',
  preview_file_open_unsupported:'此文件类型暂不支持用默认应用打开。',

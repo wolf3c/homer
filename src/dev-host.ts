@@ -298,8 +298,8 @@ async function receive(raw: unknown) {
       else if(desktop&&['preview.messageFileInfo','preview.revealMessageFile','preview.openMessageFile'].includes(m.method))
         value=await bridge.messageFileInfo!(m.input,m.method==='preview.openMessageFile'?'open':m.method==='preview.revealMessageFile');
       else if(m.method==='preview.messageFile'&&desktop){
-        const {filename,mime,bytes,sourceLine,sha256,attachment,hasOriginal}=await bridge.readMessageFile!(m.input);
-        value={filename,mime,data:bytes.toString('base64'),sourceLine,sha256,attachment,hasOriginal};
+        const {filename,mime,bytes,sourceLine,sha256}=await bridge.readMessageFile!(m.input);
+        value={filename,mime,data:bytes.toString('base64'),sourceLine,sha256};
       }
       else if(m.method === 'media.read')value=await bridge.media!.read(m.input);
       else if(m.method === 'media.origin'&&bridge.media?.origin)value=await bridge.media.origin(m.input);

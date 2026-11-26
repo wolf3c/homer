@@ -1,6 +1,6 @@
 import test from'node:test';
 import assert from'node:assert/strict';
-import{mkdtemp,mkdir,writeFile,readFile,readdir,rm,truncate,realpath,utimes,chmod}from'node:fs/promises';
+import{mkdtemp,mkdir,writeFile,readFile,readdir,rm,truncate,realpath,utimes,chmod,rename}from'node:fs/promises';
 import{resolve,join}from'node:path';
 import{pathToFileURL}from'node:url';
 import{createRequire}from'node:module';
@@ -8,6 +8,7 @@ import{createServer}from'node:http';
 import{execFileSync}from'node:child_process';
 import{_electron}from'playwright-core';
 import{fixture}from'./fixtures/worker-chat-host.ts';
+import{commitSyntheticMessage}from'./fixtures/synthetic-message.ts';
 const until=async(check)=>{const end=performance.now()+4000;while(!await check()){if(performance.now()>end)throw Error('preview_test_wait_timeout');await new Promise(resolve=>setTimeout(resolve,5));}};
 import{mcpCall}from'./fixtures/host-mcp-call.ts';
 import{homerWebBridge}from'../src/web-homer.ts';
@@ -25,7 +26,7 @@ test('native Preview AI lock preserves real page input and handoff', {timeout:60
 async function runPreview(linksOnly,modalOnly=false,linesOnly=false,moreOnly=false,lockOnly=false){
  const scratch=await mkdtemp('/private/tmp/homer-preview-product-'),out=resolve(evidence,linksOnly?'links':modalOnly?'modal':linesOnly?'lines':moreOnly?'more':lockOnly?'lock':'.');await mkdir(out,{recursive:true});
  const openFilesDirectory=join(scratch,'exports'),oldExport=join(openFilesDirectory,'snapshot-staled');
- if(moreOnly){await mkdir(oldExport,{recursive:true});await utimes(oldExport,1,1);}
+ if(moreOnly){await mkdir(oldExport,{recursive:true});await writeFile(join(oldExport,'Preview.md'),'external edits');await utimes(oldExport,1,1);}
  const f=fixture();let electron,web,site,electronClosed=false;const checks=[],errors=[];let claimed,claimRelease,watchdog,releaseSlowPage,captureError,webScreenshotRef;
  const slowPage=new Promise(resolve=>{releaseSlowPage=resolve;});
  const record=(name,detail)=>{checks.push({name,detail});console.log('PASS',name);};
@@ -60,7 +61,7 @@ async function runPreview(linksOnly,modalOnly=false,linesOnly=false,moreOnly=fal
   globalThis.testWindow=window;globalThis.preview=createBrowserPreview({window:()=>window,runtimeDirectory:${JSON.stringify(resolve(runtime))},preload:${JSON.stringify(resolve('packaging/electron/preview-content-preload.cjs'))},ipcMain,uiCaller:event=>event.sender===window.webContents&&event.senderFrame===window.webContents.mainFrame,
     openFilesDirectory:${JSON.stringify(openFilesDirectory)},fileCanOpen:${previewFileCanOpen.toString()},
     actOnMessageFile:async(action,input)=>{const res=await messageFile('/'+action,input),result=await res.json();if(!res.ok)throw Error(result.error);return result;},
-    fetchMessageFile:(threadId,{messageId,destination})=>messageFile('',{threadId,messageId,destination}),
+    fetchMessageFile:(threadId,{messageId,destination},resource)=>messageFile('',{threadId,messageId,destination,resource}),
     fetchAttachment:(s,resource)=>fetch(process.env.TEST_ORIGIN+'/api/media/'+[s.messageId,s.assetId,s.revision].map(encodeURIComponent).join('/')+(resource?'/resource/'+encodeURIComponent(resource):''),{headers:access})});
   await window.loadURL(process.env.TEST_ORIGIN);window.on('closed',()=>{globalThis.preview.close();app.quit();});})().catch(e=>{console.error(e.stack);app.exit(1)});`);
   let beforeReveal;
@@ -502,7 +503,9 @@ async function runPreview(linksOnly,modalOnly=false,linesOnly=false,moreOnly=fal
    await reveal.waitFor();
    assert.equal(await more.count(),0);
    assert.equal(await host.locator('#canvas-panel .preview-toolbar').isVisible(),false);
-   assert.equal(await host.getByRole('button',{name:'用默认应用打开'}).count(),0);
+   await host.getByRole('button',{name:'用默认应用打开'}).click();
+   assert.equal((await dispatches()).files.at(-1),await realpath(zip));
+   assert.equal(await host.getByRole('button',{name:'下载文件'}).count(),0);
    await reveal.press('Enter');
    await host.getByText('已请求在系统中显示文件。',{exact:true}).waitFor();
    assert.deepEqual((await dispatches()).reveal,[snapshot,await realpath(zip)]);
@@ -512,6 +515,15 @@ async function runPreview(linksOnly,modalOnly=false,linesOnly=false,moreOnly=fal
    assert.ok((await reveal.boundingBox()).height>=44);
    await host.screenshot({path:join(out,'file-fallback-390.png')});
    await electron.evaluate(()=>globalThis.testWindow.setContentSize(1280,900));
+   const replacement=join(scratch,'replacement.zip');
+   await writeFile(replacement,Buffer.from([80,75,3,4,1]));
+   beforeReveal=()=>rename(replacement,zip);
+   await reveal.click();
+   await host.getByRole('alert').filter({hasText:/本地文件访问受限|无法读取本地文件/}).waitFor();
+   assert.equal((await dispatches()).reveal.length,2);
+   beforeReveal=undefined;
+   await host.getByRole('link',{name:'打开本地压缩包',exact:true}).click();
+   await reveal.waitFor();
    await rm(zip);
    await reveal.click();
    await host.getByRole('alert').filter({hasText:'找不到本地文件'}).waitFor();
@@ -527,93 +539,120 @@ async function runPreview(linksOnly,modalOnly=false,linesOnly=false,moreOnly=fal
    assert.equal(await reveal.count(),0);
    assert.equal((await dispatches()).reveal.length,2);
    await closeTab('资料.zip');
-   record('local ZIP fallback exposes one trusted reveal action and clears it after deletion');
+   record('local ZIP opens and reveals the current file without a download');
 
    const deliveredZip=join(f.app.config.workspace,'delivered.zip');
    const deliveredBytes=Buffer.from([80,75,3,4,1,2,3]);
    await writeFile(deliveredZip,deliveredBytes);
    await f.app.message('Emit ZIP','more-zip-fixture');
    await host.getByRole('link',{name:'打开交付压缩包',exact:true}).click();
-   const downloadZip=host.getByRole('button',{name:'下载文件',exact:true});
-   await downloadZip.waitFor();
+   const zipOpen=host.getByRole('button',{name:'用默认应用打开',exact:true});
+   await zipOpen.waitFor();
    assert.equal(await more.count(),0);
+   assert.equal(await host.getByRole('button',{name:'下载文件'}).count(),0);
    assert.equal(await host.locator('#canvas-panel [data-slot="file-download"]').count(),0);
-   const revealZip=host.getByRole('button',{name:'在文件夹中显示原件',exact:true});
-   await revealZip.click();
-   const deliveredZipPath=await realpath(deliveredZip);
-   await until(async()=>(await dispatches()).reveal.at(-1)===deliveredZipPath);
-   const zipRevealCount=(await dispatches()).reveal.length;
+   await zipOpen.click();
+   assert.equal((await dispatches()).files.at(-1),await realpath(deliveredZip));
    await rm(deliveredZip);
-   await revealZip.click();
-   await host.getByText('找不到本地原件。',{exact:true}).waitFor();
-   assert.equal((await dispatches()).reveal.length,zipRevealCount);
-   await electron.evaluate((_,path)=>globalThis.testWindow.webContents.session.once('will-download',(_event,download)=>download.setSavePath(path)),join(scratch,'downloaded.zip'));
-   await downloadZip.click();
-   await until(async()=>deliveredBytes.equals(await readFile(join(scratch,'downloaded.zip')).catch(()=>Buffer.alloc(0))));
-   const zipReply=f.app.store.db.prepare("SELECT replyId FROM conversation_inputs WHERE requestId='more-zip-fixture'").get().replyId;
-   f.app.history.revokeMessage(f.app.store.meta('mainThread'),zipReply);
-   await downloadZip.click();
-   await host.getByRole('alert').filter({hasText:'交付版本不可用'}).waitFor();
-   assert.equal(await downloadZip.count(),0);
-   await host.getByRole('button',{name:'关闭文件：delivered.zip',exact:true}).click();
-   record('attachment ZIP reveals its original, rejects a missing original, and still downloads the fixed version until revoked');
-
-
+   await zipOpen.click();
+   await host.getByRole('alert').filter({hasText:'找不到本地文件'}).waitFor();
+   await closeTab('delivered.zip');
+   record('finalized ZIP opens the original and reports its removal');
 
    const original=join(f.app.config.workspace,'preview-linked.html');
-   const delivered='<meta charset="utf-8"><title>附件方案</title><a href="child.html">打开相邻 HTML</a>';
+   const delivered='<meta charset="utf-8"><title>附件方案</title><link rel="stylesheet" href="style.css"><a href="child.html">打开相邻 HTML</a>';
    await writeFile(original,delivered);
    await writeFile(join(f.app.config.workspace,'child.html'),'<meta charset="utf-8"><title>附件相邻页</title>');
+   await writeFile(join(f.app.config.workspace,'style.css'),'body { background-color: rgb(1, 2, 3); }');
    await f.app.message('Emit Linked HTML','more-html-fixture');
    await host.getByRole('link',{name:'打开附件方案',exact:true}).click();
-   const attachment=await waitNative('/attachment/index.html');
-   const siblingLink=await attachment.getByRole('link',{name:'打开相邻 HTML'}).boundingBox();
-   await attachment.mouse.click(siblingLink.x+siblingLink.width/2,siblingLink.y+siblingLink.height/2);
+   const localPage=await waitNative('/local/index.html');
+   await localPage.waitForFunction(()=>getComputedStyle(document.body).backgroundColor==='rgb(1, 2, 3)');
+   const siblingLink=await localPage.getByRole('link',{name:'打开相邻 HTML'}).boundingBox();
+   await localPage.mouse.click(siblingLink.x+siblingLink.width/2,siblingLink.y+siblingLink.height/2);
    await host.getByRole('tab',{name:'附件相邻页',selected:true}).waitFor();
    await more.click();
    await item('在 Finder 中显示').click();
-   const childPath=await realpath(join(f.app.config.workspace,'child.html'));
-   await until(async()=>(await dispatches()).reveal.at(-1)===childPath);
+   assert.equal((await dispatches()).reveal.at(-1),await realpath(join(f.app.config.workspace,'child.html')));
    await closeTab('附件相邻页');
-   await attachment.evaluate(()=>history.pushState({},'','?state=retained'));
+   await writeFile(original,delivered.replace('附件方案','改动文件'));
+   await host.getByRole('link',{name:'打开附件方案',exact:true}).click();
+   await until(()=>localPage.title().then(title=>title==='改动文件'));
    await more.click();
-   await item('在文件夹中显示原件').click();
-   const originalPath=await realpath(original);
-   await until(async()=>(await dispatches()).reveal.at(-1)===originalPath);
-   const revealCount=(await dispatches()).reveal.length;
-   beforeReveal=async({path})=>{
-    assert.equal(path,originalPath);
-    await writeFile(path,delivered.replace('附件方案','改动文件'));
-    await utimes(path,1,1);
-   };
-   await more.click();await item('在文件夹中显示原件').click();
-   await host.getByText('本地原件已改动，可下载当前交付版本。',{exact:true}).waitFor();
-   assert.equal((await dispatches()).reveal.length,revealCount);
-   beforeReveal=undefined;
-   await more.click();await item('用默认应用打开').click();
-   await until(async()=>(await dispatches()).files.length===3);
-   const copy=(await dispatches()).files[2];
-   assert.ok(copy.startsWith(openFilesDirectory+'/snapshot-')&&copy.endsWith('.html'));
-   assert.equal(await readFile(copy,'utf8'),delivered);
-   const retained=await readdir(openFilesDirectory);assert.equal(retained.length,1);
-   await electron.evaluate((_,path)=>globalThis.testWindow.webContents.session.once('will-download',(_event,download)=>download.setSavePath(path)),join(scratch,'downloaded.html'));
-   await more.click();await item('下载').press('Space');
-   await until(async()=>await readFile(join(scratch,'downloaded.html'),'utf8').catch(()=>undefined)===delivered);
-   await electron.evaluate(()=>{globalThis.failOpen=true;});
-   await more.click();await item('用默认应用打开').click();
-   await host.getByText('系统未能打开目标，请核对默认应用或浏览器设置。',{exact:true}).waitFor();
-   assert.deepEqual(await readdir(openFilesDirectory),retained);
-   await electron.evaluate(()=>{globalThis.failOpen=false;});
+   assert.equal(await item('下载').count(),0);
+   await item('用默认应用打开').click();
+   assert.equal((await dispatches()).files.at(-1),await realpath(original));
+   assert.deepEqual(await readdir(openFilesDirectory),['snapshot-staled']);
+   assert.equal(await readFile(join(oldExport,'Preview.md'),'utf8'),'external edits');
+   await host.screenshot({path:join(out,'local-html-original.png')});
    const replyId=f.app.store.db.prepare("SELECT replyId FROM conversation_inputs WHERE requestId='more-html-fixture'").get().replyId;
    f.app.history.revokeMessage(f.app.store.meta('mainThread'),replyId);
-   await more.click();await item('在文件夹中显示原件').click();
-   await host.getByText('此文件的交付版本不可用。',{exact:true}).waitFor();
-   assert.equal((await dispatches()).reveal.length,revealCount);
    await more.click();await item('用默认应用打开').click();
-   await host.getByText('此文件的交付版本不可用，请重新打开。',{exact:true}).waitFor();
-   assert.equal((await dispatches()).files.length,4);
-   await closeTab('附件方案');
-   record('fixed HTML reveal rejects same-size edits between host verification and Electron dispatch; download and sibling identity still work');
+   await host.getByText('此消息或链接已不可读。',{exact:true}).waitFor();
+   await closeTab('改动文件');
+   record('native HTML reads current bytes and authorized siblings and leaves existing temporary exports alone');
+
+   const wav=Buffer.alloc(44+16000);
+   wav.write('RIFF');wav.writeUInt32LE(wav.length-8,4);wav.write('WAVEfmt ',8);wav.writeUInt32LE(16,16);
+   wav.writeUInt16LE(1,20);wav.writeUInt16LE(1,22);wav.writeUInt32LE(8000,24);wav.writeUInt32LE(16000,28);
+   wav.writeUInt16LE(2,32);wav.writeUInt16LE(16,34);wav.write('data',36);wav.writeUInt32LE(16000,40);
+   const png=Buffer.from(await host.evaluate(()=>document.createElement('canvas').toDataURL('image/png').split(',')[1]),'base64');
+   let pdf='%PDF-1.4\n';
+   const offsets=[0];
+   for(const [index,body] of [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] /Resources << >> >>',
+   ].entries()){
+    offsets.push(pdf.length);
+    pdf+=`${index+1} 0 obj\n${body}\nendobj\n`;
+   }
+   const xref=pdf.length;
+   pdf+='xref\n0 4\n0000000000 65535 f \n'+offsets.slice(1).map(offset=>String(offset).padStart(10,'0')+' 00000 n \n').join('');
+   pdf+=`trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+   const formats=[
+    ['check.png',png,'img[src^="blob:"]'],
+    ['check.pdf',pdf,'iframe[src$="#toolbar=0"]'],
+    ['check.wav',wav,'audio[controlslist="nodownload"]'],
+    ['check.patch','--- a/file.txt\n+++ b/file.txt\n@@ -1 +1 @@\n-before\n+after\n','summary'],
+   ];
+   for(const [name,bytes,selector] of formats){
+    const path=join(scratch,name);
+    await writeFile(path,bytes);
+    f.app.history.record('local-format:'+name,f.app.store.meta('mainThread'),`[${name}](${pathToFileURL(path).href})`);
+    await host.getByRole('link',{name,exact:true}).click();
+    const panel=host.locator('#canvas-panel');
+    await panel.locator(selector).first().waitFor();
+    if(name.endsWith('.patch'))await panel.getByText('原始补丁文本',{exact:true}).click();
+    assert.equal(await panel.locator('[data-slot="file-download"],a[download]').count(),0,name);
+    await more.click();
+    assert.equal(await item('下载').count(),0,name);
+    await item('用默认应用打开').click();
+    assert.equal((await dispatches()).files.at(-1),await realpath(path));
+    await closeTab(name);
+   }
+   const brokenVideo=join(scratch,'不可播放.mp4');
+   const container=Buffer.alloc(32);container.write('ftyp',4);
+   await writeFile(brokenVideo,container);
+   f.app.history.record('local-video-fallback',f.app.store.meta('mainThread'),`[打开不可播放视频](${pathToFileURL(brokenVideo).href})`);
+   await host.getByRole('link',{name:'打开不可播放视频',exact:true}).click();
+   await host.getByRole('button',{name:'用默认应用打开',exact:true}).click();
+   assert.equal((await dispatches()).files.at(-1),await realpath(brokenVideo));
+   assert.equal(await host.locator('#canvas-panel [data-slot="file-download"],#canvas-panel a[download]').count(),0);
+   await closeTab('不可播放.mp4');
+   record('local PNG, PDF, WAV, patch and unplayable MP4 open the original without a download');
+
+   commitSyntheticMessage(f.app,f.app.store.meta('mainThread'),'独立附件',
+    [{filename:'received.txt',content:'received bytes'}]);
+   await host.getByRole('button',{name:'预览 received.txt',exact:true}).click();
+   await more.click();
+   assert.equal(await item('用默认应用打开').count(),0);
+   const downloaded=join(scratch,'received-download.txt');
+   await electron.evaluate((_,path)=>testWindow.webContents.session.once('will-download',(_event,download)=>download.setSavePath(path)),downloaded);
+   await item('下载').click();
+   await until(async()=>await readFile(downloaded,'utf8').catch(()=>undefined)==='received bytes');
+   await host.getByRole('button',{name:'关闭文件：received.txt',exact:true}).click();
+   record('an attachment without a local source still downloads its exact bytes');
 
    await host.getByRole('link',{name:'打开业务网页',exact:true}).click();releaseSlowPage();
    const native=await waitPage(url+'/start');
@@ -738,10 +777,7 @@ async function runPreview(linksOnly,modalOnly=false,linesOnly=false,moreOnly=fal
    await host.getByRole('button',{name:'保存',exact:true}).click();
    await host.locator('.composer-area .annotation-chip').filter({hasText:'保留跨语法标记的源码选区'}).waitFor();
    await host.waitForFunction(code=>[...CSS.highlights.values()].some(highlight=>[...highlight].some(range=>range.toString()===code)),selectedCode);
-   const downloadedCode=join(scratch,'downloaded.ts');
-   await electron.evaluate((_,path)=>testWindow.webContents.session.once('will-download',(_event,download)=>download.setSavePath(path)),downloadedCode);
-   await panel.locator('[data-slot=file-download]').click();
-   await until(async()=>codeBytes.equals(await readFile(downloadedCode).catch(()=>Buffer.alloc(0))));
+   assert.equal(await panel.locator('[data-slot=file-download]').count(),0);
    let opened=performance.now();
    await openOther('打开高密度源码');
    await located('const dense = 1;','MARK');
@@ -898,7 +934,7 @@ async function runPreview(linksOnly,modalOnly=false,linesOnly=false,moreOnly=fal
    await f.app.message('Emit Linked HTML','linked-html-fixture');
    await host.getByRole('link',{name:'打开附件方案',exact:true}).click();
    await selected('附件方案');
-   let linkedAttachment;await until(()=>!!(linkedAttachment=electron.context().pages().find(page=>page.url().endsWith('/attachment/index.html'))));
+   let linkedAttachment;await until(()=>!!(linkedAttachment=electron.context().pages().find(page=>page.url().endsWith('/local/index.html'))));
    const siblingLink=await linkedAttachment.getByRole('link',{name:'打开相邻 HTML',exact:true}).boundingBox();
    await linkedAttachment.mouse.click(siblingLink.x+siblingLink.width/2,siblingLink.y+siblingLink.height/2);
    await selected('附件相邻页');
@@ -1256,14 +1292,14 @@ async function runPreview(linksOnly,modalOnly=false,linesOnly=false,moreOnly=fal
   const htmlReplyId=f.app.store.db.prepare("SELECT replyId FROM conversation_inputs WHERE requestId='html-fixture'").get().replyId;
   await host.locator(`[data-conversation-message="${htmlReplyId}"]`).getByRole('link',{name:'preview.html',exact:true}).click();
   await host.waitForFunction(()=>Array.from(document.querySelectorAll('a')).filter(link=>link.textContent==='preview.html').length===1);
-  let html;await until(()=>!!(html=electron.context().pages().find(p=>p.url().endsWith('/attachment/index.html'))));
+  let html;await until(()=>!!(html=electron.context().pages().find(p=>p.url().endsWith('/local/index.html'))));
   await html.getByText('资源脚本已加载',{exact:true}).waitFor();assert.equal(await html.locator('body').evaluate(e=>getComputedStyle(e).backgroundColor),'rgb(13, 21, 34)');
   await annotationMode(true);assert.equal(await host.locator('.preview-toolbar:visible').count(),1);await hoverMatch(html,'#ready');await hoverMatch(html,'#html-title');await html.screenshot({path:join(out,'html-hover.png')});await annotationMode(false);await html.locator('.annotation-hover-outline').waitFor({state:'detached'});await annotationMode(true);await html.locator('#html-title').click();
   await html.getByRole('textbox',{name:'网页元素批注'}).fill('HTML 备注同时引用原始附件');await html.getByRole('button',{name:'保存',exact:true}).click();
   await host.locator('.annotation-chip').filter({hasText:'HTML 备注同时引用原始附件'}).waitFor();await html.screenshot({path:join(out,'product-html-attachment.png')});
   await input.fill('按 HTML 标记处理');await host.locator('.composer-area button[type="submit"]').click();
   await until(()=>f.inputs.some(text=>text.includes('用户批注：HTML 备注同时引用原始附件')));
-  record('real HTML attachment, relative CSS/JS and annotation submission pass existing attachment/source authorization');
+  record('local HTML, relative CSS/JS and annotation submission pass existing source authorization');
   record('web and HTML hover, exit and single native toolbar');
   host.setDefaultTimeout(5000);
   await f.app.message('Emit Quote','quote-fixture');

@@ -179,11 +179,12 @@ test('a subscribed Worker final is caught up once with the exact linked file',as
   const f=fixture();
   const sent:ChannelPacket[]=[];
   const adapter={id:'simulation',async send(packet:ChannelPacket){sent.push(packet);return {state:'sent' as const};}};
-  let plugin=new ChannelPlugin(f.app,[adapter]);
+  let plugin=new ChannelPlugin(f.app,[adapter]);Object.assign(f.app,{hasChannelFileDelivery:plugin.hasFileDeliveryRoute.bind(plugin)});
   let taskId='',workerId='',returned=0;
   const report=join(f.app.config.workspace,'report.md'),destination=pathToFileURL(report).href;
+  const queuedPlain='\n\n    const report = 1;\n    report;\n\n',plainFinal=queuedPlain.trim();
   const finals=['Before subscription',`Subscribed final. [Report](${destination})`,
-    '[Desktop file](/private/synthetic/report.md)','![Desktop image][picture]\n\n[picture]: file:///private/synthetic/screenshot.png'];
+    '[Desktop file](/private/synthetic/report.md)','![Desktop image][picture]\n\n[picture]: file:///private/synthetic/screenshot.png',plainFinal];
   try{
     plugin.bind(B);
     plugin.bind(A);
@@ -227,23 +228,26 @@ test('a subscribed Worker final is caught up once with the exact linked file',as
     const state=await projected.history!.state();
     assert.ok(state.artifacts?.some(file=>file.messageId===expected.id&&file.assetId===ref.assetId&&file.destination===destination));
     assert.equal(Buffer.from((await projected.media!.read({messageId:expected.id,...ref})).data,'base64').toString(),'# Published report');
-    assert.equal(f.app.readMessageFile({threadId:expected.threadId,messageId:expected.id,destination}).bytes.toString(),'# Published report');
+    assert.equal(f.app.readMessageFile({threadId:expected.threadId,messageId:expected.id,destination}).bytes.toString(),'# Changed after publication');
     assert.equal(f.app.readCommittedMessage(expected.id,{taskId,taskVersion:expected.taskVersion!+1}),undefined);
     assert.equal(f.app.readCommittedMessage(expected.id,{requestId:'other-input'}),undefined);
     const visible=f.app.webHistoryPages().read(f.app.store.meta('mainThread')!).messages.map(message=>message.text);
     for(const final of finals)assert.equal(visible.filter(text=>text===final).length,1);
+    const plainMessage=f.app.history.list(f.app.store.meta('mainThread')!).find(message=>message.text===plainFinal)!;
+    // Seed the already-published bytes independently of native final normalization.
+    f.app.store.db.prepare('UPDATE conversation_messages SET text=? WHERE id=?').run(queuedPlain,plainMessage.id);
     await plugin.close();
-    await f.restart(app=>{plugin=new ChannelPlugin(app,[adapter]);});
+    await f.restart(app=>{plugin=new ChannelPlugin(app,[adapter]);Object.assign(app,{hasChannelFileDelivery:plugin.hasFileDeliveryRoute.bind(plugin)});});
     await plugin.synchronize();
     const results=()=>sent.filter(packet=>packet.part.kind!=='text'||packet.part.text!=='Acknowledged');
     assert.deepEqual(results().map(packet=>[packet.address,packet.messageId,packet.part.kind==='text'?packet.part.text:Buffer.from(packet.part.data,'base64').toString()]),
-      [[B,expected.id,'Subscribed final. Report'],[B,expected.id,'# Published report']]);
+      [[B,expected.id,'Subscribed final. Report'],[B,expected.id,'# Published report'],[B,plainMessage.id,queuedPlain]]);
     await plugin.synchronize();
-    assert.equal(results().length,2);
+    assert.equal(results().length,3);
     await plugin.close();
-    await f.restart(app=>{plugin=new ChannelPlugin(app,[adapter]);});
+    await f.restart(app=>{plugin=new ChannelPlugin(app,[adapter]);Object.assign(app,{hasChannelFileDelivery:plugin.hasFileDeliveryRoute.bind(plugin)});});
     await plugin.synchronize();
-    assert.equal(results().length,2);
+    assert.equal(results().length,3);
   }finally{await plugin.close();await f.close();}
 });
 
@@ -260,9 +264,10 @@ for(const variant of ['visible','archive-before-timer','archive-before-send','re
   const adapter={id:'simulation',async send(packet:ChannelPacket){sent.push(packet);return {state:'sent' as const};}};
   const f=fixture();
   const attachment=variant==='visible', report=join(f.app.config.workspace,'timed-report.md');
-  const final='The timed report is ready.'+(attachment?` [Report](${pathToFileURL(report).href})`:'');
+  const final=attachment?`The timed report is ready. [Report](${pathToFileURL(report).href})`:'The timed report is ready.\n\n    const scheduled = true;\n    scheduled;';
+  const queuedFinal=attachment?final:'\n'+final+'\n\n';
   const previewActions:string[]=[];
-  let plugin=new ChannelPlugin(f.app,[adapter]);
+  let plugin=new ChannelPlugin(f.app,[adapter]);Object.assign(f.app,{hasChannelFileDelivery:plugin.hasFileDeliveryRoute.bind(plugin)});
   try{
     if(attachment)f.app.bindBrowserPreview(async(owner,action,args)=>{
       assert.equal(owner.requestId,undefined);
@@ -384,7 +389,7 @@ for(const variant of ['visible','archive-before-timer','archive-before-send','re
     assert.equal(entry.requestId,null);
     assert.equal(sent.length,0);
     if(attachment){
-      assert.deepEqual(previewActions,['open','read']);
+      assert.deepEqual(previewActions,['open','read','turn-ended']);
       assert.equal(entry.attachments?.length,1);
       writeFileSync(report,'# Changed after commit');
     }
@@ -392,12 +397,13 @@ for(const variant of ['visible','archive-before-timer','archive-before-send','re
     if(variant==='edited-grant-revoked-before-send')revokeRequest(planRequestId);
     if(revoke)plugin.revokeBinding(originBinding);
     if(variant==='delivery-binding-revoked')plugin.revokeBinding(deliveryBinding);
+    if(!attachment)f.app.store.db.prepare('UPDATE conversation_messages SET text=? WHERE id=?').run(queuedFinal,entry.id);
     const deliveries=()=>sent.filter(item=>item.messageId===entry.id);
     for(let i=0;i<2;i++){
-      await plugin.close();await f.restart(app=>{plugin=new ChannelPlugin(app,[adapter]);});
+      await plugin.close();await f.restart(app=>{plugin=new ChannelPlugin(app,[adapter]);Object.assign(app,{hasChannelFileDelivery:plugin.hasFileDeliveryRoute.bind(plugin)});});
       await plugin.synchronize();
       assert.deepEqual(deliveries().map(item=>[item.address,item.part.kind==='text'?item.part.text:Buffer.from(item.part.data,'base64').toString()]),
-        !sends?[]:attachment?[[B,'The timed report is ready. Report'],[B,'# Timed report']]:[[B,final]]);
+        !sends?[]:attachment?[[B,'The timed report is ready. Report'],[B,'# Timed report']]:[[B,queuedFinal]]);
       if(attachment){
         assert.deepEqual(f.app.history.list(thread).filter(message=>message.text===final).map(message=>[message.id,message.attachments]),[[entry.id,entry.attachments]]);
         const outbox=readChannelDb('SELECT subscriptionId,bindingId,state,nextPart,receipts FROM channel_outbox WHERE messageId=?',entry.id);
@@ -444,7 +450,7 @@ test('two simulated bots on one adapter isolate bindings, replies and subscribed
       }
       return nativeFinal('Progress answer');
     });
-    plugin=new ChannelPlugin(f.app,[adapter]);
+    plugin=new ChannelPlugin(f.app,[adapter]);Object.assign(f.app,{hasChannelFileDelivery:plugin.hasFileDeliveryRoute.bind(plugin)});
     assert.notEqual(plugin.bind(A),plugin.bind(B));
     await f.app.start();
     const thread=f.app.store.meta('mainThread');
@@ -467,7 +473,7 @@ test('two simulated bots on one adapter isolate bindings, replies and subscribed
     await plugin.synchronize();
     assert.deepEqual(sent.map(p=>[p.address.accountKey,p.part.kind==='text'&&p.part.text]),[['a','Accepted']]);
     await plugin.close();
-    await f.restart(app=>{plugin=new ChannelPlugin(app,[adapter]);});
+    await f.restart(app=>{plugin=new ChannelPlugin(app,[adapter]);Object.assign(app,{hasChannelFileDelivery:plugin.hasFileDeliveryRoute.bind(plugin)});});
     assert.equal(f.app.store.meta('mainThread'),thread);
     // Providers may reuse the same event ID across different bot accounts.
     const second=plugin.receiveText(input(B,'event-1','subscribe'));
@@ -479,7 +485,7 @@ test('two simulated bots on one adapter isolate bindings, replies and subscribed
     await endWorker();
     writeFileSync(report,'# Changed source');
     await plugin.close();
-    await f.restart(app=>{plugin=new ChannelPlugin(app,[adapter]);});
+    await f.restart(app=>{plugin=new ChannelPlugin(app,[adapter]);Object.assign(app,{hasChannelFileDelivery:plugin.hasFileDeliveryRoute.bind(plugin)});});
     // No listener ran for these messages. Startup catch-up must recover all of them.
     plugin.start();
     await until(()=>sent.length===7);
@@ -491,7 +497,7 @@ test('two simulated bots on one adapter isolate bindings, replies and subscribed
     assert.deepEqual(files,[['b','report.md','# Original report'],['b','notes.md','# Original notes']]);
     for(const packet of sent)assert.deepEqual(packet.address,packet.address.accountKey===A.accountKey?A:B);
     await plugin.close();
-    await f.restart(app=>{plugin=new ChannelPlugin(app,[adapter]);});
+    await f.restart(app=>{plugin=new ChannelPlugin(app,[adapter]);Object.assign(app,{hasChannelFileDelivery:plugin.hasFileDeliveryRoute.bind(plugin)});});
     plugin.receiveText(input(B,'before-switch','continue'));
     await endWorker();
     plugin.receiveText(input(A,'switch','subscribe'));
@@ -527,7 +533,7 @@ test('subscription survives a lost tool receipt and old retries cannot undo a la
         return stopped.then(()=>result);
       });
     });
-    plugin=new ChannelPlugin(app,[adapter]);
+    plugin=new ChannelPlugin(app,[adapter]);Object.assign(app,{hasChannelFileDelivery:plugin.hasFileDeliveryRoute.bind(plugin)});
   };
   const finishWorker=async()=>{
     await until(()=>f.engines.some(engine=>engine.finish));
@@ -617,7 +623,7 @@ test('unknown send and revoked binding stay pinned to their original outbox item
   try {
     const report=join(f.app.config.workspace,'report.md');writeFileSync(report,'# Synthetic report');
     f.setScript(async(_main,text)=>nativeFinal(text==='file'?`[Report](${pathToFileURL(report).href})`:'Normal'));
-    plugin=new ChannelPlugin(f.app,[adapter]);
+    plugin=new ChannelPlugin(f.app,[adapter]);Object.assign(f.app,{hasChannelFileDelivery:plugin.hasFileDeliveryRoute.bind(plugin)});
     old=plugin.bind(A);
     plugin.bind(B);
     await f.app.start();
@@ -642,7 +648,7 @@ test('unknown send and revoked binding stay pinned to their original outbox item
     const original=outbox();
     assert.equal(original.state,'unknown');
     assert.equal(original.attemptId,packet.attemptId);
-    await f.restart(app=>{plugin=new ChannelPlugin(app,[adapter]);});
+    await f.restart(app=>{plugin=new ChannelPlugin(app,[adapter]);Object.assign(app,{hasChannelFileDelivery:plugin.hasFileDeliveryRoute.bind(plugin)});});
     await plugin.synchronize();
     assert.deepEqual(outbox(),original);
     assert.equal(sent.filter(item=>item.messageId===packet.messageId&&item.part.kind==='attachment').length,1);
@@ -652,7 +658,7 @@ test('unknown send and revoked binding stay pinned to their original outbox item
     assert.deepEqual(sent.map(packet=>packet.address.accountKey),['a','a','b']);
     assert.ok(rebound&&rebound!==old);
     await plugin.close();
-    await f.restart(app=>{plugin=new ChannelPlugin(app,[adapter]);});
+    await f.restart(app=>{plugin=new ChannelPlugin(app,[adapter]);Object.assign(app,{hasChannelFileDelivery:plugin.hasFileDeliveryRoute.bind(plugin)});});
     await plugin.synchronize();
     assert.equal(sent.length,3);
     assert.throws(()=>plugin!.receiveText(input(A,'revoked','reply')),/channel_event_conflict/);
@@ -673,7 +679,7 @@ test('recovery retains the exact in-flight attachment when a successful transpor
     const file=join(f.app.config.workspace,'report.md');
     writeFileSync(file,'# Durable attempted attachment');
     f.setScript(async()=>nativeFinal(`[Report](${pathToFileURL(file).href})`));
-    plugin=new ChannelPlugin(f.app,[adapter]);plugin.bind(A);
+    plugin=new ChannelPlugin(f.app,[adapter]);Object.assign(f.app,{hasChannelFileDelivery:plugin.hasFileDeliveryRoute.bind(plugin)});plugin.bind(A);
     db=new DatabaseSync(join(f.app.config.runtime,'channels.sqlite'));
     await f.app.start();
     plugin.receiveText(input(A,'receipt-loss','report'));
@@ -687,7 +693,7 @@ test('recovery retains the exact in-flight attachment when a successful transpor
     assert.deepEqual(JSON.parse(String(outbox().receipts)).at(-1),
       {attemptId:packet.attemptId,part:1,attachment:ref,state:'sending'});
     await plugin.close();
-    await f.restart(app=>{plugin=new ChannelPlugin(app,[adapter]);});
+    await f.restart(app=>{plugin=new ChannelPlugin(app,[adapter]);Object.assign(app,{hasChannelFileDelivery:plugin.hasFileDeliveryRoute.bind(plugin)});});
     await plugin.synchronize();
     assert.equal(sent.length,2);
     const row=outbox();
@@ -697,6 +703,44 @@ test('recovery retains the exact in-flight attachment when a successful transpor
     assert.deepEqual(JSON.parse(String(row.receipts)).map((r:any)=>r.state),['sent','unknown']);
     assert.deepEqual(JSON.parse(String(row.receipts))[1].attachment,ref);
   }finally{db?.close();await plugin?.close();await f.close();}
+});
+
+test('restart sends a legacy queued file reply with its original link title and missing-file notice once',async()=>{
+  const f=fixture(),sent:ChannelPacket[]=[];
+  const adapter:ChannelAdapter={id:'simulation',async send(packet){sent.push(packet);return {state:'sent'};}};
+  let plugin=new ChannelPlugin(f.app,[adapter]);
+  try{
+    const bindingId=plugin.bind(A);
+    Object.assign(f.app,{hasChannelFileDelivery:plugin.hasFileDeliveryRoute.bind(plugin)});
+    const path=join(f.app.config.workspace,'missing-report.md');
+    const destination=pathToFileURL(path).href;
+    const notice='部分文件未能保存为可跨端打开的版本。';
+    f.setScript(async()=>nativeFinal(`[报告](${destination})`));
+    await f.app.start();
+    const requestId=plugin.receiveText(input(A,'legacy-file-reply','请发送报告'));
+    await f.app.idle();
+    const {replyId}=f.app.store.db.prepare('SELECT replyId FROM conversation_inputs WHERE requestId=?').get(requestId)!;
+    const reply=f.app.history.message(String(replyId))!;
+    assert.ok(reply.operationKey);
+    assert.equal(reply.attachments,undefined);
+    assert.equal(reply.text,`[报告](${destination})\n\n${notice}`);
+    assert.equal(f.app.readCommittedMessage(reply.id,{requestId})?.text,notice);
+    // Legacy request_final records have no channel text policy marker.
+    f.app.store.db.prepare("UPDATE operations SET detailsJson=json_remove(detailsJson,'$.omitUnattachedLinkLabels') WHERE id=?").run(reply.operationKey);
+    const outbox=new DatabaseSync(join(f.app.config.runtime,'channels.sqlite'));
+    try{
+      outbox.prepare("INSERT INTO channel_outbox(messageId,bindingId,requestId,state) VALUES(?,?,?,'queued')").run(reply.id,bindingId,requestId);
+    }finally{outbox.close();}
+    assert.deepEqual(sent,[]);
+
+    for(let attempt=0;attempt<2;attempt++){
+      await plugin.close();
+      await f.restart(app=>{plugin=new ChannelPlugin(app,[adapter]);});
+      await plugin.synchronize();
+    }
+    assert.deepEqual(sent.map(({messageId,part})=>({messageId,part})),
+      [{messageId:reply.id,part:{kind:'text',text:'报告\n\n'+notice}}]);
+  }finally{await plugin.close();await f.close();}
 });
 
 test('idle polling avoids rescans and only backfills the missed second reply of a request', async t=>{

@@ -155,17 +155,17 @@ test('inline Markdown images read current desktop bytes only within the authoriz
    return {status:'completed',text:final.text,messages:[final]};
   };
   await f.app.message('固定图像','inline-fixed');
-  const fixed=f.app.history.list(threadId).find(row=>row.requestId==='inline-fixed'&&row.attachments?.length)!;
-  const input={threadId,messageId:fixed.id,destination,inlineImage:true};
+  const completed=f.app.history.list(threadId).find(row=>row.requestId==='inline-fixed'&&row.operationKey)!;
+  assert.equal(completed.attachments?.length??0,0);
+  const input={threadId,messageId:completed.id,destination,inlineImage:true};
   writeFileSync(path,updated);
-  assert.deepEqual(f.app.readMessageFile(input).bytes,png);
-  const ref=fixed.attachments![0]!;
-  rmSync(f.app.media.readAttachment(ref).path);
-  assert.throws(()=>f.app.readMessageFile(input),/media_file_missing/);
+  assert.deepEqual(f.app.readMessageFile(input).bytes,updated);
+  rmSync(path);
+  assert.throws(()=>f.app.readMessageFile(input),/artifact_missing/);
  }finally{await web.close();await f.app.close();}
 });
 
-test('a finalized file link keeps the delivered bytes through its process identity and fails if the mapping loses its revision',async()=>{
+test('a finalized local link reads the current original independently of the transmitted bytes',async()=>{
  const f=fixture(),threadId='synthetic-main';
  try{
   await f.app.start();
@@ -176,22 +176,19 @@ test('a finalized file link keeps the delivered bytes through its process identi
   const input={threadId,messageId:String(receipt.operationId),destination};
   writeFileSync(path,'# Changed');
   const linkedSnapshot=f.app.readMessageFile(input);
-  assert.equal(linkedSnapshot.bytes.toString(),'# Delivered');
-  assert.equal(linkedSnapshot.sha256,snapshot!.sha256);
-  assert.deepEqual(linkedSnapshot.attachment,{messageId:snapshot!.messageId,assetId:snapshot!.assetId,revision:snapshot!.revision});
+  assert.equal(linkedSnapshot.bytes.toString(),'# Changed');
+  assert.ok(!('attachment' in linkedSnapshot));
   assert.equal(linkedSnapshot.sourceLine,undefined);
-  assert.deepEqual(await f.app.messageFileInfo(input),{kind:'attachment'});
-  await assert.rejects(f.app.messageFileInfo(input,true),/media_scope_denied/);
+  assert.equal((await f.app.messageFileInfo(input)).kind,'local');
   const bridge=homerWebBridge(f.app);
   const received=await bridge.media!.read(snapshot!);
   assert.equal(Buffer.from(received.data,'base64').toString(),'# Delivered');
   assert.equal(received.sha256,snapshot!.sha256);
   assert.throws(()=>f.app.readMessageFile({...input,destination:pathToFileURL(join(f.base,'workspace','other.md')).href}),/message_file_scope_denied/);
   rmSync(f.app.media.readAttachment(snapshot!).path);
-  assert.throws(()=>f.app.readMessageFile(input),/media_file_missing/);
-  f.app.store.db.prepare('DELETE FROM conversation_attachments WHERE messageId=?').run(snapshot!.messageId);
-  assert.throws(()=>f.app.readMessageFile({...input,messageId:snapshot!.messageId}),/media_scope_denied/);
-  await assert.rejects(f.app.messageFileInfo({...input,messageId:snapshot!.messageId}),/media_scope_denied/);
+  assert.equal(f.app.readMessageFile(input).bytes.toString(),'# Changed');
+  rmSync(path);
+  assert.throws(()=>f.app.readMessageFile(input),/artifact_missing/);
   f.app.history.revokeMessage(threadId,snapshot!.messageId);
   assert.throws(()=>f.app.readMessageFile(input),/message_file_scope_denied/);
  }finally{await f.app.close();}

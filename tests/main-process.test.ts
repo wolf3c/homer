@@ -248,7 +248,7 @@ test('early protocol notifications wait for actual ACK; native terminal freezes 
  assert.equal((await work).status,'completed');
 });
 
-test('the final answer preserves the Worker reply and commits one attachment-backed user message',async()=>{
+test('the final answer preserves the Worker reply and commits one user message with a local file link',async()=>{
  const f=chatFixture();let runId='',filePath='',raw='',published='';
  try{
   f.setScript(async(main,text)=>{
@@ -274,9 +274,8 @@ test('the final answer preserves the Worker reply and commits one attachment-bac
   assert.equal(state.messages.filter(message=>message.text===published).length,1);
   const messageId=sent[0]!.id,replies=f.events.filter(item=>item.type==='coordination'&&item.text===published);
   assert.equal(replies.length,1);assert.equal(replies[0]?.messageId,messageId);assert.equal(replies[0]?.requestId,'send-source');
-  const artifact=state.artifacts?.find(item=>item.messageId===messageId)!;
-  const actual=await bridge.media!.read({messageId,assetId:artifact.assetId,revision:artifact.revision});
-  assert.equal(Buffer.from(actual.data!,'base64').toString(),'# Public');
+  assert.equal(state.artifacts?.length,0);
+  assert.equal(f.app.readMessageFile({threadId:state.threadId,messageId,destination:pathToFileURL(filePath).href}).bytes.toString(),'# Public');
   const receipt=f.app.store.db.prepare("SELECT id,payloadJson FROM agent_messages WHERE kind='worker_reply' AND senderRunId=?").get(runId)!;
   assert.equal(JSON.parse(String(receipt.payloadJson)).text,raw);
   const processes=f.app.processes.list(state.threadId),process=processes.find(node=>node.sourceMessageIds.includes(String(receipt.id)));
@@ -285,13 +284,12 @@ test('the final answer preserves the Worker reply and commits one attachment-bac
  }finally{await f.close();}
 });
 
-test('a direct native answer delivers its linked file, excluding the commentary link',async()=>{
+test('a direct native answer authorizes the final link and excludes the commentary link',async()=>{
  const f=chatFixture();
  const path=join(f.app.config.workspace,'direct.md'),scratch=join(f.app.config.workspace,'scratch.md');
  const destination=pathToFileURL(path).href;
  const missing=pathToFileURL(join(f.app.config.workspace,'missing.md')).href;
  const final=`Done. [Download](${destination}) and [Supplement](${missing})`,commentary=`[Draft](${pathToFileURL(scratch).href})`;
- const notice='部分文件未能保存为可跨端打开的版本。';
  try{
   writeFileSync(path,'# Final bytes');writeFileSync(scratch,'private draft');
   f.setScript(async(main)=>{
@@ -304,12 +302,13 @@ test('a direct native answer delivers its linked file, excluding the commentary 
   await f.app.start();await f.app.message('Prepare a file','direct-file');
   const snapshot=await homerWebBridge(f.app).history!.state();
   const replies=snapshot.messages.filter(message=>message.role==='assistant'&&message.text);
-  assert.deepEqual(replies.map(message=>message.text),[final+'\n\n'+notice]);
-  const [message]=replies,[artifact]=snapshot.artifacts??[];
-  assert.equal(artifact?.destination,destination);assert.equal(message!.attachments?.length,1);
-  assert.equal(f.app.readCommittedMessage(message!.id,{requestId:'direct-file'})?.text,'Done. Download and Supplement\n\n'+notice);
+  assert.deepEqual(replies.map(message=>message.text),[final]);
+  const [message]=replies;
+  assert.equal(snapshot.artifacts?.length,0);assert.equal(message!.attachments,undefined);
   writeFileSync(path,'Replaced bytes');
-  assert.equal(f.app.readMessageFile({threadId:message!.threadId,messageId:message!.id,destination}).bytes.toString(),'# Final bytes');
+  assert.equal(f.app.readMessageFile({threadId:message!.threadId,messageId:message!.id,destination}).bytes.toString(),'Replaced bytes');
+  assert.throws(()=>f.app.readMessageFile({threadId:message!.threadId,messageId:message!.id,destination:pathToFileURL(scratch).href}),/message_file_scope_denied/);
+  assert.throws(()=>f.app.readMessageFile({threadId:message!.threadId,messageId:message!.id,destination:missing}),/artifact_missing/);
  }finally{await f.close();}
 });
 
@@ -345,14 +344,14 @@ test('a Worker return publishes one Main final with a desktop Markdown link',asy
   assert.equal(message!.status,'completed');
   assert.equal(f.app.readMessageFile({threadId:message!.threadId,messageId:message!.id,destination}).bytes.toString(),'# 方案');
   assert.throws(()=>f.app.readMessageFile({threadId:message!.threadId,messageId:message!.id,destination:privateLink}),/message_file_scope_denied/);
-  assert.equal(f.app.readCommittedMessage(message!.id,{taskId,taskVersion:1}),undefined);
+  assert.equal(f.app.readCommittedMessage(message!.id,{taskId,taskVersion:1})?.text,'方案已整理。');
   await f.restart();await f.app.idle();
   assert.deepEqual(readTestConversation(f.app).messages.filter(message=>message.text===final).map(message=>message.id),[message!.id]);
   assert.equal(backgroundTurns,1);
  }finally{await f.close();}
 });
 
-test('a final with a missing authorized file keeps the conclusion and shows the missing attachment',async()=>{
+test('a final with a missing local file keeps the conclusion and reports missing on open',async()=>{
  const f=chatFixture(),link=`[报告](${pathToFileURL(join(f.app.config.workspace,'missing.pdf')).href})`,final='结论已核对。'+link;
  try{
   f.setScript(async(main,text)=>{
@@ -371,7 +370,7 @@ test('a final with a missing authorized file keeps the conclusion and shows the 
   const reply=state.messages.find(message=>message.process?.sourceKind==='worker');
   assert.equal(reply?.status,'completed');
   assert.ok(reply.text.includes(final));
-  assert.match(reply.text,/部分文件未能保存/);
+  assert.throws(()=>f.app.readMessageFile({threadId:reply.threadId,messageId:reply.id,destination:pathToFileURL(join(f.app.config.workspace,'missing.pdf')).href}),/artifact_missing/);
   assert.equal(reply.attachments,undefined);
  }finally{await f.close();}
 });

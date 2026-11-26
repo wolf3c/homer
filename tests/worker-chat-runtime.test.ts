@@ -178,9 +178,10 @@ test('a goal edit leaves both original Runs live; Homer steers just the report a
     for(const e of workers)e.finish!({status:'completed',text:e===writer?link:'Fact checked'});
     await f.app.idle();
     assert.equal(reviewed,true);assert.equal(f.app.tasks.runs(taskId).length,2);
-    const final=f.app.history.list(f.app.store.meta('mainThread')!).find(m=>m.role==='assistant'&&m.audience==='user'&&m.attachments?.length);
+    const final=f.app.history.list(f.app.store.meta('mainThread')!).find(m=>m.role==='assistant'&&m.audience==='user'&&m.text===link);
     assert.equal(final?.taskVersion,1);
-    assert.deepEqual(f.app.readCommittedMessage(final!.id,{taskId,taskVersion:1})?.attachments,final!.attachments);
+    assert.equal(final!.attachments,undefined);
+    assert.equal(f.app.readMessageFile({threadId:final!.threadId,messageId:final!.id,destination:pathToFileURL(report).href}).bytes.toString(),'中文报告');
   }finally{await f.close();}
 });
 
@@ -825,8 +826,11 @@ test('selecting a broad working directory never authorizes host private files fo
       }
       return {status:'completed',text:'Checked'};
     });
-    await f.app.start();const text=await f.app.message('read','file-boundary-source');
-    assert.match(text,/部分文件未能保存/);
+    await f.app.start();
+    Object.assign(f.app,{hasChannelFileDelivery:()=>true});
+    const accepted=f.app.submitMessage({requestId:'file-boundary-source',text:'read'},{source:'channel_plugin',persist:()=>{}});
+    await f.app.idle();
+    assert.match(f.app.history.message(accepted.replyId)!.text,/部分文件未能保存/);
     const reply=f.app.store.db.prepare("SELECT replyId FROM conversation_inputs WHERE requestId='file-boundary-source'").get()!;
     const committed=f.app.readCommittedMessage(String(reply.replyId),{requestId:'file-boundary-source'});
     assert.equal(committed?.attachments?.length,1);

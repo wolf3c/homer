@@ -7,7 +7,7 @@ import {pathToFileURL} from 'node:url';
 import {commitSyntheticMessage} from './fixtures/synthetic-message.js';
 import {fixture} from './fixtures/worker-chat-host.js';
 
-test('a native final reuses the current reply and preserves selected attachment bytes across restart',async()=>{
+test('a native final retains its current file link without creating an attachment across restart',async()=>{
   const f=fixture();
   const path=join(f.app.config.workspace,'note.txt');
   const final=`Original reply. [Selected file](<${pathToFileURL(path).href}>)`;
@@ -32,7 +32,7 @@ test('a native final reuses the current reply and preserves selected attachment 
     const message=f.app.history.message(replyId)!;
     assert.equal(message.text,final);
     assert.equal(message.requestId,input.requestId);
-    assert.equal(message.attachments?.length,1);
+    assert.equal(message.attachments,undefined);
     assert.match(JSON.stringify(readTestConversation(f.app)),/Progress before the reply/);
     const replyOrder=(messages:readonly {requestId?:string|null;id:string;role:string;process?:unknown}[])=>messages
       .filter(message=>message.requestId==='original-input')
@@ -40,10 +40,8 @@ test('a native final reuses the current reply and preserves selected attachment 
     const visible=f.app.webHistoryPages().read(threadId,{}).messages;
     assert.deepEqual(replyOrder(visible),['user','process',replyId]);
     assert.equal(visible.some(row=>row.process?.items.some(item=>item.kind==='commentary'&&item.phase==='final_answer')),false);
-    const unrelated=f.app.history.add(threadId,'Unrelated reply');
-    const attachment={messageId:replyId,...message.attachments![0]!};
-    assert.throws(()=>f.app.readAttachment({...attachment,messageId:unrelated}),/media_scope_denied/);
-    unlinkSync(path);
+    const selector={threadId,messageId:replyId,destination:pathToFileURL(path).href};
+    writeFileSync(path,'current bytes');
     await f.restart();
     const restarted=f.app.webHistoryPages().read(threadId,{}).messages;
     assert.deepEqual(replyOrder(restarted),['user','process',replyId]);
@@ -51,9 +49,11 @@ test('a native final reuses the current reply and preserves selected attachment 
     assert.equal(f.app.history.message(replyId)!.text,final);
     assert.match(await f.app.message(input.text,input.requestId),/^重复请求的历史回执/);
     assert.equal(turns,1);
-    assert.equal(Buffer.from(f.app.readAttachment(attachment).data,'base64').toString(),'selected bytes');
+    assert.equal(f.app.readMessageFile(selector).bytes.toString(),'current bytes');
+    unlinkSync(path);
+    assert.throws(()=>f.app.readMessageFile(selector),/artifact_missing/);
     f.app.history.revokeMessage(threadId,replyId);
-    assert.throws(()=>f.app.readAttachment(attachment),/media_scope_denied/);
+    assert.throws(()=>f.app.readMessageFile(selector),/message_file_scope_denied/);
   }finally{await f.close();}
 });
 
@@ -80,17 +80,20 @@ test('confirmed historical replies retain their exact attachment grants across r
 test('a native final commit rollback abandons the file stage and leaves no publishable reply',async()=>{
   const f=fixture();
   try{
-    const path=join(f.app.config.workspace,'note.txt');writeFileSync(path,'Only one copy');
-    const text=`Only one reply. [File](<${pathToFileURL(path).href}>)`;
-    f.setScript(async()=>({status:'completed',text,messages:[{itemId:'answer',phase:'final_answer',text}]}));
     await f.app.start();
+    const threadId=f.app.store.meta('mainThread')!;
+    const {messageId,attachments}=commitSyntheticMessage(f.app,threadId,'Previously attached',
+      [{filename:'note.txt',content:'Only one copy'}]);
+    const {assetId,revision}=attachments[0]!;
+    const text=`Only one reply. [File](/api/media/${messageId}/${assetId}/${revision})`;
+    f.setScript(async()=>({status:'completed',text,messages:[{itemId:'answer',phase:'final_answer',text}]}));
     const db=f.app.store.db;
     db.exec("CREATE TEMP TRIGGER block_final_attachment BEFORE INSERT ON conversation_attachments BEGIN SELECT RAISE(ABORT,'synthetic_commit_failure'); END");
     await assert.rejects(f.app.message('Reply once','final-rollback'),/synthetic_commit_failure/);
-    assert.equal(db.prepare("SELECT state FROM operations WHERE kind='attachment_stage'").get()?.state,'failed');
+    assert.equal(db.prepare("SELECT count(*) n FROM operations WHERE kind='attachment_stage' AND state='failed'").get()?.n,1);
     assert.equal(db.prepare("SELECT count(*) n FROM operations WHERE kind='request_final'").get()?.n,0);
-    assert.equal(db.prepare('SELECT count(*) n FROM media_pins').get()?.n,0);
-    assert.equal(db.prepare('SELECT count(*) n FROM conversation_attachments').get()?.n,0);
+    assert.equal(db.prepare("SELECT count(*) n FROM media_pins WHERE scope LIKE 'operation:%'").get()?.n,0);
+    assert.equal(db.prepare('SELECT count(*) n FROM conversation_attachments').get()?.n,1);
     assert.equal(readTestConversation(f.app).messages.some(message=>message.text===text),false);
     await f.restart();
     await assert.rejects(f.app.message('Reply once','final-rollback'),/request_interrupted_use_new_id/);
@@ -109,7 +112,9 @@ test('a path alias cannot attach a protected runtime file',async()=>{
     const text=`Protected. [Original](<${pathToFileURL(path).href}>) [Alias](<${pathToFileURL(alias).href}>)`;
     f.setScript(async()=>({status:'completed',text,messages:[{itemId:'answer',phase:'final_answer',text}]}));
     await f.app.start();
-    assert.equal(await f.app.message('Try the test alias','check-runtime-alias'),text+'\n\n部分文件未能保存为可跨端打开的版本。');
+    assert.equal(await f.app.message('Try the test alias','check-runtime-alias'),text);
+    const message=f.app.history.list(f.app.store.meta('mainThread')!).find(row=>row.text===text)!;
+    for(const file of [path,alias])assert.throws(()=>f.app.readMessageFile({threadId:message.threadId,messageId:message.id,destination:pathToFileURL(file).href}),/artifact_path_denied|artifact_missing/);
     assert.equal(f.app.store.db.prepare("SELECT count(*) n FROM conversation_attachments").get()!.n,0);
   }finally{await f.close();}
 });

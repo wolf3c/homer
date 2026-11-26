@@ -2,7 +2,7 @@ import type{PreviewAnnotation,PreviewSource,PreviewScreenshot}from'./preview-ref
 
 // Page state is owned by Electron, annotation notes by the existing composer.
 export type BrowserPage={id:string;threadId:string;owner:string;url:string;title:string;document:number;control:'user'|'agent';locked?:boolean;agentAssigned?:boolean;source:PreviewSource;resource?:string;hasOriginal?:true;loading?:boolean;error?:string;fileError?:string;locationDenied?:true;locationApproval?:string};
-export type PreviewLinkResult={page:BrowserPage}|{messageId:string;destination:string;title:string}|{attachment:{messageId:string;assetId:string;revision:number;resource?:string;sha256?:string;title:string}};
+export type PreviewLinkResult={page:BrowserPage}|{messageId:string;destination:string;title:string;resource?:string}|{attachment:{messageId:string;assetId:string;revision:number;resource?:string;sha256?:string;title:string}};
 export type BrowserAnnotationState={document:number;active:boolean;revision:number;epoch:number;notes:PreviewAnnotation[];focusId?:string;focusRequest?:string;historyNote?:PreviewAnnotation};
 export type BrowserCaptureImage={data:string;hash:string;width:number;height:number};
 export type BrowserCaptureRegion=Omit<PreviewScreenshot,'assetId'|'revision'>&{noteId:string;hash:string};
@@ -12,9 +12,9 @@ export type BrowserAnnotationReply=BrowserAnnotationState&{changeId?:string;erro
 type PreviewDocument={pageId:string;document:number};
 export type PreviewMoreAction={threadId:string}&(
  {action:'browser';page:PreviewDocument}|
- {action:'reveal'|'open';file:{messageId:string;destination:string};page?:PreviewDocument}|
- {action:'download'|'open';attachment:Extract<PreviewSource,{kind:'attachment'}>;page?:PreviewDocument}|
- {action:'reveal';attachment:{messageId:string;assetId:string;revision:number;sha256?:string};resource?:string;page?:PreviewDocument}
+ {action:'reveal'|'open';file:{messageId:string;destination:string;resource?:string};page?:PreviewDocument}|
+ {action:'download';attachment:Extract<PreviewSource,{kind:'attachment'}>;page?:PreviewDocument}|
+ {action:'reveal'|'open';attachment:{messageId:string;assetId:string;revision:number;sha256?:string};resource?:string;page?:PreviewDocument}
 );
 export type PreviewMoreResult={requested:true}|{download:{filename:string;mime:string;bytes:ArrayBuffer}};
 export type MessageFileOperation=boolean|'open';
@@ -25,7 +25,7 @@ export function previewFileCanReveal(platform?:string){
 }
 
 export function previewFileCanOpen(filename:string){
- return /\.(?:txt|md|markdown|csv|tsv|json|pdf|html?|png|jpe?g|gif|webp|bmp|tiff?|mp3|wav|m4a|ogg|mp4|m4v|mov|webm)$/i.test(filename);
+ return /\.(?:txt|md|markdown|csv|tsv|json|ts|tsx|jsx|css|xml|yaml|yml|toml|ini|log|c|h|cpp|hpp|rs|go|java|patch|diff|zip|7z|rar|tar|gz|bz2|xz|docx|xlsx|pptx|odt|ods|odp|pdf|html?|png|jpe?g|gif|webp|bmp|tiff?|mp3|wav|m4a|ogg|flac|mp4|m4v|mov|webm|mkv|avi)$/i.test(filename);
 }
 export type BrowserPreviewBridge={
  platform?:string;

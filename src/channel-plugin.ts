@@ -250,6 +250,15 @@ export class ChannelPlugin {
     }
     return sources;
   }
+  hasFileDeliveryRoute(scope:{requestId:string}|{taskId:string}){
+    const match='requestId' in scope
+      ?this.db.prepare('SELECT bindingId,id AS requestId FROM channel_requests WHERE id=?').get(scope.requestId)
+      :this.db.prepare("SELECT bindingId,json_extract(requests,'$[0]') AS requestId FROM channel_subscriptions WHERE taskId=? AND revokedAt IS NULL").get(scope.taskId);
+    if(!match||typeof match.requestId!=='string'||typeof match.bindingId!=='string')return false;
+    const binding=this.binding(match.bindingId);
+    return !!binding&&this.groupAllowed(binding.id,this.groupRoute(match.requestId));
+  }
+
   private subscription(id:string) {
     return this.db.prepare('SELECT * FROM channel_subscriptions WHERE id=? AND revokedAt IS NULL').get(id) as Subscription|undefined;
   }

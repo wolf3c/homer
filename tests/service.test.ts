@@ -166,6 +166,8 @@ function fixture(
       return new CodexEngine({...config,codexBin:join(base,"missing-codex")},options,handle);
     return new Fake(options,handle);
   });
+  // These scenarios exercise subscribed Worker delivery through the host.
+  Object.assign(app,{hasChannelFileDelivery:(scope:{taskId?:string})=>!!scope.taskId});
   cleanup.push(async()=>{mainStopFails=false;await app.close().catch(()=>{});rmSync(base,{recursive:true,force:true});});
   return {app,messages,workerEngines,engineOptions,
     respondTo(message:string,response:Record<string,unknown>){scriptedMessages.set(message,response);},

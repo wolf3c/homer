@@ -8,7 +8,7 @@ import{ArrowLeft,ArrowRight,RotateCw,MapPin,Clock,X,ChevronRight}from'lucide-rea
 import{TooltipIconButton}from'./vendor/assistant-ui/attachment-icon-button';
 import{PreviewToolbar}from'./preview-toolbar';
 import{AnnotationButton}from'./annotation-button';
-import{attachmentMoreItems,attachmentRevealItems,localMoreItems,PreviewMoreMenu,runPreviewMore,type PreviewMoreItem}from'./preview-more';
+import{attachmentMoreItems,attachmentResourceItems,localMoreItems,PreviewMoreMenu,runPreviewMore,type PreviewMoreItem}from'./preview-more';
 declare global{interface Window{homerBrowserPreview?:BrowserPreviewBridge;}}
 export const BrowserPreviewContext=createContext<{openLink:(url:string,trigger:HTMLAnchorElement)=>boolean;openReference:(reference:PreviewRequest,id:string,history?:boolean)=>void}>({openLink:()=>false,openReference:()=>{}});
 async function requestPreview<T>(threadId:string,source:PreviewSource,target:{url?:string;href?:string;show?:false}):Promise<T>{
@@ -126,12 +126,12 @@ export function BrowserPreview({page,annotationDraft,onReference,enabled:referen
    items=[{label:'在默认浏览器中打开',input:{...target,action:'browser'}}];
   else if(url.hostname===page.id&&url.protocol==='homer-preview:'){
    const source=page.source;
-   if(source.kind==='message-file'&&url.pathname==='/local/index.html'&&!url.search)
+   if(source.kind==='message-file'&&url.pathname==='/local/'+(source.resource??'index.html')&&!url.search)
     items=localMoreItems({...target,file:source},source.title,locationBridge.platform);
    else if(source.kind==='attachment'&&url.pathname==='/attachment/'+(page.resource??'index.html'))
     items=page.resource
-     ?page.hasOriginal?attachmentRevealItems({...target,attachment:source,resource:page.resource},locationBridge.platform):[]
-     :attachmentMoreItems({...target,attachment:source},page.hasOriginal,locationBridge.platform);
+     ?page.hasOriginal?attachmentResourceItems({...target,attachment:source,resource:page.resource},page.resource,locationBridge.platform):[]
+     :attachmentMoreItems({...target,attachment:source});
   }
  }
  function dismissLocation(restore=false){

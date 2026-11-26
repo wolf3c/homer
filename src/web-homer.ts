@@ -353,7 +353,7 @@ export function withTaskSources(db:DatabaseSync,messages:readonly DisplayMessage
 }
 import { readTaskOverview, readTaskDetail, readTaskSummary } from './task-overview.js';
 import { businessOptions,projectQuestions } from './question-schema.js';
-import {revealAttachmentFile} from './artifact-reveal.js';
+import {attachmentSourcePath,revealAttachmentFile} from './artifact-reveal.js';
 import type { Homer } from "./service.js";
 import { CONVERSATION_VIEW,type WebBridge,type DispatchQueuePage,type WebArtifact,type MessageAttachment,type WebApproval } from "./web-contract.js";
 
@@ -434,7 +434,7 @@ export function homerWebBridge(app: Homer,{draftUpload=true}:{draftUpload?:boole
       const asset=app.media.asset(ref);
       if(!app.media.originalAvailable(asset)||!asset.hash)return [];
       return [{...ref,id:JSON.stringify([message.id,ref.assetId,ref.revision]),messageId:message.id,
-        title:asset.filename,sha256:asset.hash,size:asset.size,...(destinations[index]?{destination:destinations[index]}:{})}];
+        title:asset.filename,sha256:asset.hash,size:asset.size,...(attachmentSourcePath(app.store.db,asset,true)?{localOriginal:true as const}:{}),...(destinations[index]?{destination:destinations[index]}:{})}];
     });
   });
   const taskFiles=(id:string)=>{
@@ -446,7 +446,7 @@ export function homerWebBridge(app: Homer,{draftUpload=true}:{draftUpload?:boole
   };
   const origin=async(input:MessageAttachment)=>{
     const message=app.attachmentMessage(input);
-    app.media.readAttachment(input);
+    if(!attachmentSourcePath(app.store.db,app.media.asset(input),true))app.media.readAttachment(input);
     return {message,files:files([message])};
   };
   const pageReader=()=>app.webHistoryPages();

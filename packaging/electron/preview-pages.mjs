@@ -1,26 +1,13 @@
 import{WebContentsView,session,protocol,shell,dialog}from'electron';
-import{constants,openSync,readSync,closeSync,fstatSync,readFileSync,writeFileSync,renameSync,mkdirSync,readdirSync,lstatSync,realpathSync,rmSync}from'node:fs';
-import{mkdtemp,writeFile,rm}from'node:fs/promises';
+import{constants,openSync,readSync,closeSync,fstatSync,readFileSync,writeFileSync,renameSync,lstatSync,realpathSync}from'node:fs';
 import{isAbsolute,join,posix}from'node:path';
 import{createHash,randomUUID}from'node:crypto';
 import{previewAutomation}from'./preview-automation.mjs';
 
 export function registerPreviewScheme(){protocol.registerSchemesAsPrivileged([{scheme:'homer-preview',privileges:{standard:true,secure:true,supportFetchAPI:true}}]);}
-export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,uiCaller,fetchAttachment,fetchMessageFile,actOnMessageFile,fileCanOpen=()=>false,openFilesDirectory,permissionFile,permissionEvent}){
+export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,uiCaller,fetchAttachment,fetchMessageFile,actOnMessageFile,fileCanOpen=()=>false,permissionFile,permissionEvent}){
  const pages=new Map(),pending=new Map();let selected,cover,layoutFrame,layoutRevision=0;
  const locked=p=>!!p.lockTurn;
- function clearExpiredOpenFiles(){
-  if(!openFilesDirectory)return;
-  try{
-   const cutoff=Date.now()-24*60*60*1000;
-   for(const entry of readdirSync(openFilesDirectory,{withFileTypes:true})){
-    if(!entry.isDirectory()||!/^snapshot-[a-z0-9]{6}$/i.test(entry.name))continue;
-    const path=join(openFilesDirectory,entry.name);
-    try{if(lstatSync(path).mtimeMs<cutoff)rmSync(path,{recursive:true,force:true});}catch{/* Retry after the next launch or open. */}
-   }
-  }catch{/* The directory may not exist yet. */}
- }
- clearExpiredOpenFiles();
  async function openFile(path,expected){
   if(!fileCanOpen(path))throw Error('preview_file_open_unsupported');
   const fd=openSync(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
@@ -183,7 +170,7 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
   });
   view.webContents.on('will-navigate',(event,url)=>{
    if(p.source.kind==='message-file'){
-    if(url.split('#')[0]!=='homer-preview://'+id+'/local/index.html')event.preventDefault();
+    if(url.split('#')[0]!=='homer-preview://'+id+'/local/'+(p.source.resource??'index.html'))event.preventDefault();
    }else if(p.resource&&url.startsWith('homer-preview:')&&url.split('#')[0]!==view.webContents.getURL().split('#')[0]
     ||!/^https?:/.test(url)&&!url.startsWith('homer-preview://'+id+'/')&&url!=='about:blank')event.preventDefault();
   });
@@ -194,9 +181,13 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
    const url=new URL(request.url),p=page(url.hostname),s=p.source;
    if(p.view.webContents.session!==previewSession)throw Error('preview_source_mismatch');
    if(s.kind==='message-file'){
-    if(url.pathname!=='/local/index.html'||request.method!=='GET'||url.search)return new Response(null,{status:403});
+    if(!url.pathname.startsWith('/local/')||request.method!=='GET')return new Response(null,{status:403});
+    const root='/local/'+(s.resource??'index.html');
     const document=p.document;
-    const response=await fetchMessageFile(p.threadId,s).catch(()=>undefined);
+    const response=await fetchMessageFile(p.threadId,s,url.pathname===root?s.resource:posix.relative('/local',url.pathname)).catch(()=>undefined);
+    if(url.pathname!==root)return response?.ok
+      ?new Response(response.body,{headers:{'Content-Type':response.headers.get('Content-Type')??'application/octet-stream'}})
+      :new Response(null,{status:response?.status??403});
     const html=response?.ok&&response.headers.get('Content-Type')?.split(';')[0]==='text/html';
     if(!html){
      const failure=response&&!response.ok?await response.json().catch(()=>null):null;
@@ -204,7 +195,7 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
      return new Response('来源已不可用',{status:403});
     }
     if(p.document===document&&p.fileError){p.fileError=undefined;changed();}
-    return new Response(await response.arrayBuffer(),{headers:{'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':"default-src http: https: data: blob:; script-src 'unsafe-inline' 'unsafe-eval' http: https: data: blob:; style-src 'unsafe-inline' http: https:; connect-src http: https: ws: wss:; frame-src about: blob: http: https:; sandbox allow-scripts allow-forms"}});
+    return new Response(await response.arrayBuffer(),{headers:{'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':"default-src homer-preview: http: https: data: blob:; script-src 'unsafe-inline' 'unsafe-eval' homer-preview: http: https: data: blob:; style-src 'unsafe-inline' homer-preview: http: https:; connect-src http: https: ws: wss:; frame-src about: blob: http: https:; sandbox allow-scripts allow-forms"}});
    }
    if(s.kind!=='attachment')throw Error('preview_source_mismatch');
    const root=!p.resource&&url.pathname==='/attachment/index.html';
@@ -264,7 +255,7 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
    try{
     const p=visibleUserPage(event);
     if(!p||typeof href!=='string'||href.length>16000)return false;
-    const path=p.source.kind==='message-file'?'/local/index.html':'/attachment/'+(p.resource??'index.html');
+    const path=p.source.kind==='message-file'?'/local/'+(p.source.resource??'index.html'):'/attachment/'+(p.resource??'index.html');
     if(p.view.webContents.getURL().split('#')[0]!=='homer-preview://'+p.id+path)return false;
     if(p.resource&&!/^(?:https?:|file:|\/(?![\\/])|[a-z]:(?:[\\/]|%5c))/i.test(href))return false;
     window().webContents.send('homer:preview:link',{page:publicPage(p),href});
@@ -302,7 +293,7 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
  function atFileDocument(p,allowResource=false){
   const address=p.view.webContents.getURL().split('#')[0];
   const root='homer-preview://'+p.id;
-   return p.source.kind==='message-file'?address===root+'/local/index.html':
+   return p.source.kind==='message-file'?address===root+'/local/'+(p.source.resource??'index.html'):
     p.source.kind==='attachment'&&(!p.resource||allowResource)&&address.split('?')[0]===root+'/attachment/'+(p.resource??'index.html');
  }
  ipcMain.handle('homer:preview:more',async(event,input)=>{
@@ -321,19 +312,20 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
    try{await shell.openExternal(address);}catch{throw Error('preview_system_open_failed');}
    return {requested:true};
   }
-  if(!['open','reveal','download'].includes(action)||p&&!atFileDocument(p,action==='reveal'))throw Error('preview_document_changed');
+  if(!['open','reveal','download'].includes(action)||p&&!atFileDocument(p,action!=='download'))throw Error('preview_document_changed');
   const source=p?.source;
   if(source?.kind==='message-file'||!p&&input.file){
    if(action==='download'||!actOnMessageFile)throw Error('preview_system_action_unavailable');
-   const {messageId,destination}=source??input.file;
-   return actOnMessageFile(action,{threadId:input.threadId,messageId,destination,page:input.page});
+   const {messageId,destination,resource}=source??input.file;
+   return actOnMessageFile(action,{threadId:input.threadId,messageId,destination,resource,page:input.page});
   }
   const attachment=source??input.attachment;
-  if(action==='reveal'){
+  if(action==='reveal'||action==='open'&&(p?.resource||input.resource)){
    if(!actOnMessageFile||!attachment||p&&attachment.kind!=='attachment')throw Error('preview_source_mismatch');
    const {messageId,assetId,revision,sha256}=attachment;
    return actOnMessageFile(action,{threadId:input.threadId,attachment:{messageId,assetId,revision,sha256},resource:p?p.resource:input.resource,page:input.page});
   }
+  if(action!=='download')throw Error('preview_file_open_unsupported');
   if(attachment?.kind!=='attachment'||typeof attachment.title!=='string'
    ||typeof attachment.sha256!=='string'||!/^[a-f0-9]{64}$/.test(attachment.sha256))
    throw Error('preview_source_mismatch');
@@ -345,20 +337,7 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
   if(createHash('sha256').update(new Uint8Array(bytes)).digest('hex')!==attachment.sha256)
    throw Error('preview_source_mismatch');
   guard();
-  if(action==='download')return {download:{filename:attachment.title,mime:response.headers.get('Content-Type')??'',bytes}};
-  if(!openFilesDirectory||!fileCanOpen(attachment.title))throw Error('preview_file_open_unsupported');
-  clearExpiredOpenFiles();
-  mkdirSync(openFilesDirectory,{recursive:true,mode:0o700});
-  const folder=await mkdtemp(join(openFilesDirectory,'snapshot-'));
-  const path=join(folder,'Preview'+attachment.title.slice(attachment.title.lastIndexOf('.')));
-  try{
-   await writeFile(path,new Uint8Array(bytes),{flag:'wx',mode:0o600});
-   guard();
-   return await openFile(path);
-  }catch(error){
-   await rm(folder,{recursive:true,force:true}).catch(()=>{});
-   throw error;
-  }
+  return {download:{filename:attachment.title,mime:response.headers.get('Content-Type')??'',bytes}};
  });
  for(const method of ['list','present','control','annotations','reply','location-grants','revoke-location'])ipcMain.handle('homer:preview:'+method,async(event,input)=>{
   if(!uiCaller(event))throw Error('preview_sender_denied');
@@ -405,10 +384,10 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
    if(typeof input.path!=='string'||!isAbsolute(input.path))throw Error('preview_system_action_unavailable');
    if(input.page!==undefined){
     const p=currentMorePage(actor.threadId,input.page),source=p.source;
-    if(!atFileDocument(p,action==='reveal-file'))throw Error('preview_document_changed');
+    if(!atFileDocument(p,true))throw Error('preview_document_changed');
     const matches=source.kind==='message-file'
-     ?source.messageId===input.file?.messageId&&source.destination===input.file?.destination
-     :source.kind==='attachment'&&action==='reveal-file'&&source.messageId===input.attachment?.messageId
+     ?source.messageId===input.file?.messageId&&source.destination===input.file?.destination&&source.resource===input.file?.resource
+     :source.kind==='attachment'&&(action==='reveal-file'||!!p.resource)&&source.messageId===input.attachment?.messageId
       &&source.assetId===input.attachment?.assetId&&source.revision===input.attachment?.revision&&p.resource===input.resource;
     if(!matches)throw Error('preview_document_changed');
    }else if(selected)throw Error('preview_document_changed');
@@ -419,9 +398,6 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
    if(!actual.isFile()||actual.nlink!==1||actual.dev!==input.dev||actual.ino!==input.ino||canonical!==input.path)
     throw Error('artifact_path_denied');
    if(action==='open-file')return openFile(input.path,input);
-   const version=input.originalVersion;
-   if(version&&(actual.size!==version.size||actual.mtimeMs!==version.mtimeMs||actual.ctimeMs!==version.ctimeMs))
-    throw Error('preview_original_changed');
    try{shell.showItemInFolder(input.path);}catch{throw Error('preview_system_open_failed');}
    return {requested:true};
   }
@@ -445,7 +421,7 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
    if(existing){if(input.user&&input.source.kind==='message-file'&&!existing.loading&&!locked(existing)&&!existing.inFlight)existing.view.webContents.reload();return publicPage(existing);}
    const p=make({...actor,source:input.source,url:input.url});if(!input.user)acquire(p,turn);p.agentAssigned=!input.user;p.loading=true;
    p.resource=input.resource;
-   const target=input.url??(input.source.kind==='message-file'?'homer-preview://'+p.id+'/local/index.html':input.source.kind==='attachment'?'homer-preview://'+p.id+'/attachment/'+(p.resource??'index.html'):input.source.url);
+   const target=input.url??(input.source.kind==='message-file'?'homer-preview://'+p.id+'/local/'+(input.source.resource??'index.html'):input.source.kind==='attachment'?'homer-preview://'+p.id+'/attachment/'+(p.resource??'index.html'):input.source.url);
    p.openingUrl=target;
    const loaded=p.view.webContents.loadURL(target).catch(error=>{
     if(!p.closed){p.loading=false;if(!p.resultUnknown)p.error=error.message;changed();}

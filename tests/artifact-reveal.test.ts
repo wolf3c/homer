@@ -8,7 +8,7 @@ import {revealAttachmentFile} from '../src/artifact-reveal.js';
 import type {BrowserTransport} from '../src/browser-preview.js';
 import {createWebServer} from '../src/web-server.js';
 
-test('reveal requires a current message grant and verifies the original or retained snapshot',async()=>{
+test('reveal requires a current message grant and uses only the verified current original',async()=>{
  const f=htmlAttachmentFixture(),calls:string[][]=[];
  const options={platform:'darwin',launch:async(command:string,args:string[])=>{calls.push([command,...args]);}};
  try{
@@ -22,22 +22,22 @@ test('reveal requires a current message grant and verifies the original or retai
   await assert.rejects(()=>revealAttachmentFile(reveal(),{...options,platform:'linux'}),/artifact_reveal_unsupported/);
   await assert.rejects(()=>revealAttachmentFile(reveal(),{...options,launch:async()=>{throw Error('private path');}}),/artifact_reveal_failed/);
   writeFileSync(f.original,'same name, different version');
-  assert.deepEqual(reveal(),{path:sent.path,target:'snapshot'});
+  assert.deepEqual(reveal(),{path:f.original,target:'source'});
   unlinkSync(f.original);
-  assert.deepEqual(reveal(),{path:sent.path,target:'snapshot'});
+  assert.throws(reveal);
   symlinkSync(f.protectedFile,f.original);
-  assert.deepEqual(reveal(),{path:sent.path,target:'snapshot'});
+  assert.throws(reveal,/artifact_path_denied/);
   const op=f.media.asset(sent).originOperationKey!;
   const update=f.store.db.prepare('UPDATE operations SET detailsJson=? WHERE id=?');
   for(const inputs of [null,[],['invalid'],[{path:f.protectedFile}]]){
    update.run(JSON.stringify({inputs,sources:[null]}),op);
-   assert.deepEqual(reveal(),{path:sent.path,target:'snapshot'});
+   assert.throws(reveal,/artifact_source_unavailable|artifact_path_denied/);
   }
+  update.run(JSON.stringify({inputs:[{path:f.original}],sources:[null]}),op);
+  unlinkSync(f.original);
+  writeFileSync(f.original,'replacement original');
   unlinkSync(sent.path);
-  symlinkSync(f.protectedFile,sent.path);
-  assert.throws(reveal,/media_file_denied/);
-  unlinkSync(sent.path);
-  assert.throws(reveal);
+  assert.deepEqual(reveal(),{path:f.original,target:'source'});
   f.history.revokeMessage(f.threadId,sent.messageId);
   assert.throws(reveal,/media_scope_denied/);
   assert.equal(calls.length,1);
@@ -98,15 +98,32 @@ test('desktop Preview reveals only the verified original or the authorized relat
   await expectError({...body,attachment:{...body.attachment,sha256:'0'.repeat(64)}},'preview_source_mismatch');
   if(process.platform!=='win32'&&process.getuid?.()!==0){
    chmodSync(f.original,0o000);
-   try{await expectError(body,'artifact_path_denied');}
+   try{assert.equal((await action(body)).status,200);calls.pop();}
    finally{chmodSync(f.original,0o600);}
   }
   const changed=Buffer.from(f.bytes);changed[0]=32;writeFileSync(f.original,changed);
-  await expectError(body,'preview_original_changed');
+  assert.equal((await action(body)).status,200);
   unlinkSync(f.original);
   await expectError(body,'artifact_missing');
   f.history.revokeMessage(f.threadId,messageId);
   await expectError(body,'media_scope_denied');
-  assert.deepEqual(calls,[f.original,child]);
+  assert.deepEqual(calls,[f.original,child,f.original]);
  }finally{await server.close();f.close();}
+});
+
+test('a legacy attachment uses its current original only with direct source evidence',async()=>{
+ const f=htmlAttachmentFixture();
+ try{
+  const sent=f.send(),{messageId,assetId,revision}=sent;
+  const input={threadId:f.threadId,messageId,destination:'/api/media/'+[messageId,assetId,revision].join('/')};
+  writeFileSync(f.original,'<h1>Current</h1>');
+  assert.equal(f.app.readMessageFile(input).bytes.toString(),'<h1>Current</h1>');
+  assert.equal((await f.app.messageFileInfo(input)).kind,'local');
+  assert.equal((await f.bridge.media!.origin!(sent)).files[0]?.localOriginal,true);
+  const stage=f.media.asset(sent).originOperationKey!;
+  f.store.db.prepare("UPDATE operations SET detailsJson=json_set(detailsJson,'$.destinations',json('[]')) WHERE id=?").run(stage);
+  assert.equal((await f.bridge.media!.origin!(sent)).files[0]?.localOriginal,undefined);
+  assert.throws(()=>f.app.readMessageFile(input),/artifact_source_unavailable/);
+  assert.deepEqual(Buffer.from(f.app.readAttachment(sent).data,'base64'),f.bytes);
+ }finally{f.close();}
 });
