@@ -71,6 +71,90 @@ export function withCreatedTasks(db:DatabaseSync,messages:readonly DisplayMessag
  });
 }
 
+function withFollowupTaskSources(db:DatabaseSync,messages:DisplayMessage[],threadId:string):DisplayMessage[]{
+ const visible=messages.filter(message=>message.role==='assistant'&&message.threadId===threadId&&message.revokedAt==null&&message.requestId&&
+  (message.text.trim()||message.attachments?.length||message.finalAnswers?.some(answer=>answer.text.trim())));
+ const candidates=visible.filter(message=>message.process?.sourceKind==='user'&&message.process.threadId===threadId&&message.process.messageId===message.id);
+ const files=visible.filter(message=>!message.process&&message.audience==='user'&&message.status==='completed'&&
+  message.operationKey==='request-final:'+message.id);
+ const publications=new Map<string,{processId:string;inputId:string}>();
+ if(files.length){
+  const fileRequests=new Map(files.map(message=>[message.id,message.requestId]));
+  for(const row of db.prepare(`
+   SELECT o.operationId AS processId,json_extract(o.detailsJson,'$.inputMessageId') AS inputId,
+     json_extract(o.detailsJson,'$.requestId') AS requestId,json_extract(o.responseJson,'$.messageId') AS replyId
+   FROM json_each(?) k CROSS JOIN operations o ON o.id=k.value
+   WHERE o.kind='request_final' AND o.actorAgentId='host' AND o.scopeId='user-messages' AND o.state='confirmed'
+     AND o.id='request-final:'||json_extract(o.responseJson,'$.messageId')
+     AND EXISTS(SELECT 1 FROM meta n,json_each(n.value,'$.turnIds') turn
+       WHERE n.key='publicMainNode:v1:'||o.operationId AND turn.value=json_extract(o.detailsJson,'$.turnId'))
+  `).all(JSON.stringify(files.map(message=>message.operationKey)))){
+   if(typeof row.replyId==='string'&&typeof row.processId==='string'&&typeof row.inputId==='string'&&
+      typeof row.requestId==='string'&&fileRequests.get(row.replyId)===row.requestId){
+    publications.set(row.replyId,{processId:row.processId,inputId:row.inputId});
+   }
+  }
+ }
+ const inputIds=[...new Set([...candidates.flatMap(message=>message.process!.sourceMessageIds),...[...publications.values()].map(source=>source.inputId)])];
+ if(!inputIds.length)return messages;
+ const owners=db.prepare(`
+   SELECT p.id AS processId,p.messageId,c.replyId,i.id AS inputId,o.id AS operationKey,t.id AS taskId,t.title,r.version,r.id AS runId
+   FROM operations o
+   JOIN agent_messages i ON i.id=json_extract(o.detailsJson,'$.inputMessageId') AND i.kind='user_input'
+     AND i.targetRunId IS NULL AND i.recipientAgentId=o.actorAgentId AND i.senderAgentId='user:'||o.actorAgentId
+   JOIN conversation_inputs c ON c.requestId=json_extract(o.detailsJson,'$.sourceRequestId')
+     AND c.threadId=json_extract(o.detailsJson,'$.threadId') AND c.requestId=json_extract(i.payloadJson,'$.requestId')
+   JOIN operations accepted ON accepted.id=i.operationKey AND accepted.kind='user_accept'
+     AND accepted.state='confirmed' AND accepted.actorAgentId=i.senderAgentId AND accepted.scopeId=c.requestId
+     AND json_extract(accepted.responseJson,'$.messageId')=i.id AND json_extract(accepted.responseJson,'$.replyId')=c.replyId
+   JOIN conversation_messages reply ON reply.id=c.replyId AND reply.threadId=c.threadId AND reply.requestId=c.requestId
+     AND reply.role='assistant' AND reply.revokedAt IS NULL
+   JOIN web_process_ids p ON p.threadId=c.threadId AND p.requestId=c.requestId AND p.replyId=c.replyId
+     AND p.sourceKind='user' AND p.position IS NOT NULL
+   JOIN meta n ON n.key='publicMainNode:v1:'||p.id
+   JOIN conversation_messages anchor ON anchor.id=p.messageId AND anchor.threadId=c.threadId
+     AND anchor.role='assistant' AND anchor.revokedAt IS NULL
+   JOIN agent_messages w ON w.id=json_extract(o.responseJson,'$.messageId') AND w.operationKey=o.id
+     AND w.kind='worker_input' AND w.senderAgentId=o.actorAgentId AND w.taskId=o.scopeId
+   JOIN runs r ON r.id=w.targetRunId AND r.id=json_extract(o.responseJson,'$.runId')
+     AND r.taskId=w.taskId AND r.version=w.taskVersion AND r.sourceRequestId=c.requestId
+     AND r.workerId=json_extract(o.responseJson,'$.workerId') AND w.recipientAgentId='worker:'||r.workerId
+   JOIN task_versions v ON v.taskId=r.taskId AND v.version=r.version
+     AND (v.sourceRequestId IS NULL OR EXISTS(SELECT 1 FROM conversation_inputs source
+       WHERE source.requestId=v.sourceRequestId AND source.threadId=c.threadId))
+   JOIN tasks t ON t.id=v.taskId
+   WHERE o.actorAgentId=(SELECT value FROM meta WHERE key='mainAgentId')
+     AND o.kind='worker_message' AND o.state='confirmed' AND c.threadId=?
+     AND json_extract(o.detailsJson,'$.inputMessageId') IN (SELECT value FROM json_each(?))
+     AND json_extract(o.responseJson,'$.route')='followup' AND json_extract(o.responseJson,'$.state')='queued'
+     AND json_extract(o.responseJson,'$.operationKey')=o.id AND json_extract(o.responseJson,'$.taskId')=r.taskId
+     AND json_extract(o.responseJson,'$.version')=r.version
+     AND (SELECT u.audience='user' AND u.revokedAt IS NULL AND u.status!='cancelled'
+       FROM conversation_messages u WHERE u.requestId=c.requestId AND u.threadId=c.threadId AND u.role='user'
+       ORDER BY u.rowid DESC LIMIT 1)
+     AND EXISTS(SELECT 1 FROM json_each(n.value,'$.sourceMessageIds') input WHERE input.value=i.id)
+     AND EXISTS(SELECT 1 FROM json_each(n.value,'$.turnIds') turn WHERE turn.value=json_extract(o.detailsJson,'$.turnId'))
+   GROUP BY o.id HAVING count(*)=1 ORDER BY w.seq
+ `).all(threadId,JSON.stringify(inputIds)) as {processId:string;messageId:string;replyId:string;inputId:string;operationKey:string;taskId:string;title:string;version:number;runId:string}[];
+ const pageOwners=new Map(candidates.map(message=>[message.id,message.process!.id]));
+ const sources=new Map<string,TaskMessageSource[]>();
+ for(const owner of owners){
+  const {processId,messageId,replyId,inputId,operationKey,taskId,version,runId}=owner,title=publicActivityName(owner.title);
+  const publication=publications.get(replyId);
+  const displayId=publication?.processId===processId&&publication.inputId===inputId?replyId
+   :pageOwners.get(messageId)===processId?messageId:undefined;
+  if(!displayId||!title)continue;
+  const list=sources.get(displayId)??[];
+  list.push({key:JSON.stringify([threadId,displayId,operationKey]),target:{taskId,version,runId},title,icon:'CornerDownRight',
+   origin:{kind:'message',messageId:displayId,processId},phaseLabel:activityOutcomes.continue_queued,owner:'main',previewVerified:true});
+  sources.set(displayId,list);
+ }
+ return messages.map(message=>{
+  const followups=sources.get(message.id);
+  return followups?{...message,taskSources:[...(message.taskSources??[]),...followups]}:message;
+ });
+}
+
 // Read-only page enrichment. Inputs are the already-authorized persisted page,
 // never arbitrary caller IDs or an inbox listing. No inspect/ACK/file grants.
 export function withTaskSources(db:DatabaseSync,messages:readonly DisplayMessage[],threadId:string,includeCoveredSources=false):DisplayMessage[]{
@@ -384,7 +468,7 @@ export function homerWebBridge(app: Homer,{draftUpload=true}:{draftUpload?:boole
       return [{id:item.id,kind:item.kind,state:item.state as 'cancelled'|'expired',...(item.code?{code:item.code}:{}),sourceRequestId:item.authority.sourceRequestId,...(process?{processId:process.id}:{messageId:user!.id})}];
     });
     const db=app.store.db,thread=result.threadId;
-    const messages=withCreatedTasks(db,withTaskSources(db,result.messages,thread),thread);
+    const messages=withCreatedTasks(db,withFollowupTaskSources(db,withTaskSources(db,result.messages,thread),thread),thread);
     return {...result,artifacts,inactiveInteractions,inactiveMore,messages:withInteractionResponses(db,messages,thread).map(message=>({...message,...(message.process?{process:message.process}:{}),...(message.attachments?{media:message.attachments.map(ref=>app.media.view(ref))}:{}),...(message.source?.attachments?{source:{...message.source,media:message.source.attachments.map(ref=>app.media.view(ref))}}:{})}))};
   };
   const queuePage=(after=0)=>{const page=pageReader().queuePage(after);return {...page,items:page.items.map(item=>({...item,user:{...item.user,...(item.user.attachments?{media:item.user.attachments.map(ref=>app.media.view(ref))}:{})}}))};};

@@ -1,5 +1,6 @@
 import {test} from 'node:test';import assert from 'node:assert/strict';
-import {withCreatedTasks,withTaskSources} from '../src/web-homer.js';import {MainProcessHistory,type ProcessNode} from '../src/main-process.js';import {chatFixture} from './task-chat-fixture.js';import type {DisplayMessage} from '../src/conversation-projection.js';
+import {homerWebBridge,withCreatedTasks,withTaskSources} from '../src/web-homer.js';import {MainProcessHistory,type ProcessNode} from '../src/main-process.js';import {chatFixture} from './task-chat-fixture.js';import type {DisplayMessage} from '../src/conversation-projection.js';
+import type {Homer} from '../src/service.js';
 import {WorkerInteractions} from '../src/worker-interactions.js';
 import {WebHistoryPages} from '../src/web-history-pages.js';
 const node=(ids:string[],items:ProcessNode['items']=[]):ProcessNode=>({id:'process',threadId:'thread:main',seq:1,revision:1,sourceKind:'worker',sourceMessageIds:ids,messageId:'public',state:'worked',status:'completed',turnIds:['turn'],items});
@@ -98,6 +99,110 @@ test('creation provenance authenticates the actual returned Task and never a nei
   const task=f.create(),activity=f.tasks.captureActivity(f.actor,'task_create',{},task)!;const n={...node([],[{id:'create',kind:'tool' as const,seq:1,revision:1,label:'创建任务',status:'completed' as const,activity}]),sourceKind:'user' as const};
   assert.equal(withTaskSources(f.store.db,[message(n)],'thread:main')[0]!.taskSources?.[0]?.target.taskId,task.taskId);
   const other=f.create('Another task','another');activity.target={...activity.target!,taskId:other.taskId};assert.equal(withTaskSources(f.store.db,[message(n)],'thread:main')[0]!.taskSources,undefined);
+ }finally{f.close();}
+});
+
+test('confirmed queued follow-ups name only their original public Main reply',async()=>{
+ const f=chatFixture();try{
+  const title='同名事项',open=(operationId:string)=>{
+   const {taskId}=f.tasks.createTask(f.actor,{operationId,title,goal:'Initial task'});
+   const {workerId}=f.tasks.workerOpen(f.actor,{operationId:'open:'+operationId,taskId});
+   const run=f.start(workerId);f.tasks.endSegment(run.id,run.epoch,{status:'completed',text:'Original result'},true);
+   return {taskId,workerId};
+  };
+  const thread=f.actor.threadId!,request='followup',input=f.source(request),turn='turn:'+request;
+  const first=open('first'),second=open('second');
+  const actor={...f.actor,sourceRequestId:request,inputMessageId:input.messageId,turnId:turn};
+  const db=f.store.db,processes=new MainProcessHistory(db),owner='original-followup';
+  const interactions=new WorkerInteractions(db),reader=new WebHistoryPages(f.history,processes,f.inputs);
+  const bridge=homerWebBridge({...f,interactions,webReadEpoch:'followup-epoch',webHistoryPages:()=>reader,
+    finalAttachmentDestinations:()=>[],registerWebSurface(){}} as unknown as Homer);
+  const start=(id:string,turnId=turn)=>{
+   processes.start({id,threadId:thread,sourceKind:'user',sourceMessageIds:[input.messageId],messageId:id,replyMessageId:input.replyId,replyPolicy:'explicitFinal'},turnId);
+   f.history.record(id,thread,'','running',null,'internal');
+  };
+  const read=(query:Parameters<WebHistoryPages['read']>[1]={})=>bridge.history!.page({readEpoch:'followup-epoch',request:query});
+  const at=async()=> (await read({around:owner,limit:1})).messages.find(message=>message.id===owner);
+  start(owner);
+  assert.equal((await at())?.taskSources,undefined);
+  processes.agent(owner,{turnId:turn,itemId:'answer',phase:'final_answer',text:'已安排继续处理。',completed:false});
+  assert.equal((await at())?.taskSources,undefined);
+  const before=reader.revision;
+  const send=(workerId:string,operationId:string)=>f.tasks.workerMessage(actor,{operationId,workerId,text:'PRIVATE_FOLLOWUP'});
+  const receipt=send(first.workerId,'send-first'),other=send(second.workerId,'send-second');
+  assert.ok(reader.revision>before);
+  assert.equal(receipt.route,'followup');assert.equal(other.route,'followup');
+  const expected=[receipt,other].map(({taskId,version,runId})=>({taskId,version,runId}));
+  const sources=async()=> (await at())?.taskSources?.map(({target})=>target);
+  assert.deepEqual(await sources(),expected);
+  assert.deepEqual((await at())?.taskSources?.map(source=>[source.title,source.previewVerified]),[[title,true],[title,true]]);
+  assert.doesNotMatch(JSON.stringify(await at()),/PRIVATE_FOLLOWUP/);
+  assert.equal((await at())?.createdTasks,undefined);
+  assert.equal(f.tasks.run(receipt.runId).status,'queued');
+  const mismatch: [string,string][]=[
+   ["state='uncertain'",receipt.operationKey],
+   ["responseJson=json_set(responseJson,'$.route','blocked','$.state','blocked')",receipt.operationKey],
+   ["detailsJson=json_set(detailsJson,'$.turnId','wrong-turn')",receipt.operationKey],
+   ["detailsJson=json_set(detailsJson,'$.threadId','other-thread')",receipt.operationKey],
+   ["responseJson=json_set(responseJson,'$.runId','"+other.runId+"')",receipt.operationKey],
+  ];
+  for(const [patch,key] of mismatch){
+   db.exec('SAVEPOINT changed_followup');try{
+    db.prepare('UPDATE operations SET '+patch+' WHERE id=?').run(key);
+    assert.deepEqual(await sources(),expected.slice(1),patch);
+   }finally{db.exec('ROLLBACK TO changed_followup; RELEASE changed_followup');}
+  }
+  const failedRun=f.start(first.workerId);
+  f.tasks.endSegment(failedRun.id,failedRun.epoch,{status:'failed',text:''},true);
+  assert.equal(f.tasks.run(receipt.runId).status,'failed');
+  assert.deepEqual(await sources(),expected);
+  db.exec('SAVEPOINT mismatched_worker');try{
+   db.prepare("UPDATE agent_messages SET recipientAgentId='worker:unrelated' WHERE operationKey=?").run(receipt.operationKey);
+   assert.deepEqual(await sources(),expected.slice(1));
+  }finally{db.exec('ROLLBACK TO mismatched_worker; RELEASE mismatched_worker');}
+  processes.agent(owner,{turnId:turn,itemId:'answer',phase:'final_answer',text:'已安排继续处理。',completed:true});
+  processes.finish(owner,'completed','terminal-followup');
+  start('different-turn','different-turn');
+  const latest=await read({limit:1});assert.ok(latest.before);
+  assert.equal(latest.messages.find(message=>message.id==='different-turn')?.taskSources,undefined);
+  const older=await read({before:latest.before,limit:1});
+  assert.deepEqual(older.messages.find(message=>message.id===owner)?.taskSources?.map(({target})=>target),expected);
+  const preview=await read({taskId:first.taskId,limit:20});
+  assert.ok(preview.messages.every(message=>message.id!==owner));
+  const userId=f.history.inputs(thread,[request]).get(request)!.id;
+  for(const id of [userId,input.replyId]){
+   db.exec('SAVEPOINT revoked_followup');try{
+    assert.equal(f.history.revokeMessage(thread,id),true);
+    assert.equal(await sources(),undefined);
+   }finally{db.exec('ROLLBACK TO revoked_followup; RELEASE revoked_followup');}
+  }
+  db.exec('SAVEPOINT published_followup');try{
+   const operationKey='request-final:'+input.replyId;
+   db.prepare("UPDATE conversation_messages SET operationKey=?,text='已附上公开成果。',status='completed' WHERE id=?").run(operationKey,input.replyId);
+   db.prepare(`INSERT INTO operations(id,actorAgentId,scopeId,operationId,kind,payloadHash,state,detailsJson,responseJson)
+    VALUES(?,'host','user-messages',?,'request_final','synthetic','confirmed',?,?)`)
+    .run(operationKey,owner,JSON.stringify({requestId:request,inputMessageId:input.messageId,turnId:turn}),JSON.stringify({messageId:input.replyId}));
+   assert.equal(await sources(),undefined);
+   const published=async()=> (await read({around:input.replyId,limit:1})).messages.find(message=>message.id===input.replyId);
+   const originalPrepare=db.prepare,prepare=originalPrepare.bind(db);
+   let publicationPlan='',followupPlan='';
+   db.prepare=sql=>{
+    if(sql.includes('SELECT o.operationId AS processId')){
+     publicationPlan=prepare('EXPLAIN QUERY PLAN '+sql).all(JSON.stringify([operationKey])).map(row=>row.detail).join('\n');
+    }else if(sql.includes('SELECT p.id AS processId,p.messageId,c.replyId,i.id AS inputId')){
+     followupPlan=prepare('EXPLAIN QUERY PLAN '+sql).all(thread,JSON.stringify([input.messageId])).map(row=>row.detail).join('\n');
+    }
+    return prepare(sql);
+   };
+   try{assert.deepEqual((await published())?.taskSources?.map(({target})=>target),expected);}
+   finally{db.prepare=originalPrepare;}
+   assert.match(publicationPlan,/SEARCH o USING INDEX [^\n]+ \(id=\?\)/);
+   assert.match(followupPlan,/SEARCH o USING INDEX confirmed_worker_message_input \(actorAgentId=\? AND <expr>=\?\)/);
+   db.prepare("UPDATE operations SET detailsJson=json_set(detailsJson,'$.turnId','foreign-turn') WHERE id=?").run(operationKey);
+   assert.equal((await published())?.taskSources,undefined);
+  }finally{db.exec('ROLLBACK TO published_followup; RELEASE published_followup');}
+  start('conflicting-owner');
+  assert.equal(await sources(),undefined);
  }finally{f.close();}
 });
 
