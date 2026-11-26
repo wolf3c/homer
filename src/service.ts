@@ -3537,6 +3537,11 @@ export class Homer {
     }
     throw Error('invalid_tool_arguments');
   }
+  private taskNotesContext(notes?: string): {notes:string} | {notesStatus:'not_expanded'|'unreadable'} {
+    if (notes === undefined) return {notesStatus:'unreadable'};
+    if (Buffer.byteLength(JSON.stringify(notes)) > 4 * 1024) return {notesStatus:'not_expanded'};
+    return {notes};
+  }
   private async recursiveTool(actor:Actor,name:string,args:unknown,callId?:string){
     const context=this.mainContext;if(!context||actor.runId)throw Error('tool_scope_denied');this.validateMainContext(context);
     mainToolsForHash(this.store.meta('mainToolsHash'));
@@ -3564,7 +3569,18 @@ export class Homer {
       throw error;
     }
     if(staged&&object(result).route==='blocked')this.abandonMessageOperation(staged.key);
-    this.validateMainContext(context);return result;
+    this.validateMainContext(context);
+    if(name!=='worker_open'&&name!=='worker_message')return result;
+    const receipt=object(result);
+    const accepted=name==='worker_open'?receipt.state==='queued':
+      (receipt.route==='followup'&&receipt.state==='queued')||(receipt.route==='steer'&&receipt.state==='received');
+    if(!accepted||typeof receipt.taskId!=='string')return result;
+    try{
+      return {...receipt,...this.taskNotesContext(this.tasks.visibleTask(actor,receipt.taskId).notes)};
+    }catch{
+      // The dispatch has already committed. Failure to read context does not change its receipt.
+      return {...receipt,...this.taskNotesContext()};
+    }
   }
   private async recoverWorkerMessage(run:TaskRun){
     const context=this.mainContext,logical=run.threadId;
@@ -3676,10 +3692,15 @@ export class Homer {
     const workerReply=input.kind==='worker_reply'&&input.senderAgentId==='host';
     let currentTask;
     if(workerReply){
-      const task=this.store.db.prepare(`SELECT t.title,t.notes,v.goal,v.version FROM tasks t
-        JOIN task_versions v ON v.taskId=t.id AND v.version=t.headVersion WHERE t.id=?`).get(input.taskId);
-      currentTask=task?{title:task.title,goal:task.goal,notes:task.notes||undefined,
-        version:task.version===input.taskVersion?undefined:task.version}:'当前事项详情不可用';
+      try{
+        const task=this.store.db.prepare(`SELECT t.title,t.notes,t.historyState,v.goal,v.version FROM tasks t
+          JOIN task_versions v ON v.taskId=t.id AND v.version=t.headVersion WHERE t.id=?`).get(input.taskId);
+        currentTask=task?{title:task.title,goal:task.goal,
+          ...this.taskNotesContext(task.historyState==='visible'&&typeof task.notes==='string'?task.notes:undefined),
+          version:task.version===input.taskVersion?undefined:task.version}:this.taskNotesContext();
+      }catch{
+        currentTask=this.taskNotesContext();
+      }
     }
     if(operations.some(operation=>operation.kind==='send_user_message'&&operation.state==='confirmed'))context.explicitSent=true;
     const header=workerReply?'[内部协作输入 · Worker 回报]'

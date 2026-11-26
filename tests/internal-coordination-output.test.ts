@@ -3,11 +3,11 @@ import {readTestConversation} from './fixtures/read-test-conversation.js';
 // Real host, original replies and final answer projection; synthetic transport only.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {writeFileSync} from 'node:fs';
+import {existsSync,readFileSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {fixture,until} from './fixtures/worker-chat-host.js';
 import {homerWebBridge} from '../src/web-homer.js';
-import type {TurnResult} from '../src/engine.js';
+import {EngineRpcUnconfirmed,type TurnResult} from '../src/engine.js';
 
 for(const scenario of ['final','partial','failed','unknown','blocked','published','published-final','published-extra','unlinked-same-text','no-phase-adapter','image-error'] as const)test('internal phase boundary preserves original useful output and history: '+scenario,async()=>{
  const f=fixture();let taskId='',mainCloses=0,mainInterrupts=0;
@@ -119,4 +119,165 @@ for(const revoked of [false,true])test('a current archive receipt streams its Ma
   assert.equal(end.messages.filter(message=>message.text===final.text).length,1);
   assert.equal(end.messages.find(message=>message.id===id)?.status,'completed');
  }finally{release();await f.close();}
+});
+
+test('Main receives bounded notes from the accepted task without changing dispatch receipts',async()=>{
+ const f=fixture();
+ let first='',other='',workerId='';
+ const notices:any[]=[];
+ const observedErrors:unknown[]=[];
+ try{
+  f.setScript(async(main,text)=>{
+   try{
+    if(text==='setup'){
+     first=(await main.call('task_create',{title:'原事项',goal:'整理方案',notes:'仅原事项可见'})).taskId;
+     other=(await main.call('task_create',{title:'前置事项',goal:'释放写入窗口'})).taskId;
+     const opened=await main.call('worker_open',{taskId:other},'original-open');
+     workerId=opened.workerId;
+     assert.equal(opened.notes,'');
+     assert.equal(f.app.tasks.operation(opened.operationKey).responseJson?.includes('"notes"'),false);
+     await main.call('task_update',{taskId:other,notes:'等写入窗口释放'});
+     assert.equal((await main.call('worker_open',{taskId:other},'original-open')).notes,'等写入窗口释放');
+    }else if(text==='coordinate'){
+     const worker=f.engines.find(engine=>engine.options.role==='worker')!;
+     assert.equal((await main.call('worker_message',{workerId,message:'等窗口'})).notes,undefined);
+     worker.steer=async()=>({turnId:worker.turnId!});
+     const received=await main.call('worker_message',{workerId,message:'确认窗口'});
+     assert.equal(received.state,'received');
+     assert.equal(received.notes,'等写入窗口释放');
+     assert.notEqual(received.notes,f.app.tasks.task(first).notes);
+     await main.call('task_update',{taskId:other,notes:'中'.repeat(1400)});
+     const oversized=await main.call('worker_message',{workerId,message:'核对最新结果'});
+     assert.equal(oversized.notes,undefined);
+     assert.equal(oversized.notesStatus,'not_expanded');
+    }else if(text==='followup'){
+     const saved=f.app.tasks.visibleTask;
+     f.app.tasks.visibleTask=()=>{throw Error('synthetic_note_read_failure');};
+     try{
+      const receipt=await main.call('worker_message',{workerId,message:'继续核对'});
+      assert.equal(receipt.state,'queued');
+      assert.equal(receipt.notesStatus,'unreadable');
+      assert.equal(f.app.tasks.operation(receipt.operationKey).state,'confirmed');
+     }finally{f.app.tasks.visibleTask=saved;}
+    }else if(text==='unknown'){
+     const worker=f.engines.filter(engine=>engine.options.role==='worker').at(-1)!;
+     let sends=0;
+     worker.steer=async()=>{sends++;throw new EngineRpcUnconfirmed('synthetic_steer_unknown');};
+     const args={workerId,message:'核对交付'};
+     const unknown=await main.call('worker_message',args,'unknown-operation');
+     assert.equal(unknown.state,'uncertain');
+     assert.equal(unknown.notes,undefined);
+     assert.equal(unknown.notesStatus,undefined);
+     assert.equal((await main.call('worker_message',args,'unknown-operation')).operationKey,unknown.operationKey);
+     const blocked=await main.call('worker_message',args,'another-operation');
+     assert.equal(blocked.reason,'operation_uncertain');
+     assert.equal(sends,1);
+     assert.equal(f.app.tasks.operation(unknown.operationKey).state,'uncertain');
+    }else{
+     notices.push(JSON.parse(text.split('\n')[1]!));
+    }
+    return {status:'completed',text:'已核对。'};
+   }catch(error){observedErrors.push(error);throw error;}
+  });
+  await f.app.start();
+  await f.app.message('setup','notes-setup');
+  await until(()=>f.engines.some(engine=>engine.options.role==='worker'&&engine.finish));
+  await f.app.message('coordinate','notes-coordinate');
+  const worker=f.engines.find(engine=>engine.options.role==='worker')!;
+  worker.finish!({status:'completed',text:'窗口已释放。'});
+  await f.app.idle();
+  assert.equal(notices.length,1);
+  assert.equal(notices[0].taskId,other);
+  assert.equal(notices[0].currentTask.notesStatus,'not_expanded');
+  assert.equal(notices[0].currentTask.notes,undefined);
+  await f.app.message('followup','notes-followup');
+  await until(()=>f.engines.filter(engine=>engine.options.role==='worker').at(-1)?.input?.includes('继续核对')===true);
+  await f.app.message('unknown','notes-unknown');
+  assert.deepEqual(observedErrors,[]);
+  assert.equal(f.app.tasks.runs(other).length,2);
+ }finally{await f.close();}
+});
+
+// The fixture scripts Main's tool choices. These scenarios exercise the host path,
+// including what reaches the model boundary, without measuring model initiative.
+for(const crossTask of [false,true])test(`notes carry the remaining deliverable through ${crossTask?'cross-task':'same-task'} follow-up`,async()=>{
+ const f=fixture();
+ const histories:string[]=[];
+ const observedErrors:unknown[]=[];
+ const artifact=join(f.app.config.workspace,crossTask?'方案.md':'一页纸.md');
+ const pending=crossTask?'拟稿待实写，等另一个事项释放文档窗口':'首批用户明确后补内部差异化、创始人背景及融资里程碑';
+ const userInput=crossTask?'先整理统一标题方案并更新文档。':'先明确融资一页纸的首批用户。差异化先给内部初稿，创始人背景和融资里程碑补到一页纸。';
+ const releaseText=crossTask?'并行编辑已完成，窗口已释放。':'首批用户已明确。';
+ const finalText=crossTask?'已把方案写入文档。':'差异化初稿和一页纸补充已交付。';
+ let taskId='',gateTaskId='',workerId='',gateRunId='',noteOp='',followupOp='',reportId='';
+ try{
+  f.setScript(async(main,text)=>{
+   try{
+    if(text===userInput){
+     taskId=(await main.call('task_create',{title:'用户交付',goal:userInput})).taskId;
+     gateTaskId=crossTask?(await main.call('task_create',{title:'并行工作',goal:'完成并行编辑并交还窗口'})).taskId:taskId;
+     const first=await main.call('worker_open',{taskId,message:crossTask?'先拟稿，暂不写入':'分析首批用户'});
+     assert.equal(first.notes,'');
+     workerId=first.workerId;
+     gateRunId=crossTask?(await main.call('worker_open',{taskId:gateTaskId})).runId:first.runId;
+     noteOp=(await main.call('task_update',{taskId,notes:pending})).operationKey;
+     if(crossTask)await main.call('task_update',{taskId:gateTaskId,notes:`释放窗口后回看 ${taskId}`});
+    }else{
+     const notice=JSON.parse(text.split('\n')[1]!);
+     histories.push(notice.messageId);
+     if(text.includes(releaseText)){
+      assert.equal(notice.taskId,gateTaskId);
+      assert.equal(notice.currentTask.notes,crossTask?`释放窗口后回看 ${taskId}`:pending);
+      if(crossTask)assert.equal((await main.call('work_inspect',{taskId})).task.notes,pending);
+      assert.equal(existsSync(artifact),false);
+      const args={workerId,message:'完成剩余交付'};
+      const receipt=await main.call('worker_message',args,'continue-notes');
+      assert.equal(receipt.state,'queued');
+      assert.equal(receipt.notes,pending);
+      assert.equal((await main.call('worker_message',args,'continue-notes')).operationKey,receipt.operationKey);
+      followupOp=receipt.operationKey;
+      reportId=notice.messageId;
+     }else if(text.includes(finalText)){
+      assert.equal(notice.taskId,taskId);
+      assert.equal(notice.currentTask.notes,pending);
+      assert.equal(readFileSync(artifact,'utf8'),finalText);
+      await main.call('task_update',{taskId,notes:''});
+      if(crossTask)await main.call('task_update',{taskId:gateTaskId,notes:''});
+     }else{
+      assert.ok(crossTask&&text.includes('拟稿已交，文档尚未更新。'));
+      assert.equal(notice.currentTask.notes,pending);
+     }
+    }
+    return {status:'completed',text:'已核对。'};
+   }catch(error){observedErrors.push(error);throw error;}
+  });
+  await f.app.start();
+  await f.app.message(userInput,'notes-case');
+  assert.deepEqual(observedErrors,[]);
+  assert.equal(f.app.tasks.operation(noteOp).state,'confirmed');
+  await until(()=>f.engines.filter(engine=>engine.options.role==='worker'&&engine.finish).length===(crossTask?2:1));
+  const peers=f.engines.filter(engine=>engine.options.role==='worker');
+  if(crossTask){
+   peers[0]!.finish!({status:'completed',text:'拟稿已交，文档尚未更新。'});
+   await until(()=>histories.length===1);
+  }
+  const release={status:'completed',text:releaseText} as const;
+  peers.at(-1)!.finish!(release);
+  await until(()=>followupOp!==''||observedErrors.length>0);
+  assert.deepEqual(observedErrors,[]);
+  await until(()=>f.engines.filter(engine=>engine.options.role==='worker').at(-1)?.input?.includes('完成剩余交付')===true);
+  const gateRun=f.app.tasks.run(gateRunId);
+  assert.equal(f.app.tasks.endSegment(gateRunId,gateRun.epoch,release,true)?.messageId,reportId);
+  assert.equal(f.app.tasks.operation(followupOp).state,'confirmed');
+  assert.equal(f.app.tasks.task(taskId).notes,pending);
+  writeFileSync(artifact,finalText);
+  f.engines.filter(engine=>engine.options.role==='worker').at(-1)!.finish!({status:'completed',text:finalText});
+  await f.app.idle();
+  assert.deepEqual(observedErrors,[]);
+  assert.equal(f.app.tasks.task(taskId).notes,'');
+  assert.equal(f.app.tasks.task(gateTaskId).notes,'');
+  assert.equal(f.app.tasks.runs(taskId).length,2);
+  assert.equal(histories.filter(id=>id===reportId).length,1);
+  assert.equal(histories.length,crossTask?3:2);
+ }finally{await f.close();}
 });
