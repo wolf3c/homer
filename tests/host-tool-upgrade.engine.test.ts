@@ -377,3 +377,116 @@ for(const route of ['steer','refused steer','lost receipt','stop','queued restar
     assert.notEqual(runs[1]!.turnId,question.turnId);assert.ok(app.interactions.inspect(question.id).deliveredAt);
   }finally{release();try{await app.close();}finally{await f.close();}}
 });
+
+for(const [size,mode] of [[16445,'approve'],[22915,'approve'],[38000,'oversize'],[16445,'unfinished']] as const)
+test(`fixed engine Worker long approval: ${size} UTF-16, ${mode}`,{timeout:30000},async t=>{
+  const tail='SYNTHETIC_LAST_APPROVAL_LINE';
+  const sample='多行\\quoted "fixture"\n'.repeat(40);
+  const start=": <<'SYNTHETIC_END'\n"+sample;
+  const end='\n'+tail+'\nSYNTHETIC_END';
+  const command=start+'x'.repeat(size-start.length-end.length)+end;
+  assert.equal(command.length,size);
+  let app:Homer,workerEngine:CodexEngine,workerIssued=false,inspectionIssued=false,overflowVerified=false,readFull=false,nativeCommand:string|undefined;
+  const injectedId='synthetic-oversize';
+  const f=await loopback(async(p,seq,worker)=>{
+    const call=(name:string,args:unknown)=>exec(seq,'text(await tools.'+homerNamespace+'__'+name+'('+JSON.stringify(args)+'));');
+    const user=JSON.stringify(p.input.findLast((item:any)=>item.role==='user')?.content);
+    if(worker){
+      if(!workerIssued){
+        workerIssued=true;
+        if(mode==='oversize'){
+          while(!workerEngine.turnId)await new Promise(resolve=>setTimeout(resolve,5));
+          const threadId=workerEngine.nativeThreadId??workerEngine.threadId,turnId=workerEngine.turnId,itemId='oversize-item';
+          await workerEngine['receive'](JSON.stringify({method:'item/started',params:{
+            threadId,turnId,item:{type:'commandExecution',id:itemId,command,cwd:f.config.workspace},
+          }}));
+          await workerEngine['receive'](JSON.stringify({id:injectedId,method:'item/commandExecution/requestApproval',params:{
+            threadId,turnId,itemId,availableDecisions:['accept','decline'],
+          }}));
+          return answer(seq);
+        }
+        return exec(seq,'text(await tools.exec_command('+JSON.stringify({cmd:command,sandbox_permissions:'require_escalated',justification:'Synthetic fixture only'})+'));');
+      }
+      return answer(seq);
+    }
+    if(user.includes('SYNTHETIC_LONG_APPROVAL')){
+      if(!app.tasks.tasks().length)return call('task_create',{title:'Synthetic long approval',goal:'Review one harmless local no-op.'});
+      if(!app.store.runs().length)return call('worker_open',{taskId:app.tasks.tasks()[0]!.id,workingDirectory:f.config.workspace});
+    }else if(user.includes('[待答入口]')){
+      const interactionId=app.interactions.list()[0]!.id;
+      if(!inspectionIssued){
+        inspectionIssued=true;
+        return call('inspect_interaction',{interactionId});
+      }
+      if(mode==='oversize'){
+        const result=JSON.stringify(p.input.at(-1));
+        if(!overflowVerified){
+          assert.match(result,/native_approval_inspection_too_large/);
+          assert.ok(!result.includes(tail));
+          overflowVerified=true;
+          return call('respond_interaction',{interactionId,action:'approve',reason:'Synthetic attempt after a failed read.'});
+        }
+        assert.match(result,/interaction_inspection_required/);
+        return answer(seq);
+      }
+      if(!readFull){
+        const output=p.input.at(-1);
+        assert.equal(output.type,'custom_tool_call_output');
+        const rendered=typeof output.output==='string'?output.output:output.output.map((part:any)=>part.text).join('');
+        const envelope=JSON.parse(rendered.slice(rendered.indexOf('{')));
+        assert.equal(envelope.isError,false);
+        const json=JSON.parse(envelope.content[0].text);
+        assert.ok(nativeCommand?.includes(tail),'original RPC must retain the synthetic final line');
+        assert.ok(json.details.approval.details.startsWith(nativeCommand+'\n'),'entire native command must survive the tool result');
+        assert.equal((rendered.match(new RegExp(tail,'g'))??[]).length,1);
+        readFull=true;
+        if(mode==='unfinished')return {...answer(seq),content:[{type:'output_text',text:''}]};
+        return call('respond_interaction',{interactionId,action:'approve',reason:'Harmless authorized local no-op.'});
+      }
+    }
+    return answer(seq);
+  });
+  assert.equal(execFileSync(f.config.codexBin,['--version'],{env:{HOME:f.session.home,CODEX_HOME:f.config.codexHome},encoding:'utf8'}).trim(),'codex-cli 0.171.0-alpha.7');
+  writeFileSync(join(f.config.codexHome,'config.toml'),'approval_policy = "on-request"\napprovals_reviewer = "user"\n'+
+    '[features]\napps = false\nplugins = false\nskip_host_skill_discovery = true\n[memories]\ngenerate_memories = false\nuse_memories = false\n');
+  let delivered=0;
+  const replies:unknown[]=[];
+  app=new Homer(f.config,async()=>{},(options,handle)=>{
+    if(options.nativeTools!=='worker')return new CodexEngine(f.config,options,handle);
+    const forward=options.onInteraction!;
+    let requestId:unknown;
+    options.onInteraction=request=>{
+      requestId=request.requestId;
+      nativeCommand=request.details.command as string;
+      return forward(request);
+    };
+    const engine=workerEngine=new CodexEngine({...f.config,baseUrl:f.config.baseUrl+'/worker'},options,handle);
+    const send=engine['send'].bind(engine);
+    engine['send']=message=>{
+      if(requestId!==undefined && (message as {id?:unknown}).id===requestId &&
+         ('result' in (message as object) || 'error' in (message as object)))replies.push(message);
+      if((message as {id?:unknown}).id!==injectedId)send(message);
+    };
+    engine.on('interactionDelivered',()=>{delivered++;});
+    return engine;
+  });
+  try{
+    await app.start();
+    await app.message('SYNTHETIC_LONG_APPROVAL','synthetic-long-approval');
+    await Promise.race([app.idle(),new Promise((_,reject)=>setTimeout(()=>reject(Error('synthetic approval did not settle')),8000).unref())]);
+    const [record]=app.interactions.list();
+    assert.ok(record,'approval must reach the Worker interaction table: '+JSON.stringify({workerIssued,inspectionIssued,taskCount:app.tasks.tasks().length,runs:app.store.runs().map(run=>run.status),events:app.store.db.prepare('SELECT type,code FROM events').all()}));
+    assert.equal(record.state,mode==='approve'?'approved':'expired');
+    assert.equal(delivered,mode==='approve'?1:0);
+    assert.equal(readFull,mode!=='oversize');
+    assert.equal(replies.length,1);
+    assert.equal(app.interactions.inspect(record.id).userQuestion,null);
+    if(mode==='approve')assert.ok(record.deliveredAt);
+    else{
+      const code=mode==='oversize'?'native_approval_inspection_too_large':'native_approval_review_incomplete';
+      assert.equal(record.code,code);
+      assert.equal((replies[0] as {error:{message:string}}).error.message,code);
+    }
+    t.diagnostic(JSON.stringify({size,mode,modelReceivedFull:readFull,callbackReplies:replies.length,delivered,state:record.state}));
+  }finally{try{await app.close({requireAllOwnersConfirmed:true});}finally{await f.close();}}
+});

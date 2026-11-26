@@ -15,7 +15,7 @@ import {attachmentReference} from './attachment-reference.js';
 import {EXECUTION_TOOLS} from './execution-tools.js';
 import {LIST_WORK_DIRECTORIES,listWorkDirectories,systemWorkDirectoryFacts,type WorkDirectoryFacts} from './work-directories.js';
 import {prepareWorkerProjectRoot} from './worker-project-root.js';
-import {INTERACTION_LIMITS} from './interaction-limits.js';
+import {INTERACTION_LIMITS,WORKER_APPROVAL_INSPECTION_BYTES} from './interaction-limits.js';
 import {attachmentRevealTarget,attachmentSourcePath} from './artifact-reveal.js';
 import {seedFirstLaunchSkills,shouldSeedFirstLaunchSkills} from './first-launch.js';
 import {NativeAccount,type NativeAccountState,type NativeUsageSnapshot} from './native-account.js';
@@ -58,7 +58,7 @@ import {approvalDecision, MainNativeApprovals, AUDIO_APPROVAL_METHOD, VIDEO_APPR
 import { loadPrompts, type Prompts } from "./prompts.js";
 import { MAIN_TOOLS, object, string } from "./tools.js";
 import { acquireLock, leaseOwnerGone, processIdentity, terminateLease } from "./processes.js";
-import { WorkerInteractions, type InteractionInput, type InteractionRecord } from "./worker-interactions.js";
+import { WorkerInteractions, isWorkerNativeApproval, type InteractionInput, type InteractionRecord } from "./worker-interactions.js";
 import {MAIN_INTERACTION_TOOLS} from "./worker-interaction-tools.js";
 import { WorkerInteractionMcp, hostMcpTools } from "./worker-interaction-mcp.js";
 import {DesktopCua,CUA_TOOLS,isCuaTool} from './desktop-cua.js';
@@ -2114,7 +2114,11 @@ export class Homer {
         result.text+=(result.text?"\n\n":"")+`图片生成输出未能确认保存（${result.nativeOutputError}），尚未形成可交付成果。`;
         if(context.nativeFinal)context.nativeFinal+=`\n\n图片生成输出未能确认保存（${result.nativeOutputError}），尚未形成可交付成果。`;
       }
-      const interaction=context.interactionId?this.interactions.inspect(context.interactionId):undefined;
+      let interaction=context.interactionId?this.interactions.inspect(context.interactionId):undefined;
+      if(interaction?.state==='pending_main' && isWorkerNativeApproval(interaction) && context.inspectedInteractions?.has(interaction.id)){
+        this.interactions.expire(interaction.id,'native_approval_review_incomplete');
+        interaction=this.interactions.inspect(interaction.id);
+      }
       const inactive=interaction&&['cancelled','expired'].includes(interaction.state)&&(!interaction.decision||interaction.deliveredAt!==null);
       const delivery=interaction?.source==='ask_main'&&['answered','denied'].includes(interaction.state)&&interaction.deliveredAt===null
         ?this.tasks.questionDelivery(interaction.id,this.tasks.run(interaction.runId).taskId):undefined;
@@ -2875,7 +2879,6 @@ export class Homer {
     const item = this.interactions.inspect(id);
     if(this.mainApprovals.owns(id))throw Error("main_native_user_decision_required");
     if (tool === "inspect_interaction") {
-      (context.inspectedInteractions ??= new Set()).add(id);
       const {review:_review,historyThreadId:_history,params,approval,...details}=item.details;
       if(params){
         const {threadId:_thread,turnId:_turn,itemId:_item,startedAtMs:_started,...operation}=params as Record<string,unknown>;
@@ -2892,10 +2895,30 @@ export class Homer {
         details.approval=content;
       }
       const {taskId,workerId,workingDirectory,status,phase}=this.tasks.run(item.runId);
-      return {id,runId:item.runId,kind:item.kind,state:item.state,waitingFor:item.waitingFor,...(item.source==='ask_main'?{deliveredAt:item.deliveredAt}:{}),
+      const workerApproval=isWorkerNativeApproval(item);
+      const liveApproval=workerApproval && (item.state==='pending_main'||item.state==='pending_user');
+      const userDecisions=['允许本次操作','拒绝本次操作','取消本次请求'];
+      const result={id,runId:item.runId,kind:item.kind,state:item.state,waitingFor:item.waitingFor,...(item.source==='ask_main'?{deliveredAt:item.deliveredAt}:{}),
         authority:item.authority,details,run:{taskId,workerId,workingDirectory,status,phase},
-        ...Object.fromEntries((['userQuestion','escalationReason','decision','responseUserMessageId','responseUserText','code'] as const)
-          .filter(key=>item[key]!=null).map(key=>[key,item[key]]))};
+        ...(workerApproval ? {
+          ...(userDecisions.some(text=>text===item.responseUserText)?{responseUserText:item.responseUserText}:{}),
+          ...(item.decision?{decision:{action:item.decision.action}}:{}),
+          ...(item.code?{code:item.code}:{}),
+        } : Object.fromEntries((['userQuestion','escalationReason','decision','responseUserMessageId','responseUserText','code'] as const)
+          .filter(key=>item[key]!=null).map(key=>[key,item[key]])))};
+      // The user-facing rationale and full receipts stay on the original record.
+      // Budget a complete live review with its longest possible decision text.
+      const budgeted=liveApproval ? {...result,responseUserText:userDecisions[2]} : result;
+      if(workerApproval && Buffer.byteLength(JSON.stringify({
+        isError:false,content:[{type:'text',text:JSON.stringify(budgeted)}],
+      })) > WORKER_APPROVAL_INSPECTION_BYTES){
+        if ((item.state==='pending_main'||item.state==='pending_user') &&
+            (context.interactionId===id || context.queuedInput?.input.interactionId===id))
+          this.interactions.expire(id,'native_approval_inspection_too_large');
+        throw Error('native_approval_inspection_too_large');
+      }
+      (context.inspectedInteractions ??= new Set()).add(id);
+      return result;
     }
     if (!context.inspectedInteractions?.has(id)) throw new Error("interaction_inspection_required");
     if(item.source!=='ask_main'&&item.state==='pending_main'&&context.interactionId!==id){
@@ -2906,7 +2929,7 @@ export class Homer {
     if (tool === "escalate_interaction") {
       if(item.responseUserMessageId)throw Error('interaction_already_resolved');
       const question=string(a.question,4000),reason=string(a.reason,2000);
-      return {interactionId:id,...this.interactions.escalate(id,typeof item.details.review==='string'?item.details.review:question,typeof item.details.reviewReason==='string'?item.details.reviewReason:reason,a.options),waitingFor:'user'};
+      return {interactionId:id,...this.interactions.escalate(id,typeof item.details.review==='string'?item.details.review:question,!isWorkerNativeApproval(item)&&typeof item.details.reviewReason==='string'?item.details.reviewReason:reason,a.options),waitingFor:'user'};
     }
     if (tool !== "respond_interaction") throw new Error("interaction_tool_denied");
     const action = string(a.action, 20);

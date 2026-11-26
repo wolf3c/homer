@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import {businessOptions} from "./question-schema.js";
-import type { InteractionDecision } from "./worker-interaction-protocol.js";
+import { NATIVE_INTERACTION_METHODS, type InteractionDecision } from "./worker-interaction-protocol.js";
 
 export type InteractionInput = {
   runId: string;
@@ -15,6 +15,10 @@ export type InteractionInput = {
   // Captured by the host from the authorized task, never taken from Worker arguments.
   authority: { description: string; sourceRequestId?: string; nativeApprovals: boolean };
 };
+export function isWorkerNativeApproval(item: Pick<InteractionInput, 'runId' | 'source' | 'kind' | 'details'>) {
+  return item.source === 'native' && item.kind === 'authorization' && !item.runId.startsWith('main-native:') &&
+    NATIVE_INTERACTION_METHODS.some(method => method === item.details.method);
+}
 export type InteractionState = "pending_main" | "pending_user" | "approved" | "denied" | "answered" | "cancelled" | "expired";
 export type InteractionResolution = {
   status: "approved" | "denied" | "answered" | "cancelled" | "expired";
@@ -135,8 +139,9 @@ export class WorkerInteractions {
     if ((typeof input.requestId !== "number" || !Number.isSafeInteger(input.requestId)) && !text(input.requestId, 200)) throw new Error("interaction_invalid_request");
     if (!["native", "ask_main"].includes(input.source) || !["authorization", "question"].includes(input.kind) ||
       !input.details || typeof input.details !== "object" || Array.isArray(input.details) ||
-      !text(input.authority?.description, 24000) || input.authority?.sourceRequestId !== undefined && !text(input.authority.sourceRequestId, 200) || typeof input.authority?.nativeApprovals !== "boolean" ||
-      JSON.stringify(input).length > 160 * 1024) throw new Error("interaction_invalid_request");
+      !text(input.authority?.description, 24000) || input.authority?.sourceRequestId !== undefined && !text(input.authority.sourceRequestId, 200) || typeof input.authority?.nativeApprovals !== "boolean") throw new Error("interaction_invalid_request");
+    if (JSON.stringify(input).length > 160 * 1024)
+      throw new Error(isWorkerNativeApproval(input) ? "native_approval_record_too_large" : "interaction_invalid_request");
     if (input.source === "ask_main" && (input.kind !== "question" || !text(input.details.question, 16000))) throw new Error("interaction_invalid_request");
     if (!isCurrent()) throw new Error("interaction_not_live");
     const identity = digest([input.runId, input.threadId, input.turnId, input.source, input.requestId]);

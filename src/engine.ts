@@ -831,7 +831,16 @@ export class CodexEngine extends EventEmitter implements EngineLike {
         this.send({id:m.id,error:{code:-32001,message:'interaction_scope_denied'}});return;
       }
       const item = this.nativeItems.get(JSON.stringify([raw?.threadId,raw?.turnId,raw?.itemId]));
-      const details = item ? { ...raw, operation: item, ...(raw.command == null && item.command ? { command: item.command } : {}) } : raw;
+      const workerCommand = this.options.role === 'worker' && item?.type === 'commandExecution' &&
+        m.method === 'item/commandExecution/requestApproval';
+      const fallbackCommand = raw?.command == null && item?.command && (!workerCommand || !raw?.approvalId);
+      // The original Worker RPC already has its own actions and decisions.
+      // Keep only the same-item facts needed to corroborate or fill its command.
+      const operation = workerCommand ? {
+        id:item.id, type:item.type, cwd:item.cwd,
+        ...(raw.command != null && raw.command !== item.command ? {command:item.command} : {}),
+      } : item;
+      const details = item ? { ...raw, operation, ...(fallbackCommand ? { command: item.command } : {}) } : raw;
       if (await this.nativeRequests.receive(m.id, m.method, details)) return;
       let result: unknown;
       if (m.method === "item/tool/call") {

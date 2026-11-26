@@ -207,3 +207,77 @@ test('unreviewable MCP summaries fail before any pending card is persisted',()=>
   assert.equal(f.interactions.list().length,0);
  }finally{f.close();}
 });
+
+test('Worker authorization keeps one complete structured review and a short escalation question',async()=>{
+ const f=fixture();
+ const scope={...f.scope,worker:{runId:'synthetic-worker',runEpoch:1,taskVersion:1}};
+ const body='multiline "\\quoted" 多行\n'.repeat(300)+'SYNTHETIC_END';
+ try{
+  const file={...f.native,method:'item/fileChange/requestApproval',details:{operation:{id:f.native.itemId,type:'fileChange',changes:[
+   {path:'/fixture/file',kind:{type:'update'},diff:body},
+  ]}}};
+  const opened=f.approvals.open(file,scope);
+  const row=f.interactions.inspect(opened.id);
+  assert.equal(row.state,'pending_main');
+  assert.equal(row.details.review,'允许本次文件改动？');
+  assert.equal((row.details.params as any).operation.changes[0].diff,body);
+  assert.equal((row.details.approval as any).details,undefined);
+  f.interactions.respond(opened.id,{action:'approve',reason:'Synthetic scope'});
+  assert.equal((await opened.response).status,'approved');
+
+  const mcp={...f.native,requestId:2,method:'mcpServer/elicitation/request',details:{serverName:'fixture',message:'Call a fixture',_meta:{
+   codex_approval_kind:'mcp_tool_call',tool_name:'synthetic_action',tool_params:{to:'local',body,api_key:'SENSITIVE_FIXTURE'},
+   tool_params_display:[{name:'to',display_name:'Recipient',value:'local'}],
+  }}};
+  const m=f.approvals.open(mcp,scope);
+  const mcpRow=f.interactions.inspect(m.id);
+  assert.equal((mcpRow.details.params as any)._meta.tool_params.body,body);
+  assert.ok(!JSON.stringify(mcpRow).includes('SENSITIVE_FIXTURE'));
+  assert.equal((JSON.stringify(mcpRow).match(/SYNTHETIC_END/g)??[]).length,1);
+  f.interactions.respond(m.id,{action:'approve',reason:'Synthetic scope'});
+  assert.equal((await m.response).status,'approved');
+ }finally{f.close();}
+});
+
+test('direct and escalated Worker decisions reject missing, conflicting or obscured approval evidence',async()=>{
+ const f=fixture();
+ const scope={...f.scope,worker:{runId:'synthetic-worker',runEpoch:1,taskVersion:1}};
+ const file='item/fileChange/requestApproval',mcp='mcpServer/elicitation/request',command=f.native.method;
+ const cases=[
+  [command,{kind:'writeStdin',command:'synthetic running tool',cwd:'/fixture',approvalId:'input-id'}],
+  [command,{command:'expected fixture',cwd:'/fixture',operation:{id:f.native.itemId,type:'commandExecution',command:'unexpected fixture',cwd:'/fixture'}}],
+  [command,{command:'fixture TOKEN=SENSITIVE_FIXTURE',cwd:'/fixture'}],
+  [file,{operation:{id:f.native.itemId,type:'fileChange',changes:[{path:'/fixture/safe',kind:{type:'update',move_path:'/fixture/new'}}]}}],
+  [file,{operation:{id:f.native.itemId,type:'fileChange',changes:[{path:'/fixture/safe',kind:{type:'delete'},diff:'+TOKEN=SENSITIVE_FIXTURE'}]}}],
+  [mcp,{serverName:'fixture',message:'Tool identity missing',_meta:{codex_approval_kind:'mcp_tool_call',tool_params:{}}}],
+  [mcp,{serverName:'fixture',message:'Conflicting destination',_meta:{codex_approval_kind:'mcp_tool_call',tool_name:'synthetic_tool',
+    tool_params:{to:'actual'},tool_params_display:[{name:'to',display_name:'To',value:'different'}]}}],
+ ] as const;
+ try{
+  for(const [index,[method,details]] of cases.entries()){
+   const opened=f.approvals.open({...f.native,requestId:index+10,method,details},scope);
+   const item=f.interactions.inspect(opened.id);
+   assert.equal((item.details.approval as any).canApprove,false,method);
+   assert.ok(!JSON.stringify(item).includes('SENSITIVE_FIXTURE'));
+   const decision={action:'approve' as const,reason:'Synthetic attempted approve'};
+   assert.throws(()=>f.interactions.respond(item.id,decision),/interaction_approval_unavailable/);
+   f.interactions.escalate(item.id,String(item.details.review),'Actual Main escalation reason');
+   f.db.exec('BEGIN');
+   try{
+    assert.throws(()=>f.interactions.recordUserDecision(item.id,decision,'synthetic-user','允许本次操作'),/interaction_approval_unavailable/);
+   }finally{f.db.exec('ROLLBACK');}
+   f.interactions.respond(item.id,{action:'deny',reason:'Evidence unavailable'});
+   assert.equal((await opened.response).status,'denied');
+  }
+ }finally{f.close();}
+});
+
+test('Worker record overflow is distinct from invalid input and preserves no pending request',()=>{
+ const f=fixture();
+ const scope={...f.scope,worker:{runId:'synthetic-worker',runEpoch:1,taskVersion:1},userText:'x'.repeat(24000)};
+ try{
+  assert.throws(()=>f.approvals.open({...f.native,details:{...f.native.details,cwd:'/fixture',command:'x',reason:'界'.repeat(150000)}},scope),
+   /native_approval_record_too_large/);
+  assert.equal(f.interactions.list().length,0);
+ }finally{f.close();}
+});

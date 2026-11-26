@@ -3,17 +3,21 @@ import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
 import {mkdirSync,mkdtempSync,rmSync} from 'node:fs';
 import {join,resolve} from 'node:path';
+import {projectAuthorization} from '../src/main-native-approvals.js';
 import {Homer} from '../src/service.js';
 import type {EngineOptions,ToolCall,TurnResult} from '../src/engine.js';
 import {callEngineMcp} from './fixtures/host-mcp-call.js';
 
-for(const kind of ['command','file','permissions','mcp'] as const)for(const action of ['approve','deny'] as const)test('model inspection deduplicates '+kind+' while preserving its exact operation and live '+action,{timeout:10000},async()=>{
+const kinds=['command','file','permissions','mcp'] as const;
+const cases=kinds.flatMap(kind=>['approve','deny','redact'].map(action=>({kind,action})));
+for(const action of ['redact-request-headers','redact-digest','redact-cookie'])cases.push({kind:'mcp',action});
+for(const {kind,action} of cases)test('model inspection deduplicates '+kind+' while preserving its exact operation and live '+action,{timeout:10000},async()=>{
  const parent=resolve('.codex/scratch/inspection-tests');mkdirSync(parent,{recursive:true});
  const root=mkdtempSync(join(parent,'case-')),cwd=join(root,'work');mkdirSync(cwd);
  mkdirSync(join(root,'runtime'));mkdirSync(join(root,'codex'));
  let app:Homer,sequence=0,inspected:any,persisted:any,original:any,delivered:any,earlyDecision:string|undefined;
  const command='printf "SYNTHETIC exact command with spaces"',workerPrompt='SYNTHETIC_PRIVATE_PROMPT_'+'x'.repeat(5000),checkpoint='SYNTHETIC_CHECKPOINT_'+'y'.repeat(12000);
- const fileOperation={type:'fileChange',id:'synthetic-file-operation',status:'inProgress',changes:[{path:join(cwd,'before.txt'),kind:{type:'update',move_path:join(cwd,'after.txt')},diff:'@@ synthetic @@\n-before\n+after\n'}]};
+ const fileOperation={type:'fileChange',id:'exact-native-item',status:'inProgress',changes:[{path:join(cwd,'before.txt'),kind:{type:'update',move_path:join(cwd,'after.txt')},diff:'@@ synthetic @@\n-before\n+'+'patch '.repeat(1000)+'PATCH_END\n'}]};
  const permissions={network:{enabled:true},fileSystem:{read:[cwd],write:null}};
  const methods={command:'item/commandExecution/requestApproval',file:'item/fileChange/requestApproval',permissions:'item/permissions/requestApproval',mcp:'mcpServer/elicitation/request'};
  const operationDetails={
@@ -22,11 +26,29 @@ for(const kind of ['command','file','permissions','mcp'] as const)for(const acti
   file:{cwd,operation:fileOperation,grantRoot:action==='deny'?cwd:null,availableDecisions:['accept','decline']},
   permissions:{cwd,permissions,reason:'Synthetic current-turn permissions.'},
   mcp:{mode:'form',serverName:'synthetic_records',message:'Read one synthetic record.',requestedSchema:{type:'object',properties:{}},
-   _meta:{codex_approval_kind:'mcp_tool_call',tool_name:'read_record',tool_params_display:[
+   _meta:{codex_approval_kind:'mcp_tool_call',tool_name:'read_record',tool_params:{destination:'https://synthetic.invalid/record?view=local',mode:'read',body:'MCP '.repeat(2000)+'MCP_END'},tool_params_display:[
     {name:'destination',display_name:'Target',value:'https://synthetic.invalid/record?view=local'},
     {name:'mode',display_name:'Mode',value:'read'},
    ]}},
  };
+ const marker='SYNTHETIC_REDACTION_MARKER';
+ const redacting=action.startsWith('redact');
+ if(action==='redact'){
+  operationDetails.command.command='fixture '+JSON.stringify({api_key:marker});
+  fileOperation.changes[0]!.diff='+'+JSON.stringify({api_key:marker});
+  operationDetails.permissions.reason='password = '+marker;
+  Object.assign(operationDetails.mcp._meta,{tool_params:undefined,
+   tool_params_display:[{name:'headers.X-Private-Key',display_name:'Private key',value:marker}]});
+ }
+ if(action==='redact-request-headers'){
+  Object.assign(operationDetails.mcp._meta,{tool_params:undefined,tool_params_display:[
+   {name:'requestHeaders',display_name:'Request headers',value:{'X-Fixture-Auth':marker}},
+  ]});
+ }else if(action==='redact-digest'||action==='redact-cookie'){
+  operationDetails.mcp.message=action==='redact-digest'
+   ? 'Authorization: Digest username="hidden-first-fixture", response="'+marker+'"'
+   : 'Cookie: first=hidden-first-fixture; second='+marker;
+ }
  class Peer extends EventEmitter{
   threadId:string;turnId='';resumable=true;
   constructor(readonly options:EngineOptions,readonly handle:(call:ToolCall)=>Promise<unknown>){super();this.threadId=options.threadId??'inspection-thread-'+ ++sequence;}
@@ -47,11 +69,18 @@ for(const kind of ['command','file','permissions','mcp'] as const)for(const acti
     await this.handle({threadId:this.threadId,turnId:this.turnId,callId:'dispatch',tool:'worker_open',arguments:{taskId,workingDirectory:cwd}});
    }else if(text.includes('[待答入口]')){
     const interactionId=text.match(/interactionId=([\w-]+)/)![1]!;
-    const args={interactionId,action,reason:'Exact authorized local operation only.'};
+    const args={interactionId,action:redacting?'deny':action,reason:'Exact authorized local operation only.'};
     try{await callEngineMcp(this,'respond_interaction',args);}catch(error){earlyDecision=(error as Error).message;}
     inspected=await callEngineMcp(this,'inspect_interaction',{interactionId});
     original=app.interactions.inspect(interactionId);
     persisted=app.tasks.run(inspected.runId);
+    if(redacting){
+     const record=app.store.db.prepare('SELECT details FROM worker_interactions WHERE id=?').get(interactionId);
+     for(const data of [record,inspected,projectAuthorization(original.details)])assert.doesNotMatch(JSON.stringify(data),new RegExp(marker+'|hidden-first-fixture'));
+     assert.equal(inspected.details.approval.canApprove,false);
+     await assert.rejects(callEngineMcp(this,'respond_interaction',{...args,action:'approve',
+      ...(kind==='permissions'?{permissions}:{})}),/interaction_approval_unavailable/);
+    }
     await callEngineMcp(this,'respond_interaction',{...args,...(kind==='permissions'&&action==='approve'?{permissions:inspected.details.params.permissions}:{})});
    }
    return {status:'completed',text:'Synthetic Main result.'};
@@ -70,23 +99,24 @@ for(const kind of ['command','file','permissions','mcp'] as const)for(const acti
   for(const key of ['title','detailLabel'])assert.equal(Object.hasOwn(inspected.details.approval,key),false);
   assert.equal(inspected.details.approval.scope,original.details.approval.scope);
   assert.equal(inspected.details.reviewReason,original.details.reviewReason);
-  if(kind==='file'||kind==='permissions'){
+  if(!redacting&&(kind==='file'||kind==='permissions')){
    for(const key of ['details','context'])assert.equal(Object.hasOwn(inspected.details.approval,key),false);
-   assert.ok(original.details.approval.details,'the full host/UI copy must still exist');
+   assert.equal(original.details.approval.details,undefined,'the review projection stores no duplicate details');
    assert.deepEqual(kind==='file'?inspected.details.params.operation:inspected.details.params.permissions,kind==='file'?fileOperation:permissions);
    if(kind==='file'&&action==='deny'){
     assert.equal(inspected.details.params.grantRoot,cwd);assert.equal(inspected.details.approval.canApprove,false);
    }
-  }else{
+  }else if(!redacting){
    assert.equal(inspected.details.approval.details,original.details.approval.details);
    assert.equal(inspected.details.approval.context,original.details.approval.context);
-   assert.ok(inspected.details.approval.context.includes('synthetic.invalid'));
    if(kind==='command'){
+    assert.ok(inspected.details.approval.context.includes('synthetic.invalid'));
     assert.ok(inspected.details.approval.details.includes(command));assert.ok(inspected.details.approval.details.includes(cwd));
-    assert.ok(inspected.details.approval.details.includes(join(cwd,'private')),'deny entries must not disappear');
+    assert.ok(inspected.details.params.additionalPermissions.fileSystem.entries[0].path.path === join(cwd,'private'),'deny entries must not disappear');
    }else{
     assert.ok(inspected.details.approval.context.includes('read_record'));
-    assert.ok(inspected.details.approval.details.includes('https://synthetic.invalid/record?view=local'));
+    assert.equal(inspected.details.params._meta.tool_params.destination,'https://synthetic.invalid/record?view=local');
+    assert.ok(inspected.details.params._meta.tool_params.body.endsWith('MCP_END'));
    }
   }
   if(inspected.details.params)for(const key of ['threadId','turnId','itemId','startedAtMs'])assert.equal(Object.hasOwn(inspected.details.params,key),false);
@@ -95,7 +125,7 @@ for(const kind of ['command','file','permissions','mcp'] as const)for(const acti
   assert.equal(inspected.run.workingDirectory,cwd);
   assert.equal(JSON.stringify(inspected).includes(workerPrompt),false);assert.equal(JSON.stringify(inspected).includes(checkpoint),false);
   assert.equal(persisted.prompt,workerPrompt);assert.ok(persisted.checkpointJson.includes(checkpoint));assert.ok(persisted.usage.includes('cachedInputTokens'));
-  assert.equal(delivered.status,action==='approve'?'approved':'denied');assert.equal(app.interactions.inspect(inspected.id).decision?.action,action);
+  assert.equal(delivered.status,action==='approve'?'approved':'denied');assert.equal(app.interactions.inspect(inspected.id).decision?.action,redacting?'deny':action);
   assert.deepEqual(app.interactions.inspect(inspected.id).details,original.details,'projection must not modify the full host record');
  }finally{await app.close();rmSync(root,{recursive:true,force:true});}
 });

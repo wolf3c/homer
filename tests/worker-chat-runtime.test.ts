@@ -685,7 +685,7 @@ for(const action of ['approve','deny'] as const)test('a desktop Worker command w
     await f.app.start();await f.app.message('start','worker-source');
     await until(()=>f.engines.some(engine=>engine.options.role==='worker'&&engine.finish));
     const worker=f.engines.find(engine=>engine.options.role==='worker')!;
-    const result=worker.options.onInteraction!({requestId:1,method:'item/commandExecution/requestApproval',kind:'authorization',threadId:worker.threadId,turnId:worker.turnId!,itemId:'command',details:{command:'synthetic operation',availableDecisions:['accept','decline']}}).then(value=>{resolved=true;return value;});
+    const result=worker.options.onInteraction!({requestId:1,method:'item/commandExecution/requestApproval',kind:'authorization',threadId:worker.threadId,turnId:worker.turnId!,itemId:'command',details:{command:'synthetic operation',cwd:worker.options.cwd,availableDecisions:['accept','decline']}}).then(value=>{resolved=true;return value;});
     await until(()=>f.app.interactions.list().some(item=>item.state==='pending_user'));
     const [card]=f.app.interactions.list();assert.equal(card?.id,seen,'Homer must inspect before a card is shown');
     await until(()=>f.events.some(message=>message.type==='coordination'&&message.text==='Please confirm the proposed operation.'));

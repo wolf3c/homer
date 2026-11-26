@@ -11,7 +11,7 @@ import {MAIN_TOOLS} from './tools.js';
 import {RECURSIVE_TOOLS} from './recursive-tools.js';
 import { MEDIA_TOOLS,WORKER_MEDIA_TOOLS,WORKER_FILE_TOOLS } from './media-tools.js';
 
-import {INTERACTION_LIMITS} from './interaction-limits.js';
+import {INTERACTION_LIMITS,WORKER_APPROVAL_INSPECTION_BYTES} from './interaction-limits.js';
 import {audioTool,MEMBERSHIP_TOOLS} from './membership-web-tools.js';
 import {CUA_TOOLS} from './desktop-cua.js';
 import {BROWSER_PREVIEW_TOOLS}from'./browser-preview-tools.js';
@@ -159,7 +159,9 @@ export function runWorkerInteractionMcp(path: string,role:string='main',membersh
             result = { isError: false, content: media?.mediaContent??[{ type: "text", text: JSON.stringify(value) }] };
           } catch (error) {
             const failure=code(error);
-            const note=failure==='membership_web_fetch_unavailable'
+            const note=failure==='native_approval_inspection_too_large'
+              ? '完整审批内容超过 '+WORKER_APPROVAL_INSPECTION_BYTES+' 字节审核上限，无法核对本次操作。'
+              : failure==='membership_web_fetch_unavailable'
               ? '未能取得网页正文。可使用已有搜索摘要，或改用其他来源。'
               : failure==='membership_image_result_unconfirmed'||(failure==='interaction_result_unconfirmed'&&message.params?.name==='generate_image')
               ? '未能确认结果，可能已扣费。不要自动重试。'

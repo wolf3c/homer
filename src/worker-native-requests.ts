@@ -61,7 +61,7 @@ export class WorkerNativeRequests {
       return true;
     }
     let parsed: NativeInteraction | undefined;
-    try { parsed = nativeInteraction(method, params); }
+    try { parsed = nativeInteraction(method, params, this.hooks.worker); }
     catch (error) { const code = classification(error); this.hooks.invalidated(id, code); this.error(id, code); return true; }
     const request: NativeRequest = { ...parsed!, requestId: id };
     if (!this.bound(request)) {
@@ -85,7 +85,7 @@ export class WorkerNativeRequests {
         if ((resolution.status === "cancelled" || resolution.status === "expired") && resolution.decision?.action !== "cancel") {
           this.invalidate(entry, resolution.code ?? "worker_not_live");
           // A still-running server receives an explicit refusal, never an empty answer.
-          if (request.method === "mcpServer/elicitation/request") { sending = true; this.error(id, resolution.code ?? "interaction_cancelled"); }
+          if (request.method === "mcpServer/elicitation/request" || resolution.code === "native_approval_inspection_too_large" || resolution.code === "native_approval_review_incomplete") { sending = true; this.error(id, resolution.code ?? "interaction_cancelled"); }
           else if (request.kind === "authorization") { sending = true; this.hooks.send({ id, result: nativeResponse(request, { action: "deny", reason: "worker_not_live" }) }); }
           else this.error(id, "interaction_cancelled");
           return;

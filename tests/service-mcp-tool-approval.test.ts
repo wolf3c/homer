@@ -16,7 +16,8 @@ for(const serverName of ['arbitrary-alpha','任意服务乙'])test('main and Wor
  mkdirSync('.codex/scratch',{recursive:true});const dir=mkdtempSync(resolve('.codex/scratch/mcp-user-')),home=join(dir,'home'),workspace=join(dir,'workspace');mkdirSync(join(workspace,'materials'),{recursive:true});writeFileSync(join(workspace,'materials/input.md'),'Synthetic');
  const config={workspace,runtime:join(dir,'runtime'),codexHome:home,nativeCodexHome:home,codexBin:'/usr/bin/false',model:'synthetic',requiresOpenaiAuth:false,stopGraceMs:100};
  mkdirSync(config.runtime,{recursive:true});mkdirSync(home,{recursive:true});
- const actions=['允许本次操作','拒绝本次操作','取消本次请求'],wire:any[]=[],outcomes:string[]=[];let serial=0,turns=0;
+ const longReason='Requires user confirmation. '+'r'.repeat(1000);
+ const actions=['允许本次操作','拒绝本次操作','取消本次请求'],wire:any[]=[],outcomes:string[]=[];let serial=0,turns=0,reviewError:unknown;
  class Peer extends EventEmitter{
   threadId:string;turnId='';resumable=true;
   constructor(readonly options:EngineOptions,readonly handler:(call:ToolCall)=>Promise<unknown>){super();this.threadId=options.threadId??'thread-'+ ++serial;}
@@ -26,15 +27,18 @@ for(const serverName of ['arbitrary-alpha','任意服务乙'])test('main and Wor
    this.turnId='turn-'+ ++serial;o?.onStarted?.(this.turnId);
    const context=app['mainContext'],id=context?.interactionId??context?.queuedInput?.input.interactionId;
    if(this.options.nativeTools==='main'&&id){
-    await callEngineMcp(this, 'inspect_interaction',{interactionId:id});
-    if(context?.event)await callEngineMcp(this, 'escalate_interaction',{interactionId:id,question:'Confirm the synthetic operation',reason:'Requires user confirmation'});
+    const inspected=await callEngineMcp(this, 'inspect_interaction',{interactionId:id}).catch(error=>{reviewError=error;throw error;}) as any;
+    assert.ok(Buffer.byteLength(JSON.stringify(inspected))>32000);
+    assert.ok(inspected.details.params._meta.tool_params.body.endsWith('SYNTHETIC_END'));
+    if(!context?.event)assert.equal(inspected.responseUserText,context?.queuedInput?.input.text);
+    if(context?.event)await callEngineMcp(this, 'escalate_interaction',{interactionId:id,question:'Confirm the synthetic operation',reason:longReason});
     else await callEngineMcp(this, 'respond_interaction',{interactionId:id,action:context?.queuedInput?.input.text==='允许本次操作'?'approve':'deny',reason:'Use the actual decision'});
     return {status:'completed',text:'Synthetic decision recorded'};
    }
    if(text==='check MCP'||this.options.nativeTools==='worker'){
     turns++;
     for(const id of [1,'1',3]){
-     const p={threadId:this.threadId,turnId:this.turnId,mode:'form',serverName,message:'Review this exact operation',requestedSchema:{type:'object',properties:{}},_meta:{codex_approval_kind:'mcp_tool_call',tool_params:{recipient:'alice',token:'SENSITIVE_SENTINEL'}}};
+     const p={threadId:this.threadId,turnId:this.turnId,mode:'form',serverName,message:'Review this exact operation',requestedSchema:{type:'object',properties:{}},_meta:{codex_approval_kind:'mcp_tool_call',tool_name:'synthetic_action',tool_params:{recipient:'alice',token:'SENSITIVE_SENTINEL',...(this.options.nativeTools==='worker'?{body:'x'.repeat(31400)+'SYNTHETIC_END'}:{})}}};
      const request={...nativeInteraction('mcpServer/elicitation/request',p)!,requestId:id,isCurrent:()=>true};
      const result=await this.options.onInteraction!(request);outcomes.push(result.status);wire.push({role:this.options.nativeTools,id,result:nativeResponse(request,result.decision!)});this.emit('interactionDelivered',id);
     }
@@ -47,13 +51,17 @@ for(const serverName of ['arbitrary-alpha','任意服务乙'])test('main and Wor
  try{
   await app.start();app.submitMessage({requestId:'source',text:'check MCP'});const bridge=homerWebBridge(app);
   for(let n=0;n<6;n++){
-   await until(()=>app.interactions.list().some(i=>i.state==='pending_user'),'pending MCP card '+n);
+   await until(()=>!!reviewError||app.interactions.list().some(i=>i.state==='pending_user'),'pending MCP card '+n);
+   assert.ifError(reviewError);
    const item=app.interactions.inspect(app.interactions.list().find(i=>i.state==='pending_user')!.id);
    for(const projected of [(await bridge.history!.state()).interactions,(await bridge.history!.interactions(0)).items]){
-    const card=projected.find(i=>i.id===item.id)!;assert.equal(card.canCancel,true);assert.equal(card.workTitle,n<3?'主对话':'Actual Worker title');assert.doesNotMatch(JSON.stringify(card),/SENSITIVE_SENTINEL|tool_params/);assert.match(card.question,/alice/);
+    const card=projected.find(i=>i.id===item.id)!;assert.equal(card.canCancel,true);assert.equal(card.workTitle,n<3?'主对话':'Actual Worker title');assert.doesNotMatch(JSON.stringify(card),/SENSITIVE_SENTINEL|tool_params/);if(n<3)assert.match(card.question,/alice/);else{
+      assert.equal(card.question,'允许调用这个工具？');assert.equal(card.reason,longReason);
+      assert.match(card.approval?.details??'',/alice/);
+    }
    }
    assert.throws(()=>app.interactions.respond(item.id,{action:'approve',reason:'forged'},{userMessageId:'forged'}),/interaction_user_decision_required|main_native_user_decision_required/);
-   await bridge.respond(item.id,{requestId:'user-'+n,text:actions[n%3]!});await until(()=>outcomes.length>n);
+   await bridge.respond(item.id,{requestId:'user-'+n,text:actions[n%3]!});await until(()=>!!reviewError||outcomes.length>n);assert.ifError(reviewError);
   }
   await app.idle();assert.equal(turns,2);assert.deepEqual(outcomes,['approved','denied','cancelled','approved','denied','cancelled']);
   assert.deepEqual(wire.map(w=>[w.role,w.id,w.result]),['main','worker'].flatMap(role=>[{role,id:1,action:'accept'},{role,id:'1',action:'decline'},{role,id:3,action:'cancel'}].map(v=>[v.role,v.id,{action:v.action,content:null,_meta:null}])));

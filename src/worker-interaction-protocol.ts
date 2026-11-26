@@ -34,14 +34,15 @@ function nonempty(value: unknown, max = 16000): value is string {
 }
 function fail(code = "interaction_invalid_request"): never { throw new Error(code); }
 
-export function nativeInteraction(method: string, params: unknown): NativeInteraction | undefined {
+export function nativeInteraction(method: string, params: unknown, worker = false): NativeInteraction | undefined {
   if (!(NATIVE_INTERACTION_METHODS as readonly string[]).includes(method)) return;
   const p = record(params);
   const mcp = method === "mcpServer/elicitation/request";
   if (!nonempty(p.threadId, 200)) fail();
   if (mcp && p.turnId == null) fail("interaction_scope_denied");
   if (!nonempty(p.turnId, 200) || (!mcp && !nonempty(p.itemId, 200))) fail();
-  if (JSON.stringify(p).length > 128 * 1024) fail();
+  const workerApproval = worker && method !== "item/tool/requestUserInput";
+  if (JSON.stringify(p).length > 128 * 1024) fail(workerApproval ? "native_approval_protocol_too_large" : undefined);
   if (mcp) {
     if (p.mode !== "form") fail("interaction_elicitation_unavailable");
     if (!nonempty(p.serverName, 300) || !nonempty(p.message)) fail();
@@ -80,6 +81,7 @@ export function nativeInteraction(method: string, params: unknown): NativeIntera
     record(p.permissions);
   } else if (method === "item/commandExecution/requestApproval") {
     if (p.kind !== undefined && p.kind !== "command" && p.kind !== "writeStdin") fail();
+    if (workerApproval && typeof p.command === "string" && p.command.length > 64000) fail("native_approval_command_too_large");
     if (p.command != null && !nonempty(p.command, 64000)) fail();
     if (p.availableDecisions != null && !Array.isArray(p.availableDecisions)) fail();
   }

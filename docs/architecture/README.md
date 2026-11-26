@@ -145,6 +145,8 @@ Main／Worker 已在现有原则中补充“投入相称，达标即交付”，
 
 Worker 原生操作已收窄为仅在升级后要求用户决定，主 Agent 可按真实任务委托直接审核；审批定向回归 115 项、最终默认离线回归 2,117 项与类型检查通过。隔离 macOS ARM64 候选用真实 ChatGPT 验证任务内代批无用户卡、越界拒绝及本人确认后的拒绝／批准续办，18 项通过。未安装发布，其他模型及 Windows 待验。见[审批实施与验证](main-worker-chat-architecture.md#审批与等待)。
 
+2026-11-26 [Worker 原生长审批进入 Main 审核](main-worker-chat-architecture.md#worker-原生长审批进入-main-审核)已接入隔离源码候选。固定 Codex 本地回环验证完整模型输入、一次原生回执、超限和未处理结案。独立复审及安装版待验。
+
 [核心精简实施与验收](homer-simplification-plan.md#8-交付与停止条件)记录了固定引擎、隔离桌面候选和实际 ChatGPT 验证。C5 实测覆盖授权充分时直接完成，以及需要用户决定时沿原 Worker 会话续办；待答卡路径有合成测试证据。
 
 

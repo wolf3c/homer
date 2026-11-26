@@ -1488,6 +1488,7 @@ function InteractionCard({ item, threadId, messages, acceptedRequestIds, onError
       subtitle={approval.context&&<span className="approval-copy">{approval.context}</span>}
       description={<>
         {approval.explanation&&<span className="approval-copy"><strong>申请说明</strong> {approval.explanation}</span>}
+        {item.reason&&item.approval&&!item.runId.startsWith('main-native:')&&<span className="approval-copy"><strong>请你决定的原因</strong> {item.reason}</span>}
         {approval.scope&&<span className="approval-copy"><strong>授权范围</strong> {approval.scope}</span>}
       </>}
       reviewDetails={<div className="approval-review">

@@ -56,7 +56,7 @@ test('Main directly reviews successive Worker native operations without user rec
    {method:'item/commandExecution/requestApproval',details:{command:'synthetic preview --corrected'},decision:{action:'approve',reason:'Correct the preview within the same task'},result:{decision:'accept'}},
    {method:'item/fileChange/requestApproval',details:{},decision:{action:'approve',reason:'Related file change'},result:{decision:'accept'}},
    {method:'item/permissions/requestApproval',details:{permissions:{fileSystem:{read:[f.dir],write:[f.dir+'/output']}}},decision:{action:'approve',reason:'Only the necessary requested write access',permissions:{fileSystem:{write:[f.dir+'/output']}}},result:{permissions:{fileSystem:{read:null,write:[f.dir+'/output']}},scope:'turn'}},
-   {method:'mcpServer/elicitation/request',details:{serverName:'synthetic',mode:'form',message:'Read synthetic task facts',requestedSchema:{type:'object',properties:{}},_meta:{codex_approval_kind:'mcp_tool_call'}},decision:{action:'approve',reason:'Read facts required by the task'},result:{action:'accept',content:null,_meta:null}},
+   {method:'mcpServer/elicitation/request',details:{serverName:'synthetic',mode:'form',message:'Read synthetic task facts',requestedSchema:{type:'object',properties:{}},_meta:{codex_approval_kind:'mcp_tool_call',tool_name:'read_task_facts',tool_params:{}}},decision:{action:'approve',reason:'Read facts required by the task'},result:{action:'accept',content:null,_meta:null}},
   ];
   for(const [index,request] of requests.entries()){
    const id=index+1,threadId='native-child',turnId='child-turn',itemId='operation-'+id;
@@ -150,7 +150,7 @@ test('ordinary MCP Worker child cancel preserves typed ids, actual user receipts
   await f.receive({method:'serverRequest/resolved',params:{threadId:'native-child',requestId:1}});assert.ok(f.interactions.inspect(one!.id).deliveredAt);
   f.respond(two!.id,{requestId:'actual-deny',text:'拒绝本次操作'});await b;
   assert.deepEqual(f.sent,[{id:1,result:{action:'cancel',content:null,_meta:null}},{id:'1',result:{action:'decline',content:null,_meta:null}}]);
-  assert.doesNotMatch(JSON.stringify(f.store.db.prepare('SELECT * FROM worker_interactions').all()),/SENSITIVE_SENTINEL|tool_params/);
+  assert.doesNotMatch(JSON.stringify(f.store.db.prepare('SELECT * FROM worker_interactions').all()),/SENSITIVE_SENTINEL/);
   const c=f.receive({id:3,method,params});f.slot.epoch++;
   assert.throws(()=>f.respond(f.interactions.list().at(-1)!.id,{requestId:'stale-epoch',text:'允许本次操作'}),/interaction_not_live/);
   f.engine['nativeRequests'].close();await c;assert.equal(f.sent.length,2);
@@ -169,11 +169,32 @@ test('Worker ordinary MCP approve deny cancel remain request-scoped for two arbi
   let id=100;
   for(const serverName of ['arbitrary-alpha','任意服务乙'])for(const [text,want] of [['允许本次操作','accept'],['拒绝本次操作','decline'],['取消本次请求','cancel']]){
    const requestId=++id,threadId='child-'+id;
-   const pending=f.receive({id:requestId,method:'mcpServer/elicitation/request',params:{threadId,turnId:'turn-'+id,serverName,mode:'form',message:'Review',requestedSchema:{type:'object',properties:{}},_meta:{codex_approval_kind:'mcp_tool_call',persist:true}}});
+   const pending=f.receive({id:requestId,method:'mcpServer/elicitation/request',params:{threadId,turnId:'turn-'+id,serverName,mode:'form',message:'Review',requestedSchema:{type:'object',properties:{}},_meta:{codex_approval_kind:'mcp_tool_call',tool_name:'synthetic_tool',tool_params:{},persist:true}}});
    const item=f.interactions.list().find(i=>i.state==='pending_main')!;
    f.respond(item.id,{requestId:'user-'+id,text:text!});await pending;
    assert.deepEqual(f.sent.at(-1),{id:requestId,result:{action:want,content:null,_meta:null}});
    await f.receive({method:'serverRequest/resolved',params:{threadId,requestId}});assert.ok(f.interactions.inspect(item.id).deliveredAt);
   }
+ }finally{f.engine['active']=undefined;await f.engine.close();f.close();}
+});
+
+test('writeStdin without reviewable input cannot approve the running command through an original native callback',async()=>{
+ const f=setup();try{
+  const threadId='stdin-child',turnId='stdin-turn',itemId='stdin-item';
+  await f.receive({method:'item/started',params:{threadId,turnId,item:{type:'commandExecution',id:itemId,command:'synthetic running program',cwd:f.dir}}});
+  const pending=f.receive({id:7,method:'item/commandExecution/requestApproval',params:{
+   threadId,turnId,itemId,cwd:f.dir,kind:'writeStdin',approvalId:'input-request',availableDecisions:['accept','decline'],
+  }});
+  const [item]=f.interactions.list();
+  f.host.mainContext={event:true,interactionId:item!.id};
+  const info=await f.host.interactionTool('inspect_interaction',{interactionId:item!.id});
+  assert.equal(info.details.params.kind,'writeStdin');
+  assert.equal(info.details.approval.canApprove,false);
+  await assert.rejects(f.host.interactionTool('respond_interaction',{interactionId:item!.id,action:'approve',reason:'Synthetic attempt'}),/interaction_approval_unavailable/);
+  await f.host.interactionTool('respond_interaction',{interactionId:item!.id,action:'deny',reason:'Input bytes and target are unavailable'});
+  await pending;
+  assert.deepEqual(f.sent,[{id:7,result:{decision:'decline'}}]);
+  await f.receive({method:'serverRequest/resolved',params:{threadId,requestId:7}});
+  assert.ok(f.interactions.inspect(item!.id).deliveredAt);
  }finally{f.engine['active']=undefined;await f.engine.close();f.close();}
 });

@@ -80,3 +80,15 @@ test('MCP nullable scope and unsupported forms keep accurate local classificatio
  const p={threadId:'thread',turnId:'turn',serverName:'any',mode:'form',message:'Review',requestedSchema:{type:'object',properties:{}},_meta:{codex_approval_kind:'mcp_tool_call'}};
  for(const [patch,code] of [[{turnId:null},'interaction_scope_denied'],[{mode:'url',_meta:null},'interaction_elicitation_unavailable'],[{_meta:null},'interaction_elicitation_unavailable'],[{requestedSchema:{type:'object',properties:{},required:['hidden']}},'interaction_elicitation_unavailable'],[{_meta:{codex_approval_kind:'mcp_tool_call',tool_title:12}},'interaction_invalid_request']] as const)assert.throws(()=>nativeInteraction('mcpServer/elicitation/request',{...p,...patch}),new RegExp(code));
 });
+
+test('Worker native approval reports command and protocol size separately from malformed input',()=>{
+ const method='item/commandExecution/requestApproval';
+ const fields={threadId:'thread',turnId:'turn',itemId:'item',cwd:'/synthetic'};
+ assert.ok(nativeInteraction(method,{...fields,command:'x'.repeat(64000)},true));
+ assert.throws(()=>nativeInteraction(method,{...fields,command:'x'.repeat(64001)},true),/native_approval_command_too_large/);
+ const prefix=JSON.stringify({...fields,command:'x',reason:''}).length;
+ const reason='x'.repeat(128*1024-prefix);
+ assert.ok(nativeInteraction(method,{...fields,command:'x',reason},true));
+ assert.throws(()=>nativeInteraction(method,{...fields,command:'x',reason:reason+'x'},true),/native_approval_protocol_too_large/);
+ assert.throws(()=>nativeInteraction(method,{...fields,command:7},true),/interaction_invalid_request/);
+});
