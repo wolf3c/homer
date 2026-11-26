@@ -61,3 +61,19 @@ for(const code of ['engine_cost_limit_reached','engine_compaction_loop'] as cons
  assert.equal(result.messages?.[0]?.text,'Synthetic partial evidence.');
  await p.receive({id:p.sent.find(m=>m.method==='turn/interrupt').id,result:{}});await p.engine.close();
 });
+
+test('shutdown interrupt waits for the original native terminal after the ACK',async()=>{
+ const p=peer({stopGraceMs:1000}),{work}=await begin(p);
+ let finished=false;
+ const stopped=p.engine.interrupt(true).then(value=>{finished=true;return value;});
+ const request=p.sent.find(m=>m.method==='turn/interrupt');
+ assert.deepEqual(request.params,{threadId:'thread',turnId:'turn'});
+ await p.receive({id:request.id,result:{}});
+ await flush();assert.equal(finished,false);
+ await p.event('turn/completed',{turn:{id:'other',status:'interrupted'}});
+ assert.equal(finished,false);
+ await p.event('turn/completed',{turn:{id:'turn',status:'interrupted'}});
+ assert.equal(await stopped,true);
+ assert.equal((await work).status,'interrupted');
+ await p.engine.close();
+});

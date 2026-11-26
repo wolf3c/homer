@@ -633,7 +633,19 @@ test('unknown send and revoked binding stay pinned to their original outbox item
     await closing;
     await inFlight;
     assert.equal(sent.length,2);
+    const packet=sent[1]!;
+    const outbox=()=>{
+      const db=new DatabaseSync(join(f.app.config.runtime,'channels.sqlite'),{readOnly:true});
+      try{return db.prepare('SELECT messageId,state,attemptId,nextPart,receipts FROM channel_outbox WHERE messageId=?').get(packet.messageId)!;}
+      finally{db.close();}
+    };
+    const original=outbox();
+    assert.equal(original.state,'unknown');
+    assert.equal(original.attemptId,packet.attemptId);
     await f.restart(app=>{plugin=new ChannelPlugin(app,[adapter]);});
+    await plugin.synchronize();
+    assert.deepEqual(outbox(),original);
+    assert.equal(sent.filter(item=>item.messageId===packet.messageId&&item.part.kind==='attachment').length,1);
     plugin.receiveText(input(B,'gate','reply'));
     plugin.receiveText(input(A,'revoked','reply'));
     await f.app.idle();await plugin.synchronize();

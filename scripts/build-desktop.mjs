@@ -32,7 +32,7 @@ const provenance=prepareDesktopSource({root,sourceSha,stage,prepareCandidate:pro
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex'),digest=value=>hash(JSON.stringify(value));
 const modules=realpathSync(join(resolve(maintenance),'node_modules'));
 const lock=JSON.parse(readFileSync(join(stage,'package-lock.json')));
-for(const name of ['typescript','vite','electron','@electron-forge/core','@electron-forge/maker-zip',...(windows?['electron-updater','electron-builder','js-yaml','sharp']:[])]){
+for(const name of ['typescript','vite','electron','@electron-forge/core','@electron-forge/maker-zip','electron-updater',...(windows?['electron-builder','js-yaml','sharp']:[])]){
  const version=JSON.parse(readFileSync(join(modules,name,'package.json'))).version;
  if(version!==lock.packages?.['node_modules/'+name]?.version)throw Error('desktop_toolchain_lock_mismatch:'+name);
 }
@@ -112,18 +112,20 @@ cpSync(join(stage,'packaging/electron/main.mjs'),join(shell,'main.mjs'));
 cpSync(join(stage,'packaging/electron/preload.cjs'),join(shell,'preload.cjs'));
 cpSync(join(stage,'packaging/electron/capture-panel-preload.cjs'),join(shell,'capture-panel-preload.cjs'));
 for(const name of ['preview-pages.mjs','preview-automation.mjs','preview-content-preload.cjs'])cpSync(join(stage,'packaging/electron',name),join(shell,name));
-writeFileSync(join(shell,'package.json'),JSON.stringify({...(windows?{dependencies:{'electron-updater':product.devDependencies['electron-updater'],'js-yaml':product.devDependencies['js-yaml']}}:{}),name:'homer-desktop',author:'Homer',version:product.version,private:true,type:'module',main:'main.mjs',devDependencies:{electron}})+'\n');
+writeFileSync(join(shell,'package.json'),JSON.stringify({dependencies:{'electron-updater':product.devDependencies['electron-updater'],...(windows?{'js-yaml':product.devDependencies['js-yaml']}:{})},name:'homer-desktop',author:'Homer',version:product.version,private:true,type:'module',main:'main.mjs',devDependencies:{electron}})+'\n');
 const {createDesktopIcon}=await import(pathToFileURL(join(stage,'scripts/desktop-icon.mjs')).href);
 const icon=windows?undefined:createDesktopIcon({source:join(stage,'assets/branding/odysseus-20261030/homer-odysseus-1024.png'),directory:join(scratch,'icons'),run});
-const {default:config,windowsInstallerConfig,windowsRelease,assertWindowsPayload}=await import(pathToFileURL(join(stage,'packaging/electron/forge.config.mjs')).href);
+const {default:config,windowsInstallerConfig,windowsRelease,assertWindowsPayload,desktopUpdateConfig}=await import(pathToFileURL(join(stage,'packaging/electron/forge.config.mjs')).href);
 const {api,utils}=await import(pathToFileURL(join(modules,'@electron-forge/core/dist/api/index.js')).href);
 utils.registerForgeConfigForDirectory(shell,config({payload,metadata,icon,distribution}));
-if(windows){
+{
  // Carry runtime dependencies into the generated shell before ASAR sealing.
  const shellInputs=join(scratch,'shell-dependencies');mkdirSync(shellInputs);writeFileSync(join(shellInputs,'package.json'),readFileSync(join(shell,'package.json')));cpSync(join(stage,'package-lock.json'),join(shellInputs,'package-lock.json'));symlinkSync(modules,join(shellInputs,'node_modules'),windows?'junction':'dir');
  for(const pkg of dependencyIdentity(shellInputs).packages){const rel=relative(modules,pkg.path);notices.push({name:pkg.name,version:pkg.version,license:JSON.parse(readFileSync(join(pkg.path,'package.json'))).license,contentsHash:pkg.filesHash,path:'app.asar/node_modules/'+rel});cpSync(pkg.path,join(shell,'node_modules',rel),{recursive:true,dereference:false,filter:path=>path===pkg.path||!relative(pkg.path,path).split(/[\\/]/).includes('node_modules')});}
- if(distribution)writeFileSync(join(payload,'app-update.yml'),JSON.stringify({provider:'generic',url:'https://github.com/wolf3c/homer/releases/latest/download/',channel:'latest',...(unsignedWindows?{verifyUpdateCodeSignature:false}:{publisherName:[distribution.publisher]})})+'\n');
+
 }
+const updateConfig=desktopUpdateConfig(metadata,distribution);
+if(updateConfig)writeFileSync(join(payload,'app-update.yml'),JSON.stringify(updateConfig)+'\n');
 writeFileSync(join(payload,'licenses/Homer-runtime-notices.json'),JSON.stringify({dependencies:notices,official:dependencies.components},null,2)+'\n');
 let result;
 try{result=windows?await api.package({dir:shell,outDir:join(scratch,'forge'),platform:'win32',arch}):await api.make({dir:shell,outDir:join(scratch,'forge'),platform:'darwin',arch});}

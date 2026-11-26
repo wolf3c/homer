@@ -27,6 +27,13 @@ export function writeDesktopManifest(bundle,metadata){
  const resources=join(bundle,metadata.platform==='win32'?'resources':'Contents/Resources');
  writeFileSync(join(resources,'desktop-manifest.json'),JSON.stringify(desktopManifest(bundle,metadata),null,2)+'\n');
 }
+export function desktopUpdateConfig(metadata,distribution){
+ if(!distribution)return;
+ const common={provider:'generic',url:'https://github.com/wolf3c/homer/releases/latest/download/'};
+ if(metadata.platform==='win32')return {...common,channel:'latest',...(distribution.unsignedWindows?{verifyUpdateCodeSignature:false}:{publisherName:[distribution.publisher]})};
+ return {...common,channel:'latest-'+metadata.arch,updaterCacheDirName:'homer-updater-'+metadata.arch};
+}
+
 // Build configuration only; the generated shell carries its own runtime dependencies.
 export default function forgeConfig({payload,metadata,icon,distribution}){
  if(metadata.platform==='win32'){
@@ -41,7 +48,7 @@ export default function forgeConfig({payload,metadata,icon,distribution}){
   packagerConfig:{
    name:'Homer',executableName:'Homer',appBundleId:distribution?metadata.appId:'app.homer.desktop.candidate',appVersion:metadata.version,buildVersion:String(metadata.build),appCategoryType:'public.app-category.productivity',darwinDarkModeSupport:true,
    extendInfo:{CFBundleDisplayName:'荷马',LSMinimumSystemVersion:metadata.minimumMacOS??'27.0',NSScreenCaptureUsageDescription:'截取你选择的窗口或区域，用于图片批注。',NSLocationUsageDescription:'当你允许预览中的网站使用位置时，荷马需要访问此 Mac 的位置。'},icon,asar:true,prune:false,
-   extraResource:['homer','runtime','licenses'].map(name=>join(payload,name)),
+   extraResource:['homer','runtime','licenses',...(distribution?['app-update.yml']:[])].map(name=>join(payload,name)),
    tmpdir:join(payload,'../packager-tmp'),
    // Keep upstream executable signatures. The Cua SDK addons load inside Electron and need its team signature.
    osxSign:{identity:distribution?.identity??'-',identityValidation:!!distribution,continueOnError:false,preAutoEntitlements:false,preEmbedProvisioningProfile:false,

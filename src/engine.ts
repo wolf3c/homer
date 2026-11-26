@@ -126,7 +126,7 @@ export type EngineLike = {
       skills?:{name:string;path:string}[];
     },
   ): Promise<TurnResult>;
-  interrupt(): Promise<boolean>;
+  interrupt(waitForTerminal?:boolean): Promise<boolean>;
   steer?(expectedTurnId:string,text:string):Promise<{turnId:string}>;
   compact?():Promise<void>;
   close(): Promise<boolean>;
@@ -1221,27 +1221,28 @@ export class CodexEngine extends EventEmitter implements EngineLike {
       this.emitIdle();
     }
   }
-  async interrupt() {
+  async interrupt(waitForTerminal=false) {
     const turnId = this.compaction?.turnId ?? this.turnId;
+    const threadId = this.threadId;
     if (turnId) this.nativeRequests.endTurn(turnId);
-    if(this.active?.settling||this.compaction?.settling)return true;
-    if (!this.threadId || !turnId || (!this.active && !this.compaction)) return !this.active && !this.compaction;
-    let timer: NodeJS.Timeout | undefined;
+    const settling=this.active?.settling||this.compaction?.settling;
+    if (settling&&!waitForTerminal) return true;
+    if (!threadId || !turnId || (!this.active && !this.compaction)) return !this.active && !this.compaction;
+    let timer: NodeJS.Timeout | undefined, terminal: ((value:{threadId:string;turnId:string})=>void)|undefined, exited: (()=>void)|undefined;
+    const deadline=new Promise<false>(resolve=>{timer=setTimeout(()=>resolve(false),this.config.stopGraceMs);});
+    const completed=waitForTerminal?new Promise<boolean>(resolve=>{
+      terminal=value=>{if(value.threadId===threadId&&value.turnId===turnId)resolve(true);};
+      exited=()=>resolve(false);
+      this.on('nativeCompleted',terminal);
+      this.once('exit',exited);
+    }):undefined;
     try {
-      await Promise.race([
-        this.request("turn/interrupt", {
-          threadId: this.threadId,
-          turnId,
-        }),
-        new Promise<void>((r) => {
-          timer = setTimeout(r, this.config.stopGraceMs);
-        }),
-      ]);
-      return false;
-    } catch {
-      return false;
+      const request=settling?undefined:this.request("turn/interrupt",{threadId,turnId}).then(()=>false as const,()=>false as const);
+      return await Promise.race([completed??request??deadline,deadline]);
     } finally {
-      if (timer) clearTimeout(timer);
+      clearTimeout(timer);
+      if(terminal)this.off('nativeCompleted',terminal);
+      if(exited)this.off('exit',exited);
     }
   }
   async close(): Promise<boolean> {
@@ -1288,7 +1289,7 @@ export class CodexEngine extends EventEmitter implements EngineLike {
     if (this.options.role !== 'worker' || !this.exited) kill("SIGKILL");
     if (!this.exited) await waitForExit(1000);
     if(this.exited){await this.historyBridge?.close();this.historyBridge=undefined;}
-    if(!this.exited||this.options.role!=='worker')return this.exited;
+    if(!this.exited)return false;
     const pid=this.pid;if(pid===undefined||!Number.isSafeInteger(pid)||pid<=1)return false;
     if(ownedChildren&&!leaseOwnerGone(pid))await terminateUnixChildren(ownedChildren,this.config.stopGraceMs);
     // A reaped leader may precede its draining children; probe without signalling a reused PID.

@@ -121,7 +121,7 @@ async function output(message: Message) {
   }
   finally { receipts.delete(id); }
 }
-async function stop() {
+async function stop(stopWork=false) {
   if (stopping) return;
   stopping = true;
   for(const call of browserRequests.values()){clearTimeout(call.timer);call.reject(Error('preview_result_unconfirmed'));}browserRequests.clear();
@@ -131,7 +131,12 @@ async function stop() {
   frozen = true;
   const channelsClosing=Promise.allSettled([desktopChannels?.close(),app?.channels?.close()]);
   let confirmed=false;
-  try { await channelsClosing; await desktopChatStarting?.catch(() => {}); await starting?.catch(() => {}); await app?.close({requireAllOwnersConfirmed:desktop});confirmed=!!app||constructorRefused; }
+  try {
+    const startup=Promise.all([channelsClosing,desktopChatStarting?.catch(()=>{}),starting?.catch(()=>{})]);
+    if(stopWork)await Promise.all([startup,app?.close({requireAllOwnersConfirmed:desktop})]);
+    else {await startup;await app?.close({requireAllOwnersConfirmed:desktop});}
+    confirmed=!!app||constructorRefused;
+  }
   catch { process.exitCode = 1; }
   if(confirmed){powerRuntimeAvailable=false;publishPower();}
   if(desktop){try{await send({kind:'desktop_stopped',confirmed});}catch{process.exitCode=1;}}
@@ -151,7 +156,7 @@ process.on("message", (raw: unknown) => {
   });
 });
 async function receive(raw: unknown) {
-  const m = raw as { desktop?:boolean; kind: string; config: Config; buildHash?:string; terminalDeltas?:boolean;webUploadProtocol?:number;thread?: string; id: string; text: string; method: string; input: any };
+  const m = raw as { desktop?:boolean; stopWork?:boolean; kind: string; config: Config; buildHash?:string; terminalDeltas?:boolean;webUploadProtocol?:number;thread?: string; id: string; text: string; method: string; input: any };
   if (m.kind === "written") {
     const pending=receipts.get(m.id);
     if(pending?.measured)app?.receptionTimings.mark('output_ipc_ack',{outputId:m.id,requestId:pending.requestId});
@@ -335,13 +340,17 @@ async function receive(raw: unknown) {
   } else if (m.kind === "prepare") {
     if (!app || frozen) return;
     frozen = true;
-    if (!app.upgradeStatus().safe) {
+    const stopWork=desktop&&m.stopWork===true;
+    if (!stopWork && !app.upgradeStatus().safe) {
       frozen = false;
       await send({ kind: "busy" });
       return;
     }
-    await send({ kind: "handoff", thread: app.store.meta("mainThread") });
-    await stop(); // Parent waits for process exit, never just this notification.
+    const handoff=send({ kind: "handoff", thread: app.store.meta("mainThread") });
+    // Begin closing before awaiting IPC so the host also stops taking new work.
+    if(stopWork)await Promise.all([handoff,stop(true)]);
+    else {await handoff;await stop();}
+    // The parent verifies process exit independently of the notification.
   } else if (m.kind === "eof") {
     frozen = true;
     if (await app?.idle({ returnOnUserWait: true }) === "waiting_user")

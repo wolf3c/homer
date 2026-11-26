@@ -7,9 +7,9 @@ import {windowsRelease} from '../packaging/electron/forge.config.mjs';
 
 const json=value=>Buffer.from(JSON.stringify(value,null,2)+'\n');
 async function hashStream(stream){
- const hash=createHash('sha256');let bytes=0;
- for await(const chunk of stream){bytes+=chunk.length;hash.update(chunk);}
- return {bytes,sha256:hash.digest('hex')};
+ const hash=createHash('sha256'),updateHash=createHash('sha512');let bytes=0;
+ for await(const chunk of stream){bytes+=chunk.length;hash.update(chunk);updateHash.update(chunk);}
+ return {bytes,sha256:hash.digest('hex'),sha512:updateHash.digest('base64')};
 }
 const bufferAsset=(name,body)=>({name,body,bytes:body.length,sha256:createHash('sha256').update(body).digest('hex')});
 const sameFile=(asset,file)=>asset.state==='uploaded'&&asset.size===file.bytes&&asset.digest==='sha256:'+file.sha256;
@@ -82,10 +82,9 @@ export async function runReleaseDraft(mode,context,{fetch=globalThis.fetch,token
   const pkg={name,...await artifact(originalName)};uploads.push(pkg);
   const assets=[{platform:target,originalName,name,bytes:pkg.bytes,sha256:pkg.sha256,url:downloadBase+name,signature,minimumSystem:windows?'Windows 11':receipt.minimumMacOS,runId,attempt}],updateFeeds=[];
   if(!windows){
-   const source=await artifact('RELEASES.json'),feed=JSON.parse(readFileSync(source.path,'utf8'));
-   if(feed.currentRelease!==version||feed.releases?.length!==1||feed.releases[0].version!==version||feed.releases[0].updateTo?.version!==version)throw Error('release_update_feed_invalid');
-   feed.releases[0].updateTo.url=downloadBase+name;
-   const {body,...info}=bufferAsset(`RELEASES-darwin-${row.arch}.json`,json(feed));
+   const feed={version,files:[{url:downloadBase+name,sha512:pkg.sha512,size:pkg.bytes}]};
+   // JSON is a valid YAML document for the generic electron-updater provider.
+   const {body,...info}=bufferAsset(`latest-${row.arch}-mac.yml`,json(feed));
    uploads.push({...info,body});updateFeeds.push({arch:row.arch,...info,url:downloadBase+info.name});
   }else{
    const {load,dump}=(await import('js-yaml')).default,source=await artifact('latest.yml');
@@ -110,7 +109,7 @@ export async function runReleaseDraft(mode,context,{fetch=globalThis.fetch,token
   for(const row of include){
    const part=parts.get(find(receiptName(row.target)).name);
    if(part.assets?.length!==1||part.assets[0].platform!==row.target||part.updateFeeds?.length!==1)throw Error('release_manifest_identity_invalid');
-   const names=[`Homer-${row.platform==='darwin'?'mac':'windows'}-${row.arch}.${row.platform==='darwin'?'zip':'exe'}`,row.platform==='darwin'?`RELEASES-darwin-${row.arch}.json`:'latest.yml'];
+   const names=[`Homer-${row.platform==='darwin'?'mac':'windows'}-${row.arch}.${row.platform==='darwin'?'zip':'exe'}`,row.platform==='darwin'?`latest-${row.arch}-mac.yml`:'latest.yml'];
    if(JSON.stringify([...part.assets,...part.updateFeeds].map(file=>file.name))!==JSON.stringify(names))throw Error('release_manifest_assets_invalid');
    manifests.push(part);
   }

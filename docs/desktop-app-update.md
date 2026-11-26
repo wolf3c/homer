@@ -12,6 +12,9 @@
 
 **上位要求：** [正式产品自动更新要求](20-product-update-requirements.md)。版本／数据兼容、原身份恢复和故障恢复继续按该文档约束；本方案不将其九项能力标为完成。
 
+
+> 隔离候选采用 [2026-11-26 简化关闭与更新方案](desktop-update-on-quit-proposal.md#2026-11-26-已确定的方向)。MacUpdater 与 NsisUpdater 均后台下载，普通退出不安装。新 Mac 清单为 latest-arm64-mac.yml 和 latest-x64-mac.yml。下面保留已发行实现与历史验收记录，旧 JSON feed 和旧退出门禁仅描述历史。候选尚未通过签名原生安装验收。
+
 ## 1. 约束与平台范围
 
 | 必须覆盖的客户端 | 原生更新路径 | 正式产物 |

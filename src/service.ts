@@ -3397,7 +3397,7 @@ export class Homer {
       preparation.retain();
       this.pauseClock(slot);if(result.usage)this.store.usage(run.id,result.usage);
       const current=this.tasks.run(run.id);if(current.epoch!==run.epoch||current.stopRequestedAt)return;
-      if(this.closing){if(result.status==='completed')this.tasks.recordWorkerTerminal(run.id,run.epoch,result);return;}
+      if(this.closing){this.tasks.recordWorkerTerminal(run.id,run.epoch,result);return;}
       this.tasks.recordWorkerTerminal(run.id,run.epoch,result);
       const closed=await this.closeWorker(slot);
       if(this.closing)return;
@@ -3633,7 +3633,7 @@ export class Homer {
       if(!slot.stopping)slot.stopping=(async()=>{
         const run=this.tasks.run(id);void this.browserTransport?.({threadId:this.store.meta('mainThread')!,owner:'worker:'+run.workerId+':'+run.version},'pause',{}).catch(()=>{});
         if(this.cua){this.mainApprovals.end('worker-cua:'+id);void this.cua.close(id).catch(()=>{});}
-        if(!slot.closing)try{await slot.engine.interrupt();}catch{}
+        if(!slot.closing)try{await slot.engine.interrupt(this.closing);}catch{}
         if(await this.closeWorker(slot)){
           this.workers.delete(id);
         }
@@ -3764,7 +3764,9 @@ export class Homer {
     // Closing Homer interrupts its executors. Only an explicit stop cancels work.
     const owned=[...this.workers.values()];
     let workersStopped=true;
+    const mainInterrupt=this.main?.interrupt(true).catch(()=>false);
     for(const slot of owned)if(!await this.stopOwnedWorker(slot.id))workersStopped=false;
+    await mainInterrupt;
     const mainStopped = (await this.main?.close()) ?? true;
     if(this.main)this.desktopPowerClosed(this.main,mainStopped);
     this.workers.clear();

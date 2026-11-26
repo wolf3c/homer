@@ -91,8 +91,9 @@ test('three targets upload unchanged packages and native feeds, then verify all 
  assert.equal(manifest.build,context.build);assert.equal(manifest.gitSha,context.sha);
  for(const row of manifest.assets){assert.equal(digest(f.files.get(row.name)),row.sha256);assert.equal(row.runId,context.runId);assert.equal(row.attempt,1);assert.ok(row.assetId>0);}
  for(const arch of ['arm64','x64']){
-  const feed=JSON.parse(f.files.get(`RELEASES-darwin-${arch}.json`));
-  assert.equal(feed.releases[0].updateTo.url,`https://github.com/wolf3c/homer/releases/download/v1.2.3/Homer-mac-${arch}.zip`);
+  const feed=yaml.load(f.files.get(`latest-${arch}-mac.yml`).toString()),zip=f.files.get(`Homer-mac-${arch}.zip`);
+  assert.equal(feed.version,context.version);
+  assert.deepEqual(feed.files,[{url:`https://github.com/wolf3c/homer/releases/download/v1.2.3/Homer-mac-${arch}.zip`,size:zip.length,sha512:createHash('sha512').update(zip).digest('base64')}]);
  }
  const windowsFeed=yaml.load(f.files.get('latest.yml').toString()),windowsBody=f.files.get('Homer-windows-x64.exe');
  assert.equal(windowsFeed.files[0].url,'https://github.com/wolf3c/homer/releases/download/v1.2.3/Homer-windows-x64.exe');

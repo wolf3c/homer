@@ -129,3 +129,58 @@ test('Windows resource seal covers the capture panel and the shell archive that 
  writeFileSync(join(resources,panel),'mutated');
  assert.throws(()=>packaging.assertWindowsPayload(root),/desktop_resource_changed/);
 });
+
+for(const arch of ['arm64','x64'])test('locked MacUpdater reads packaged config and verifies '+arch+' ZIP before native staging',async t=>{
+ const {createRequire}=await import('node:module');
+ const {runInNewContext}=await import('node:vm');
+ const {EventEmitter}=await import('node:events');
+ const {Readable}=await import('node:stream');
+ const {pipeline}=await import('node:stream/promises');
+ const {createWriteStream}=await import('node:fs');
+ const require=createRequire(import.meta.url),entry=require.resolve('electron-updater/out/MacUpdater.js'),locked=createRequire(entry);
+ assert.equal(require('electron-updater/package.json').version,'6.8.11');
+ const {GenericProvider}=locked('./providers/GenericProvider');
+ const {DigestTransform,CancellationToken}=locked('builder-util-runtime');
+ const parent=resolve('.codex/scratch/electron-package-tests');mkdirSync(parent,{recursive:true});
+ const root=mkdtempSync(join(parent,'locked-updater-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
+ const metadata={version:'0.2.0',build:200,appId:'app.homer.desktop',releaseChannel:'stable',publishable:true,preparation:false,arch,minimumMacOS:'14.0'};
+ const distribution={identity:'a'.repeat(40),keychainProfile:'synthetic',releaseTag:'v0.2.0'};
+ const path=join(root,'app-update.yml'),config=packaging.desktopUpdateConfig(metadata,distribution);
+ assert.ok(forgeConfig({payload:root,metadata,distribution}).packagerConfig.extraResource.includes(path));
+ writeFileSync(path,JSON.stringify(config));
+ const native=new EventEmitter(),calls=[];
+ native.setFeedURL=()=>calls.push('native-feed');
+ native.checkForUpdates=()=>calls.push('native-stage');
+ const fakeServer=new EventEmitter();
+ fakeServer.listen=(_port,_host,callback)=>{callback();return fakeServer;};
+ fakeServer.address=()=>({port:43210});fakeServer.close=callback=>callback();
+ const module={exports:{}};
+ runInNewContext(readFileSync(entry,'utf8'),{exports:module.exports,process:{arch},Buffer,URL,console,require:name=>{
+  if(name==='electron')return {autoUpdater:native};
+  if(name==='http')return {createServer:()=>fakeServer};
+  if(name==='child_process')return {execFileSync:()=>arch==='arm64'?'ARM':''};
+  return locked(name);
+ }},{filename:entry});
+ const updater=new module.exports.MacUpdater(config,{version:'0.1.0',name:'Homer fixture',baseCachePath:root,appUpdateConfigPath:path});
+ updater.logger=null;updater.autoInstallOnAppQuit=false;
+ const filename='Homer-mac-'+arch+'.zip',zip=Buffer.from('synthetic ZIP bytes '+arch);
+ const sha512=createHash('sha512').update(zip).digest('base64');
+ const update={version:'0.2.0',files:[{url:filename,sha512,size:zip.length}]};
+ const provider=new GenericProvider(config,updater,{platform:'darwin',executor:{request:async options=>{
+  assert.match(options.path,new RegExp('latest-'+arch+'-mac\\.yml'));
+  return JSON.stringify(update);
+ }}});
+ const info=await provider.getLatestVersion();
+ let bytes=Buffer.from('wrong bytes');
+ updater.httpExecutor={download:async(url,destination,{sha512})=>{
+  assert.equal(new URL(url).pathname.split('/').at(-1),filename);
+  await pipeline(Readable.from([bytes]),new DigestTransform(sha512),createWriteStream(destination));
+ }};
+ const download=()=>updater.doDownloadUpdate({updateInfoAndProvider:{info,provider},disableDifferentialDownload:true,cancellationToken:new CancellationToken()});
+ await assert.rejects(download(),/checksum mismatch/);
+ bytes=zip;await download();
+ assert.deepEqual(readFileSync(join(root,config.updaterCacheDirName,'pending',filename)),zip);
+ assert.deepEqual(calls,['native-feed']);
+ updater.quitAndInstall();
+ assert.deepEqual(calls,['native-feed','native-stage']);
+});

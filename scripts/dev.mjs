@@ -20,7 +20,7 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
   let expectedThread, handoffThread, timer, readyTimer, initial = true, upgradeProbe = false;
   let buildController;
   let web, cachedHistoryState, webHistoryProtocol=0, finishing = false, desktopStoppedConfirmed=false,desktopChatError,desktopHostStarted=false,desktopStartupError;
-  let review, approvedSourceHash, acceptedSnapshot, pendingUi, drainingReads=false, updateStopId, updateStopped=false;
+  let review, approvedSourceHash, acceptedSnapshot, pendingUi, drainingReads=false, updateStopId, updateStopWork=false, updateStopped=false;
   let recoveryCode;
   let journal, unlockGateway, uiCurrent, observedHash, rejectedUiHash;
   const uiBuilds = new Map(), ingressSending = new Set(), ingressWaiters = new Map(), ownedBuilds = new Set();
@@ -47,8 +47,18 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
     child.send(message, error => { if (error) void notice("dev_ipc_send_failed；已提交请求执行结果不确定，不自动重放。"); });
     return true;
   };
+  const isWebMutation=item=>!item.method.startsWith("history.")&&!["schedules.read","channel-state","taskOverview.progress", "taskOverview.list","taskOverview.detail", "taskOverview.summary", "taskOverview.origin","media.origin","media.read","media.preview","preview.messageFile","preview.messageFileInfo"].includes(item.method);
+  const hasWebMutation=()=>[...webRequests.values()].some(isWebMutation);
+  const expireWebRequest=(id,error)=>{
+    const request=webRequests.get(id);
+    if(!request)return;
+    request.reject(Error(error));
+    // The caller deadline does not settle a write in the host.
+    if(!isWebMutation(request))webRequests.delete(id);
+    prepareWhenDrained();
+  };
   const prepareWhenDrained=()=>{
-    if(drainingReads&&phase==='preparing'&&!webRequests.size){drainingReads=false;send({kind:'prepare'});}
+    if(drainingReads&&phase==='preparing'&&!webRequests.size){drainingReads=false;send(updateStopWork?{kind:'prepare',stopWork:true}:{kind:'prepare'});}
   };
   const invokeWeb = async (method, request = {}) => {
     if(method.startsWith('history.')&&webHistoryProtocol!==3)throw Error('history_protocol_required');
@@ -65,7 +75,7 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
     // QR poll allows 35s protocol wait plus dedicated Keychain write/read and
     // old-reference cleanup. This is a bounded management call, not main work.
     if(method==='media.upload'&&(!request||typeof request.data!=='string'||request.data.length>Math.ceil(8*1024*1024/3)*4))return reject(new Error('web_upload_size_limit'));
-    const timeout = setTimeout(() => { webRequests.delete(id); reject(new Error("web_receipt_unconfirmed"));prepareWhenDrained(); }, method==='media.upload'?180000:5000);
+    const timeout = setTimeout(() => expireWebRequest(id,"web_receipt_unconfirmed"), method==='media.upload'?180000:5000);
     webRequests.set(id, { accept, reject, timeout, method });
     if (!send({ kind: "web", id, method, input: request })) {
       clearTimeout(timeout); webRequests.delete(id); reject(new Error("web_receipt_unconfirmed"));prepareWhenDrained();
@@ -74,7 +84,7 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
   };
   desktop?.bindAccount?.((action,input)=>new Promise((accept,reject)=>{
     if(!['state','connect','cancel','models','usage','apply-models','member-models','apply-member-model','channel-state','channel-manage'].includes(action)||!['running','management'].includes(phase)||!child?.connected||stopped)return reject(Error('desktop_account_unavailable'));
-    const id=randomUUID(),timeout=setTimeout(()=>{webRequests.delete(id);reject(Error('desktop_account_unconfirmed'));},15000);
+    const id=randomUUID(),timeout=setTimeout(()=>expireWebRequest(id,'desktop_account_unconfirmed'),15000);
     webRequests.set(id,{accept,reject,timeout,method:action==='channel-state'?'channel-state':'desktop_account'});
     if(!send({kind:'desktop_account',id,method:action,...(input===undefined?{}:{input})})){clearTimeout(timeout);webRequests.delete(id);reject(Error('desktop_account_unconfirmed'));}
   }));
@@ -83,20 +93,21 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
     if(action==='ack'&&Number.isSafeInteger(input?.id)&&input.id>0){send({kind:'desktop_power_ack',id:input.id});return Promise.resolve();}
     if(action!=='resume'||input!==undefined&&(!input||typeof input!=='object'||Object.keys(input).length!==1||typeof input.afterSleep!=='boolean'))return Promise.reject(Error('desktop_power_forbidden'));
     return new Promise((accept,reject)=>{
-      const id=randomUUID(),timeout=setTimeout(()=>{webRequests.delete(id);reject(Error('power_recheck_unconfirmed'));},15000);
+      const id=randomUUID(),timeout=setTimeout(()=>expireWebRequest(id,'power_recheck_unconfirmed'),15000);
       webRequests.set(id,{accept,reject,timeout,method:'desktop_power'});
       if(!send({kind:'desktop_power',id,method:'resume',...(input===undefined?{}:{input})})){clearTimeout(timeout);webRequests.delete(id);reject(Error('power_recheck_unconfirmed'));}
     });
   });
   // UI adoption keeps the same executor and transport. Read-only refreshes
   // cannot starve it; mutations must settle before adopting trusted assets.
-  const hasWebMutation=()=>[...webRequests.values()].some(item=>!item.method.startsWith("history.")&&!["schedules.read","channel-state","taskOverview.progress", "taskOverview.list","taskOverview.detail", "taskOverview.summary", "taskOverview.origin","media.origin","media.read","media.preview","preview.messageFile","preview.messageFileInfo"].includes(item.method));
   const canStopForUpdate=()=>!stopped&&phase==='running'&&!!journal&&!inFlight.size&&!hasWebMutation()&&!queue.length&&!journal.pending().length;
-  const updateBusy=()=>{updateStopId=undefined;upgradeProbe=false;desktop?.onEvent?.({kind:'update-busy'});};
-  desktop?.bindUpdateStop?.(()=>{
+  const updateBusy=()=>{updateStopId=undefined;updateStopWork=false;upgradeProbe=false;desktop?.onEvent?.({kind:'update-busy'});};
+  desktop?.bindUpdateStop?.((stopWork=false)=>{
     if(updateStopId)return;
     if(!canStopForUpdate()||upgradeProbe||!child?.connected){updateBusy();return;}
-    updateStopId=randomUUID();upgradeProbe=true;
+    updateStopId=randomUUID();updateStopWork=stopWork===true;
+    if(updateStopWork){phase='preparing';publish();drainingReads=true;prepareWhenDrained();return;}
+    upgradeProbe=true;
     if(!send({kind:'probe',id:updateStopId}))updateBusy();
   });
   const acceptInput = input => {

@@ -1,4 +1,4 @@
-import {app,BrowserWindow,Menu,dialog,shell,ipcMain,systemPreferences,autoUpdater,globalShortcut,screen,desktopCapturer,powerSaveBlocker,powerMonitor,Notification} from 'electron';
+import {app,BrowserWindow,Menu,dialog,shell,ipcMain,systemPreferences,globalShortcut,screen,desktopCapturer,powerSaveBlocker,powerMonitor,Notification} from 'electron';
 import {readFileSync,existsSync,mkdirSync,createReadStream} from 'node:fs';
 import {lstat,writeFile} from 'node:fs/promises';
 import {join,resolve,win32} from 'node:path';
@@ -25,7 +25,7 @@ import {parseWindowAX,previewImageAnnotations} from '../homer/dist/preview-refer
 import {validateHomerOrigins,readHomerConnection,authorizeHomerConnection,disconnectHomerConnection,queryHomerWallet,queryHomerMemberSelection} from '../homer/dist/homer-account.js';
 
 const resources=process.resourcesPath,bundle=process.platform==='win32'?resolve(resources,'..'):resolve(resources,'../..');
-let window,child,origin,acknowledged=false,startupRefused=false,closed=false,exitCode,exitSignal,quitPending=false,quitSent=false,allowQuit=false,stopTimer,permissionNavigation=0,browserPreview;
+let window,child,origin,acknowledged=false,startupRefused=false,closed=false,exitCode,exitSignal,quitPending=false,quitAuthorized=false,quitSent=false,allowQuit=false,stopTimer,permissionNavigation=0,browserPreview;
 app.on('will-quit',()=>browserPreview?.close());
 let deepseek=false;
 let desktopAccessToken;
@@ -628,11 +628,17 @@ function registerDesktopCapture(profile){
  });
 }
 let windowsUpdater,windowsCandidate,windowsPublishers,windowsInstall;
-function requestQuit(){if(windowsRecovery())void recoverWindowsExit();else app.quit();}
-const nativeUpdater=()=>windowsUpdater??autoUpdater;
-const windowsRecovery=()=>!!windowsUpdater&&(closed||updateStopping)&&updateState?.status==='error';
+function requestQuit(){if(windowsRecovery())void recoverUpdateExit();else app.quit();}
+let macUpdater,macInstallAttempted=false;
+const nativeUpdater=()=>windowsUpdater??macUpdater;
+function requestUpdate(){
+ if(quitPending||updateState?.status!=='ready'||!updateState.version)return;
+ if(macInstallAttempted){if(updateState.error)void recoverUpdateExit();return;}
+ quitAction='update';
+ app.quit();
+}
+const windowsRecovery=()=>!!windowsUpdater&&(closed||updateStopping||updateStopUnconfirmed)&&updateState?.status==='error';
 let updateState=null,updateStopping=false,updateAcknowledged=false,updateManual=false,updateStopUnconfirmed=false;
-let macUpdateMayBeStaged=false;
 let updateCheckTimer,updateCheckDue,updateSuspended=false;
 const UPDATE_CHECK_JITTER=5*60_000;
 const updateJitter=()=>Math.floor(Math.random()*UPDATE_CHECK_JITTER);
@@ -670,7 +676,7 @@ function checkUpdate(manual=false){
  updateManual=manual;updateState={status:'checking',noticeHidden:false};updateChanged();
  try{
   const checking=nativeUpdater().checkForUpdates();
-  if(windowsUpdater)void Promise.resolve(checking).then(result=>{
+  void Promise.resolve(checking).then(result=>{
    if(result!==null)return result?.downloadPromise;
    updateManual=false;updateState={status:'idle',noticeHidden:false};updateChanged();scheduleUpdateCheck();
   }).catch(()=>{});
@@ -678,12 +684,8 @@ function checkUpdate(manual=false){
 }
 function updateCheckFailed(error){
  if(!updateState)return;
- if(process.platform==='darwin'&&updateState.status==='downloading'){
-  // Squirrel's invalid server response (5) and package (9) precede staging.
-  const beforeStaging=error?.domain==='NSURLErrorDomain'||error?.domain==='SQRLUpdaterErrorDomain'&&[5,9].includes(error.code);
-  if(!beforeStaging)macUpdateMayBeStaged=true;
- }
- if(windowsUpdater&&closed&&(!updateStopping||updateConfirmed())){windowsUpdateFailed();return;}
+ if(windowsUpdater&&updateStopping){updateStopUnconfirmed=!updateConfirmed();windowsUpdateFailed();return;}
+ if(windowsUpdater&&closed){windowsUpdateFailed();return;}
  if(updateStopping&&allowQuit){allowQuit=false;updateFailed('update_install_unconfirmed');return;}
  if(windowsUpdater)windowsCandidate=undefined;
  const code=updateState.status==='downloading'?'update_download_failed':'update_check_failed';
@@ -712,7 +714,9 @@ async function setupDesktopUpdate(manifest,test){
    Object.assign(windowsUpdater,{autoDownload:true,autoInstallOnAppQuit:false,allowPrerelease:false,allowDowngrade:false,disableDifferentialDownload:true,disableWebInstaller:true,verifyUpdateCodeSignature:verifyWindowsUpdate});
   }else{
   execFileSync('/usr/bin/codesign',['--verify','--strict','-R','=anchor apple generic and identifier "app.homer.desktop" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists',bundle],{stdio:'ignore',timeout:30000});
-  autoUpdater.setFeedURL({url:`https://github.com/wolf3c/homer/releases/latest/download/RELEASES-darwin-${process.arch}.json`,serverType:'json'});
+  const {MacUpdater}=(await import('electron-updater')).default;
+  macUpdater=new MacUpdater({provider:'generic',url:'https://github.com/wolf3c/homer/releases/latest/download/',channel:'latest-'+process.arch});
+  Object.assign(macUpdater,{logger:null,autoDownload:true,autoInstallOnAppQuit:false,allowPrerelease:false,allowDowngrade:false,disableDifferentialDownload:true});
   }
   nativeUpdater().on('checking-for-update',()=>{if(windowsRecovery())return;updateState={status:'checking',noticeHidden:false};updateChanged();});
   nativeUpdater().on('update-available',()=>{
@@ -725,11 +729,12 @@ async function setupDesktopUpdate(manifest,test){
    if(updateManual)void dialog.showMessageBox(window,{type:'info',title:'荷马',message:'已是最新版本',buttons:['返回会话']});
    updateManual=false;scheduleUpdateCheck();
   });
-  nativeUpdater().on('update-downloaded',(_event,_notes,version)=>{
-   if(windowsUpdater){void windowsDownloaded(_event);return;}
+  nativeUpdater().on('update-downloaded',info=>{
+   if(windowsUpdater){void windowsDownloaded(info);return;}
+   const version=info?.version;
    if(updateState?.status==='ready'&&updateState.version===version)return;
    clearUpdateCheck();
-   updateManual=false;updateState={status:'ready',noticeHidden:false,...(typeof version==='string'&&/^\d+\.\d+\.\d+$/.test(version)?{version}:{error:'update_metadata_unconfirmed'})};updateChanged();if(!updateState.version)void showError('更新版本信息未确认，请核对安装包。暂存更新未被撤销。');
+   updateManual=false;updateState={status:'ready',noticeHidden:false,...(typeof version==='string'&&/^\d+\.\d+\.\d+$/.test(version)?{version}:{error:'update_metadata_unconfirmed'})};updateChanged();if(!updateState.version)void showError('更新版本信息未确认，请核对安装包。');
   });
   nativeUpdater().on('error',updateCheckFailed);
   powerMonitor.on('suspend',()=>{updateSuspended=true;clearTimeout(updateCheckTimer);});
@@ -777,18 +782,18 @@ function windowsUpdateFailed(){
  updateStopping=false;windowsCandidate=undefined;
  allowQuit=false;clearTimeout(stopTimer);quitPending=false;quitAction=undefined;switchSource=undefined;
  updateState={...updateState,status:'error',error:'update_install_unconfirmed'};updateChanged();
- void recoverWindowsExit();
+ if(updateConfirmed())void recoverUpdateExit();
 }
-async function recoverWindowsExit(){
- if(quitPending||!updateConfirmed())return;
- quitPending=true;quitAction=undefined;switchSource=undefined;
+async function recoverUpdateExit(){
+ if(quitPending)return;
+ quitPending=true;quitAuthorized=false;quitAction=undefined;switchSource=undefined;
  const currentWindow=window,contents=currentWindow&&!currentWindow.isDestroyed()?currentWindow.webContents:undefined,navigation=permissionNavigation;
  try{
   if(contents&&!await contents.executeJavaScript("window.dispatchEvent(new Event('beforeunload',{cancelable:true}))"))return;
   if(window!==currentWindow||contents?.isDestroyed()||navigation!==permissionNavigation)return;
-  const options={type:'question',title:'荷马',message:'服务已安全停止，更新未完成。请退出后重新打开荷马再试。',buttons:['取消','退出荷马'],defaultId:0,cancelId:0};
+  const options={type:'question',title:'荷马',message:macInstallAttempted?'服务已安全停止，更新尚未确认。退出可能应用已暂存的更新，重新打开后请核对版本。':updateConfirmed()?'服务已安全停止，更新未完成。请退出后重新打开荷马再试。':'后台停止尚未确认。仍可退出荷马，下次启动时核对原归属。',buttons:['取消','退出荷马'],defaultId:0,cancelId:0};
   const {response}=await(contents?dialog.showMessageBox(currentWindow,options):dialog.showMessageBox(options));
-  if(response===1&&window===currentWindow&&!contents?.isDestroyed()&&navigation===permissionNavigation&&updateConfirmed()){cancelConnection();allowQuit=true;app.quit();}
+  if(response===1&&window===currentWindow&&!contents?.isDestroyed()&&navigation===permissionNavigation){cancelConnection();allowQuit=true;app.quit();}
  }catch{}finally{quitPending=false;}
 }
 function registerDesktopUpdate(){
@@ -797,7 +802,7 @@ function registerDesktopUpdate(){
   if(args.length||!permissionCaller(event,frame))throw Error('desktop_update_forbidden');
   if(name==='check')checkUpdate();
   if(name==='dismiss'&&updateState?.status==='ready'){updateState={...updateState,noticeHidden:true};updateChanged();}
-  if(name==='restart'&&updateState?.status==='ready'&&updateState.version&&!quitPending){app.quit();}
+  if(name==='restart')requestUpdate();
   if(navigation!==permissionNavigation||!permissionCaller(event,frame))throw Error('desktop_update_forbidden');
   return updateState;
  });
@@ -1017,12 +1022,23 @@ function openSettings(target){
 }
 const showWindow=()=>{if(window&&!window.isDestroyed()){window.show();window.focus();}};
 const startupFailed=error=>{void app.whenReady().then(async()=>{await showError('无法启动荷马（'+code(error)+'）。请保留原账号与数据，核对后重新打开。');if(!child){allowQuit=true;app.quit();}});};
+function requestOrdinaryStop(){
+ if(closed||quitSent||updateStopUnconfirmed)return;
+ quitSent=true;
+ child.stdin.write('{"kind":"quit"}\n');
+}
+function reconcileLateUpdateStop(){
+ if(!updateStopUnconfirmed||!updateConfirmed())return false;
+ updateStopUnconfirmed=false;
+ if(windowsRecovery()&&!quitPending)void recoverUpdateExit();
+ else if(quitAction!=='update')finishQuit();
+ return true;
+}
 function finishQuit(){
- if(allowQuit)return;
- if(updateStopping?!updateConfirmed():!confirmed())return;
+ if(allowQuit||!quitPending||!quitAuthorized)return;
+ if(updateStopping?!updateConfirmed():!confirmed()&&!updateConfirmed())return;
  clearTimeout(stopTimer);
  if(windowsUpdater&&updateStopping&&updateState?.status==='error'){windowsUpdateFailed();return;}
- if(updateState?.status==='ready'&&!updateStopping){updateFailed('update_service_stopped');return;}
  if(!powerExitReady){
   if(powerExitChecking)return;powerExitChecking=true;
   void closeDesktopPower().then(async clean=>{
@@ -1047,7 +1063,7 @@ function finishQuit(){
    windowsInstall=(async()=>{const candidate=windowsCandidate;if(!candidate||await verifyWindowsUpdate(windowsPublishers,candidate.path,candidate)||candidate!==windowsCandidate||!updateConfirmed()){windowsUpdateFailed();return;}allowQuit=true;try{windowsUpdater.quitAndInstall(true,true);}catch{windowsUpdateFailed();}})().finally(()=>{windowsInstall=undefined;});return;
   }
   allowQuit=true;
-  if(updateStopping){try{autoUpdater.quitAndInstall();}catch{allowQuit=false;updateFailed('update_install_unconfirmed');}}else app.quit();
+  if(updateStopping){macInstallAttempted=true;try{macUpdater.quitAndInstall();}catch{allowQuit=false;updateFailed('update_install_unconfirmed');}}else app.quit();
  }
 }
 app.on('before-quit',event=>{
@@ -1056,23 +1072,14 @@ app.on('before-quit',event=>{
  event.preventDefault();
  if(windowsRecovery())return;
  if(quitPending)return;
- if(updateStopUnconfirmed&&!updateConfirmed()){updateFailed('update_stop_unconfirmed');return;}
- // ShipIt can have a staged request before Electron reports ready.
- if(process.platform==='darwin'&&updateState&&updateState.status!=='ready'&&(['checking','downloading'].includes(updateState.status)||macUpdateMayBeStaged)){
-  quitPending=true;refreshMenu();
-  void showError('正在确认 macOS 更新是否已暂存。请在检查结束后再次退出。如检查失败，请先从菜单重查更新。').finally(()=>{
-   quitPending=false;refreshMenu();armUpdateCheck();
-  });
-  return;
- }
- if(confirmed()&&updateState?.status!=='ready'){quitPending=true;finishQuit();return;}
- quitPending=true;
+ if(quitAction==='update'&&updateStopUnconfirmed&&!updateConfirmed()){updateFailed('update_stop_unconfirmed');return;}
+ quitPending=true;quitAuthorized=false;
  clearTimeout(updateCheckTimer);
  if(updateState)refreshMenu();
  if(pendingConnection){cancelConnection();accountChanged();}
  showWindow();
- if(updateState?.status==='ready'){
-  if(!updateState.version){updateFailed('update_metadata_unconfirmed');return;}
+ if(quitAction==='update'){
+  if(updateState?.status!=='ready'||!updateState.version){updateFailed('update_metadata_unconfirmed');return;}
   const stopped=updateConfirmed();
   if(closed&&!stopped){updateFailed('update_service_stopped');return;}
   const currentWindow=window,contents=currentWindow&&!currentWindow.isDestroyed()?currentWindow.webContents:undefined,navigation=permissionNavigation;
@@ -1088,7 +1095,7 @@ app.on('before-quit',event=>{
      const mayLeave=await contents.executeJavaScript("window.dispatchEvent(new Event('beforeunload',{cancelable:true}))");
      if(!mayLeave||window!==currentWindow||contents.isDestroyed()||navigation!==permissionNavigation){updateFailed('update_unsaved');return;}
     }
-    const options={type:'question',title:'荷马',message:stopped?'更新尚未确认，如何继续？':'重启并更新荷马？',detail:stopped?'服务已安全停止。可重试更新，或退出后重新打开荷马；退出也可能应用已暂存更新。':'请先保存草稿及未提交编辑；仅在当前工作安全结束后重启。',buttons:stopped?['取消','重试更新','退出荷马']:['取消，继续使用','重启并更新'],defaultId:0,cancelId:0};
+    const options={type:'question',title:'荷马',message:stopped?'更新尚未确认，如何继续？':'重启并更新荷马？',detail:stopped?'服务已安全停止。可重试更新，或退出后重新打开荷马；退出也可能应用已暂存更新。':'荷马会正常停止当前回复和后台工作，确认资料可以接管后安装。',buttons:stopped?['取消','重试更新','退出荷马']:['稍后，继续使用','停止工作并更新'],defaultId:0,cancelId:0};
     const {response}=await(contents?dialog.showMessageBox(currentWindow,options):dialog.showMessageBox(options));
     if(window!==currentWindow||contents?.isDestroyed()||navigation!==permissionNavigation){updateFailed(undefined);return;}
     if(stopped&&response===2){
@@ -1098,34 +1105,48 @@ app.on('before-quit',event=>{
      cancelConnection();allowQuit=true;app.quit();return;
     }
     if(response!==1){updateFailed(undefined);return;}
-    updateStopping=true;
+    quitAuthorized=true;updateStopping=true;
     if(stopped){finishQuit();return;}
     updateAcknowledged=false;
     const stopUnconfirmed=()=>{
      if(!updateStopping)return;
-     if(process.platform==='darwin')updateStopUnconfirmed=true;
+     updateStopUnconfirmed=true;
      updateFailed(closed?'update_service_stopped':'update_stop_unconfirmed');
     };
     stopTimer=setTimeout(stopUnconfirmed,20000);
-    child.stdin.write('{"kind":"update-stop"}\n',error=>{if(error)stopUnconfirmed();});
+    child.stdin.write('{"kind":"update-stop","stopWork":true}\n',error=>{if(error)stopUnconfirmed();});
    }catch{updateFailed('update_stop_unconfirmed');}
   })();
   return;
  }
  const disconnecting=quitAction==='disconnect',restarting=quitAction==='restart';
- void dialog.showMessageBox(window,{type:'question',title:'荷马',message:disconnecting?'退出本机登录？':restarting?'重启荷马？':'退出荷马？',detail:(disconnecting?'将先停止当前回复和后台工作，请先保存草稿。退出仅清除本机登录凭据，保留历史对话、任务和文件；不会注销网站账号。':restarting?'将先停止当前回复和后台工作，请先保存草稿。重启后应用已保存的配置，保留历史对话、任务和文件。':'退出会停止当前回复和后台工作。请先核对并保存草稿。'),buttons:['取消，继续使用',disconnecting?'退出登录并重启':restarting?'重启并应用':'退出并停止工作'],defaultId:0,cancelId:0}).then(({response})=>{
+ const options={type:'question',title:'荷马',message:disconnecting?'退出本机登录？':restarting?'重启荷马？':'退出荷马？',detail:(disconnecting?'将先停止当前回复和后台工作，请先保存草稿。退出仅清除本机登录凭据，保留历史对话、任务和文件；不会注销网站账号。':restarting?'将先停止当前回复和后台工作，请先保存草稿。重启后应用已保存的配置，保留历史对话、任务和文件。':'退出会停止当前回复和后台工作。请先核对并保存草稿。'),buttons:['取消，继续使用',disconnecting?'退出登录并重启':restarting?'重启并应用':'退出并停止工作'],defaultId:0,cancelId:0};
+ void (window&&!window.isDestroyed()?dialog.showMessageBox(window,options):dialog.showMessageBox(options)).then(({response})=>{
+  if(!quitPending)return;
   if(response!==1||switchSource&&!switchSource.validCaller()){
    quitPending=false;quitAction=undefined;switchSource=undefined;
    if(updateState)refreshMenu();
    armUpdateCheck();
    return;
   }
-  if(updateState?.status==='ready'){quitPending=false;app.quit();return;}
+  quitAuthorized=true;
   cancelConnection();
-  if(confirmed()){finishQuit();return;}
-  if(closed){quitPending=false;quitAction=undefined;switchSource=undefined;void showError('停止尚未确认。请保留数据并核对后台 owner；不会强制终止或自动重发。');return;}
-  if(!quitSent){quitSent=true;child.stdin.write('{"kind":"quit"}\n');}
-  stopTimer=setTimeout(()=>{if(confirmed())return;quitPending=false;quitAction=undefined;switchSource=undefined;void showError('停止尚未确认。请保留此窗口并核对后台进程；不会清锁或强制终止。');},20000);
+  if(confirmed()||updateConfirmed()){finishQuit();return;}
+  requestOrdinaryStop();
+  const wait=()=>{stopTimer=setTimeout(reportUnconfirmed,20000);};
+  async function reportUnconfirmed(){
+   if(!quitPending||allowQuit||confirmed()||updateConfirmed())return;
+   if(quitAction){quitPending=false;quitAction=undefined;switchSource=undefined;void showError('后台停止尚未确认。原资料暂不能交接给新进程。');return;}
+   const buttons=closed?['保留窗口','仍然退出']:['继续等待','仍然退出'];
+   const options={type:'warning',title:'荷马',message:'后台停止尚未确认',detail:'仍可退出荷马。下次启动需核对原后台进程，原操作回执会保留。',buttons,defaultId:0,cancelId:0};
+   const {response}=await(window&&!window.isDestroyed()?dialog.showMessageBox(window,options):dialog.showMessageBox(options));
+   if(!quitPending||allowQuit)return;
+   if(response===1){allowQuit=true;void closeDesktopPower();app.quit();}
+   else if(closed)quitPending=false;
+   else wait();
+  }
+  if(closed)void reportUnconfirmed();
+  else wait();
  });
 });
 app.on('activate',()=>{if(!capturePanel)showWindow();});
@@ -1147,7 +1168,7 @@ function createWindow(){
   const y=window.getContentBounds().width<=800?19:15,position=window.getWindowButtonPosition();
   if(position?.x!==12||position?.y!==y)window.setWindowButtonPosition({x:12,y});
  });
- window.on('close',event=>{if(!allowQuit){event.preventDefault();if(process.platform==='win32'){if(windowsRecovery())void recoverWindowsExit();else app.quit();}else window.hide();}});
+ window.on('close',event=>{if(!allowQuit){event.preventDefault();if(process.platform==='win32'){if(windowsRecovery())void recoverUpdateExit();else app.quit();}else window.hide();}});
  const contents=window.webContents;
  if(!browserPreview)browserPreview=createBrowserPreview({window:()=>window,runtimeDirectory:join(resources,'homer/dist/browser-preview'),preload:join(fileURLToPath(new URL('.',import.meta.url)),'preview-content-preload.cjs'),ipcMain,uiCaller:event=>permissionCaller(event,event.senderFrame),
  permissionFile:join(app.getPath('userData'),'preview-location.json'),
@@ -1207,7 +1228,7 @@ function createWindow(){
 }
 function refreshMenu(){
  Menu.setApplicationMenu(Menu.buildFromTemplate([
-  {label:'荷马',submenu:[{role:'about'},...(updateState?[{id:'update',label:windowsRecovery()?'退出后重新打开以重试更新…':updateState.status==='ready'?'重启并更新…':updateState.status==='downloading'?'正在后台下载…':updateState.status==='checking'?'正在检查更新…':'检查更新…',enabled:!['checking','downloading'].includes(updateState.status)&&!quitPending&&!(updateState.status==='ready'&&!updateState.version),click:()=>windowsRecovery()?void recoverWindowsExit():updateState.status==='ready'?app.quit():checkUpdate(true)}]:[]), {type:'separator'},{label:'设置…',accelerator:'CmdOrCtrl+,',click:openSettings},{type:'separator'},{label:'关闭窗口',accelerator:'Command+W',click:()=>window.hide()},{role:'hide'},{type:'separator'},{id:'quit',label:'退出荷马',accelerator:'Command+Q',click:()=>windowsRecovery()?void recoverWindowsExit():app.quit()}]},
+  {label:'荷马',submenu:[{role:'about'},...(updateState?[{id:'update',label:(windowsRecovery()||macInstallAttempted&&updateState.error)?'退出后重新打开以核对更新…':updateState.status==='ready'?'重启并更新…':updateState.status==='downloading'?'正在后台下载…':updateState.status==='checking'?'正在检查更新…':'检查更新…',enabled:!['checking','downloading'].includes(updateState.status)&&!quitPending&&!(updateState.status==='ready'&&!updateState.version),click:()=>windowsRecovery()?void recoverUpdateExit():updateState.status==='ready'?requestUpdate():checkUpdate(true)}]:[]), {type:'separator'},{label:'设置…',accelerator:'CmdOrCtrl+,',click:openSettings},{type:'separator'},{label:'关闭窗口',accelerator:'Command+W',click:()=>window.hide()},{role:'hide'},{type:'separator'},{id:'quit',label:'退出荷马',accelerator:'Command+Q',click:()=>windowsRecovery()?void recoverUpdateExit():app.quit()}]},
   {label:'编辑',submenu:[{role:'undo'},{role:'redo'},{type:'separator'},{role:'cut'},{role:'copy'},{role:'paste'},{role:'selectAll'}]},
   {label:'显示',submenu:[{role:'zoomIn'},{role:'zoomOut'},{role:'resetZoom'},{label:'显示主窗口',accelerator:'Command+1',click:showWindow},
    ...(['darwin','win32'].includes(process.platform)?[{type:'separator'},{id:'capture-selection',label:'选取窗口或区域…',click:()=>captureDesktop(true)}]:[])]},
@@ -1294,8 +1315,14 @@ try{
     }
     else if(value.kind==='member-models-changed')accountChanged(value.kind);
     else if(value.kind==='account_usage_dirty'){walletRevision++;walletDirty=true;accountChanged();}
-    else if(value.kind==='update-busy'&&(updateStopping||updateStopUnconfirmed)){updateStopUnconfirmed=false;updateFailed('update_busy');}
-    else if(value.kind==='update-stopped'&&(updateStopping||updateStopUnconfirmed)){updateAcknowledged=true;if(updateStopping)finishQuit();}
+    else if(value.kind==='update-busy'&&(updateStopping||updateStopUnconfirmed)){
+     updateStopUnconfirmed=false;
+     if(!updateStopping&&quitPending&&quitAction!=='update'){
+      updateState={...updateState,error:'update_busy'};updateChanged();
+      if(quitAuthorized)requestOrdinaryStop();
+     }else updateFailed('update_busy');
+    }
+    else if(value.kind==='update-stopped'&&(updateStopping||updateStopUnconfirmed)){updateAcknowledged=true;if(updateStopping)finishQuit();else reconcileLateUpdateStop();}
     else if(value.kind==='stopped'){acknowledged=true;finishQuit();}
     else if(value.kind==='startup_refused'&&!origin)startupRefused=true;
     else if(value.kind==='url'&&!origin){
@@ -1324,11 +1351,11 @@ try{
    for(const pending of powerRequests.values()){clearTimeout(pending.timer);pending.reject(Error('power_recheck_unconfirmed'));}powerRequests.clear();
    void closeDesktopPower();
    cancelDesktopCapture();
-   if(windowsUpdater&&updateStopping&&status===0&&!signal&&!updateAcknowledged)return;
-   if(updateStopUnconfirmed&&updateConfirmed())return;
+   if(updateStopping&&status===0&&!signal&&!updateAcknowledged)return;
+   if(reconcileLateUpdateStop())return;
    if(updateStopping?updateConfirmed():confirmed())finishQuit();
-   else if(updateState?.status==='ready'){updateFailed('update_service_stopped');}
-   else{clearTimeout(stopTimer);quitPending=false;quitAction=undefined;switchSource=undefined;void showError('停止尚未确认。请保留数据并核对后台 owner；不会自动重发请求。');}
+   else if(updateStopping){updateFailed('update_service_stopped');}
+   else if(!quitPending||quitAuthorized&&quitAction){clearTimeout(stopTimer);quitPending=false;quitAction=undefined;switchSource=undefined;void showError('停止尚未确认。请保留数据并核对后台 owner；不会自动重发请求。');}
   });
   }).catch(startupFailed);
  }

@@ -28,7 +28,11 @@ async function fixture({missingThread=false}={}){
   'file:///fixture/dist/desktop-management.js':{desktopManagementAllowed:()=>false},
   'file:///fixture/dist/processes.js':{acquireLock:()=>()=>locks.push('gateway-released')},
  };
- const context=vm.createContext({process:proc,console,Buffer,setTimeout,clearTimeout,setInterval,clearInterval,performance});
+ const deadlines=[];
+ const context=vm.createContext({process:proc,console,Buffer,setTimeout:(fn,ms)=>{
+  if(ms===15000){const timer={fn};deadlines.push(timer);return timer;}
+  return setTimeout(fn,ms);
+ },clearTimeout,setInterval,clearInterval,performance});
  const synthetic=async exports=>{const m=new vm.SyntheticModule(Object.keys(exports),function(){for(const [k,v]of Object.entries(exports))this.setExport(k,v);},{context});await m.link(()=>{});await m.evaluate();return m;};
  const entry=new vm.SourceTextModule(readFileSync('scripts/dev.mjs','utf8'),{context,initializeImportMeta:meta=>{meta.url='file:///fixture/scripts/dev.mjs';},importModuleDynamically:name=>{assert.ok(dynamic[name],name);return synthetic(dynamic[name]);}});
  await entry.link(name=>synthetic(modules[name]??createRequire(import.meta.url)(name)));await entry.evaluate();
@@ -36,7 +40,7 @@ async function fixture({missingThread=false}={}){
  const done=entry.namespace.runDev({root:'/fixture',input,output,fixedBuild:build,desktop:{bindAccount:fn=>{account=fn;},bindPower:fn=>{power=fn;},bindUpdateStop:fn=>{stop=fn;},onEvent:event=>events.push(event)}});
  await tick();assert.equal(children.length,1);
  const child=children[0];child.emit('message',{kind:'ready',thread:build.thread});await tick();
- return {done,events,sent,pending,children,locks,stop,account,power,input,child,cleanup:async()=>{input.write('/quit\n');child.emit('exit',0,null);await done;input.destroy();}};
+ return {done,events,sent,pending,children,locks,stop,account,power,input,child,deadlines,cleanup:async()=>{input.write('/quit\n');child.emit('exit',0,null);await done;input.destroy();}};
 }
 if(!vm.SourceTextModule){
  test('desktop update stop contracts run with VM modules',()=>{
@@ -71,6 +75,44 @@ if(!vm.SourceTextModule){
    f.child.emit('message',{kind:'web_result',id:passiveRequest.id,value:true});await passive;
    await assert.rejects(()=>f.power('resume',{afterSleep:'forged'}),/desktop_power_forbidden/);
    await assert.rejects(()=>f.power('shell',{command:'unsafe'}),/desktop_power_forbidden/);
+  }finally{await f.cleanup();}
+ });
+ test('explicit stop work uses the existing handoff without an idle probe',async()=>{
+  const f=await fixture();try{
+   f.stop(true);await tick();
+   assert.equal(f.sent.some(m=>m.kind==='probe'),false);
+   assert.equal(f.sent.at(-1).kind,'prepare');
+   assert.equal(f.sent.at(-1).stopWork,true);
+   f.child.emit('message',{kind:'handoff',thread:'original-thread'});
+   f.child.emit('message',{kind:'desktop_stopped',confirmed:true});
+   f.child.emit('exit',0,null);
+   assert.equal((await f.done).updateStopped,true);
+  }finally{await f.cleanup();}
+ });
+ test('a timed-out write keeps blocking explicit update until the original result arrives',async()=>{
+  const f=await fixture();
+  try{
+   const result=assert.rejects(f.account('apply-models',{}),/desktop_account_unconfirmed/);
+   const request=f.sent.at(-1);
+   f.deadlines.at(-1).fn();
+   await result;
+   f.stop(true);await tick();
+   assert.equal(f.events.at(-1).kind,'update-busy');
+   assert.equal(f.sent.some(message=>message.kind==='prepare'),false);
+   f.child.emit('message',{kind:'web_result',id:request.id,value:true});await tick();
+   f.stop(true);await tick();
+   assert.equal(f.sent.at(-1).kind,'prepare');
+   assert.equal(f.sent.filter(message=>message.kind==='desktop_account').length,1);
+  }finally{await f.cleanup();}
+ });
+ test('explicit update leaves unaccepted ingress in the journal and does not send prepare',async()=>{
+  const f=await fixture();
+  try{
+   const input={id:'unaccepted',input:{text:'synthetic'}};
+   f.pending.push(input);f.stop(true);await tick();
+   assert.equal(f.events.at(-1).kind,'update-busy');
+   assert.equal(f.sent.some(message=>message.kind==='prepare'),false);
+   assert.deepEqual(f.pending,[input]);
   }finally{await f.cleanup();}
  });
  test('safe desktop update freezes ingress and releases gateway only after confirmed host exit, without relaunch',async()=>{

@@ -76,7 +76,10 @@ async function fixture(args=['Homer','--test-profile','/synthetic/profile'],open
  let stored=Object.hasOwn(native,'connection')?native.connection:{token:'synthetic-file-token',subject:'fixture_user'};
  const account={queryHomerMemberSelection:async options=>{nativeCalls.push(['config']);return native.config?native.config(options):defaultSelection;},readHomerConnection:path=>{tokenFiles.push(path);if(native.invalidTokenFile)throw Error('CONNECTION_FILE_INVALID');return stored;},validateHomerOrigins:v=>v,authorizeHomerConnection:async options=>{const value=native.authorize?await native.authorize(options):{token:'synthetic-website-token',subject:'fixture_user',selection:defaultSelection};if(!options.signal.aborted)stored={token:value.token,subject:value.subject};return value;},disconnectHomerConnection:()=>{nativeCalls.push(['disconnect']);if(native.disconnectError)throw Error('CONNECTION_WRITE_FAILED');stored=stored?.subject?{subject:stored.subject}:null;},queryHomerWallet:async()=>{nativeCalls.push(['wallet']);return native.wallet?native.wallet():{available:5,used:2,unit:'原生额度'};}};
  class NsisUpdater extends EventEmitter{constructor(options){super();nativeCalls.push(['nsis',options]);this.on('error',()=>{if(this.logger!==null)console.error('private_library_log');});}checkForUpdates(){nativeCalls.push(['check-update',this.logger]);if(native.checkReject){this.emit('error',Error('private_check'));return Promise.reject(Error('private_check'));}return Promise.resolve(native.nullCheck?null:{downloadPromise:native.downloadReject?Promise.resolve().then(()=>{this.emit('error',Error('private_download'));throw Error('private_download');}):Promise.resolve([])});}quitAndInstall(...args){if(this.quitAndInstallCalled)return;this.quitAndInstallCalled=true;nativeCalls.push(['install-update',...args]);if(native.closeBeforeInstallError)for(const w of windows){w.destroyed=true;w.contentsDestroyed=true;}if(native.installError)throw Error('private_install');if(native.installAsyncError)this.emit('error',Error('EACCES UNKNOWN private_install'));queueMicrotask(()=>app.quit());}}
- const modules={'../homer/dist/model-config.js':await import('../src/model-config.ts'),'../homer/dist/web-contract.js':await import('../src/web-contract.ts'),'../homer/dist/desktop-channels.js':{DesktopChannels:class {start(...args){nativeCalls.push(['channel-start',...args]);return 'fixture-flow';} snapshot(){return {pending:native.channelPending??[]};} configured(){return [];} cancel(){} apply(){nativeCalls.push(['channel-apply']);return {saved:['Telegram@example_bot'],failed:[]};}}},'electron-updater':{default:{NsisUpdater}},'js-yaml':{default:{load:JSON.parse}},'../homer/dist/homer-account.js':account,'../homer/dist/processes.js':{processIdentity:()=> 'synthetic-process',leaseOwnerGone:()=>true},'electron':electron,'../homer/dist/web-upload.js':{WEB_UPLOAD_BYTES:8*1024*1024},'../homer/dist/media-policy.js':await import('../src/media-policy.ts'),'node:fs':fs,'node:child_process':cp,'../homer/scripts/desktop-profile.mjs':{prepareDesktopProfile:root=>({root,runtime:native.runtime??join(root,'runtime'),workspace:join(root,'workspace'),codexHome:native.codexHome??join(root,'codex'),...(native.adopted?{adoption:{appData:'/synthetic/original-app'}}:{})}),recoverDesktopOwner:home=>{assert.equal(ownsLock,true);ownershipCalls.push(['recover-owner',home]);if(native.recoveryError)throw Error('desktop_owner_unknown');},assertDesktopControlPaths(){},readDesktopModelSource:(_root,fallback)=>native.modelSource??fallback,readDesktopChatGPTConfig:()=>native.chatgpt,saveDesktopModelSource:(_root,source,chatgpt)=>{if(native.sourceWriteError)throw Error('desktop_source_write_failed');nativeCalls.push(chatgpt===undefined?['source',source]:['source',source,chatgpt]);if(chatgpt!==undefined)native.chatgpt=chatgpt;}}};
+ class MacUpdater{
+  constructor(options){nativeCalls.push(['feed',options]);return updater;}
+ }
+ const modules={'../homer/dist/model-config.js':await import('../src/model-config.ts'),'../homer/dist/web-contract.js':await import('../src/web-contract.ts'),'../homer/dist/desktop-channels.js':{DesktopChannels:class {start(...args){nativeCalls.push(['channel-start',...args]);return 'fixture-flow';} snapshot(){return {pending:native.channelPending??[]};} configured(){return [];} cancel(){} apply(){nativeCalls.push(['channel-apply']);return {saved:['Telegram@example_bot'],failed:[]};}}},'electron-updater':{default:{NsisUpdater,MacUpdater}},'js-yaml':{default:{load:JSON.parse}},'../homer/dist/homer-account.js':account,'../homer/dist/processes.js':{processIdentity:()=> 'synthetic-process',leaseOwnerGone:()=>true},'electron':electron,'../homer/dist/web-upload.js':{WEB_UPLOAD_BYTES:8*1024*1024},'../homer/dist/media-policy.js':await import('../src/media-policy.ts'),'node:fs':fs,'node:child_process':cp,'../homer/scripts/desktop-profile.mjs':{prepareDesktopProfile:root=>({root,runtime:native.runtime??join(root,'runtime'),workspace:join(root,'workspace'),codexHome:native.codexHome??join(root,'codex'),...(native.adopted?{adoption:{appData:'/synthetic/original-app'}}:{})}),recoverDesktopOwner:home=>{assert.equal(ownsLock,true);ownershipCalls.push(['recover-owner',home]);if(native.recoveryError)throw Error('desktop_owner_unknown');},assertDesktopControlPaths(){},readDesktopModelSource:(_root,fallback)=>native.modelSource??fallback,readDesktopChatGPTConfig:()=>native.chatgpt,saveDesktopModelSource:(_root,source,chatgpt)=>{if(native.sourceWriteError)throw Error('desktop_source_write_failed');nativeCalls.push(chatgpt===undefined?['source',source]:['source',source,chatgpt]);if(chatgpt!==undefined)native.chatgpt=chatgpt;}}};
  modules['node:fs/promises']={...filesystem.promises,lstat:async path=>{
   if(platform!=='win32'||!String(path).endsWith('.exe'))return filesystem.promises.lstat(path);
   if(native.fileMissing)throw Object.assign(Error('private_update_missing'),{code:'ENOENT'});
@@ -363,7 +366,7 @@ for(const [name,options,change,error='update_integrity_failed']of [
  assert.equal(f.nativeCalls.some(c=>c[0]==='install-update'),false);
 });
 test('Windows unsigned update rechecks prepared bytes after stopping and recovers without installation',async()=>{
- const f=await windowsFixture({updateConfig:unsignedConfig,response:options=>options.buttons.includes('重启并更新')?1:0});
+ const f=await windowsFixture({updateConfig:unsignedConfig,response:options=>options.buttons.includes('停止工作并更新')?1:0});
  f.updater.emit('update-downloaded',windowsUpdate({version:'0.2.0',downloadedFile:'C:\\cache\\installer.exe'}));await f.tick();
  await updateCall(f,'restart');await f.tick();f.options.fileData=Buffer.from('replaced after ready');
  f.event({kind:'update-stopped'});f.child.emit('close',0,null);await f.tick();
@@ -426,7 +429,7 @@ for(const closeFirst of [false,true])test('Windows verifies before ready and aga
  const f=await windowsFixture();f.updater.emit('update-downloaded',windowsUpdate({version:'0.2.0',downloadedFile:'C:\\cache\\installer.exe'}));await f.tick();assert.equal((await updateCall(f,'state')).status,'ready');await updateCall(f,'dismiss');await updateCall(f,'restart');await f.tick();if(closeFirst)f.child.emit('close',0,null);f.event({kind:'update-stopped'});if(!closeFirst)f.child.emit('close',0,null);await f.tick();assert.equal(f.nativeCalls.filter(c=>c[0]==='verify').length,3);assert.deepEqual(JSON.parse(JSON.stringify(f.nativeCalls.filter(c=>c[0]==='install-update'))),[['install-update',true,true]]);
 });
 for(const closeFirst of [false,true])for(const failure of ['sync','async'])for(const action of ['cancel','quit'])test('Windows '+failure+' failed install '+(closeFirst?'after window destruction ':'')+action+' does not reuse installer state',async()=>{
- let response=0;const f=await windowsFixture({installError:failure==='sync',installAsyncError:failure==='async',closeBeforeInstallError:closeFirst,response:options=>options.buttons.includes('重启并更新')?1:response});let exits=0;f.app.on('quit',()=>exits++);
+ let response=0;const f=await windowsFixture({installError:failure==='sync',installAsyncError:failure==='async',closeBeforeInstallError:closeFirst,response:options=>options.buttons.includes('停止工作并更新')?1:response});let exits=0;f.app.on('quit',()=>exits++);
  f.updater.emit('update-downloaded',windowsUpdate({version:'0.2.0',downloadedFile:'C:\\cache\\installer.exe'}));await f.tick();await updateCall(f,'dismiss');await updateCall(f,'restart');await f.tick();f.event({kind:'update-stopped'});f.child.emit('close',0,null);await f.tick();
  assert.equal(f.updater.quitAndInstallCalled,true);const prompts=f.messages.filter(m=>m.type==='question').length;f.app.quit();await f.tick();assert.equal(f.messages.filter(m=>m.type==='question').length,prompts,'delayed library quit is intercepted');assert.equal(exits,0);
  f.updater.emit('update-downloaded',windowsUpdate({version:'0.3.0',downloadedFile:'C:\\cache\\other.exe'}));f.updater.emit('error',Error('private_late'));await f.tick();assert.equal(f.messages.filter(m=>m.type==='question').length,prompts);
@@ -435,7 +438,7 @@ for(const closeFirst of [false,true])for(const failure of ['sync','async'])for(c
  const reopened=await windowsFixture();reopened.event({kind:'update-stopped'});reopened.child.emit('close',0,null);await reopened.tick();assert.equal(reopened.nativeCalls.some(c=>c[0]==='install-update'),false);assert.equal(reopened.nativeCalls.filter(c=>c[0]==='check-update').length,1);
 });
 for(const destroyed of [false,true])for(const order of ['ack-close','close-ack'])for(const errorAfterFirst of [false,true])test('Windows stop-time error recovers cancel and exit '+order+' destroyed='+destroyed+' errorAfterFirst='+errorAfterFirst,async()=>{
- let response=0;const f=await windowsFixture({response:options=>options.buttons.includes('重启并更新')?1:response});let exits=0;f.app.on('quit',()=>exits++);
+ let response=0;const f=await windowsFixture({response:options=>options.buttons.includes('停止工作并更新')?1:response});let exits=0;f.app.on('quit',()=>exits++);
  f.updater.emit('update-downloaded',windowsUpdate({version:'0.2.0',downloadedFile:'C:\\cache\\installer.exe'}));await f.tick();await updateCall(f,'dismiss');await updateCall(f,'restart');await f.tick();
  if(destroyed){f.windows[0].destroyed=true;f.windows[0].contentsDestroyed=true;}
  if(errorAfterFirst){if(order==='ack-close')f.event({kind:'update-stopped'});else f.child.emit('close',0,null);}
@@ -448,11 +451,11 @@ for(const destroyed of [false,true])for(const order of ['ack-close','close-ack']
  const prompts=f.messages.filter(m=>m.type==='question').length;f.app.quit();f.updater.emit('error',Error('synthetic_late_error'));f.event({kind:'update-stopped'});await f.tick();assert.equal(exits,0);assert.equal(f.messages.filter(m=>m.type==='question').length,prompts);
  response=1;updateMenu(f).click();await f.tick();assert.equal(exits,1);assert.equal(f.nativeCalls.filter(c=>c[0]==='check-update').length,1);assert.equal(f.nativeCalls.some(c=>c[0]==='install-update'||c[0]==='relaunch'),false);assert.equal(f.sent.length,1);
 });
-for(const [name,ack,status,signal]of [['no-ack',false,0,null],['nonzero',true,1,null],['signal',true,null,'SIGTERM'],['timeout',false,0,null]])test('Windows stop-time error without proof still refuses exit '+name,async()=>{
- const f=await windowsFixture({response:1});let exits=0;f.app.on('quit',()=>exits++);f.updater.emit('update-downloaded',windowsUpdate({version:'0.2.0',downloadedFile:'C:\\cache\\installer.exe'}));await f.tick();await updateCall(f,'restart');await f.tick();f.updater.emit('error',Error('synthetic_stop_error'));if(ack)f.event({kind:'update-stopped'});f.child.emit('close',status,signal);await f.tick();if(name==='timeout'){f.timeout();f.event({kind:'update-stopped'});await f.tick();}updateMenu(f).click();f.app.quit();await f.tick();assert.equal(exits,0);assert.equal(f.nativeCalls.some(c=>c[0]==='install-update'),false);
+for(const [name,ack,status,signal]of [['no-ack',false,0,null],['nonzero',true,1,null],['signal',true,null,'SIGTERM'],['timeout',false,0,null]])test('Windows stop-time error cannot install while explicit exit remains available '+name,async()=>{
+ const f=await windowsFixture({response:1});let exits=0;f.app.on('quit',()=>exits++);f.updater.emit('update-downloaded',windowsUpdate({version:'0.2.0',downloadedFile:'C:\\cache\\installer.exe'}));await f.tick();await updateCall(f,'restart');await f.tick();f.updater.emit('error',Error('synthetic_stop_error'));if(ack)f.event({kind:'update-stopped'});f.child.emit('close',status,signal);await f.tick();if(name==='timeout'){f.timeout();f.event({kind:'update-stopped'});await f.tick();}if(!exits){updateMenu(f).click();await f.tick();}assert.equal(exits,1);assert.equal(f.nativeCalls.some(c=>c[0]==='install-update'),false);
 });
 test('Windows recovery invalidates an in-flight pre-install verification',async()=>{
- let response=0;const f=await windowsFixture({response:options=>options.buttons.includes('重启并更新')?1:response});let exits=0;f.app.on('quit',()=>exits++);
+ let response=0;const f=await windowsFixture({response:options=>options.buttons.includes('停止工作并更新')?1:response});let exits=0;f.app.on('quit',()=>exits++);
  f.updater.emit('update-downloaded',windowsUpdate({version:'0.2.0',downloadedFile:'C:\\cache\\installer.exe'}));await f.tick();await updateCall(f,'restart');await f.tick();f.options.holdVerify=true;f.event({kind:'update-stopped'});f.child.emit('close',0,null);await f.tick();
  assert.equal(typeof f.options.releaseVerify,'function');f.updater.emit('error',Error('synthetic_verification_error'));await f.tick();assert.deepEqual(Array.from(f.messages.at(-1).buttons),['取消','退出荷马']);
  f.options.holdVerify=false;f.options.releaseVerify();await f.tick();assert.equal(exits,0);assert.equal(f.nativeCalls.some(c=>c[0]==='install-update'),false);
@@ -468,7 +471,7 @@ test('Windows rejects malformed signature output and required elevation without 
  elevated.updater.emit('update-downloaded',info);await elevated.tick();assert.equal((await updateCall(elevated,'state')).status,'error');
 });
 test('Windows installation-time signature failure preserves proof and requires exit/reopen',async()=>{
- let response=0;const f=await windowsFixture({response:options=>options.buttons.includes('重启并更新')?1:response});let exits=0;f.app.on('quit',()=>exits++);f.updater.emit('update-downloaded',windowsUpdate({version:'0.2.0',downloadedFile:'C:\\cache\\installer.exe'}));await f.tick();await updateCall(f,'restart');await f.tick();f.options.invalidSignature=true;f.event({kind:'update-stopped'});f.child.emit('close',0,null);await f.tick();assert.equal(f.nativeCalls.some(c=>c[0]==='install-update'),false);assert.equal(exits,0);response=1;updateMenu(f).click();await f.tick();assert.equal(exits,1);assert.equal(f.sent.length,1);
+ let response=0;const f=await windowsFixture({response:options=>options.buttons.includes('停止工作并更新')?1:response});let exits=0;f.app.on('quit',()=>exits++);f.updater.emit('update-downloaded',windowsUpdate({version:'0.2.0',downloadedFile:'C:\\cache\\installer.exe'}));await f.tick();await updateCall(f,'restart');await f.tick();f.options.invalidSignature=true;f.event({kind:'update-stopped'});f.child.emit('close',0,null);await f.tick();assert.equal(f.nativeCalls.some(c=>c[0]==='install-update'),false);assert.equal(exits,0);response=1;updateMenu(f).click();await f.tick();assert.equal(exits,1);assert.equal(f.sent.length,1);
 });
 for(const publisher of [[],['CN=OnlyName'],['']])test('Windows disables updates without a full trusted publisher '+JSON.stringify(publisher),async()=>{const f=await windowsFixture({publisher});assert.equal(f.nativeCalls.some(c=>c[0]==='nsis'),false);assert.equal(await updateCall(f,'state'),null);});
 test('Windows rejects conflicting publisher and unsigned update configuration',async()=>{const f=await windowsFixture({updateConfig:{verifyUpdateCodeSignature:false}});assert.equal(f.nativeCalls.some(c=>c[0]==='nsis'),false);});
@@ -485,7 +488,8 @@ test('stable Mac automatically calls the native updater when the runtime URL arr
  const f=await fixture(['Homer'],undefined,'darwin',{adopted:true,published:true,manifest:stableManifest});
  assert.equal(f.nativeCalls.filter(c=>c[0]==='check-update').length,0);
  assert.equal(updateMenu(f),undefined);
- assert.deepEqual(JSON.parse(JSON.stringify(f.nativeCalls.filter(c=>c[0]==='feed'))),[['feed',{url:'https://github.com/wolf3c/homer/releases/latest/download/RELEASES-darwin-arm64.json',serverType:'json'}]]);
+ assert.equal(f.updater.autoDownload,true);assert.equal(f.updater.autoInstallOnAppQuit,false);
+ assert.deepEqual(JSON.parse(JSON.stringify(f.nativeCalls.filter(c=>c[0]==='feed'))),[['feed',{provider:'generic',url:'https://github.com/wolf3c/homer/releases/latest/download/',channel:'latest-arm64'}]]);
  f.event({kind:'url',url:'http://127.0.0.1:56789/',desktopAccessToken:'a'.repeat(64)});await f.tick();
  f.runTimers(150_000);
  assert.equal(f.nativeCalls.filter(c=>c[0]==='check-update').length,1);
@@ -530,7 +534,7 @@ for(const platform of ['darwin','win32'])test('desktop hourly updates share one 
   assert.equal((await updateCall(f,'state')).status,'downloading');
   updateMenu(f).click();f.runTimers(3_600_000);assert.equal(checkCount(),4);
   f.options.releaseVerify();
- }else f.updater.emit('update-downloaded',{},'','0.2.0');
+ }else f.updater.emit('update-downloaded',{version:'0.2.0'});
  await f.tick();assert.equal((await updateCall(f,'state')).status,'ready');
  f.powerMonitor.emit('resume');
  f.runTimers(7_200_000);assert.equal(checkCount(),4);
@@ -548,7 +552,7 @@ test('desktop hourly checks pause for quit confirmation and stop when the servic
  f.powerMonitor.emit('resume');f.runTimers(7_200_000);assert.equal(checkCount(),2);
 });
 test('Intel Mac reads only its own feed',async()=>{
- const f=await updateFixture({arch:'x64'});assert.equal(f.nativeCalls.find(c=>c[0]==='feed')[1].url,'https://github.com/wolf3c/homer/releases/latest/download/RELEASES-darwin-x64.json');
+ const f=await updateFixture({arch:'x64'});assert.equal(f.nativeCalls.find(c=>c[0]==='feed')[1].channel,'latest-x64');
 });
 for(const [name,options]of [['missing channel',{manifest:{}}],['QA',{manifest:{...stableManifest,releaseChannel:'qa'}}],['candidate ID',{manifest:{...stableManifest,appId:'app.homer.desktop.candidate'}}],['local tree',{manifest:{...stableManifest,localWorkingTree:true}}],['untrusted signer',{untrustedSigner:true}],['unknown arch',{arch:'riscv64'}]])test('update remains disabled for '+name,async()=>{
  const f=await updateFixture(options);assert.equal(await updateCall(f,'state'),null);assert.equal(f.nativeCalls.some(c=>c[0]==='feed'||c[0]==='check-update'),false);
@@ -586,32 +590,41 @@ test('disabled updater and Windows null results never confirm latest or start an
 test('native preparation is required; dismissal survives page reload and keeps the menu restart',async()=>{
  const f=await updateFixture();f.updater.emit('update-available');assert.equal((await updateCall(f,'state')).status,'downloading');
  await updateCall(f,'restart');assert.equal(f.sent.length,0);
- f.updater.emit('update-downloaded',{},'ignored notes','0.2.0');assert.equal((await updateCall(f,'state')).version,'0.2.0');
- await updateCall(f,'dismiss');await f.windows[0].loadURL('http://127.0.0.1:56789/');f.updater.emit('update-downloaded',{},'ignored duplicate','0.2.0');assert.equal((await updateCall(f,'state')).noticeHidden,true);assert.equal(updateMenu(f).label,'重启并更新…');
+ f.updater.emit('update-downloaded',{version:'0.2.0'});assert.equal((await updateCall(f,'state')).version,'0.2.0');
+ await updateCall(f,'dismiss');await f.windows[0].loadURL('http://127.0.0.1:56789/');f.updater.emit('update-downloaded',{version:'0.2.0'});assert.equal((await updateCall(f,'state')).noticeHidden,true);assert.equal(updateMenu(f).label,'重启并更新…');
 });
 test('manual errors and hidden restart failures give safe native feedback',async()=>{
  const f=await updateFixture();f.updater.emit('update-not-available');updateMenu(f).click();f.updater.emit('error',Error('private_details'));await f.tick();
  assert.ok(f.messages.some(m=>m.detail?.includes('检查更新未能完成')));assert.equal(JSON.stringify(f.messages).includes('private_details'),false);
- f.updater.emit('update-downloaded',{},'', '0.2.0');await updateCall(f,'dismiss');updateMenu(f).click();await f.tick();f.event({kind:'update-busy'});await f.tick();
+ f.updater.emit('update-downloaded',{version:'0.2.0'});await updateCall(f,'dismiss');updateMenu(f).click();await f.tick();f.event({kind:'update-busy'});await f.tick();
  assert.ok(f.messages.some(m=>m.detail?.includes('当前工作尚未结束')));assert.equal((await updateCall(f,'state')).noticeHidden,true);
 });
-test('update becoming ready during an ordinary quit confirmation switches to the safe update gate',async()=>{
- const f=await updateFixture();f.updater.emit('update-not-available');f.app.quit();f.updater.emit('update-downloaded',{},'', '0.2.0');await f.tick();
- assert.deepEqual(f.sent.map(JSON.parse),[{kind:'update-stop'}]);
-});
-test('a staged update arriving after ordinary stop was sent cannot bypass update-stop proof',async()=>{
- const f=await updateFixture();f.updater.emit('update-not-available');let quits=0;f.app.on('quit',()=>quits++);f.app.quit();await f.tick();assert.equal(JSON.parse(f.sent[0]).kind,'quit');
- f.updater.emit('update-downloaded',{},'', '0.2.0');f.event({kind:'stopped'});f.child.emit('close',0,null);await f.tick();
- assert.equal(quits,0);assert.equal((await updateCall(f,'state')).error,'update_service_stopped');assert.equal(f.nativeCalls.some(c=>c[0]==='install-update'),false);
-});
-test('ordinary macOS quit cannot stop the runtime while native staging is unresolved',async()=>{
+test('cached Mac update leaves ordinary quit independent of installation',async()=>{
  const f=await updateFixture();
- for(const event of ['checking-for-update','update-available','error']){
-  f.updater.emit(event,Error('synthetic'));f.app.quit();await f.tick();
-  assert.equal(f.sent.length,0);
- }
- f.updater.emit('update-downloaded',{},'','0.2.0');f.app.quit();await f.tick();
- assert.deepEqual(f.sent.map(JSON.parse),[{kind:'update-stop'}]);
+ f.updater.emit('update-downloaded',{version:'0.2.0'});await f.tick();
+ f.app.quit();await f.tick();
+ assert.deepEqual(f.sent.map(JSON.parse),[{kind:'quit'}]);
+ f.event({kind:'stopped'});f.child.emit('close',0,null);await f.tick();
+ assert.equal(f.nativeCalls.some(c=>c[0]==='install-update'),false);
+});
+test('ordinary quit may close the shell after the same request times out',async()=>{
+ const f=await updateFixture();let exits=0;f.app.on('quit',()=>exits++);
+ f.updater.emit('update-downloaded',{version:'0.2.0'});
+ f.app.quit();await f.tick();f.timeout();await f.tick();
+ assert.equal(exits,1);assert.deepEqual(f.sent.map(JSON.parse),[{kind:'quit'}]);
+ assert.ok(f.messages.some(m=>m.message==='后台停止尚未确认'));
+ assert.equal(f.nativeCalls.some(c=>c[0]==='install-update'||c[0]==='relaunch'),false);
+});
+test('update becoming ready during ordinary quit preserves the original intent',async()=>{
+ const f=await updateFixture();f.updater.emit('update-not-available');f.app.quit();f.updater.emit('update-downloaded',{version:'0.2.0'});await f.tick();
+ assert.deepEqual(f.sent.map(JSON.parse),[{kind:'quit'}]);
+ let quits=0;f.app.on('quit',()=>quits++);
+ f.event({kind:'stopped'});f.child.emit('close',0,null);await f.tick();
+ assert.equal(quits,1);assert.equal(f.nativeCalls.some(c=>c[0]==='install-update'),false);
+});
+for(const event of ['checking-for-update','update-available','error'])test('ordinary Mac quit remains available during '+event,async()=>{
+ const f=await updateFixture();f.updater.emit(event,Error('synthetic'));f.app.quit();await f.tick();
+ assert.deepEqual(f.sent.map(JSON.parse),[{kind:'quit'}]);
 });
 for(const error of [{domain:'NSURLErrorDomain'},{domain:'SQRLUpdaterErrorDomain',code:5},{domain:'SQRLUpdaterErrorDomain',code:9}])test('a known macOS transfer failure still permits ordinary quit: '+(error.code??error.domain),async()=>{
  const f=await updateFixture();
@@ -621,104 +634,159 @@ for(const error of [{domain:'NSURLErrorDomain'},{domain:'SQRLUpdaterErrorDomain'
  assert.deepEqual(f.sent.map(JSON.parse),[{kind:'quit'}]);
 });
 test('native install failure keeps a recoverable ready state without relaunch or forced exit',async()=>{
- const f=await updateFixture({installError:true});f.updater.emit('update-downloaded',{},'', '0.2.0');await updateCall(f,'restart');await f.tick();
+ const f=await updateFixture({installError:true});f.updater.emit('update-downloaded',{version:'0.2.0'});await updateCall(f,'restart');await f.tick();
  f.event({kind:'update-stopped'});f.child.emit('close',0,null);await f.tick();const state=await updateCall(f,'state');assert.equal(state.status,'ready');assert.equal(state.error,'update_install_unconfirmed');assert.equal(f.nativeCalls.filter(c=>c[0]==='install-update').length,1);assert.equal(f.nativeCalls.some(c=>c[0]==='relaunch'),false);
 });
 test('asynchronous native install error also releases the quit gate and reports the stopped service',async()=>{
- const f=await updateFixture();f.updater.emit('update-downloaded',{},'', '0.2.0');await updateCall(f,'restart');await f.tick();f.event({kind:'update-stopped'});f.child.emit('close',0,null);await f.tick();
+ const f=await updateFixture();f.updater.emit('update-downloaded',{version:'0.2.0'});await updateCall(f,'restart');await f.tick();f.event({kind:'update-stopped'});f.child.emit('close',0,null);await f.tick();
  f.updater.emit('error',Error('private_install_detail'));await f.tick();assert.equal((await updateCall(f,'state')).error,'update_install_unconfirmed');assert.equal(updateMenu(f).enabled,true);assert.equal(f.nativeCalls.filter(c=>c[0]==='install-update').length,1);
 });
-for(const failure of ['throw','event'])for(const action of ['retry','quit','cancel'])test('native install '+failure+' recovery permits '+action+' only after confirmed safe stop',async()=>{
+for(const failure of ['throw','event'])for(const action of ['reopen','quit','cancel'])test('native install '+failure+' recovery permits '+action+' only after confirmed safe stop',async()=>{
  let response=1;
  const f=await updateFixture({response:()=>response});
  let exits=0;f.app.on('quit',()=>exits++);
  f.updater.quitAndInstall=()=>{f.nativeCalls.push(['install-update']);if(failure==='throw')throw Error('synthetic_install_failure');};
- f.updater.emit('update-downloaded',{},'', '0.2.0');await updateCall(f,'dismiss');await updateCall(f,'restart');await f.tick();
+ f.updater.emit('update-downloaded',{version:'0.2.0'});await updateCall(f,'dismiss');await updateCall(f,'restart');await f.tick();
  f.event({kind:'update-stopped'});f.child.emit('close',0,null);await f.tick();
  if(failure==='event'){f.updater.emit('error',Error('synthetic_install_failure'));await f.tick();}
  assert.equal((await updateCall(f,'state')).error,'update_install_unconfirmed');assert.equal(exits,0);
- response=action==='retry'?1:action==='quit'?2:0;
+ response=action==='cancel'?0:1;
  f.updater.quitAndInstall=()=>{f.nativeCalls.push(['install-update']);f.app.quit();};
- if(action==='retry')await updateCall(f,'restart');else f.app.quit();await f.tick();
+ if(action==='reopen')await updateCall(f,'restart');else if(action==='quit')f.app.quit();else updateMenu(f).click();await f.tick();
  const recovery=f.messages.filter(m=>m.type==='question').at(-1);
- assert.deepEqual(Array.from(recovery.buttons),['取消','重试更新','退出荷马']);
+ if(action==='quit')assert.equal(recovery.message,'退出荷马？');else assert.deepEqual(Array.from(recovery.buttons),['取消','退出荷马']);
  assert.equal(f.sent.length,1,'a stopped runtime must not receive another stop');
- assert.equal(f.nativeCalls.filter(c=>c[0]==='install-update').length,action==='retry'?2:1);
+ assert.equal(f.nativeCalls.filter(c=>c[0]==='install-update').length,1);
  assert.equal(exits,action==='cancel'?0:1);assert.equal(f.nativeCalls.some(c=>c[0]==='relaunch'),false);
  assert.equal((await updateCall(f,'state')).noticeHidden,true);
- if(action==='cancel'){response=1;updateMenu(f).click();await f.tick();assert.equal(exits,1);assert.equal(f.sent.length,1);assert.equal(f.nativeCalls.filter(c=>c[0]==='install-update').length,2);}
- f.event({kind:'update-stopped'});await f.tick();assert.equal(f.nativeCalls.filter(c=>c[0]==='install-update').length,action==='quit'?1:2);
+ if(action==='cancel'){response=1;updateMenu(f).click();await f.tick();assert.equal(exits,1);assert.equal(f.sent.length,1);assert.equal(f.nativeCalls.filter(c=>c[0]==='install-update').length,1);}
+ f.event({kind:'update-stopped'});await f.tick();assert.equal(f.nativeCalls.filter(c=>c[0]==='install-update').length,1);
 });
 for(const blocked of ['unsaved','navigation'])test('install recovery preserves '+blocked+' protection',async()=>{
- let f;f=await updateFixture({installError:true,response:async options=>{if(blocked==='navigation'&&options.buttons.includes('退出荷马'))await f.windows[0].loadURL('http://127.0.0.1:56789/');return options.buttons.includes('退出荷马')?2:1;}});
+ let f;f=await updateFixture({installError:true,response:async options=>{if(blocked==='navigation'&&options.buttons.includes('退出荷马'))await f.windows[0].loadURL('http://127.0.0.1:56789/');return 1;}});
  let exits=0;f.app.on('quit',()=>exits++);
- f.updater.emit('update-downloaded',{},'', '0.2.0');await updateCall(f,'restart');await f.tick();f.event({kind:'update-stopped'});f.child.emit('close',0,null);await f.tick();
+ f.updater.emit('update-downloaded',{version:'0.2.0'});await updateCall(f,'restart');await f.tick();f.event({kind:'update-stopped'});f.child.emit('close',0,null);await f.tick();
  if(blocked==='unsaved')f.windows[0].webContents.executeJavaScript=async()=>false;
- f.app.quit();await f.tick();assert.equal(exits,0);assert.equal(f.sent.length,1);assert.equal(f.nativeCalls.filter(c=>c[0]==='install-update').length,1);
+ await updateCall(f,'restart');await f.tick();assert.equal(exits,0);assert.equal(f.sent.length,1);assert.equal(f.nativeCalls.filter(c=>c[0]==='install-update').length,1);
 });
-for(const action of ['retry','quit','cancel'])test('native close-before-error recovery permits '+action+' without a live renderer',async()=>{
+for(const action of ['reopen','quit','cancel'])test('native close-before-error recovery permits '+action+' without a live renderer',async()=>{
  let response=1;
  const f=await updateFixture({response:()=>response});let exits=0;f.app.on('quit',()=>exits++);
  f.updater.quitAndInstall=()=>{f.nativeCalls.push(['install-update']);for(const w of f.windows)w.close();};
- f.updater.emit('update-downloaded',{},'', '0.2.0');await updateCall(f,'dismiss');await updateCall(f,'restart');await f.tick();
+ f.updater.emit('update-downloaded',{version:'0.2.0'});await updateCall(f,'dismiss');await updateCall(f,'restart');await f.tick();
  f.event({kind:'update-stopped'});f.child.emit('close',0,null);await f.tick();
  assert.equal(f.windows[0].isDestroyed(),true);assert.equal(f.windows[0].webContents.isDestroyed(),true);
  f.updater.emit('error',Error('synthetic_install_failure'));await f.tick();assert.equal(exits,0);
- response=action==='retry'?1:action==='quit'?2:0;
+ response=action==='cancel'?0:1;
  f.updater.quitAndInstall=()=>{f.nativeCalls.push(['install-update']);f.app.quit();};
- if(action==='retry')updateMenu(f).click();else f.app.quit();await f.tick();
+ if(action==='reopen')updateMenu(f).click();else if(action==='quit')f.app.quit();else updateMenu(f).click();await f.tick();
  const recovery=f.messages.filter(m=>m.type==='question').at(-1);
- assert.deepEqual(Array.from(recovery.buttons),['取消','重试更新','退出荷马']);assert.equal(recovery.parent,undefined);
+ if(action==='quit')assert.equal(recovery.message,'退出荷马？');else assert.deepEqual(Array.from(recovery.buttons),['取消','退出荷马']);
+ assert.equal(recovery.parent,undefined);
  assert.equal(f.sent.length,1);assert.equal(f.windows.length,1,'recovery must not recreate the stopped service page');
- assert.equal(exits,action==='cancel'?0:1);assert.equal(f.nativeCalls.filter(c=>c[0]==='install-update').length,action==='retry'?2:1);
- if(action==='cancel'){response=1;updateMenu(f).click();await f.tick();assert.equal(exits,1);assert.equal(f.nativeCalls.filter(c=>c[0]==='install-update').length,2);assert.equal(f.sent.length,1);}
- f.event({kind:'update-stopped'});await f.tick();assert.equal(f.nativeCalls.filter(c=>c[0]==='install-update').length,action==='quit'?1:2);assert.equal(f.nativeCalls.some(c=>c[0]==='relaunch'),false);
+ assert.equal(exits,action==='cancel'?0:1);assert.equal(f.nativeCalls.filter(c=>c[0]==='install-update').length,1);
+ if(action==='cancel'){response=1;updateMenu(f).click();await f.tick();assert.equal(exits,1);assert.equal(f.nativeCalls.filter(c=>c[0]==='install-update').length,1);assert.equal(f.sent.length,1);}
+ f.event({kind:'update-stopped'});await f.tick();assert.equal(f.nativeCalls.filter(c=>c[0]==='install-update').length,1);assert.equal(f.nativeCalls.some(c=>c[0]==='relaunch'),false);
 });
 test('parentless recovery rejects a window opened while confirmation is pending',async()=>{
- let f;f=await updateFixture({response:async options=>{if(options.buttons.includes('重试更新')){f.createWindow();await f.windows.at(-1).loadURL('http://127.0.0.1:56789/');return 2;}return 1;}});
+ let f;f=await updateFixture({response:async options=>{if(options.message.includes('退出可能应用已暂存')){f.createWindow();await f.windows.at(-1).loadURL('http://127.0.0.1:56789/');return 2;}return 1;}});
  let exits=0;f.app.on('quit',()=>exits++);
  f.updater.quitAndInstall=()=>{f.nativeCalls.push(['install-update']);for(const w of f.windows)w.close();};
- f.updater.emit('update-downloaded',{},'', '0.2.0');await updateCall(f,'restart');await f.tick();f.event({kind:'update-stopped'});f.child.emit('close',0,null);await f.tick();
- f.updater.emit('error',Error('synthetic_install_failure'));await f.tick();f.app.quit();await f.tick();
+ f.updater.emit('update-downloaded',{version:'0.2.0'});await updateCall(f,'restart');await f.tick();f.event({kind:'update-stopped'});f.child.emit('close',0,null);await f.tick();
+ f.updater.emit('error',Error('synthetic_install_failure'));await f.tick();updateMenu(f).click();await f.tick();
  assert.equal(f.messages.filter(m=>m.type==='question').at(-1).parent,undefined);assert.equal(f.windows.length,2);assert.equal(exits,0);assert.equal(f.sent.length,1);assert.equal(f.nativeCalls.filter(c=>c[0]==='install-update').length,1);
 });
 test('ready update requires update-stop acknowledgement plus exit0 and never relaunches twice',async()=>{
- const f=await updateFixture();f.updater.emit('update-downloaded',{},'', '0.2.0');await updateCall(f,'restart');await f.tick();
- assert.deepEqual(f.sent.map(JSON.parse),[{kind:'update-stop'}]);f.app.quit();await f.tick();assert.equal(f.sent.length,1);
+ const f=await updateFixture();f.updater.emit('update-downloaded',{version:'0.2.0'});await updateCall(f,'restart');await f.tick();
+ assert.deepEqual(f.sent.map(JSON.parse),[{kind:'update-stop',stopWork:true}]);f.app.quit();await f.tick();assert.equal(f.sent.length,1);
  f.event({kind:'stopped'});f.child.emit('close',0,null);await f.tick();assert.equal(f.nativeCalls.some(c=>c[0]==='install-update'),false);
- const ok=await updateFixture();ok.updater.emit('update-downloaded',{},'', '0.2.0');await updateCall(ok,'restart');await ok.tick();
+ const ok=await updateFixture();ok.updater.emit('update-downloaded',{version:'0.2.0'});await updateCall(ok,'restart');await ok.tick();
  ok.event({kind:'update-stopped'});await ok.tick();assert.equal(ok.nativeCalls.some(c=>c[0]==='install-update'),false);
  ok.child.emit('close',0,null);await ok.tick();ok.event({kind:'update-stopped'});await ok.tick();assert.deepEqual(ok.nativeCalls.filter(c=>['install-update','relaunch'].includes(c[0])),[['install-update']]);
 });
 for(const [name,status,signal,ack]of [['exit1',1,null,true],['signal',0,'SIGTERM',true],['missing-ack',0,null,false]])test('update '+name+' does not install or relaunch',async()=>{
- const f=await updateFixture();let exits=0;f.app.on('quit',()=>exits++);f.updater.emit('update-downloaded',{},'', '0.2.0');await updateCall(f,'restart');await f.tick();if(ack)f.event({kind:'update-stopped'});f.child.emit('close',status,signal);await f.tick();
+ const f=await updateFixture();let exits=0;f.app.on('quit',()=>exits++);f.updater.emit('update-downloaded',{version:'0.2.0'});await updateCall(f,'restart');await f.tick();if(ack)f.event({kind:'update-stopped'});f.child.emit('close',status,signal);await f.tick();if(!ack){f.timeout();await f.tick();}
  assert.equal(f.nativeCalls.some(c=>['install-update','relaunch'].includes(c[0])),false);assert.equal((await updateCall(f,'state')).error,'update_service_stopped');
- await updateCall(f,'restart');f.app.quit();await f.tick();assert.equal(exits,0);assert.equal(f.sent.length,1);assert.equal(f.messages.some(m=>m.buttons?.includes('退出荷马')),false);assert.equal(f.nativeCalls.some(c=>c[0]==='install-update'),false);
- f.windows[0].destroyed=true;f.windows[0].contentsDestroyed=true;f.app.quit();await f.tick();assert.equal(exits,0);assert.equal(f.messages.some(m=>m.buttons?.includes('退出荷马')),false);assert.equal(f.nativeCalls.some(c=>c[0]==='install-update'),false);
+ await updateCall(f,'restart');await f.tick();assert.equal(exits,0);assert.equal(f.sent.length,1);
+ f.app.quit();await f.tick();assert.equal(exits,1);assert.equal(f.nativeCalls.some(c=>c[0]==='install-update'),false);
 });
 test('busy update leaves service and configuration in place and permits an explicit retry',async()=>{
- const f=await updateFixture();f.updater.emit('update-downloaded',{},'', '0.2.0');await updateCall(f,'restart');await f.tick();f.event({kind:'update-busy'});await f.tick();
+ const f=await updateFixture();f.updater.emit('update-downloaded',{version:'0.2.0'});await updateCall(f,'restart');await f.tick();f.event({kind:'update-busy'});await f.tick();
  assert.equal((await updateCall(f,'state')).error,'update_busy');assert.equal(f.nativeCalls.some(c=>['install-update','source','disconnect'].includes(c[0])),false);
  await updateCall(f,'restart');await f.tick();assert.equal(f.sent.length,2);
 });
 test('unsaved edits and timeout never stop or install automatically',async()=>{
- const unsaved=await updateFixture({unsaved:true});unsaved.updater.emit('update-downloaded',{},'', '0.2.0');await updateCall(unsaved,'restart');await unsaved.tick();assert.equal(unsaved.sent.length,0);
- const f=await updateFixture();f.updater.emit('update-downloaded',{},'', '0.2.0');await updateCall(f,'restart');await f.tick();f.timeout();await f.tick();
+ const unsaved=await updateFixture({unsaved:true});unsaved.updater.emit('update-downloaded',{version:'0.2.0'});await updateCall(unsaved,'restart');await unsaved.tick();assert.equal(unsaved.sent.length,0);
+ const f=await updateFixture();f.updater.emit('update-downloaded',{version:'0.2.0'});await updateCall(f,'restart');await f.tick();f.timeout();await f.tick();
  f.event({kind:'update-stopped'});f.child.emit('close',0,null);await f.tick();assert.equal(f.nativeCalls.some(c=>c[0]==='install-update'),false);
 });
-test('Mac stop timeout keeps the original request and requires new confirmation after a late proof',async()=>{
- const f=await updateFixture();f.updater.emit('update-downloaded',{},'', '0.2.0');await updateCall(f,'restart');await f.tick();f.timeout();await f.tick();
- await updateCall(f,'restart');f.app.quit();await f.tick();
- assert.deepEqual(f.sent.map(JSON.parse),[{kind:'update-stop'}]);
- f.event({kind:'update-stopped'});f.child.emit('close',0,null);await f.tick();
+for(const platform of ['darwin','win32'])for(const closeFirst of [false,true])test(platform+' reconciles late stop proof without repeating the request, closeFirst='+closeFirst,async()=>{
+ const f=platform==='darwin'?await updateFixture():await windowsFixture();
+ const info={version:'0.2.0',downloadedFile:'C:\\cache\\installer.exe'};
+ f.updater.emit('update-downloaded',platform==='darwin'?info:windowsUpdate(info));await f.tick();
+ await updateCall(f,'restart');await f.tick();f.timeout();await f.tick();
+ await updateCall(f,'restart');await f.tick();
+ assert.deepEqual(f.sent.map(JSON.parse),[{kind:'update-stop',stopWork:true}]);
+ if(closeFirst){f.child.emit('close',0,null);await f.tick();f.event({kind:'update-stopped'});}
+ else{f.event({kind:'update-stopped'});await f.tick();f.child.emit('close',0,null);}
+ await f.tick();
  assert.equal(f.nativeCalls.filter(call=>call[0]==='install-update').length,0);
  await updateCall(f,'restart');await f.tick();
- assert.deepEqual(f.sent.map(JSON.parse),[{kind:'update-stop'}]);
+ assert.deepEqual(f.sent.map(JSON.parse),[{kind:'update-stop',stopWork:true}]);
  assert.equal(f.nativeCalls.filter(call=>call[0]==='install-update').length,1);
+});
+for(const [action,label] of [['quit','退出荷马？'],['restart','重启荷马？'],['disconnect','退出本机登录？']])
+for(const order of ['ack-first','exit-first','proof-before-dialog'])
+for(const response of [0,1])test(`late update proof respects ${action} confirmation ${order} response=${response}`,async()=>{
+ let respond;
+ const f=await updateFixture({response:options=>options.message===label?new Promise(resolve=>{respond=resolve;}):1});
+ let quits=0;f.app.on('quit',()=>quits++);
+ const effects=()=>f.nativeCalls.filter(c=>['disconnect','relaunch','install-update'].includes(c[0])).map(c=>c[0]);
+ f.updater.emit('update-downloaded',{version:'0.2.0'});await updateCall(f,'restart');await f.tick();f.timeout();await f.tick();
+ const ack=()=>f.event({kind:'update-stopped'});
+ const exit=()=>f.child.emit('close',0,null);
+ if(order==='proof-before-dialog'){ack();exit();await f.tick();if(action==='quit'){f.windows[0].destroyed=true;f.windows[0].contentsDestroyed=true;}}
+ if(action==='quit')f.app.quit();else await accountCall(f,action);
+ await f.tick();
+ assert.equal(typeof respond,'function');
+ if(order==='proof-before-dialog'&&action==='quit')assert.equal(f.messages.at(-1).parent,undefined);
+ if(order==='ack-first'){ack();await f.tick();exit();}
+ if(order==='exit-first'){exit();await f.tick();ack();}
+ await f.tick();
+ assert.equal(quits,0);assert.deepEqual(effects(),[]);
+ respond(response);await f.tick();
+ assert.equal(quits,response);
+ assert.deepEqual(effects(),response===0||action==='quit'?[]:action==='restart'?['relaunch']:['disconnect','relaunch']);
+ assert.deepEqual(f.sent.map(JSON.parse),[{kind:'update-stop',stopWork:true}]);
+});
+for(const [action,label] of [['quit','退出荷马？'],['restart','重启荷马？'],['disconnect','退出本机登录？'],['switch-source','重启荷马？']])
+for(const order of ['before-dialog','pending-dialog','after-response'])
+for(const response of [0,1])test(`late update busy preserves ${action} intent ${order} response=${response}`,async()=>{
+ let respond;
+ const f=await updateFixture({modelSource:'website',nativeAction:nativeModelAction,response:options=>options.message===label?new Promise(resolve=>{respond=resolve;}):1});
+ let quits=0;f.app.on('quit',()=>quits++);
+ const effects=()=>f.nativeCalls.filter(c=>['source','disconnect','relaunch','install-update'].includes(c[0])).map(c=>c[0]);
+ const requests=()=>f.sent.map(JSON.parse);
+ const original={kind:'update-stop',stopWork:true};
+ const busy=async()=>{f.event({kind:'update-busy'});await f.tick();};
+ f.updater.emit('update-downloaded',{version:'0.2.0'});await updateCall(f,'restart');await f.tick();f.timeout();await f.tick();
+ if(order==='before-dialog')await busy();
+ if(action==='quit')f.app.quit();else if(action==='switch-source')await accountCall(f,'applyCodex',selectedNativeRoles);else await accountCall(f,action);
+ await f.tick();assert.equal(typeof respond,'function');
+ if(order==='pending-dialog')await busy();
+ assert.equal(quits,0);assert.deepEqual(effects(),[]);assert.deepEqual(requests(),[original]);
+ respond(response);await f.tick();
+ if(order==='after-response'){assert.deepEqual(requests(),[original]);await busy();}
+ await busy();
+ assert.deepEqual(requests(),response?[original,{kind:'quit'}]:[original]);
+ assert.equal(quits,0);assert.deepEqual(effects(),[]);
+ if(response){f.event({kind:'stopped'});f.child.emit('close',0,null);await f.tick();}
+ assert.equal(quits,response);
+ assert.deepEqual(effects(),!response||action==='quit'?[]:action==='restart'?['relaunch']:action==='switch-source'?['source','relaunch']:['disconnect','relaunch']);
 });
 test('updater failures never expose native errors or report preparation success',async()=>{
  const f=await updateFixture({checkError:true});assert.equal((await updateCall(f,'state')).status,'error');assert.equal(JSON.stringify(await updateCall(f,'state')).includes('private'),false);
- const malformed=await updateFixture();malformed.updater.emit('update-downloaded',{},'', '<unsafe>');await updateCall(malformed,'restart');await malformed.tick();assert.equal(malformed.sent.length,0);
+ const malformed=await updateFixture();malformed.updater.emit('update-downloaded',{version:'<unsafe>'});await updateCall(malformed,'restart');await malformed.tick();assert.equal(malformed.sent.length,0);
 });
 test('update bridge rejects extra arguments and stale or foreign frames',async()=>{
  const f=await updateFixture();for(const method of ['state','check','dismiss','restart']){
@@ -768,7 +836,7 @@ test('real account preload forwards one complete role payload and keeps other ac
  const count=calls.length;await assert.rejects(api.applyCodex(roles,roles),/arguments/);await assert.rejects(api.state(roles),/arguments/);await assert.rejects(api.nativeModels(roles),/arguments/);assert.equal(calls.length,count);
 });
 async function accountFixture(native={}){const f=await fixture(['Homer'],undefined,undefined,{adopted:true,published:true,...native});f.event({kind:'url',url:'http://127.0.0.1:56789/',desktopAccessToken:'a'.repeat(64)});await f.tick();return f;}
-test('main composer profile slot survives a new desktop port and rejects obsolete account generations',async t=>{
+test('main composer profile slot survives ordinary quit with a cached update and rejects obsolete account generations',async t=>{
  const root=realpathSync(mkdtempSync(join(tmpdir(),'homer-main-draft-')));
  t.after(()=>rmSync(root,{recursive:true,force:true}));
  if(process.platform==='win32')(await import('../scripts/windows-security.mjs')).secureWindowsDirectory(root);
@@ -777,7 +845,7 @@ test('main composer profile slot survives a new desktop port and rejects obsolet
  const account=id=>({account:'chatgpt',connected:true,phase:'idle',chatgptIdentity:id});
  let identity='synthetic-account-a';
  const start=async port=>{
-  const f=await fixture(['Homer'],undefined,undefined,{adopted:true,published:true,modelSource:'codex',mainDraft,nativeAction:()=>account(identity)});
+  const f=await fixture(['Homer'],undefined,undefined,{adopted:true,published:true,manifest:stableManifest,modelSource:'codex',mainDraft,nativeAction:()=>account(identity)});
   f.event({kind:'url',url:'http://127.0.0.1:'+port+'/',desktopAccessToken:'a'.repeat(64)});await f.tick();
   const call=(action,...args)=>f.handlers.get('homer:main-draft:'+action)(accountEvent(f),...args);
   return {f,call,scope:await call('scope')};
@@ -786,6 +854,14 @@ test('main composer profile slot survives a new desktop port and rejects obsolet
  assert.equal(await first.call('write',first.scope.generation,thread,body),true);
  if(process.platform!=='win32')assert.equal(statSync(join(root,'main-composer-draft.json')).mode&0o777,0o600);
  assert.deepEqual(Object.keys(readMainComposerDraft(root)).sort(),['key','text','thread']);
+ first.f.updater.emit('update-downloaded',{version:'0.2.0'});await first.f.tick();
+ assert.equal((await updateCall(first.f,'state')).status,'ready');
+ let quits=0;first.f.app.on('quit',()=>quits++);
+ first.f.app.quit();await first.f.tick();
+ assert.deepEqual(first.f.sent.map(JSON.parse),[{kind:'quit'}]);
+ first.f.event({kind:'stopped'});first.f.child.emit('close',0,null);await first.f.tick();
+ assert.equal(quits,1);
+ assert.equal(first.f.nativeCalls.some(call=>call[0]==='install-update'),false);
  const second=await start(56790),generation=second.scope.generation;
  assert.equal(await second.call('read',generation,thread),body);
  assert.equal(await second.call('read',generation,'different-thread'),undefined);
@@ -1105,7 +1181,7 @@ test('power preferences cannot turn a Mac recovery hash into a trusted update id
   const f=await updateFixture({powerConfig});
   await assert.rejects(()=>f.handlers.get('homer:power:update')(accountEvent(f),{keepAwake:true}),/power_preferences_unconfirmed/);
   assert.equal(f.options.powerConfig,powerConfig);
-  f.updater.emit('update-downloaded',{},'','0.2.0');await updateCall(f,'restart');await f.tick();
+  f.updater.emit('update-downloaded',{version:'0.2.0'});await updateCall(f,'restart');await f.tick();
   assert.deepEqual(f.sent,[]);
  }
 });
@@ -1125,7 +1201,7 @@ test('the first actual wake demand offers authorization once and remembers postp
 });
 for(const failure of [false,true])test('macOS update cleans the authorized power helper before replacing the app '+failure,async()=>{
  const f=await updateFixture({powerUpdateError:failure});
- f.updater.emit('update-downloaded',{},'','0.2.0');await updateCall(f,'restart');await f.tick();
+ f.updater.emit('update-downloaded',{version:'0.2.0'});await updateCall(f,'restart');await f.tick();
  f.event({kind:'update-stopped'});f.child.emit('close',0,null);await f.tick();
  const names=f.nativeCalls.map(call=>call[0]);
  assert.ok(names.includes('power-update-cleanup'));
@@ -1133,58 +1209,56 @@ for(const failure of [false,true])test('macOS update cleans the authorized power
  assert.equal(names.includes('install-update'),!failure);
  if(failure)assert.equal((await updateCall(f,'state')).error,'update_power_cleanup_unconfirmed');
 });
-test('quitting a staged Mac update retries native cleanup and cannot bypass a prior cleanup failure',async()=>{
- const f=await updateFixture({powerUpdateError:true,response:options=>options.message==='更新尚未确认，如何继续？'?2:1});let exits=0;f.app.on('quit',()=>{exits++;});
- f.updater.emit('update-downloaded',{},'','0.2.0');await updateCall(f,'restart');await f.tick();
+test('ordinary Mac exit remains available after helper cleanup blocks installation',async()=>{
+ const f=await updateFixture({powerUpdateError:true});let exits=0;f.app.on('quit',()=>{exits++;});
+ f.updater.emit('update-downloaded',{version:'0.2.0'});await updateCall(f,'restart');await f.tick();
  f.event({kind:'update-stopped'});f.child.emit('close',0,null);await f.tick();
  assert.equal((await updateCall(f,'state')).error,'update_power_cleanup_unconfirmed');
- f.app.quit();await f.tick();assert.equal(exits,0);
- assert.equal(f.nativeCalls.filter(call=>call[0]==='power-update-cleanup').length,2);
- f.options.powerUpdateError=false;f.app.quit();await f.tick();assert.equal(exits,1);
- assert.equal(f.nativeCalls.filter(call=>call[0]==='power-update-cleanup').length,3);
+ f.app.quit();await f.tick();assert.equal(exits,1);
+ assert.equal(f.nativeCalls.filter(call=>call[0]==='power-update-cleanup').length,1);
  assert.equal(f.nativeCalls.some(call=>call[0]==='install-update'),false);
 });
 test('an unreachable macOS wake helper blocks update before stopping the runtime',async()=>{
  const f=await updateFixture({powerStatus:()=>({supported:false,authorization:'unavailable',reason:'macos_power_connection_failed'})});
- f.updater.emit('update-downloaded',{},'','0.2.0');await updateCall(f,'restart');await f.tick();
+ f.updater.emit('update-downloaded',{version:'0.2.0'});await updateCall(f,'restart');await f.tick();
  assert.equal(f.sent.length,0);
  assert.equal((await updateCall(f,'state')).error,'update_power_cleanup_unconfirmed');
 });
 test('retry after macOS wake close failure keeps the runtime stop proof',async()=>{
  let failed=true;
  const f=await updateFixture({powerClose:()=>{if(failed)throw Error('macos_power_connection_failed');return true;}});
- f.updater.emit('update-downloaded',{},'','0.2.0');await updateCall(f,'restart');await f.tick();
+ f.updater.emit('update-downloaded',{version:'0.2.0'});await updateCall(f,'restart');await f.tick();
  f.event({kind:'update-stopped'});f.child.emit('close',0,null);await f.tick();
  assert.equal(f.nativeCalls.some(call=>call[0]==='install-update'),false);
  failed=false;
  await updateCall(f,'restart');await f.tick();
- assert.deepEqual(f.sent.map(JSON.parse),[{kind:'update-stop'}]);
+ assert.deepEqual(f.sent.map(JSON.parse),[{kind:'update-stop',stopWork:true}]);
  assert.equal(f.nativeCalls.filter(call=>call[0]==='power-close').length,2);
  assert.equal(f.nativeCalls.filter(call=>call[0]==='install-update').length,1);
 });
 test('the runtime stop timeout ends before macOS wake cleanup begins',async()=>{
  let finishClose;
  const f=await updateFixture({powerClose:()=>new Promise(resolve=>{finishClose=()=>resolve(true);})});
- f.updater.emit('update-downloaded',{},'','0.2.0');await updateCall(f,'restart');await f.tick();
+ f.updater.emit('update-downloaded',{version:'0.2.0'});await updateCall(f,'restart');await f.tick();
  f.event({kind:'update-stopped'});f.child.emit('close',0,null);await f.tick();
  f.runTimers(20_001);await f.tick();
  assert.equal((await updateCall(f,'state')).error,undefined);
  finishClose();await f.tick();
  assert.equal(f.nativeCalls.filter(call=>call[0]==='install-update').length,1);
 });
-test('staged Mac update quit rechecks its caller after asynchronous native cleanup',async()=>{
+test('explicit Mac recovery rechecks its caller after asynchronous native cleanup',async()=>{
  const f=await updateFixture({powerUpdateError:true,response:options=>options.message==='更新尚未确认，如何继续？'?2:1});let exits=0;f.app.on('quit',()=>{exits++;});
- f.updater.emit('update-downloaded',{},'','0.2.0');await updateCall(f,'restart');await f.tick();
+ f.updater.emit('update-downloaded',{version:'0.2.0'});await updateCall(f,'restart');await f.tick();
  f.event({kind:'update-stopped'});f.child.emit('close',0,null);await f.tick();
  let release;f.options.powerUpdateError=false;f.options.powerUpdatePending=new Promise(resolve=>{release=resolve;});
- f.app.quit();await f.tick();assert.equal(exits,0);
+ updateMenu(f).click();await f.tick();assert.equal(exits,0);
  await f.windows[0].loadURL('http://127.0.0.1:56789/');release();await f.tick();
  assert.equal(exits,0);assert.equal(f.nativeCalls.some(call=>call[0]==='install-update'),false);
 });
 test('unavailable native wake cleanup prevents replacing the Mac helper while ordinary startup remains usable',async()=>{
  const f=await updateFixture({powerConstructorError:true});
  assert.equal(f.spawnCount(),1);
- f.updater.emit('update-downloaded',{},'','0.2.0');await updateCall(f,'restart');await f.tick();
+ f.updater.emit('update-downloaded',{version:'0.2.0'});await updateCall(f,'restart');await f.tick();
  assert.equal(f.sent.length,0);
  assert.equal(f.nativeCalls.some(call=>call[0]==='install-update'),false);
  assert.equal((await updateCall(f,'state')).error,'update_power_cleanup_unconfirmed');
@@ -2126,12 +2200,11 @@ test('mobile download link uses the existing confirmation before opening the fix
  }
 });
 test('repeated quit cannot accept acknowledgement without actual exit0; timeout retains owner',async()=>{
- const f=await fixture();let quit=0;f.app.on('quit',()=>quit++);
+ const f=await fixture(undefined,undefined,'darwin',{response:o=>o.message==='后台停止尚未确认'?0:1});let quit=0;f.app.on('quit',()=>quit++);
  f.app.quit();await f.tick();assert.equal(f.sent.length,1);
  f.event({kind:'stopped'});await f.tick();f.app.quit();await f.tick();assert.equal(quit,0);assert.equal(f.sent.length,1);
- f.timeout();await f.tick();assert.equal(quit,0);assert.ok(f.messages.some(m=>m.detail?.includes('停止尚未确认')&&m.parent===f.windows[0]));
- f.child.exitCode=0;f.child.emit('close',0,null);await f.tick();assert.equal(quit,0);
- f.app.quit();await f.tick();assert.equal(quit,1);
+ f.timeout();await f.tick();assert.equal(quit,0);assert.ok(f.messages.some(m=>m.message==='后台停止尚未确认'&&m.parent===f.windows[0]));
+ f.child.exitCode=0;f.child.emit('close',0,null);await f.tick();assert.equal(quit,1);
 });
 test('a confirmed startup refusal reports its reason and permits quitting after exit 1',async()=>{
  const f=await fixture();let quit=0;f.app.on('quit',()=>quit++);
