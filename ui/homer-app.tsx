@@ -15,7 +15,7 @@ import {AnnotationCommentForm} from './annotation-comment-form';
 import {createAnnotationDraft,useAnnotationDraft,annotationValidationReferences,withoutDraftImage,type AnnotationDraft,type AnnotationDraftState} from './annotation-draft';
 import {previewIntentTooLong} from '../src/user-intent';
 import {Group,Panel,Separator} from 'react-resizable-panels';
-import {Clock3,ListTodoIcon,MessageCirclePlus,PanelRightIcon} from 'lucide-react';
+import {ChevronRight,Clock3,CornerDownRight,ListTodoIcon,MessageCirclePlus,PanelRightIcon} from 'lucide-react';
 import {isDraftImageReference,parseResourceReference,parseResourceReferences,referenceKey,referencesOf,webScreenshotIds,type DraftImageReference,type PreviewImageAnnotation,type ResourceReference,type WindowAXNode} from '../src/preview-reference';
 import {PreviewActionsContext,ResourceReferenceBlock,AnnotationChips,ImageReferenceRegions,type PreviewComposer,type PreviewRequest} from './preview-reference';
 import {TaskStatusPopover} from './task-status';
@@ -363,8 +363,14 @@ function AssistantMessage() {
       : <span className="message-task-static" title="事项标题待确认">事项标题待确认</span>}
   </div>;
   const createdTasks=openTask&&original.createdTasks?.length ? <div className="message-created-tasks">
-    {original.createdTasks.map(({taskId,title})=><button key={taskId} type="button" className="message-task-open" title={title}
-      onClick={event=>openTask(taskId,event.currentTarget)}><ListTodoIcon size={15} aria-hidden/><span>{title}</span></button>)}
+    {original.createdTasks.map(({taskId,title})=><div className="message-created-task" key={taskId}>
+      <CornerDownRight size={14} strokeWidth={1.75} aria-hidden/>
+      <span className="message-created-task-label" aria-hidden>已新建</span>
+      <button type="button" className="message-created-task-open" title={title} aria-label={'已新建，查看事项预览：'+title}
+        onClick={event=>openTask(taskId,event.currentTarget)}>
+        <span className="message-created-task-name">{title}</span><ChevronRight size={14} strokeWidth={1.75} aria-hidden/>
+      </button>
+    </div>)}
   </div> : undefined;
   const bubble=hasBubble&&<MessageBubble side="assistant" messageId={String(metadata.messageId)} fitTitle={scheduled||!!taskTitle||!!createdTasks}>
     {hasBody&&<div data-aui-quote-selectable>{parts.renderAnswers(Markdown)}</div>}

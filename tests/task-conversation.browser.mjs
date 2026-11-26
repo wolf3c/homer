@@ -202,7 +202,7 @@ try{
    const receipt=f.tasks.createTask(creatingActor,{operationId:'create-entry-first',title:createdTitle,goal:'合成创建'});
    const duplicate=f.tasks.createTask(creatingActor,{operationId:'create-entry-second',title:createdTitle,goal:'合成创建'});
    const nodeSelector='#message-'+createdNode,entries=nodeSelector+' .message-created-tasks';
-   const firstEntry=entries+' button:first-child',secondEntry=entries+' button:nth-child(2)';
+   const firstEntry=entries+' > :first-child button',secondEntry=entries+' > :nth-child(2) button';
    await exists(nodeSelector);
    check(!await page.evaluate(`!!document.querySelector(${JSON.stringify(entries)})`),'confirmed receipts wait for completed activities');
    for(const result of [receipt,duplicate]){
@@ -211,25 +211,42 @@ try{
    }
    if(width===390)await page.command('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:5});
    await focus(firstEntry);
+   check(await page.evaluate(`(()=>{const list=document.querySelector(${JSON.stringify(entries)});
+    return [...list.querySelectorAll('button')].every(button=>
+     button.parentElement.querySelector('.lucide-corner-down-right')&&button.querySelector('.lucide-chevron-right')&&
+     button.parentElement.querySelector('.message-created-task-label')?.textContent==='已新建'&&
+     button.getAttribute('aria-label')?.includes(${JSON.stringify(createdTitle)}));
+   })()`),'creation rows identify the action and keep the full accessible title');
    check(!await page.evaluate(`!!document.querySelector(${JSON.stringify(nodeSelector+' .assistant-message-bubble')})`),'live entries render before the answer');
+   await page.screenshot('created-task-entries-no-body-'+width+'.png');
    await page.evaluate(()=>{window.firstCreatedTaskButton=document.activeElement;});
-   f.processes.agent(createdNode,{turnId,itemId:'answer',phase:'final_answer',delta:'已创建。',completed:false});
+   f.processes.agent(createdNode,{turnId,itemId:'answer',phase:'final_answer',delta:'好',completed:false});
    await exists(nodeSelector+' .assistant-message-bubble');
+   await page.until(`(()=>{
+    const button=document.querySelector(${JSON.stringify(firstEntry)}),list=button.closest('.message-created-tasks');
+    const bubble=list.previousElementSibling.getBoundingClientRect(),rect=button.getBoundingClientRect();
+    const title=button.querySelector('.message-created-task-name'),arrow=button.querySelector('.lucide-chevron-right').getBoundingClientRect();
+    return bubble.width<128&&rect.left>=bubble.left&&rect.right<=bubble.right+1&&button.getAttribute('aria-label')?.includes(${JSON.stringify(createdTitle)})&&
+     title.clientWidth>=13&&title.scrollWidth>title.clientWidth&&arrow.right<=rect.right&&rect.height>=${width===390?44:24}&&
+     button.contains(document.elementFromPoint(arrow.x+arrow.width/2,arrow.y+arrow.height/2));
+   })()`,7000);
+   await page.screenshot('created-task-entries-single-character-'+width+'.png');
    check(await page.evaluate(()=>window.firstCreatedTaskButton===document.activeElement),'the same focused button survives the streamed answer');
    f.store.transaction(()=>{
     f.processes.agent(createdNode,{turnId,itemId:'answer',phase:'final_answer',text:'已创建。',completed:true});
-    f.processes.agent(createdNode,{turnId,itemId:'answer-more',phase:'final_answer',text:'可以查看。',completed:true});
+    f.processes.agent(createdNode,{turnId,itemId:'answer-more',phase:'final_answer',text:'可以点击下方入口查看。',completed:true});
     f.processes.finish(createdNode,'completed','turn:'+turnId+':terminal:completed');
     f.inputs.finishInTransaction(input.messageId,input.revision,'completed');
    });
-   await page.until(`document.querySelector(${JSON.stringify(nodeSelector+' .assistant-message-bubble')})?.textContent.includes('可以查看。')`,7000);
+   await page.until(`document.querySelector(${JSON.stringify(nodeSelector+' .assistant-message-bubble')})?.textContent.includes('可以点击下方入口查看。')`,7000);
    check(await page.evaluate(`(()=>{
     const list=document.querySelector(${JSON.stringify(entries)}),bubble=list.previousElementSibling.getBoundingClientRect();
     const buttons=[...list.querySelectorAll('button')];
     return buttons.length===2&&document.activeElement===window.firstCreatedTaskButton&&
-     buttons.every(button=>{const rect=button.getBoundingClientRect(),label=button.querySelector('span');
-      return rect.left===bubble.left&&rect.right<=bubble.right+1&&rect.top>=bubble.bottom&&
-       label.textContent===${JSON.stringify(createdTitle)}&&label.scrollWidth>label.clientWidth&&rect.height>=${width===390?44:18};
+     buttons.every(button=>{const rect=button.getBoundingClientRect(),label=button.querySelector('.message-created-task-name');
+      const marker=button.parentElement.querySelector('.lucide-corner-down-right').getBoundingClientRect();
+      return Math.abs(marker.left-bubble.left-17)<1&&rect.right<=bubble.right+1&&rect.top>=bubble.bottom+2&&
+       label.textContent===${JSON.stringify(createdTitle)}&&label.scrollWidth>label.clientWidth&&rect.height>=${width===390?44:24};
      })&&list.nextElementSibling?.matches('.message-actions');
    })()`),'two same-name rows retain their full names outside the multi-answer bubble and precede message actions');
    await page.screenshot('created-task-entries-'+width+'.png');
@@ -266,7 +283,7 @@ try{
     });
     await focus(nodeSelector+' [aria-label="复制"]');
     await key('Enter',13);
-    await page.until(()=>window.createdMessageCopy==='已创建。\n\n可以查看。',7000);
+    await page.until(()=>window.createdMessageCopy==='已创建。\n\n可以点击下方入口查看。',7000);
     await focus(nodeSelector+' [aria-label="引用"]');
     await key('Enter',13);
     await exists('[aria-label="编辑引用 1"]');
