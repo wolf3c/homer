@@ -24,6 +24,8 @@
 
 2026-11-24 [ChatGPT 套餐](account-and-model-connection.md#chatgpt-套餐额度2026-11-23)已在源码复用同一次额度读取展示积分。定向合成回归和隔离宽窄屏验证通过；真实账号与安装版待验。
 
+2026-11-26 [ChatGPT 恢复会话的历史兼容代理](account-and-model-connection.md#历史兼容代理复核2026-11-26)已用随包固定 Codex 回环复核。原生 fork 保留混合历史中的异源明文推理，继续沿用现有桥接条件。真实套餐路由和异源密文可读性待验。
+
 2026-11-20 Homer 审核 Worker 正式回报时会读到当前事项的完整目标和工作笔记。隔离宿主测试已核对排队后更新的长笔记、跨版本回报和多事项交错回报。[工作表与回报](main-worker-chat-architecture.md#字段与存放位置)
 
 2026-11-20 事项更新与 Worker 管理分开。Homer 更新目标，独立发消息或中断 Worker；固定 Codex 本地回环验证了运行中调整当前轮、轮末拒收后不重发、确认空闲后沿原线程续谈。[事项版本与 Worker 会话](main-worker-chat-architecture.md#worker-会话工具)
@@ -127,7 +129,7 @@ Apple 芯片正式 `v0.1.6` 已用隔离资料验证从 `v0.1.4` 读取原会话
 Preview [网页模态内的元素批注](preview-architecture.md#网页模态内的元素批注)已接入源码，隔离 Electron 完整专项 4/4 通过，包括双层模态、普通页面及 CSS Portal 对照，以及真实 Composer 保存拒收与重试；安装包待验，不包含编辑虚线优化。
 
 
-主提示词更新已接入宿主冷恢复。Apple 芯片上的隔离源码候选用固定 Codex 0.163.0 验证了 v0.1.4 和 build 291 旧会话的首轮、重启及压缩。采用相同注入方式的原型另通过真实模型对照。[宿主升级回归](../../tests/scenarios/prompt-resources.md#宿主升级回归)
+主提示词更新已接入宿主冷恢复。Apple 芯片上的隔离源码候选用固定 Codex 0.163.0 验证了 v0.1.4 和 build 291 旧会话的首轮、重启及压缩。采用相同注入方式的原型另通过真实模型对照。[宿主升级回归](../../tests/scenarios/prompt-resources.md#宿主升级回归) · [随包 0.171.0-alpha.7 对照：继续保留旧线程追加](main-worker-chat-architecture.md#主提示词冷恢复)
 
 Main／Worker 已在现有原则中补充“投入相称，达标即交付”，明确复用仍适用的成果与验证、按具体缺口补做必要工作并在达标后交付。5 项提示词资源与合成恢复测试通过；真实模型效果待验，未安装或重启日常 Homer。[原则与验证](main-worker-chat-architecture.md)
 

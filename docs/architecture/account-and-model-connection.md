@@ -171,6 +171,14 @@ HTTP／HTTPS 代理使用直接依赖 `https-proxy-agent@7.0.6`，SOCKS 使用 `
 
 实现参考 [Cindy 的握手与错误语义](https://github.com/makecindy/cindy/blob/19184428ffbb6ec25d143050af4568a85deae68c/packages/anthropic-compat-proxy/src/server.ts) 与[完整消息转换边界](https://github.com/makecindy/cindy/blob/6afea2c125a2a087a432bcd6d226e2a776586875/packages/anthropic-compat-proxy/src/websocket-message-transform.ts)，使用已有 ws 处理帧和分片。没有移植其路由注册、握手缓存、回探或附件外置体系。
 
+### 历史兼容代理复核（2026-11-26）
+
+**保留当前桥接条件。** Homer 0.1.26（build 314）随包 Codex 0.171.0-alpha.7 已能同来源原 ID 恢复、跨来源 fork 并继承历史。切回 OpenAI 时，原生请求仍携带会员来源的明文 `reasoning.content`。按历史拒绝规则构造的回环上游对直连返回 HTTP 400。同一历史经桥转换为助手消息后续聊成功。这一差异也出现在未分支的旧式混合历史样本。实验经过、出站断言及未验范围见[固定引擎复核记录](../testing.md#2026-11-26-历史兼容代理固定引擎复核)。
+
+最小删减范围限于**能够证明全程为原生 OpenAI** 的恢复线程，可在这些线程上跳过桥及其专用连接覆盖和压缩设置。当前分支为 `openai` 或绑定链上没有 `homer` 记录，均不足以证明旧根线程从未混用来源。混合与来源未知的线程继续走桥。实施前须对照隔离 Main／Worker 的纯来源、旧式未知和双向混合线程，检查首次冷恢复实际请求、线程身份、上下文、代理和回执，并另行授权验证真实套餐路由。异源密文的可读性仍待上游验证。 [桥接启用条件](../../src/engine.ts#L504) · [线程绑定](../../src/native-thread-bindings.ts#L30)
+
+若后续启用绕过，回滚时在下一次安全冷恢复重新启用原桥接条件，沿用已登记的当前原生分支，无需迁移历史。结果未知的轮次先对账，禁止自动补发。保留宿主的审批、未决副作用和原进程退出门禁。 [来源切换门禁](../../src/service.ts#L1317)
+
 ### 主 Agent 从 HTTP 恢复 WebSocket（2026-11-14）
 
 源码在 `src/engine.ts` 识别原生传输事实，在 `src/service.ts` 复用 Main 串行队列及 `retireMain()`／`recoverMain()`。不新增业务实体、数据库、设置、依赖或传输重试器；Worker 只提供成功信号，生命周期保持原样。
