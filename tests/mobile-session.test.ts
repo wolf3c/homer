@@ -76,6 +76,26 @@ test('schedule detail respects approval and revocation on the paired channel',as
   assert.deepEqual(calls,['schedules.read']);
  }finally{c.host.close();c.client.close();after.host.close();after.client.close();devices.close();}
 });
+test('matter archival requires an enabled paired device',async()=>{
+ const devices=new MobileDevices(':memory:'),calls:string[]=[];
+ const input={threadId:'synthetic',readEpoch:'epoch',taskId:'task-synthetic',expectedRevision:1,operationId:'archive-synthetic'};
+ const receipt={state:'archived',revision:2} as const;
+ const chat=createWebChat({taskOverview:{archive:async request=>{
+  assert.deepEqual(request,input);
+  return receipt;
+ }}} as WebBridge);
+ const c=connection(devices,calls,chat),after=connection(devices,calls,chat);
+ try{
+  assert.equal((await c.call('tasks.archive',input)).error,'mobile_device_denied');
+  const credential=await bind(devices,c);
+  assert.deepEqual((await c.call('tasks.archive',input)).result,receipt);
+  devices.update(devices.state().devices[0]!.id,{enabled:false});
+  assert.equal(c.closed(),true);
+  await after.call('status',{credential});
+  assert.equal((await after.call('tasks.archive',input)).error,'mobile_device_denied');
+  assert.deepEqual(calls,['tasks.archive']);
+ }finally{c.host.close();c.client.close();after.host.close();after.client.close();devices.close();}
+});
 test('oversized attachment responses return an error and the same session can download normally',{timeout:3000},async()=>{
  const devices=new MobileDevices(':memory:'),calls:string[]=[];
  const normalBytes=Buffer.from([0,1,2,255]);

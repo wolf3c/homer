@@ -17,6 +17,16 @@ function visit(node){
 }
 visit(ast);
 assert.ok(initializer,'development bridge declares task overview');
+test('development task overview forwards the archive request',()=>{
+ const input={threadId:'synthetic-thread',readEpoch:'synthetic-epoch',taskId:'synthetic-task',expectedRevision:1,operationId:'synthetic-operation'};
+ const receipt={state:'archived',revision:2};
+ const bridge=vm.runInNewContext('('+initializer+')',{invokeWeb:(method,request)=>{
+  assert.equal(method,'taskOverview.archive');
+  assert.deepEqual(request,input);
+  return receipt;
+ }});
+ assert.equal(bridge.archive(input),receipt);
+});
 for(const [name,args,input] of [
  ['list',[],null],
  ['list',[{view:'archived',before:42}],{view:'archived',before:42}],
