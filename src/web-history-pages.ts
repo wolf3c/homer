@@ -9,6 +9,38 @@ export type HistoryPageRequest={limit?:number;before?:string;after?:string;aroun
 type Identity={id:string;threadId:string;messageId:string;replyId:string|null;requestId:string|null;sourceKind:string;position:number|null};
 const processPrefix='publicMainNode:v1:';
 const marks=(ids:readonly unknown[])=>ids.map(()=>'?').join(',');
+// Fields consumed by readTaskOverview, excluding streaming and accounting data.
+const overviewFields={
+ tasks:'id title notes headVersion revision state historyState createdAt',
+ task_versions:'taskId version goal sourceRequestId authorityJson',
+ runs:'id taskId workerId version status phase epoch sourceRequestId createdAt startedAt endedAt stopRequestedAt replacesRunId errorCode threadId turnId prompt',
+ worker_interactions:'id runId kind state responseUserMessageId taskVersion threadId turnId runEpoch source',
+ agent_messages:'id kind senderAgentId senderRunId senderEpoch recipientAgentId taskId taskVersion targetRunId seq operationKey',
+ agent_receipts:'messageId recipientAgentId state',
+ operations:'id kind state',
+} as const;
+const overviewMessageKinds="('worker_input','worker_reply','task_archived')";
+function overviewRow(table:keyof typeof overviewFields,row:string){
+ const fields=overviewFields[table].split(' ').map(field=>`${row}.${field}`);
+ if(table==='agent_messages')fields.push(`CASE ${row}.kind WHEN 'worker_input' THEN json_extract(${row}.payloadJson,'$.workTitle') WHEN 'task_archived' THEN json_extract(${row}.payloadJson,'$.revision') END`);
+ if(table==='operations')fields.push(`CASE WHEN ${row}.kind='archive_work' THEN json_extract(${row}.detailsJson,'$.reviewIssue') END`);
+ const value=`json_array(${fields.join(',')})`;
+ if(table==='agent_messages')return `CASE WHEN ${row}.kind IN ${overviewMessageKinds} THEN ${value} END`;
+ if(table==='agent_receipts')return `CASE WHEN EXISTS(SELECT 1 FROM agent_messages WHERE id=${row}.messageId AND kind IN ('worker_reply','task_archived')) THEN ${value} END`;
+ if(table==='operations')return `CASE WHEN ${row}.kind IN ('worker_open','worker_message','archive_work') THEN ${value} END`;
+ return value;
+}
+function overviewMeta(row:string){
+ return `CASE WHEN ${row}.key IN ('mainThread','mainAgentId') THEN ${row}.value
+   WHEN ${row}.key GLOB '${processPrefix}*' AND json_extract(${row}.value,'$.state')='working'
+     AND json_extract(${row}.value,'$.threadId')=(SELECT value FROM meta WHERE key='mainThread')
+   THEN (SELECT NULLIF(json_group_array(DISTINCT m.id ORDER BY m.id),'[]')
+     FROM json_each(${row}.value,'$.sourceMessageIds') source
+     JOIN agent_messages m ON m.id=source.value
+     JOIN agent_receipts ar ON ar.messageId=m.id AND ar.recipientAgentId=m.recipientAgentId
+     WHERE m.kind='worker_reply' AND m.senderAgentId='host' AND m.targetRunId IS NULL
+       AND ar.state='received' AND ar.recipientAgentId=(SELECT value FROM meta WHERE key='mainAgentId')) END`;
+}
 function historyPredicates(){
   const hasUserNode=(m:string)=>`EXISTS(SELECT 1 FROM web_process_ids p WHERE p.threadId=${m}.threadId AND p.requestId=${m}.requestId AND p.sourceKind='user' AND p.position IS NOT NULL)`;
   const outcome=(m:string)=>`EXISTS(SELECT 1 FROM conversation_messages o WHERE o.threadId=${m}.threadId AND o.requestId=${m}.requestId AND o.id GLOB 'input-outcome:*')`;
@@ -49,8 +81,17 @@ export class WebHistoryPages{
     CREATE TEMP TABLE IF NOT EXISTS web_dirty_tasks(taskId TEXT PRIMARY KEY);
     CREATE TEMP TABLE IF NOT EXISTS web_active_inputs(messageId TEXT PRIMARY KEY,seq INTEGER);
     CREATE INDEX IF NOT EXISTS temp.web_active_order ON web_active_inputs(seq);
-    CREATE TEMP TABLE IF NOT EXISTS web_read_revision(id INTEGER PRIMARY KEY,revision INTEGER);
-    INSERT OR IGNORE INTO web_read_revision VALUES(1,0);`);
+    CREATE TEMP TABLE IF NOT EXISTS web_read_revision(id INTEGER PRIMARY KEY,revision INTEGER,taskOverviewRevision INTEGER);
+    INSERT OR IGNORE INTO web_read_revision VALUES(1,0,0);`);
+  for(const table of [...Object.keys(overviewFields) as (keyof typeof overviewFields)[],'meta' as const]){
+   if(!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table))continue;
+   const row=(ref:string)=>table==='meta'?overviewMeta(ref):overviewRow(table,ref);
+   for(const event of ['INSERT','UPDATE','DELETE']){
+    const before=event==='INSERT'?'NULL':row('old'),after=event==='DELETE'?'NULL':row('new');
+    execute(`CREATE TEMP TRIGGER IF NOT EXISTS web_task_overview_${table}_${event.toLowerCase()} AFTER ${event} ON main.${table}
+      WHEN (${before}) IS NOT (${after}) BEGIN UPDATE web_read_revision SET taskOverviewRevision=taskOverviewRevision+1; END;`);
+   }
+  }
   const {formal}=historyPredicates();
   const refreshLegacy=(ids:string)=>`DELETE FROM web_legacy_ids WHERE id IN (${ids});
     INSERT INTO web_legacy_ids SELECT m.id,m.threadId,m.requestId FROM conversation_messages m WHERE m.id IN (${ids}) AND m.role='assistant' AND m.text!='' AND m.id NOT GLOB 'input-outcome:*'
@@ -125,6 +166,7 @@ export class WebHistoryPages{
   }catch(error){execute('ROLLBACK TO web_history_reader_initialize;RELEASE web_history_reader_initialize');throw error;}
  }
  get revision(){return Number(this.db.prepare('SELECT revision FROM web_read_revision WHERE id=1').get()!.revision);}
+ get taskOverviewRevision(){return Number(this.db.prepare('SELECT taskOverviewRevision FROM web_read_revision WHERE id=1').get()!.taskOverviewRevision);}
  private cursor(threadId:string,anchor:string){return Buffer.from(JSON.stringify({v:1,threadId,anchor})).toString('base64url');}
  private position(threadId:string,id:string){
   const row=this.db.prepare('SELECT rowid position FROM conversation_messages WHERE threadId=? AND id=?').get(threadId,id);

@@ -25,7 +25,7 @@ let historyMode='normal',releaseArchive,liveTasks,failedPath,beforeLiveRead;
 try{
  const {chromium}=await import(process.env.HOMER_PLAYWRIGHT_MODULE??'playwright-core');
  const entry=`import React,{useState} from 'react';import {createRoot} from 'react-dom/client';import {MessageCircle,Settings,PanelRight} from 'lucide-react';import {TaskStatusPopover} from './ui/task-status';import './ui/homer-styles.css';
- function Fixture(){const [connection,setConnection]=useState(true),[state,setState]=useState({threadId:'synthetic',interactions:[]}),[aside,setAside]=useState(null),[pinned,setPinned]=useState(true);window.statusFixture={update:(connected=true)=>{setConnection(connected);setState(s=>({...s}));}};return <div className="conversation-workspace" style={{height:"100dvh"}}><div className="conversation conversation-panel"><header className="conversation-header"><span>荷马</span><div className="header-actions"><button aria-label="聊天"><MessageCircle/></button><button aria-label="设置"><Settings/></button><TaskStatusPopover wide={innerWidth>=700} pinned={pinned} onPinnedChange={setPinned} previewModal={false} state={state} refreshKey={state} connected={connection} asideContainer={aside} onBeforeLayoutChange={()=>{}}/><button aria-label="侧栏"><PanelRight/></button></div></header><main style={{padding:24,color:'#67645f'}}>合成任务验证 · 实际产品组件与读取逻辑</main></div><div className="status-aside-slot" ref={setAside}/></div>};createRoot(document.getElementById('root')).render(<Fixture/>);`;
+ function Fixture(){const [connection,setConnection]=useState(true),[state,setState]=useState({threadId:'synthetic',interactions:[]}),[aside,setAside]=useState(null),[pinned,setPinned]=useState(true);window.statusFixture={update:(connected=true,taskOverviewRevision)=>{setConnection(connected);setState(s=>({...s,taskOverviewRevision}));}};return <div className="conversation-workspace" style={{height:"100dvh"}}><div className="conversation conversation-panel"><header className="conversation-header"><span>荷马</span><div className="header-actions"><button aria-label="聊天"><MessageCircle/></button><button aria-label="设置"><Settings/></button><TaskStatusPopover wide={innerWidth>=700} pinned={pinned} onPinnedChange={setPinned} previewModal={false} state={state} refreshKey={state} connected={connection} asideContainer={aside} onBeforeLayoutChange={()=>{}}/><button aria-label="侧栏"><PanelRight/></button></div></header><main style={{padding:24,color:'#67645f'}}>合成任务验证 · 实际产品组件与读取逻辑</main></div><div className="status-aside-slot" ref={setAside}/></div>};createRoot(document.getElementById('root')).render(<Fixture/>);`;
  await build({stdin:{contents:entry,resolveDir:process.cwd(),sourcefile:'task-count-fixture.tsx',loader:'tsx'},bundle:true,outfile:join(scratch,'app.js'),platform:'browser',format:'esm',jsx:'automatic',logLevel:'silent'});
  const assets=new Map([['/',Buffer.from('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><link rel="stylesheet" href="/app.css"><div id="root"></div><script type="module" src="/app.js"></script>')],['/app.js',await readFile(join(scratch,'app.js'))],['/app.css',await readFile(join(scratch,'app.css'))]]);
  server=createServer((req,res)=>{res.setHeader('Content-Type',req.url==='/'?'text/html; charset=utf-8':req.url==='/app.css'?'text/css':'text/javascript');if(assets.has(req.url))res.end(assets.get(req.url));else{res.statusCode=404;res.end();}});
@@ -286,6 +286,21 @@ try{
  ok(await panel.locator('[data-todo-id="live-2"]').count()===1,'restored task reappears once in the current list');
  await archiveButton.click();
  ok(savedPosition&&Math.abs(await offset(savedPosition.id)-savedPosition.offset)<=1,'collapse restores the same current row after an insertion above it');
+ const revision=(value,connected=true)=>page.evaluate(([value,connected])=>window.statusFixture.update(connected,value),[value,connected]);
+ liveTasks[0].title='版本变更后的事项';
+ await revision(1);
+ await current.getByText('版本变更后的事项',{exact:true}).waitFor();
+ const stable=paths.length;
+ await revision(1);
+ await revision(1);
+ // Wait through the existing two-second list throttle before checking for an extra read.
+ await new Promise(resolve=>setTimeout(resolve,2100));
+ ok(paths.length===stable,'progress frames with the same overview revision do not reread the list');
+ await revision(1,false);
+ await panel.getByText(/显示上次记录/).waitFor();
+ liveTasks[0].title='重连后核对的事项';
+ await revision(1);
+ await current.getByText('重连后核对的事项',{exact:true}).waitFor();
  ok(errors.length===0,'no page errors or business writes');
 }catch(error){errors.push(String(error.stack??error));process.exitCode=1;}
 finally{await writeFile(join(destination,'browser-results.json'),JSON.stringify({synthetic:true,checks,errors,performance:performanceEvidence,realBrowserVerified:checks.length>0&&errors.length===0},null,2));await browser?.close();await new Promise(done=>server?server.close(done):done());await rm(scratch,{recursive:true,force:true});}

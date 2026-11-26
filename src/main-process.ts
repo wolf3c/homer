@@ -34,12 +34,17 @@ export type ProcessNode = ProcessTiming & {
 };
 type Stored = ProcessNode & { turnClocks?: Record<string, TurnClock>; itemClocks?: Record<string, TurnClock>; finalCandidate?: { id: string; text: string }; completedItemIds: string[]; itemPhases: Record<string, string | null>; uncertainTurnIds?:string[] };
 const prefix = 'publicMainNode:v1:';
+const workingProcess = (row='')=>`${row}key GLOB '${prefix}*' AND json_extract(${row}value,'$.state')='working'`;
+
+export function indexWorkingMainProcesses(db:DatabaseSync){
+  db.exec(`CREATE INDEX IF NOT EXISTS main_process_working ON meta(key) WHERE ${workingProcess()}`);
+}
 
 // Delivery may already be terminal while the original consumer still runs.
 export function mainProcessSourceSql(message='m'){
   return `${message}.id IN (
       SELECT source.value FROM meta p,json_each(p.value,'$.sourceMessageIds') source
-      WHERE p.key GLOB 'publicMainNode:v1:*' AND json_extract(p.value,'$.state')='working'
+      WHERE ${workingProcess('p.')}
         AND json_extract(p.value,'$.threadId')=(SELECT value FROM meta WHERE key='mainThread'))`;
 }
 export function mainInputProcessingSql(message='m'){

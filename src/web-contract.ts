@@ -51,6 +51,7 @@ export type WebInteraction = { options?:import('./question-schema.js').BusinessO
 export type InactiveInteraction = {code?:string;id:string;kind:"question"|"authorization";state:"expired"|"cancelled";sourceRequestId?:string;messageId?:string;processId?:string};
 export type WebState = {
   observedAtMs?:number;
+  taskOverviewRevision?:number;
   history?:{protocol:3;readEpoch:string;page:Omit<import('./web-history-pages.js').HistoryPage,'messages'|'queue'>;moreQueue:number|null;moreInteractions:number|null};
   inactiveInteractions?:InactiveInteraction[];
   orderWarning?:string;

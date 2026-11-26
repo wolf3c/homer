@@ -7,6 +7,7 @@ import { resolve, join } from "node:path";
 import {pathToFileURL} from 'node:url';
 import { Homer, type Message } from "../src/service.js";
 import { Store } from "../src/store.js";
+import { mainProcessSourceSql } from "../src/main-process.js";
 import type { Config } from "../src/config.js";
 import { CodexEngine } from "../src/engine.js";
 import type { EngineLike, EngineOptions, ToolCall, TurnResult } from "../src/engine.js";
@@ -18,6 +19,31 @@ async function until(check: () => boolean) {
   while (!check()) { if (Date.now() > end) throw new Error("test_wait_timeout"); await tick(); }
 }
 let sequence = 0;
+test('startup indexes existing active processes after desktop adoption preflight',async()=>{
+  const parent=resolve('.codex/scratch/e-service');mkdirSync(parent,{recursive:true});
+  const root=mkdtempSync(join(parent,'process-index-')),runtime=join(root,'runtime');
+  mkdirSync(runtime);
+  const config:Config={runtime,workspace:root,codexHome:join(root,'codex'),nativeCodexHome:join(root,'codex'),
+    codexBin:'/usr/bin/false',model:'synthetic',requiresOpenaiAuth:false,stopGraceMs:20};
+  const path=join(runtime,'homer.sqlite'),bad='publicMainNode:v1:bad';
+  const output=async()=>{};
+  const old=new Store(path);old.setMeta(bad,'{');old.close();
+  try{
+    const desktop={...config,pauseOldDesktopWork:true,desktopResources:{bundleRoot:root,manifestSha256:'a'.repeat(64)}};
+    assert.throws(()=>new Homer(desktop,output),/desktop_process_review_required/);
+    assert.throws(()=>new Homer(config,output),/malformed JSON/);
+    const repair=new Store(path);
+    repair.db.prepare('DELETE FROM meta WHERE key=?').run(bad);
+    repair.close();
+    for(let boot=0;boot<2;boot++){
+      const app=new Homer(config,output);
+      try{
+        const query=`SELECT m.id FROM agent_messages m WHERE ${mainProcessSourceSql()}`;
+        assert.ok(app.store.db.prepare('EXPLAIN QUERY PLAN '+query).all().some(row=>String(row.detail).includes('main_process_working')));
+      }finally{await app.close();}
+    }
+  }finally{rmSync(root,{recursive:true,force:true});}
+});
 const cleanup: (()=>Promise<void>)[]=[];
 after(async()=>{for(const close of cleanup)await close();});
 function reply(app:Homer,runId:string){

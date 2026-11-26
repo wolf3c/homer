@@ -75,7 +75,7 @@ import {modelImage,toolImage,ffmpegPath} from './media-decode.js';
 import {extractDocument,documentPython} from './media-documents.js';
 import {audioPcm,transcribeAudio,whisperPath,whisperModel} from './media-audio.js';
 import {progressLabel,type MainProgress} from './main-progress.js';
-import {MainProcessHistory,unconfirmedNativeEffectsSql,type ProcessNode} from './main-process.js';
+import {MainProcessHistory,indexWorkingMainProcesses,unconfirmedNativeEffectsSql,type ProcessNode} from './main-process.js';
 import {NativeThreadBindings,readWorkerTerminals} from './native-thread-bindings.js';
 import {webUpload} from './web-upload.js';
 import {MediaWorkQueue} from './media-work.js';
@@ -983,6 +983,7 @@ export class Homer {
     this.mainApprovals = new MainNativeApprovals(this.interactions,this.history);
     this.media=new MediaStore(this.store.db,join(config.runtime,'media'));
     try {
+      indexWorkingMainProcesses(this.store.db);
       this.tasks=new RecursiveTasks(this.store,this.files,{
         operationConfirmed:(actor,key,kind,response)=>this.recordWorkerDelegation(actor,key,kind,response),
         validateActor:actor=>{if(!actor.runId&&!this.hostActors.has(actor)&&this.mainContext)this.validateMainContext(this.mainContext);},

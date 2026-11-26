@@ -2,6 +2,69 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {overviewFixture} from './task-overview-fixture.js';
 import {readTaskOverview,readTaskDetail} from '../src/task-overview.js';
+import {MainProcessHistory} from '../src/main-process.js';
+import {WebHistoryPages} from '../src/web-history-pages.js';
+
+test('overview revision tracks committed projection changes independently of progress',()=>{
+ const f=overviewFixture();try{
+  const {db}=f.store,processes=new MainProcessHistory(db);
+  const reader=new WebHistoryPages(f.history,processes,f.inputs);
+  const worker=f.open('revision'),run=f.tasks.claim(worker.runId)!;
+  f.tasks.bind(run.id,run.epoch,'thread:worker','turn:worker');
+  const initial=reader.taskOverviewRevision;
+  const {queueMessageId:userSource}=f.inputs.accept({requestId:'revision-user',text:'Ordinary user request'});
+  assert.ok(userSource);
+  const userNode={id:'projection-user',threadId:f.actor.threadId,sourceKind:'user' as const,sourceMessageIds:[userSource],messageId:'user-reply'};
+  processes.start(userNode,'user-turn');
+  assert.equal(reader.taskOverviewRevision,initial);
+  processes.finish(userNode.id,'completed','user-end');
+  assert.equal(reader.taskOverviewRevision,initial);
+  f.tasks.charge(run.id,run.epoch,100);
+  assert.equal(reader.taskOverviewRevision,initial);
+  db.prepare(`INSERT INTO worker_interactions(id,identity,fingerprint,runId,threadId,turnId,requestId,source,kind,details,authority,state,createdAt,updatedAt,runEpoch,taskVersion)
+    VALUES('revision-question','identity','fingerprint',?,'thread:worker','turn:worker','request','ask_main','question','{}','{}','pending_user',100,100,?,?)`).run(run.id,run.epoch,run.version);
+  const pending=reader.taskOverviewRevision;
+  const answer=db.prepare("UPDATE worker_interactions SET responseUserMessageId='answer' WHERE id='revision-question'");
+  db.exec('SAVEPOINT overview_revision_test');
+  answer.run();
+  assert.ok(reader.taskOverviewRevision>pending);
+  db.exec('ROLLBACK TO overview_revision_test; RELEASE overview_revision_test');
+  assert.equal(reader.taskOverviewRevision,pending);
+  answer.run();
+  assert.ok(reader.taskOverviewRevision>pending);
+  assert.equal(readTaskOverview(db).tasks[0]!.workers[0]!.pendingMainQuestions,1);
+
+  const reply=f.tasks.endSegment(run.id,run.epoch,{status:'completed',text:'Worker reply'},true)!;
+  db.prepare("UPDATE agent_receipts SET state='received' WHERE messageId=?").run(reply.messageId);
+  const node={id:'projection-owner',threadId:f.actor.threadId,sourceKind:'worker' as const,sourceMessageIds:[reply.messageId],messageId:'visible-reply'};
+  const beforeStart=reader.taskOverviewRevision;
+  processes.start(node,'main-turn');
+  assert.ok(reader.taskOverviewRevision>beforeStart);
+  assert.equal(readTaskOverview(db).tasks[0]!.workers[0]!.pendingMain,2);
+  const working=reader.taskOverviewRevision;
+  processes.finish(node.id,'failed');
+  assert.equal(reader.taskOverviewRevision,working);
+  assert.equal(readTaskOverview(db).tasks[0]!.workers[0]!.pendingMain,2);
+  const key='publicMainNode:v1:'+node.id;
+  db.prepare("UPDATE meta SET value=json_set(value,'$.sourceMessageIds',json_array(?,?)) WHERE key=?").run(userSource,reply.messageId,key);
+  assert.equal(reader.taskOverviewRevision,working);
+  db.prepare("UPDATE meta SET value=json_set(value,'$.sourceMessageIds',json_array(?)) WHERE key=?").run(userSource,key);
+  assert.ok(reader.taskOverviewRevision>working);
+  assert.equal(readTaskOverview(db).tasks[0]!.workers[0]!.pendingMain,1);
+  db.prepare("UPDATE meta SET value=json_set(value,'$.sourceMessageIds',json_array(?)) WHERE key=?").run(reply.messageId,key);
+  const beforeFinish=reader.taskOverviewRevision;
+  processes.finish(node.id,'completed','main-end');
+  assert.ok(reader.taskOverviewRevision>beforeFinish);
+  assert.equal(readTaskOverview(db).tasks[0]!.workers[0]!.pendingMain,1);
+
+  f.tasks.archiveHistory(f.actor,{operationId:'revision-archive',taskId:f.taskId,expectedRevision:f.tasks.task(f.taskId).revision},true);
+  const archived=reader.taskOverviewRevision;
+  const operation=db.prepare("SELECT id FROM operations WHERE operationId='revision-archive'").get()!;
+  f.tasks.recordArchiveReviewIssue(String(operation.id),'failed');
+  assert.ok(reader.taskOverviewRevision>archived);
+  assert.equal(readTaskOverview(db,{view:'archived'}).tasks[0]!.archiveReviewIssue,'failed');
+ }finally{f.close();}
+});
 
 test('projection reads two real sessions without inventing Tasks or requiring formal results',()=>{
  const f=overviewFixture();try{
