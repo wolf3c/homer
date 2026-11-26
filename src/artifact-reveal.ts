@@ -8,6 +8,10 @@ const execute=promisify(execFile);
 const finder=async(command:string,args:string[])=>{await execute(command,args,{timeout:10000,maxBuffer:4096});};
 type RevealTarget = {path:string;target:'source'|'snapshot'};
 
+export function attachmentSourceMatches(asset:MediaAsset,bytes:Buffer){
+ return bytes.length===asset.size&&createHash('sha256').update(bytes).digest('hex')===asset.hash;
+}
+
 export function attachmentSourcePath(db:DatabaseSync,asset:MediaAsset):string|undefined{
  if(!asset.originOperationKey)return;
  const operation=db.prepare(`SELECT detailsJson,responseJson FROM operations
@@ -31,7 +35,7 @@ export function attachmentRevealTarget(
  if(!original||original===path)return fallback;
  try{
   const {bytes}=readSource(original);
-  if(bytes.length===asset.size&&createHash('sha256').update(bytes).digest('hex')===asset.hash)
+  if(attachmentSourceMatches(asset,bytes))
    return {path:original,target:'source'};
  }catch{/* Stale or unreadable originals must not block the verified snapshot. */}
  return fallback;

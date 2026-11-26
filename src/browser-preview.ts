@@ -1,7 +1,7 @@
 import type{PreviewAnnotation,PreviewSource,PreviewScreenshot}from'./preview-reference.js';
 
 // Page state is owned by Electron, annotation notes by the existing composer.
-export type BrowserPage={id:string;threadId:string;owner:string;url:string;title:string;document:number;control:'user'|'agent';locked?:boolean;agentAssigned?:boolean;source:PreviewSource;resource?:string;loading?:boolean;error?:string;fileError?:string;locationDenied?:true;locationApproval?:string};
+export type BrowserPage={id:string;threadId:string;owner:string;url:string;title:string;document:number;control:'user'|'agent';locked?:boolean;agentAssigned?:boolean;source:PreviewSource;resource?:string;hasOriginal?:true;loading?:boolean;error?:string;fileError?:string;locationDenied?:true;locationApproval?:string};
 export type PreviewLinkResult={page:BrowserPage}|{messageId:string;destination:string;title:string}|{attachment:{messageId:string;assetId:string;revision:number;resource?:string;sha256?:string;title:string}};
 export type BrowserAnnotationState={document:number;active:boolean;revision:number;epoch:number;notes:PreviewAnnotation[];focusId?:string;focusRequest?:string;historyNote?:PreviewAnnotation};
 export type BrowserCaptureImage={data:string;hash:string;width:number;height:number};
@@ -13,10 +13,12 @@ type PreviewDocument={pageId:string;document:number};
 export type PreviewMoreAction={threadId:string}&(
  {action:'browser';page:PreviewDocument}|
  {action:'reveal'|'open';file:{messageId:string;destination:string};page?:PreviewDocument}|
- {action:'download'|'open';attachment:Extract<PreviewSource,{kind:'attachment'}>;page?:PreviewDocument}
+ {action:'download'|'open';attachment:Extract<PreviewSource,{kind:'attachment'}>;page?:PreviewDocument}|
+ {action:'reveal';attachment:{messageId:string;assetId:string;revision:number;sha256?:string};resource?:string;page?:PreviewDocument}
 );
 export type PreviewMoreResult={requested:true}|{download:{filename:string;mime:string;bytes:ArrayBuffer}};
 export type MessageFileOperation=boolean|'open';
+export type MessageFileInfo={kind:'local';filename:string;size:number;overLimit:boolean;reveal:boolean;platform:string}|{kind:'attachment'};
 
 export function previewFileCanReveal(platform?:string){
  return platform==='darwin'||platform==='win32'||platform==='linux';

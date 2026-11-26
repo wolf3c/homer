@@ -62,7 +62,7 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
  const browserSession=session.fromPartition('persist:homer-preview');
  const localSession=session.fromPartition('homer-local-preview');
  const preferences={session:browserSession,preload,sandbox:true,contextIsolation:true,nodeIntegration:false,webviewTag:false,backgroundThrottling:false};
- const publicPage=p=>({id:p.id,threadId:p.threadId,owner:p.owner,url:p.view.webContents.getURL(),title:(p.fileError?p.source.title:p.view.webContents.getTitle()||p.source.title).slice(0,500),document:p.document,control:p.control,locked:locked(p),agentAssigned:!!p.agentAssigned,source:p.source,loading:!!p.loading,...(p.resource?{resource:p.resource}:{}),...(p.error?{error:p.error}:{}),...(p.fileError?{fileError:p.fileError}:{}),...(p.locationDenied?{locationDenied:true}:{}),...(p.locationApproval?{locationApproval:p.locationApproval}:{})});
+ const publicPage=p=>({id:p.id,threadId:p.threadId,owner:p.owner,url:p.view.webContents.getURL(),title:(p.fileError?p.source.title:p.view.webContents.getTitle()||p.source.title).slice(0,500),document:p.document,control:p.control,locked:locked(p),agentAssigned:!!p.agentAssigned,source:p.source,loading:!!p.loading,...(p.resource?{resource:p.resource}:{}),...(p.hasOriginal?{hasOriginal:true}:{}),...(p.error?{error:p.error}:{}),...(p.fileError?{fileError:p.fileError}:{}),...(p.locationDenied?{locationDenied:true}:{}),...(p.locationApproval?{locationApproval:p.locationApproval}:{})});
  const changed=()=>{const w=window();if(w&&!w.isDestroyed())w.webContents.send('homer:preview:changed');};
  const page=id=>{const p=pages.get(id);if(!p||p.closed||p.view.webContents.isDestroyed())throw Error('preview_page_unavailable');return p;};
  const sendState=p=>p.view.webContents.send('homer:preview:annotation-state',{document:p.document,active:false,revision:0,epoch:0,notes:[],...p.annotations});
@@ -208,7 +208,14 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
    }
    if(s.kind!=='attachment')throw Error('preview_source_mismatch');
    const root=!p.resource&&url.pathname==='/attachment/index.html';
-   const response=await fetchAttachment(s,root?undefined:posix.relative('/attachment',url.pathname));if(!response.ok)return new Response('资源读取失败',{status:response.status});
+   const document=p.document;
+   const response=await fetchAttachment(s,root?undefined:posix.relative('/attachment',url.pathname));
+   if(p.document===document&&url.pathname==='/attachment/'+(p.resource??'index.html')){
+    const hasOriginal=response.ok&&(!!p.resource||response.headers.get('X-Homer-Artifact-Original')==='1'
+     &&response.headers.get('X-Homer-Artifact-Hash')===s.sha256);
+    if(p.hasOriginal!==hasOriginal){p.hasOriginal=hasOriginal;changed();}
+   }
+   if(!response.ok)return new Response('资源读取失败',{status:response.status});
    if(root&&response.headers.get('X-Homer-Artifact-Hash')!==s.sha256)throw Error('preview_source_mismatch');
    return new Response(await response.arrayBuffer(),{headers:{'Content-Type':response.headers.get('Content-Type')??'application/octet-stream'}});
   }catch{return new Response('来源已不可用',{status:403});}
@@ -292,11 +299,11 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
    throw Error('preview_document_changed');
   return p;
  }
- function atFileDocument(p){
+ function atFileDocument(p,allowResource=false){
   const address=p.view.webContents.getURL().split('#')[0];
   const root='homer-preview://'+p.id;
-  return !p.resource&&(p.source.kind==='message-file'?address===root+'/local/index.html':
-   p.source.kind==='attachment'&&address.split('?')[0]===root+'/attachment/index.html');
+   return p.source.kind==='message-file'?address===root+'/local/index.html':
+    p.source.kind==='attachment'&&(!p.resource||allowResource)&&address.split('?')[0]===root+'/attachment/'+(p.resource??'index.html');
  }
  ipcMain.handle('homer:preview:more',async(event,input)=>{
   const frame=event.senderFrame;
@@ -314,7 +321,7 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
    try{await shell.openExternal(address);}catch{throw Error('preview_system_open_failed');}
    return {requested:true};
   }
-  if(!['open','reveal','download'].includes(action)||p&&!atFileDocument(p))throw Error('preview_document_changed');
+  if(!['open','reveal','download'].includes(action)||p&&!atFileDocument(p,action==='reveal'))throw Error('preview_document_changed');
   const source=p?.source;
   if(source?.kind==='message-file'||!p&&input.file){
    if(action==='download'||!actOnMessageFile)throw Error('preview_system_action_unavailable');
@@ -322,7 +329,12 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
    return actOnMessageFile(action,{threadId:input.threadId,messageId,destination,page:input.page});
   }
   const attachment=source??input.attachment;
-  if(action==='reveal'||attachment?.kind!=='attachment'||typeof attachment.title!=='string'
+  if(action==='reveal'){
+   if(!actOnMessageFile||!attachment||p&&attachment.kind!=='attachment')throw Error('preview_source_mismatch');
+   const {messageId,assetId,revision,sha256}=attachment;
+   return actOnMessageFile(action,{threadId:input.threadId,attachment:{messageId,assetId,revision,sha256},resource:p?p.resource:input.resource,page:input.page});
+  }
+  if(attachment?.kind!=='attachment'||typeof attachment.title!=='string'
    ||typeof attachment.sha256!=='string'||!/^[a-f0-9]{64}$/.test(attachment.sha256))
    throw Error('preview_source_mismatch');
   const response=await fetchAttachment(attachment);
@@ -393,8 +405,12 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
    if(typeof input.path!=='string'||!isAbsolute(input.path))throw Error('preview_system_action_unavailable');
    if(input.page!==undefined){
     const p=currentMorePage(actor.threadId,input.page),source=p.source;
-    if(!atFileDocument(p)||source.kind!=='message-file'||source.messageId!==input.file?.messageId||source.destination!==input.file?.destination)
-     throw Error('preview_document_changed');
+    if(!atFileDocument(p,action==='reveal-file'))throw Error('preview_document_changed');
+    const matches=source.kind==='message-file'
+     ?source.messageId===input.file?.messageId&&source.destination===input.file?.destination
+     :source.kind==='attachment'&&action==='reveal-file'&&source.messageId===input.attachment?.messageId
+      &&source.assetId===input.attachment?.assetId&&source.revision===input.attachment?.revision&&p.resource===input.resource;
+    if(!matches)throw Error('preview_document_changed');
    }else if(selected)throw Error('preview_document_changed');
    let actual,canonical;
    try{actual=lstatSync(input.path);canonical=realpathSync.native(input.path);}catch(error){
@@ -403,6 +419,9 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
    if(!actual.isFile()||actual.nlink!==1||actual.dev!==input.dev||actual.ino!==input.ino||canonical!==input.path)
     throw Error('artifact_path_denied');
    if(action==='open-file')return openFile(input.path,input);
+   const version=input.originalVersion;
+   if(version&&(actual.size!==version.size||actual.mtimeMs!==version.mtimeMs||actual.ctimeMs!==version.ctimeMs))
+    throw Error('preview_original_changed');
    try{shell.showItemInFolder(input.path);}catch{throw Error('preview_system_open_failed');}
    return {requested:true};
   }

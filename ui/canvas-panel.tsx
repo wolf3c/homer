@@ -1,4 +1,4 @@
-import type {BrowserCaptureRegion} from '../src/browser-preview';
+import type {BrowserCaptureRegion,MessageFileInfo} from '../src/browser-preview';
 import {LazyMarkdownImage} from './lazy-media';
 import {MOBILE_DOWNLOAD_LIMIT_NOTICE,mobileDownloadNotice,saveBlob} from './file-download';
 import {MOBILE_PACKET_BYTES} from '../src/mobile-channel';
@@ -30,7 +30,7 @@ import {PreviewSelectionToolbar} from './preview-selection-toolbar';
 import{BrowserPreview,AttachmentBrowserPreview}from'./browser-preview';
 import{PreviewToolbar}from'./preview-toolbar';
 import{PreviewImageViewport}from'./preview-image-viewport';
-import{attachmentMoreItems,localMoreItems,PreviewMoreMenu,runPreviewMore,type PreviewMoreItem}from'./preview-more';
+import{attachmentMoreItems,attachmentRevealItems,localMoreItems,PreviewMoreMenu,runPreviewMore,type PreviewMoreItem}from'./preview-more';
 import{AnnotationButton}from'./annotation-button';
 import type{BrowserPage}from'../src/browser-preview';
 import type {ImageAnnotationControl} from './image-annotation';
@@ -52,7 +52,7 @@ class PatchPreviewBoundary extends Component<{children:ReactNode;fallback:ReactN
 export type CanvasArtifact = {id:string;title:string;messageId:string;assetId:string;revision:number;sha256:string;size?:number;resource?:string};
 type MessageFileTab={kind:'message-file';id:string;title:string;messageId:string;destination:string;reload:number};
 export type PreviewTab={kind:'task';id:string;title:string;task:import('../src/task-overview').OverviewTask}|CanvasArtifact|MessageFileTab|{kind:'schedules';id:'schedules';title:string}|{kind:'browser';id:string;title:string;page:BrowserPage};
-type LocalFileInfo={kind:'local';filename:string;size:number;overLimit:boolean;reveal:boolean;platform:string};
+type LocalFileInfo=Extract<MessageFileInfo,{kind:'local'}>;
 const messageFileErrors:Record<string,string>={
   artifact_missing:'找不到本地文件。恢复原路径后可以重试。',
   artifact_path_denied:'本地文件访问受限。如有权限，可在系统文件管理器中自行查找。',
@@ -249,7 +249,7 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
   const body=useRef<HTMLDivElement>(null),webFrame=useRef<HTMLIFrameElement>(null);
   const bridge=useRef({onReference});bridge.current={onReference};
   const [readError,setReadError]=useState<FileReadFailure>(),[retry,setRetry]=useState(0),[notice,setNotice]=useState('');
-  const [file,setFile]=useState<{url:string;mime:string;text:string;name:string;blob:Blob;sha256:string|null;sourceLines?:SourceLines;attachment?:CanvasArtifact}|null>(null),[loading,setLoading]=useState(false);
+  const [file,setFile]=useState<{url:string;mime:string;text:string;name:string;blob:Blob;sha256:string|null;sourceLines?:SourceLines;attachment?:CanvasArtifact;hasOriginal:boolean}|null>(null),[loading,setLoading]=useState(false);
   const [sourceView,setSourceView]=useState<boolean>();
   const artifact=tabArtifact??file?.attachment;
   const desktopMore=!mobileView&&window.homerBrowserPreview?.more;
@@ -267,7 +267,7 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
   async function loadLocalInfo(signal:AbortSignal){
     const response=await requestLocal('/info',signal);
     if(!response.ok)throw readFailure(await fileResponseError(response),'文件信息暂不可用。');
-    return await response.json() as LocalFileInfo|{kind:'attachment'};
+    return await response.json() as MessageFileInfo;
   }
   function invalidateFile(error:FileReadFailure){
     if(file)URL.revokeObjectURL(file.url);
@@ -335,7 +335,7 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
         if(typeof messageId==='string'&&typeof assetId==='string'&&Number.isSafeInteger(revision)&&revision>0)
           attachment={messageId,assetId,revision,sha256,title:name,id:JSON.stringify([messageId,assetId,revision])};
       }catch{}
-      objectUrl=URL.createObjectURL(blob);setFile({url:objectUrl,mime,text,name,blob,sha256,sourceLines,attachment});
+      objectUrl=URL.createObjectURL(blob);setFile({url:objectUrl,mime,text,name,blob,sha256,sourceLines,attachment,hasOriginal:response.headers.get('X-Homer-Artifact-Original')==='1'});
     }catch(error){if(!controller.signal.aborted&&readerCurrent())setReadError(error instanceof FileReadFailure?error:new FileReadFailure('成果读取失败，请重试。',true));}
     finally{if(!controller.signal.aborted&&readerCurrent())setLoading(false);}})();
     return()=>{
@@ -487,10 +487,15 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
   }:undefined;
   let moreItems:PreviewMoreItem[]=[];
   if(desktopMore&&!nativeHtml){
-    if(fixedSource)moreItems=attachmentMoreItems({threadId,attachment:fixedSource});
+    const platform=window.homerBrowserPreview?.platform;
+    if(fixedSource)moreItems=attachmentMoreItems({threadId,attachment:fixedSource},file?.hasOriginal,platform);
+    else if(file&&artifact?.resource){
+      const {messageId,assetId,revision,resource}=artifact;
+      moreItems=attachmentRevealItems({threadId,attachment:{messageId,assetId,revision},resource},platform);
+    }
     else if(local&&!artifact&&(file||localInfo))
       moreItems=localMoreItems({threadId,file:{messageId:local.messageId,destination:local.destination}},
-        localInfo?.filename??file!.name,window.homerBrowserPreview?.platform,fileFallback||readError?!!localInfo?.reveal:undefined);
+        localInfo?.filename??file!.name,platform,fileFallback||readError?!!localInfo?.reveal:undefined);
     if(readError)moreItems=moreItems.filter(item=>item.input.action==='reveal');
   }
   async function runFallback(item?:PreviewMoreItem){
@@ -500,9 +505,12 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
     const current=()=>readerCurrent()&&epoch===generation.current;
     try{
       if(item){
+        const showingOriginal=item.input.action==='reveal'&&'attachment'in item.input&&!item.input.resource;
         await runPreviewMore(item.input,current,(message,code)=>{
           if(item.input.action==='open'&&'file'in item.input&&code==='artifact_path_denied')
             setNotice('无法用默认应用打开此文件。');
+          else if(showingOriginal&&['artifact_missing','artifact_path_denied','file_type_or_size_denied'].includes(code??''))
+            setNotice(message);
           else if(code==='file_type_or_size_denied')invalidateFile(new FileReadFailure(message,false));
           else if(code&&(unavailableFileCodes.has(code)||code==='artifact_missing'))invalidateFile(readFailure(code,message));
           else setNotice(message);
@@ -577,7 +585,7 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
       <div className="canvas-file-actions">
         {readError?.retryable&&<button type="button" onClick={event=>{if(local&&!event.isTrusted)return;setRetry(value=>value+1);}}>重试读取</button>}
         {moreItems.length?moreItems.map(item=><button type="button" key={item.input.action} aria-disabled={acting||undefined} onClick={event=>{if(event.isTrusted)void runFallback(item);}}>
-            {item.input.action==='reveal'?'在文件夹中显示':item.input.action==='download'?'下载文件':item.label}
+            {item.input.action==='reveal'&&'file'in item.input?'在文件夹中显示':item.input.action==='download'?'下载文件':item.label}
           </button>):!readError&&fixedSource&&!downloadNotice&&<button type="button" aria-disabled={acting||undefined} onClick={event=>{if(event.isTrusted)void runFallback();}}>{mobileShare?'保存或分享':'下载文件'}</button>}
       </div>
       {fileFallback&&notice&&<p className="canvas-note" role="status">{notice}</p>}

@@ -16,7 +16,7 @@ import {EXECUTION_TOOLS} from './execution-tools.js';
 import {LIST_WORK_DIRECTORIES,listWorkDirectories,systemWorkDirectoryFacts,type WorkDirectoryFacts} from './work-directories.js';
 import {prepareWorkerProjectRoot} from './worker-project-root.js';
 import {INTERACTION_LIMITS} from './interaction-limits.js';
-import {attachmentRevealTarget,attachmentSourcePath} from './artifact-reveal.js';
+import {attachmentRevealTarget,attachmentSourceMatches,attachmentSourcePath} from './artifact-reveal.js';
 import {seedFirstLaunchSkills,shouldSeedFirstLaunchSkills} from './first-launch.js';
 import {NativeAccount,type NativeAccountState,type NativeUsageSnapshot} from './native-account.js';
 import {isMemberRoleSelection,memberModelSettings,sameMemberSelection,type MemberOverrides,type RoleSelection} from './member-models.js';
@@ -27,7 +27,7 @@ import {runMembershipVideo} from './membership-video.js';
 import {materializePng} from './native-generated-files.js';
 import {detectMedia,MEDIA_POLICY} from './media-policy.js';
 import { RecursiveTasks, recursiveHash, type Actor, type TaskRun } from "./recursive-tasks.js";
-import type { TaskArchiveRequest } from "./web-contract.js";
+import type { AttachmentBytes, TaskArchiveRequest } from "./web-contract.js";
 import { RecursiveTools, RECURSIVE_TOOLS, MAIN_DYNAMIC_TOOLS, MAIN_TOOLS_HASH, mainToolsForHash, validateRecursiveToolArguments, validateToolArguments, toolOperationId } from "./recursive-tools.js";
 import { MainInputs,MainInputClaimError, type QueuedInput,type MainInput,type InternalInput,type ScheduledInput } from "./recursive-main-inputs.js";
 import {readScheduleDisplay,scheduleTitle,type ScheduleReadRequest} from './schedule-display.js';
@@ -63,7 +63,7 @@ import {MAIN_INTERACTION_TOOLS} from "./worker-interaction-tools.js";
 import { WorkerInteractionMcp, hostMcpTools } from "./worker-interaction-mcp.js";
 import {DesktopCua,CUA_TOOLS,isCuaTool} from './desktop-cua.js';
 import{BROWSER_PREVIEW_TOOLS,isBrowserPreviewTool}from'./browser-preview-tools.js';
-import{previewFileCanReveal,type BrowserTransport}from'./browser-preview.js';
+import{previewFileCanReveal,type BrowserTransport,type MessageFileInfo,type MessageFileOperation}from'./browser-preview.js';
 import{parsePreviewSource}from'./preview-reference.js';
 import { nativeResponse, type InteractionDecision } from "./worker-interaction-protocol.js";
 import type { NativeRequest } from "./worker-native-requests.js";
@@ -497,7 +497,9 @@ export class Homer {
     return {path,expected};
   }
   private readLocalAttachment(target:string,messageLink=false,inlineImage=false,desktopFile=false){
-    const {path,expected}=this.localAttachmentStat(target,messageLink,desktopFile);
+    return this.readLocalAttachmentAt(this.localAttachmentStat(target,messageLink,desktopFile),messageLink,inlineImage);
+  }
+  private readLocalAttachmentAt({path,expected}:ReturnType<Homer['localAttachmentStat']>,messageLink=false,inlineImage=false){
     if(expected.size>MEDIA_POLICY.fileBytes)throw Error('file_type_or_size_denied');
     if(messageLink&&/\.zip$/i.test(path))throw Error('file_preview_unsupported');
     const fd=openSync(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
@@ -2476,26 +2478,32 @@ export class Homer {
     this.validateAttachmentGrant(input,message.id);
     return message;
   }
-  readAttachment(input:AttachmentRef&{messageId:string;preview?:'voice';resource?:string}){
+  private readAttachmentResource(asset:ReturnType<MediaStore['asset']>,resource:string){
+    if(!resource||/^(?:[a-z][a-z\d+.-]*:|[\\/]|[?#])/i.test(resource))throw Error('media_request_invalid');
+    const html=asset.mime?.startsWith('text/html')||/\.html?$/i.test(asset.filename);
+    if(!html&&asset.mime!=='text/markdown'&&!/\.md$/i.test(asset.filename))throw Error('media_request_invalid');
+    const original=attachmentSourcePath(this.store.db,asset);
+    if(!original||!isAbsolute(original))throw Error('artifact_source_unavailable');
+    // Relative resources are live files within the existing authorized roots.
+    const path=fileURLToPath(new URL(resource,pathToFileURL(original)));
+    if(html&&!inside(dirname(original),path))throw Error('artifact_path_denied');
+    const stat=this.localAttachmentStat(path);
+    const file=this.readLocalAttachmentAt(stat);
+    if(file.kind!=='image'&&!(html&&(/^(text\/(css|html)|application\/javascript)/.test(file.mime)||/\.(woff2?|ttf|otf)$/i.test(file.filename))))throw Error('media_preview_unavailable');
+    return {file,stat};
+  }
+  readAttachment(input:AttachmentRef&{messageId:string;preview?:'voice';resource?:string;includeOriginal?:boolean}):AttachmentBytes{
     this.attachmentMessage(input);
     if(input.resource!==undefined){
-      if(typeof input.resource!=='string'||!input.resource||/^(?:[a-z][a-z\d+.-]*:|[\\/]|[?#])/i.test(input.resource)||input.preview)throw Error('media_request_invalid');
-      const asset=this.media.asset(input);
-      const html=asset.mime?.startsWith('text/html')||/\.html?$/i.test(asset.filename);
-      if(!html&&asset.mime!=='text/markdown'&&!/\.md$/i.test(asset.filename))throw Error('media_request_invalid');
-      const original=attachmentSourcePath(this.store.db,asset);
-      if(!original||!isAbsolute(original))throw Error('artifact_source_unavailable');
-      // The document is a snapshot; relative resources are live files within existing authorized roots.
-      const resourcePath=fileURLToPath(new URL(input.resource,pathToFileURL(original)));
-      if(html&&!inside(dirname(original),resourcePath))throw Error('artifact_path_denied');
-      const file=this.readLocalAttachment(resourcePath);
-      if(file.kind!=='image'&&!(html&&(/^(text\/(css|html)|application\/javascript)/.test(file.mime)||/\.(woff2?|ttf|otf)$/i.test(file.filename))))throw Error('media_preview_unavailable');
+      if(typeof input.resource!=='string'||input.preview)throw Error('media_request_invalid');
+      const {file}=this.readAttachmentResource(this.media.asset(input),input.resource);
       return {filename:file.filename,mime:file.mime,data:file.bytes.toString('base64')};
     }
     const {asset,bytes}=this.media.readAttachment(input);
     const preview=input.preview==='voice'&&asset.kind==='voice'?this.media.previewsAttachment(input,'audio/wav')[0]:undefined;
     if(preview)return {filename:asset.filename+'.wav',mime:preview.mime,data:preview.bytes.toString('base64')};
-    return {filename:asset.filename,mime:asset.mime!,data:bytes.toString('base64'),sha256:asset.hash!};
+    return {filename:asset.filename,mime:asset.mime!,data:bytes.toString('base64'),sha256:asset.hash!,
+      ...(input.includeOriginal&&attachmentSourcePath(this.store.db,asset)?{hasOriginal:true}:{})};
   }
   private messageFileSourceLine(suffix:RegExpMatchArray|undefined|null){
     if(!suffix)return;
@@ -2569,12 +2577,12 @@ export class Homer {
     const inlineImage=object(value).inlineImage===true;
     const source=this.resolveMessageFile(value,inlineImage);
     const result=source.attachment?(()=>{
-      const file=this.readAttachment(source.attachment);
+      const file=this.readAttachment({...source.attachment,includeOriginal:desktopFile});
       const target=source.target;
       const original=!inlineImage&&target?.suffix&&attachmentSourcePath(this.store.db,this.media.asset(source.attachment));
       const sourceLine=original&&target?.withoutLine&&normalize(original)===normalize(target.withoutLine)
         ?this.messageFileSourceLine(target.suffix):undefined;
-      return {filename:file.filename,mime:file.mime,bytes:Buffer.from(file.data,'base64'),sha256:file.sha256,sourceLine,attachment:source.attachment};
+      return {filename:file.filename,mime:file.mime,bytes:Buffer.from(file.data,'base64'),sha256:file.sha256,sourceLine,attachment:source.attachment,hasOriginal:file.hasOriginal};
     })():this.withMessageFilePath(source.path!, (path,suffix)=>({
       ...this.readLocalAttachment(path,true,inlineImage,desktopFile&&!inlineImage),
       sourceLine:inlineImage?undefined:this.messageFileSourceLine(suffix??(process.platform==='win32'?source.target?.suffix:undefined)),
@@ -2582,7 +2590,11 @@ export class Homer {
     if(inlineImage&&!inlineImageMimes.has(result.mime))throw Error('file_preview_unsupported');
     return result;
   }
-  async messageFileInfo(value:unknown,operation:import('./browser-preview.js').MessageFileOperation=false){
+  messageFileInfo(value:unknown,operation?:false):Promise<MessageFileInfo>;
+  messageFileInfo(value:unknown,operation:MessageFileOperation):Promise<MessageFileInfo|{requested:true}>;
+  async messageFileInfo(value:unknown,operation:MessageFileOperation=false):Promise<MessageFileInfo|{requested:true}>{
+    const input=object(value);
+    if(operation===true&&input.attachment!==undefined)return this.revealPreviewAttachment(input);
     const source=this.resolveMessageFile(value);
     // The existing attachment download is the owner of fixed snapshot bytes.
     if(source.attachment){
@@ -2596,29 +2608,59 @@ export class Homer {
     });
     const platform=process.platform;
     if(operation){
-      if(!this.browserTransport||operation===true&&!previewFileCanReveal(platform))
-        throw Error(operation===true?'preview_reveal_unavailable':'preview_system_action_unavailable');
-      const input=object(value);
       const native=input.page===undefined?{}:{page:input.page,file:{messageId:input.messageId,destination:input.destination}};
-      const receipt=await this.browserTransport({threadId:source.threadId,owner:'main:'+source.threadId},operation==='open'?'open-file':'reveal-file',{
+      return this.requestPreviewFileAction(source.threadId,operation==='open'?'open-file':'reveal-file',{
         path:info.path,dev:info.dev,ino:info.ino,...native
       });
-      if(!receipt||object(receipt).requested!==true)throw Error('preview_system_open_failed');
-      return {requested:true as const};
     }
     return {kind:'local' as const,filename:basename(info.path),size:info.size,overLimit:info.size>MEDIA_POLICY.fileBytes,
       reveal:!!this.browserTransport&&previewFileCanReveal(platform),platform};
   }
+  private async revealPreviewAttachment(input:Record<string,unknown>){
+    const threadId=string(input.threadId,100);
+    if(this.closing||threadId!==this.store.meta('mainThread'))throw Error('media_scope_denied');
+    const {messageId,assetId,revision,sha256}=object(input.attachment);
+    if(!Number.isSafeInteger(revision)||Number(revision)<1)throw Error('media_scope_denied');
+    const attachment={messageId:string(messageId,100),assetId:string(assetId,100),revision:Number(revision)};
+    if(this.attachmentMessage(attachment).threadId!==threadId)throw Error('media_scope_denied');
+    const asset=this.media.asset(attachment);
+    const resource=input.resource===undefined?undefined:string(input.resource,16000);
+    if(!this.media.originalAvailable(asset)||(resource===undefined||sha256!==undefined)&&sha256!==asset.hash)
+      throw Error('preview_source_mismatch');
+    const {path,expected}=this.withArtifactFileErrors(()=>resource===undefined
+      ?this.matchPreviewOriginal(asset):this.readAttachmentResource(asset,resource).stat);
+    const {dev,ino,size,mtimeMs,ctimeMs}=expected;
+    return this.requestPreviewFileAction(threadId,'reveal-file',{
+      path,dev,ino,...(resource===undefined?{originalVersion:{size,mtimeMs,ctimeMs}}:{}),
+      ...(input.page===undefined?{}:{page:input.page,attachment,resource})
+    });
+  }
+  private matchPreviewOriginal(asset:ReturnType<MediaStore['asset']>){
+    const original=attachmentSourcePath(this.store.db,asset);
+    if(!original)throw Error('artifact_source_unavailable');
+    const stat=this.localAttachmentStat(original);
+    if(stat.expected.size!==asset.size||!attachmentSourceMatches(asset,this.readLocalAttachmentAt(stat).bytes))
+      throw Error('preview_original_changed');
+    return stat;
+  }
+  private async requestPreviewFileAction(threadId:string,action:'open-file'|'reveal-file',input:Record<string,unknown>){
+    if(!this.browserTransport||action==='reveal-file'&&!previewFileCanReveal(process.platform))
+      throw Error(action==='reveal-file'?'preview_reveal_unavailable':'preview_system_action_unavailable');
+    const receipt=await this.browserTransport({threadId,owner:'main:'+threadId},action,input);
+    if(!receipt||object(receipt).requested!==true)throw Error('preview_system_open_failed');
+    return {requested:true as const};
+  }
+  private withArtifactFileErrors<T>(operation:()=>T):T{
+    try{return operation();}
+    catch(error){
+      const code=(error as NodeJS.ErrnoException).code;
+      if(code==='ENOENT'||code==='ENOTDIR')throw Error('artifact_missing');
+      if(code==='EACCES'||code==='EPERM'||code==='ELOOP')throw Error('artifact_path_denied',{cause:error});
+      throw error;
+    }
+  }
   private withMessageFilePath<T>(path:string,operation:(target:string,suffix?:RegExpMatchArray)=>T):T{
-    const read=(target:string,suffix?:RegExpMatchArray)=>{
-      try{return operation(target,suffix);}
-      catch(error){
-        const code=(error as NodeJS.ErrnoException).code;
-        if(code==='ENOENT'||code==='ENOTDIR')throw Error('artifact_missing');
-        if(code==='EACCES'||code==='EPERM'||code==='ELOOP')throw Error('artifact_path_denied',{cause:error});
-        throw error;
-      }
-    };
+    const read=(target:string,suffix?:RegExpMatchArray)=>this.withArtifactFileErrors(()=>operation(target,suffix));
     try{return read(path);}
     catch(error){
       const suffix=process.platform==='win32'?null:path.match(messageFileLineSuffix);

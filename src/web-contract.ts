@@ -69,7 +69,8 @@ export type WebState = {
   work: WebWork[]; interactions: WebInteraction[];
   upgrade: { reviewRequired?: boolean; phase: string; version?: string; uiVersion?: string; accepting?: boolean; code?: string };
 };
-export type MessageFileBytes={filename:string;mime:string;bytes:Buffer;sourceLine?:string;sha256?:string;attachment?:import('./media-store.js').AttachmentRef&{messageId:string}};
+export type MessageFileBytes={filename:string;mime:string;bytes:Buffer;sourceLine?:string;sha256?:string;attachment?:import('./media-store.js').AttachmentRef&{messageId:string};hasOriginal?:boolean};
+export type AttachmentBytes={filename:string;mime:string;data:string;sha256?:string;hasOriginal?:boolean};
 export type WebBridge = {
   openPreview?(input:unknown):Promise<unknown>;
   readMessageFile?(input:unknown):MessageFileBytes|Promise<MessageFileBytes>;
@@ -87,7 +88,7 @@ export type WebBridge = {
   };
   onStateChange?(listener:()=>void):()=>void;
   taskOverview?: {archive?(input:TaskArchiveRequest):Promise<TaskArchiveResult>;execution?(selector:import('./worker-execution.js').ExecutionSelector,before?:string):Promise<import('./worker-execution.js').WorkerExecutionPage>;call?(selector:import('./worker-execution.js').ExecutionSelector,callKey:string):Promise<import('./worker-execution.js').WorkerCallDetail>;progress?(id:string):Promise<import('./task-status.js').TaskProgress>;list(page?:import('./task-overview.js').OverviewPage):Promise<import('./task-overview.js').TaskOverview>;detail(id:string,query?:import('./task-overview.js').WorkerConversationQuery):Promise<import('./task-overview.js').TaskDetail>;summary?(id:string):Promise<import('./task-overview.js').TaskDetail>;origin?(id:string,messageId:string):Promise<ArtifactOrigin>};
-  media?:{read(input:MessageAttachment&{preview?:'voice';resource?:string}):Promise<{filename:string;mime:string;data:string;sha256?:string}>;origin?(input:MessageAttachment):Promise<ArtifactOrigin>;reveal?(input:MessageAttachment):Promise<{target:'source'|'snapshot';device:'homer-host'}>;upload?(input:import('./web-upload.js').WebUpload):Promise<import('./media-store.js').MediaView>;discard?(input:unknown):Promise<unknown>;previewDraft?(input:unknown):Promise<{mime:string;data:string}>};
+  media?:{read(input:MessageAttachment&{preview?:'voice';resource?:string;includeOriginal?:boolean}):Promise<AttachmentBytes>;origin?(input:MessageAttachment):Promise<ArtifactOrigin>;reveal?(input:MessageAttachment):Promise<{target:'source'|'snapshot';device:'homer-host'}>;upload?(input:import('./web-upload.js').WebUpload):Promise<import('./media-store.js').MediaView>;discard?(input:unknown):Promise<unknown>;previewDraft?(input:unknown):Promise<{mime:string;data:string}>};
   submit(input: ConversationInput,scope?:WebSendScope): Promise<unknown>;
   queue?:{
     edit(input:QueueChange&{input:ConversationInput}):Promise<unknown>;

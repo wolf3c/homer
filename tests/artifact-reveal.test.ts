@@ -1,9 +1,11 @@
 // Exercise actual message and byte checks with a fake Finder dispatcher.
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {writeFileSync,unlinkSync,symlinkSync} from 'node:fs';
+import {chmodSync,writeFileSync,unlinkSync,symlinkSync} from 'node:fs';
+import {dirname,join} from 'node:path';
 import {htmlAttachmentFixture} from './canvas-html-publication-fixture.js';
 import {revealAttachmentFile} from '../src/artifact-reveal.js';
+import type {BrowserTransport} from '../src/browser-preview.js';
 import {createWebServer} from '../src/web-server.js';
 
 test('reveal requires a current message grant and verifies the original or retained snapshot',async()=>{
@@ -63,5 +65,48 @@ test('HTTP reveal requires same-origin POST, empty body and the exact attachment
   f.history.revokeMessage(f.threadId,sent.messageId);
   assert.equal((await post({})).status,409);
   assert.equal(calls.length,1);
+ }finally{await server.close();f.close();}
+});
+
+test('desktop Preview reveals only the verified original or the authorized relative resource',async()=>{
+ const f=htmlAttachmentFixture();
+ const calls:unknown[]=[];
+ const token='b'.repeat(64);
+ const transport:BrowserTransport=async(_actor,action,input)=>{
+  assert.equal(action,'reveal-file');calls.push(input.path);return {requested:true};
+ };
+ f.app.bindBrowserPreview(transport);
+ const server=await createWebServer({bridge:f.bridge,port:0,desktopAccessToken:token});
+ try{
+  const {messageId,assetId,revision,sha256}=f.send();
+  const body={threadId:f.threadId,attachment:{messageId,assetId,revision,sha256}};
+  const child=join(dirname(f.original),'child.html');
+  writeFileSync(child,'<!doctype html><h1>Relative file</h1>');
+  const action=(value:unknown,authorized=true)=>fetch(server.url+'/api/preview/message-file/reveal',{
+   method:'POST',headers:{Origin:server.url,'Content-Type':'application/json',...(authorized?{'X-Homer-Desktop-Access':token}:{})},
+   body:JSON.stringify(value),
+  });
+  const expectError=async(value:unknown,error:string)=>{
+   const response=await action(value);
+   assert.equal(response.status,409);
+   assert.deepEqual(await response.json(),{error});
+  };
+  assert.equal((await action(body,false)).status,401);
+  assert.equal((await action(body)).status,200);
+  assert.equal((await action({...body,resource:'child.html'})).status,200);
+  await expectError({...body,resource:'../runtime/private.txt'},'artifact_path_denied');
+  await expectError({...body,attachment:{...body.attachment,sha256:'0'.repeat(64)}},'preview_source_mismatch');
+  if(process.platform!=='win32'&&process.getuid?.()!==0){
+   chmodSync(f.original,0o000);
+   try{await expectError(body,'artifact_path_denied');}
+   finally{chmodSync(f.original,0o600);}
+  }
+  const changed=Buffer.from(f.bytes);changed[0]=32;writeFileSync(f.original,changed);
+  await expectError(body,'preview_original_changed');
+  unlinkSync(f.original);
+  await expectError(body,'artifact_missing');
+  f.history.revokeMessage(f.threadId,messageId);
+  await expectError(body,'media_scope_denied');
+  assert.deepEqual(calls,[f.original,child]);
  }finally{await server.close();f.close();}
 });

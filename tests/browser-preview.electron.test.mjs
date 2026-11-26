@@ -20,7 +20,7 @@ test('desktop Preview links enforce source authority and preserve foreground own
 test('native HTML modal annotation preserves its draft and uses the real Composer', {timeout:60000},()=>runPreview(false,true));
 test('real Preview UI, service provenance, Worker MCP and native page content close the synthetic loop', {timeout:120000},()=>runPreview(false));
 test('desktop Preview locates linked source lines in Markdown and plain text', {timeout:60000},()=>runPreview(false,false,true));
-test('desktop Preview more actions follow the current document and real native viewport', {timeout:60000},()=>runPreview(false,false,false,true));
+test('desktop Preview more actions follow the current document and real native viewport', {timeout:120000},()=>runPreview(false,false,false,true));
 test('native Preview AI lock preserves real page input and handoff', {timeout:60000},()=>runPreview(false,false,false,false,true));
 async function runPreview(linksOnly,modalOnly=false,linesOnly=false,moreOnly=false,lockOnly=false){
  const scratch=await mkdtemp('/private/tmp/homer-preview-product-'),out=resolve(evidence,linksOnly?'links':modalOnly?'modal':linesOnly?'lines':moreOnly?'more':lockOnly?'lock':'.');await mkdir(out,{recursive:true});
@@ -63,7 +63,12 @@ async function runPreview(linksOnly,modalOnly=false,linesOnly=false,moreOnly=fal
     fetchMessageFile:(threadId,{messageId,destination})=>messageFile('',{threadId,messageId,destination}),
     fetchAttachment:(s,resource)=>fetch(process.env.TEST_ORIGIN+'/api/media/'+[s.messageId,s.assetId,s.revision].map(encodeURIComponent).join('/')+(resource?'/resource/'+encodeURIComponent(resource):''),{headers:access})});
   await window.loadURL(process.env.TEST_ORIGIN);window.on('closed',()=>{globalThis.preview.close();app.quit();});})().catch(e=>{console.error(e.stack);app.exit(1)});`);
-  f.app.bindBrowserPreview((actor,action,input)=>electron.evaluate((_,a)=>globalThis.preview.execute(a.actor,a.action,a.input),{actor,action,input}).catch(error=>{throw Error(error.message.match(/(?:preview|artifact|media|message_file)_[a-z_]+/)?.[0]??'preview_result_unconfirmed');}));
+  let beforeReveal;
+  f.app.bindBrowserPreview(async(actor,action,input)=>{
+   if(action==='reveal-file')await beforeReveal?.(input);
+   try{return await electron.evaluate((_,a)=>globalThis.preview.execute(a.actor,a.action,a.input),{actor,action,input});}
+   catch(error){throw Error(error.message.match(/(?:preview|artifact|media|message_file)_[a-z_]+/)?.[0]??'preview_result_unconfirmed');}
+  });
   const quoteText='合成原文用于核对跨栏批注。'.repeat(10);
   f.setScript(async(main,text)=>{
    if(text.includes('接续任务页')){const pageId=text.match(/page-[a-f0-9-]{36}/)?.[0];assert.ok(pageId);claimed=await call(main,'preview_open',{pageId},'claim-user-reference');await new Promise(resolve=>{claimRelease=resolve;});return{status:'completed',text:'已接续同一页面'};}
@@ -533,7 +538,15 @@ async function runPreview(linksOnly,modalOnly=false,linesOnly=false,moreOnly=fal
    await downloadZip.waitFor();
    assert.equal(await more.count(),0);
    assert.equal(await host.locator('#canvas-panel [data-slot="file-download"]').count(),0);
-   await writeFile(deliveredZip,'changed original');
+   const revealZip=host.getByRole('button',{name:'在文件夹中显示原件',exact:true});
+   await revealZip.click();
+   const deliveredZipPath=await realpath(deliveredZip);
+   await until(async()=>(await dispatches()).reveal.at(-1)===deliveredZipPath);
+   const zipRevealCount=(await dispatches()).reveal.length;
+   await rm(deliveredZip);
+   await revealZip.click();
+   await host.getByText('找不到本地原件。',{exact:true}).waitFor();
+   assert.equal((await dispatches()).reveal.length,zipRevealCount);
    await electron.evaluate((_,path)=>globalThis.testWindow.webContents.session.once('will-download',(_event,download)=>download.setSavePath(path)),join(scratch,'downloaded.zip'));
    await downloadZip.click();
    await until(async()=>deliveredBytes.equals(await readFile(join(scratch,'downloaded.zip')).catch(()=>Buffer.alloc(0))));
@@ -543,7 +556,7 @@ async function runPreview(linksOnly,modalOnly=false,linesOnly=false,moreOnly=fal
    await host.getByRole('alert').filter({hasText:'交付版本不可用'}).waitFor();
    assert.equal(await downloadZip.count(),0);
    await host.getByRole('button',{name:'关闭文件：delivered.zip',exact:true}).click();
-   record('attachment ZIP offers one download and never substitutes changed original bytes or a revoked snapshot');
+   record('attachment ZIP reveals its original, rejects a missing original, and still downloads the fixed version until revoked');
 
 
 
@@ -557,10 +570,26 @@ async function runPreview(linksOnly,modalOnly=false,linesOnly=false,moreOnly=fal
    const siblingLink=await attachment.getByRole('link',{name:'打开相邻 HTML'}).boundingBox();
    await attachment.mouse.click(siblingLink.x+siblingLink.width/2,siblingLink.y+siblingLink.height/2);
    await host.getByRole('tab',{name:'附件相邻页',selected:true}).waitFor();
-   assert.equal(await more.count(),0);
+   await more.click();
+   await item('在 Finder 中显示').click();
+   const childPath=await realpath(join(f.app.config.workspace,'child.html'));
+   await until(async()=>(await dispatches()).reveal.at(-1)===childPath);
    await closeTab('附件相邻页');
    await attachment.evaluate(()=>history.pushState({},'','?state=retained'));
-   await writeFile(original,'changed original');
+   await more.click();
+   await item('在文件夹中显示原件').click();
+   const originalPath=await realpath(original);
+   await until(async()=>(await dispatches()).reveal.at(-1)===originalPath);
+   const revealCount=(await dispatches()).reveal.length;
+   beforeReveal=async({path})=>{
+    assert.equal(path,originalPath);
+    await writeFile(path,delivered.replace('附件方案','改动文件'));
+    await utimes(path,1,1);
+   };
+   await more.click();await item('在文件夹中显示原件').click();
+   await host.getByText('本地原件已改动，可下载当前交付版本。',{exact:true}).waitFor();
+   assert.equal((await dispatches()).reveal.length,revealCount);
+   beforeReveal=undefined;
    await more.click();await item('用默认应用打开').click();
    await until(async()=>(await dispatches()).files.length===3);
    const copy=(await dispatches()).files[2];
@@ -577,11 +606,14 @@ async function runPreview(linksOnly,modalOnly=false,linesOnly=false,moreOnly=fal
    await electron.evaluate(()=>{globalThis.failOpen=false;});
    const replyId=f.app.store.db.prepare("SELECT replyId FROM conversation_inputs WHERE requestId='more-html-fixture'").get().replyId;
    f.app.history.revokeMessage(f.app.store.meta('mainThread'),replyId);
+   await more.click();await item('在文件夹中显示原件').click();
+   await host.getByText('此文件的交付版本不可用。',{exact:true}).waitFor();
+   assert.equal((await dispatches()).reveal.length,revealCount);
    await more.click();await item('用默认应用打开').click();
    await host.getByText('此文件的交付版本不可用，请重新打开。',{exact:true}).waitFor();
    assert.equal((await dispatches()).files.length,4);
    await closeTab('附件方案');
-   record('fixed HTML bytes survive original changes; real download, expiry, rejected handoff and sibling identity are verified');
+   record('fixed HTML reveal rejects same-size edits between host verification and Electron dispatch; download and sibling identity still work');
 
    await host.getByRole('link',{name:'打开业务网页',exact:true}).click();releaseSlowPage();
    const native=await waitPage(url+'/start');
