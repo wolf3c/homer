@@ -8,6 +8,19 @@
 @media(max-width:480px){.thread-viewport{--thread-top-padding:22px;padding:var(--thread-top-padding) 16px 12px}.composer-area{padding:0 12px 12px}.welcome h1{font-size:26px}.welcome img{width:58px;height:58px}.message{margin-bottom:28px}.markdown{font-size:15px}.interaction-card{padding:17px}.error-banner,.upgrade-banner{padding:12px 16px}}
 @media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important;transition:none!important;animation:none!important}}
 
+/* Follow the actual chat width when Preview or the status sidebar takes space. */
+.conversation{--chat-gutter-limit:36px}
+@media(min-width:1100px){.conversation{--chat-gutter-limit:46px}}
+@media(max-width:850px){.conversation{--chat-gutter-limit:22px}}
+@media(max-width:480px){.conversation{--chat-gutter-limit:12px}}
+.conversation>.thread>:is(.thread-viewport,.composer-area){
+ padding-inline:clamp(8px,calc(8px + (100cqi - 480px) / 7),var(--chat-gutter-limit));
+}
+@container chat-column (max-width:480px){
+ .conversation>.thread>.thread-viewport{scrollbar-color:color-mix(in srgb,var(--muted) 42%,transparent) transparent}
+ .conversation>.thread>.thread-viewport>*{scrollbar-color:auto}
+ .conversation>.thread>.composer-area{scrollbar-gutter:stable;scrollbar-width:auto}
+}
 
 
 
@@ -91,7 +104,6 @@
 .composer-toolbar{display:flex;align-items:center;gap:8px;margin-top:6px;min-height:44px;flex-wrap:nowrap}
 .composer-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:nowrap;margin-left:auto}
 @container chat-column (max-width:320px){
- .thread-viewport,.composer-area{padding-inline:12px}
  .user-message{max-width:92%}
  .user-message-bubble{padding-inline:10px}
  .composer-toolbar,.composer-actions{flex-wrap:wrap}
