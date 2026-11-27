@@ -140,14 +140,14 @@ test('the screenshot annotation settings introduce capture and let users edit an
  await d.render(React.createElement(get().DesktopSettings,{onVisibilityChange:value=>visibility.push(value)}));
  await d.click(button(d,'设置'));assert.equal(reads,0);
  const tabs=d.all().filter(n=>n.getAttribute('role')==='tab');
- assert.deepEqual(tabs.map(n=>n.textContent),['本机权限','截图批注','移动设备']);
+ assert.deepEqual(tabs.map(n=>n.textContent),['本机权限','快捷批注','移动设备']);
  await d.click(tabs[1]);
  const panel=d.find(n=>n.getAttribute('role')==='tabpanel');
  assert.match(panel.textContent,/截取当前窗口/);
  assert.match(panel.textContent,/选取窗口或区域/);
  assert.ok(d.find(n=>n.getAttribute('role')==='img'&&n.getAttribute('aria-label')?.includes('操作示意')&&panel.contains(n)));
  const key=()=>d.find(n=>n.tagName==='KBD');
- const edit=d.find(n=>n.tagName==='BUTTON'&&n.contains(key())),restore=button(d,'恢复截图批注默认快捷键');
+ const edit=d.find(n=>n.tagName==='BUTTON'&&n.contains(key())),restore=button(d,'恢复快捷批注默认快捷键');
  assert.equal(reads,1);assert.equal(key().textContent,'⌃⇧A');
  assert.ok(edit&&restore&&edit.parentNode===restore.parentNode);
  const pressControl=async (key,code)=>act(async()=>{
@@ -169,12 +169,12 @@ test('capture recording reports only its lifetime and clears on exit or unmount'
  window.homerDesktopCapture={getShortcut:async()=>state,setShortcut:()=>saving.promise};
  const render=key=>d.render(React.createElement(get().DesktopSettings,{key,onCaptureRecordingChange:value=>changes.push(value)}));
  const tab=name=>d.find(n=>n.getAttribute('role')==='tab'&&n.textContent===name);
- const edit=()=>d.find(n=>n.tagName==='BUTTON'&&n.getAttribute('aria-label')?.startsWith('更改截图批注快捷键'));
+ const edit=()=>d.find(n=>n.tagName==='BUTTON'&&n.getAttribute('aria-label')?.startsWith('更改快捷批注快捷键'));
  const press=key=>act(async()=>{
   const event={type:'keydown',target:edit(),key,code:key==='Escape'?'Escape':'Digit2',ctrlKey:key!=='Escape',preventDefault(){},stopPropagation(){}};
   for(const listener of d.container.listeners.keydown??[])if(!listener.capture)listener.handler(event);
  });
- await render('first');await d.click(button(d,'设置'));await d.click(tab('截图批注'));
+ await render('first');await d.click(button(d,'设置'));await d.click(tab('快捷批注'));
  assert.deepEqual(changes,[]);assert.match(d.container.textContent,/录制快捷键时暂停截图/);
  await d.click(edit());await press('Escape');assert.deepEqual(changes,[true,false]);assert.ok(button(d,'关闭设置'));
  await d.click(edit());await d.click(edit());assert.deepEqual(changes.slice(-2),[true,false]);
@@ -184,13 +184,13 @@ test('capture recording reports only its lifetime and clears on exit or unmount'
  });assert.deepEqual(changes.slice(-2),[true,false],'blur releases recording');
 
  await d.click(edit());await d.click(tab('本机权限'));assert.deepEqual(changes.slice(-2),[true,false]);
- await d.click(tab('截图批注'));await d.click(edit());await d.click(button(d,'关闭设置'));assert.deepEqual(changes.slice(-2),[true,false]);
- await d.click(button(d,'设置'));await d.click(tab('截图批注'));await d.click(edit());
+ await d.click(tab('快捷批注'));await d.click(edit());await d.click(button(d,'关闭设置'));assert.deepEqual(changes.slice(-2),[true,false]);
+ await d.click(button(d,'设置'));await d.click(tab('快捷批注'));await d.click(edit());
  await press('2');assert.deepEqual(changes.slice(-2),[true,false]);
  await d.click(tab('本机权限'));saving.resolve({...state,shortcut:'Control+2'});await act(async()=>{});
  assert.equal(changes.at(-1),false,'late save cannot re-enter recording');
- await d.click(tab('截图批注'));await d.click(edit());await render('second');assert.deepEqual(changes.slice(-2),[true,false]);
- await d.click(button(d,'设置'));await d.click(tab('截图批注'));await d.click(edit());await d.render(null);assert.deepEqual(changes.slice(-2),[true,false]);
+ await d.click(tab('快捷批注'));await d.click(edit());await render('second');assert.deepEqual(changes.slice(-2),[true,false]);
+ await d.click(button(d,'设置'));await d.click(tab('快捷批注'));await d.click(edit());await d.render(null);assert.deepEqual(changes.slice(-2),[true,false]);
 }));
 
 test('Windows screenshot settings show the window or region flow and record function keys',async()=>withDom(async d=>{
@@ -200,7 +200,7 @@ test('Windows screenshot settings show the window or region flow and record func
   changes.push(value);return state={...state,shortcut:value??state.defaultShortcut};
  }};
  await d.render(React.createElement(get().DesktopSettings));await d.click(button(d,'设置'));
- await d.click(d.find(n=>n.getAttribute('role')==='tab'&&n.textContent==='截图批注'));
+ await d.click(d.find(n=>n.getAttribute('role')==='tab'&&n.textContent==='快捷批注'));
  const panel=d.find(n=>n.getAttribute('role')==='tabpanel'),key=()=>d.find(n=>n.tagName==='KBD');
  assert.equal(key().textContent,'Ctrl+Shift+F2');assert.match(panel.textContent,/从列表选择窗口/);
  const edit=d.find(n=>n.tagName==='BUTTON'&&n.contains(key()));
@@ -212,7 +212,7 @@ test('Windows screenshot settings show the window or region flow and record func
  await press('F12');assert.deepEqual(changes,[]);
  await press('F11');assert.equal(key().textContent,'Ctrl+Shift+F11');
  await d.click(edit);await press('!','Digit1');assert.equal(key().textContent,'Ctrl+Shift+1');
- await d.click(button(d,'恢复截图批注默认快捷键'));assert.equal(key().textContent,'Ctrl+Shift+F2');
+ await d.click(button(d,'恢复快捷批注默认快捷键'));assert.equal(key().textContent,'Ctrl+Shift+F2');
  assert.deepEqual(changes,['Control+Shift+F11','Control+Shift+1',null]);
 }));
 
@@ -229,7 +229,7 @@ test('screenshot settings reuse the tour GIF and show the static guide when moti
  const still=()=>d.find(n=>n.getAttribute('role')==='img'&&n.getAttribute('aria-label')?.includes('操作示意'));
  await d.render(React.createElement(get().DesktopSettings));await d.click(button(d,'设置'));
  assert.ok(!gif());
- await d.click(d.find(n=>n.getAttribute('role')==='tab'&&n.textContent==='截图批注'));
+ await d.click(d.find(n=>n.getAttribute('role')==='tab'&&n.textContent==='快捷批注'));
  assert.ok(gif());assert.match(d.container.textContent,/体验示意/);
  await d.click(button(d,'暂停示意动图'));assert.ok(!gif());assert.ok(still());
  await d.click(button(d,'播放示意动图'));assert.ok(gif());

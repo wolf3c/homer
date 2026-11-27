@@ -69,7 +69,7 @@ export default function ScreenshotDialog({file,attachment,annotations,ax,focusAn
     if(target){if(target===sendButton.current&&!sendable)event.preventDefault();return;}
     if(sendable){event.preventDefault();void finish();}
    }}>
-   <div className={floating?'sr-only':'flex shrink-0 items-center justify-between gap-3'}><DialogTitle>截图批注</DialogTitle>{!floating&&<div ref={setActions} inert={busy||cancelling}/>}</div>
+   <div className={floating?'sr-only':'flex shrink-0 items-center justify-between gap-3'}><DialogTitle>快捷批注</DialogTitle>{!floating&&<div ref={setActions} inert={busy||cancelling}/>}</div>
    <div ref={region} className="overflow-y-auto" role="region" aria-label="截图内容" tabIndex={0} inert={busy||cancelling} onLoad={onImageLoad}>
     {url&&(floating||actions)&&<Suspense fallback={<p role="status">加载图片批注器…</p>}>
      <ImageEditor url={url} title={file.name} actions={actions??undefined} control={control} notes={notes} focusAnnotation={focusAnnotation}

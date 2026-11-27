@@ -103,12 +103,12 @@ export function DesktopSettings({ref,onVisibilityChange,onCaptureRecordingChange
    <Dialog.Popup className="desktop-settings-popup" initialFocus={()=>panel==='about'?tourEntry.current??tab.current:tab.current}
     finalFocus={()=>feedbackClose.current||currentView.current==='opening-tour'?false:opener.current?.isConnected?opener.current:entry.current}>
     <header className="desktop-settings-heading"><div><Settings size={19}/><Dialog.Title>设置</Dialog.Title></div><Dialog.Close aria-label="关闭设置"><X size={19}/></Dialog.Close></header>
-    <Dialog.Description className="desktop-settings-description">管理账号、本机权限{captureAvailable?'、截图批注':''}{window.homerDesktopPower?'、电源与唤醒':''}、移动设备与聊天应用。</Dialog.Description>
+    <Dialog.Description className="desktop-settings-description">管理账号、本机权限{captureAvailable?'、快捷批注':''}{window.homerDesktopPower?'、电源与唤醒':''}、移动设备与聊天应用。</Dialog.Description>
     <Tabs.Root className="desktop-settings-layout" value={panel} orientation={narrow?'horizontal':'vertical'} onValueChange={setPanel}>
      <Tabs.List className="desktop-settings-nav" aria-label="设置分类" activateOnFocus={false}>
       {window.homerDesktopAccount&&<Tabs.Tab value="account" ref={panel==='account'?tab:undefined}><UserRound size={18}/>账号</Tabs.Tab>}
       <Tabs.Tab value="permissions" ref={panel==='permissions'?tab:undefined}><ShieldCheck size={18}/>本机权限</Tabs.Tab>
-      {captureAvailable&&<Tabs.Tab value="capture" ref={panel==='capture'?tab:undefined}><Scan size={18} aria-hidden/>截图批注</Tabs.Tab>}
+      {captureAvailable&&<Tabs.Tab value="capture" ref={panel==='capture'?tab:undefined}><Scan size={18} aria-hidden/>快捷批注</Tabs.Tab>}
       {window.homerDesktopPower&&<Tabs.Tab value="power" ref={panel==='power'?tab:undefined}><Power size={18} aria-hidden/>电源与唤醒</Tabs.Tab>}
       {window.homerDesktopNotifications&&<Tabs.Tab value="notifications" ref={panel==='notifications'?tab:undefined}><Bell size={18} aria-hidden/>通知</Tabs.Tab>}
       {appearanceAvailable&&<Tabs.Tab value="appearance" ref={panel==='appearance'?tab:undefined}>外观</Tabs.Tab>}
@@ -230,7 +230,7 @@ function DesktopCaptureSettings({onRecordingChange}:{onRecordingChange?:(recordi
  }
  const hint=notice||(recording?`${shortcutInstruction} 按 Esc 取消。`:!state?'正在读取快捷键…':!state.active?'当前快捷键不可用，请更换。':'');
  return <div className="desktop-capture-settings">
-  <h2>截图批注</h2>
+  <h2>快捷批注</h2>
   <div className="desktop-capture-intro">
    <Scan size={24} aria-hidden/>
    <div>
@@ -245,12 +245,12 @@ function DesktopCaptureSettings({onRecordingChange}:{onRecordingChange?:(recordi
      <h3>全局快捷键</h3>
      <div className="desktop-shortcut-actions">
       <Button type="button" title="更改快捷键"
-       aria-label={state?`更改截图批注快捷键，当前 ${(windows?shortcutKeys(state.shortcut,true):state.shortcut).split('+').join(' + ')}`:'更改截图批注快捷键'}
+       aria-label={state?`更改快捷批注快捷键，当前 ${(windows?shortcutKeys(state.shortcut,true):state.shortcut).split('+').join(' + ')}`:'更改快捷批注快捷键'}
        aria-pressed={recording} disabled={busy||!state} focusableWhenDisabled={busy}
        onBlur={()=>setRecording(false)} onKeyDown={record} onClick={()=>{setRecording(value=>!value);setNotice('');}}>
        {recording?'按下组合键':<kbd>{state?shortcutKeys(state.shortcut,windows):'—'}</kbd>}
       </Button>
-      <Button type="button" className="desktop-shortcut-restore" aria-label="恢复截图批注默认快捷键"
+      <Button type="button" className="desktop-shortcut-restore" aria-label="恢复快捷批注默认快捷键"
        title={state?`恢复默认（${shortcutKeys(state.defaultShortcut,windows)}）`:'恢复默认'}
        disabled={busy||!state} focusableWhenDisabled={busy} onClick={()=>void save(null)}><RotateCcw size={16} aria-hidden/></Button>
      </div>

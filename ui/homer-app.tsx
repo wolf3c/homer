@@ -940,7 +940,7 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
         }
       });
     });
-    const notice=bridge.getShortcut&&bridge.setShortcut?'截图快捷键不可用，可在设置 → 截图批注中更换。':'截图快捷键不可用，可用系统截图后粘贴。';
+    const notice=bridge.getShortcut&&bridge.setShortcut?'截图快捷键不可用，可在设置 → 快捷批注中更换。':'截图快捷键不可用，可用系统截图后粘贴。';
     const ready=bridge.acceptDraft?bridge.setReady(scope,true):bridge.setReady(scope);
     void ready.then(registered=>{if(active)setDraftNotice(current=>registered?current===notice?'':current:current||notice);}).catch(()=>{});
     return()=>{active=false;unsubscribe();void bridge.setReady(null).catch(()=>{});};

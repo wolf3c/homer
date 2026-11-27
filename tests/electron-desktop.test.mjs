@@ -248,7 +248,7 @@ test('daily desktop automatically receives website credentials, applies by norma
   assert.equal(configReads,1,'messages never refresh the startup selection');assert.equal(readFileSync(join(root,'runtime-config.json'),'utf8'),savedBefore,'unchanged config never rewrites credentials');
   assert.equal((await app.page.evaluate(()=>window.homerDesktopAccount.state())).needsRestart,false);
   await app.page.getByRole('button',{name:'设置',exact:true}).click();
-  assert.deepEqual((await app.page.locator('.desktop-settings-nav [role=tab]').allTextContents()).map(text=>text.trim()),['账号','本机权限','截图批注','电源与唤醒','移动设备','连接聊天应用','关于']);
+  assert.deepEqual((await app.page.locator('.desktop-settings-nav [role=tab]').allTextContents()).map(text=>text.trim()),['账号','本机权限','快捷批注','电源与唤醒','移动设备','连接聊天应用','关于']);
   const credits=app.page.getByRole('region',{name:'可用积分'});
   await credits.getByText('2 积分',{exact:true}).waitFor();
   await app.page.getByRole('button',{name:'关闭设置',exact:true}).click();balance=700;

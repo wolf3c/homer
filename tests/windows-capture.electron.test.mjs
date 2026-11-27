@@ -30,7 +30,7 @@ if ($foreground -ne [uint32]$env:HOMER_FIXTURE_PID) { throw 'Synthetic window is
 `,{TMP:scratch,TEMP:scratch,HOMER_FIXTURE_PID:String(pid),HOMER_FIXTURE_X:String(cursor.x),HOMER_FIXTURE_Y:String(cursor.y)});
 }
 async function annotate(panel,note){
- const dialog=panel.getByRole('dialog',{name:'截图批注'}),image=dialog.getByAltText('截图.png');
+ const dialog=panel.getByRole('dialog',{name:'快捷批注'}),image=dialog.getByAltText('截图.png');
  await image.waitFor();
  const screenshot=await image.evaluate(async img=>{
   await img.decode();
