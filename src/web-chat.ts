@@ -19,7 +19,7 @@ export function createWebChat(bridge:WebBridge){
   if(op==='media.preview'){
    if(!bridge.media?.previewDraft)throw Error('web_upload_unavailable');
    const preview=await bridge.media.previewDraft(input);
-   if(!['image/png','image/jpeg','image/webp'].includes(preview.mime))throw Error('media_preview_unavailable');
+   if(!['image/png','image/jpeg','image/gif','image/webp'].includes(preview.mime))throw Error('media_preview_unavailable');
    return preview;
   }
   if(op==='media.read'||op==='media.origin'){

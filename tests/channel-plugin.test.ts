@@ -175,7 +175,7 @@ async function subscribe(main: ReturnType<typeof fixture>['engines'][number], ta
   } finally {lines.close();child.stdin.end();child.kill();await stopped;}
 }
 
-test('a subscribed Worker final is caught up once with the exact linked file',async()=>{
+test('a subscribed Worker final is caught up once with the current linked source',async()=>{
   const f=fixture();
   const sent:ChannelPacket[]=[];
   const adapter={id:'simulation',async send(packet:ChannelPacket){sent.push(packet);return {state:'sent' as const};}};
@@ -221,13 +221,8 @@ test('a subscribed Worker final is caught up once with the exact linked file',as
     assert.equal(sent.length,0);
     const expected=f.app.history.list(f.app.store.meta('mainThread')!).find(message=>message.text===finals[1])!;
     assert.ok(expected);
-    const [ref]=expected.attachments??[];
-    assert.ok(ref);
+    assert.equal(expected.attachments,undefined);
     writeFileSync(report,'# Changed after publication');
-    const projected=(await import('../src/web-homer.js')).homerWebBridge(f.app);
-    const state=await projected.history!.state();
-    assert.ok(state.artifacts?.some(file=>file.messageId===expected.id&&file.assetId===ref.assetId&&file.destination===destination));
-    assert.equal(Buffer.from((await projected.media!.read({messageId:expected.id,...ref})).data,'base64').toString(),'# Published report');
     assert.equal(f.app.readMessageFile({threadId:expected.threadId,messageId:expected.id,destination}).bytes.toString(),'# Changed after publication');
     assert.equal(f.app.readCommittedMessage(expected.id,{taskId,taskVersion:expected.taskVersion!+1}),undefined);
     assert.equal(f.app.readCommittedMessage(expected.id,{requestId:'other-input'}),undefined);
@@ -241,7 +236,7 @@ test('a subscribed Worker final is caught up once with the exact linked file',as
     await plugin.synchronize();
     const results=()=>sent.filter(packet=>packet.part.kind!=='text'||packet.part.text!=='Acknowledged');
     assert.deepEqual(results().map(packet=>[packet.address,packet.messageId,packet.part.kind==='text'?packet.part.text:Buffer.from(packet.part.data,'base64').toString()]),
-      [[B,expected.id,'Subscribed final. Report'],[B,expected.id,'# Published report'],[B,plainMessage.id,queuedPlain]]);
+      [[B,expected.id,'Subscribed final. Report'],[B,expected.id,'# Changed after publication'],[B,plainMessage.id,queuedPlain]]);
     await plugin.synchronize();
     assert.equal(results().length,3);
     await plugin.close();
@@ -390,7 +385,7 @@ for(const variant of ['visible','archive-before-timer','archive-before-send','re
     assert.equal(sent.length,0);
     if(attachment){
       assert.deepEqual(previewActions,['open','read','turn-ended']);
-      assert.equal(entry.attachments?.length,1);
+      assert.equal(entry.attachments,undefined);
       writeFileSync(report,'# Changed after commit');
     }
     if(variant==='archive-before-send')await archive();
@@ -403,7 +398,7 @@ for(const variant of ['visible','archive-before-timer','archive-before-send','re
       await plugin.close();await f.restart(app=>{plugin=new ChannelPlugin(app,[adapter]);Object.assign(app,{hasChannelFileDelivery:plugin.hasFileDeliveryRoute.bind(plugin)});});
       await plugin.synchronize();
       assert.deepEqual(deliveries().map(item=>[item.address,item.part.kind==='text'?item.part.text:Buffer.from(item.part.data,'base64').toString()]),
-        !sends?[]:attachment?[[B,'The timed report is ready. Report'],[B,'# Timed report']]:[[B,queuedFinal]]);
+        !sends?[]:attachment?[[B,'The timed report is ready. Report'],[B,'# Changed after commit']]:[[B,queuedFinal]]);
       if(attachment){
         assert.deepEqual(f.app.history.list(thread).filter(message=>message.text===final).map(message=>[message.id,message.attachments]),[[entry.id,entry.attachments]]);
         const outbox=readChannelDb('SELECT subscriptionId,bindingId,state,nextPart,receipts FROM channel_outbox WHERE messageId=?',entry.id);
@@ -413,7 +408,7 @@ for(const variant of ['visible','archive-before-timer','archive-before-send','re
         assert.equal(outbox.state,'sent');
         assert.equal(outbox.nextPart,2);
         assert.deepEqual(JSON.parse(String(outbox.receipts)).map(({state,attachment}:{state:string;attachment?:unknown})=>[state,attachment]),
-          [['sent',undefined],['sent',entry.attachments![0]]]);
+          [['sent',undefined],['sent',{path:report}]]);
       }
     }
     assert.equal(runs,1);
@@ -494,7 +489,7 @@ test('two simulated bots on one adapter isolate bindings, replies and subscribed
     assert.deepEqual(texts.filter(([key])=>key==='a').map(([,text])=>text),['Accepted','Progress answer','Continuing']);
     assert.deepEqual(texts.filter(([key])=>key==='b').map(([,text])=>text),['Subscribed','Report ready · Notes']);
     const files=sent.flatMap(p=>p.part.kind==='attachment'?[[p.address.accountKey,p.part.filename,Buffer.from(p.part.data,'base64').toString()]]:[]);
-    assert.deepEqual(files,[['b','report.md','# Original report'],['b','notes.md','# Original notes']]);
+    assert.deepEqual(files,[['b','report.md','# Changed source'],['b','notes.md','# Original notes']]);
     for(const packet of sent)assert.deepEqual(packet.address,packet.address.accountKey===A.accountKey?A:B);
     await plugin.close();
     await f.restart(app=>{plugin=new ChannelPlugin(app,[adapter]);Object.assign(app,{hasChannelFileDelivery:plugin.hasFileDeliveryRoute.bind(plugin)});});
@@ -687,7 +682,7 @@ test('recovery retains the exact in-flight attachment when a successful transpor
     await assert.rejects(plugin.synchronize(),/simulated receipt write failure/);
     assert.equal(sent.length,2);
     const packet=sent[1]!;
-    const ref=f.app.history.message(packet.messageId)!.attachments![0]!;
+    const ref={path:file};
     const outbox=()=>db!.prepare('SELECT state,attemptId,nextPart,receipts FROM channel_outbox WHERE messageId=?').get(packet.messageId)!;
     assert.equal(outbox().state,'sending');
     assert.deepEqual(JSON.parse(String(outbox().receipts)).at(-1),
@@ -723,10 +718,10 @@ test('restart sends a legacy queued file reply with its original link title and 
     const reply=f.app.history.message(String(replyId))!;
     assert.ok(reply.operationKey);
     assert.equal(reply.attachments,undefined);
-    assert.equal(reply.text,`[报告](${destination})\n\n${notice}`);
-    assert.equal(f.app.readCommittedMessage(reply.id,{requestId})?.text,notice);
+    assert.equal(reply.text,`[报告](${destination})`);
     // Legacy request_final records have no channel text policy marker.
-    f.app.store.db.prepare("UPDATE operations SET detailsJson=json_remove(detailsJson,'$.omitUnattachedLinkLabels') WHERE id=?").run(reply.operationKey);
+    f.app.store.db.prepare("UPDATE operations SET detailsJson=json_remove(detailsJson,'$.omitUnattachedLinkLabels','$.parts') WHERE id=?").run(reply.operationKey);
+    f.app.store.db.prepare("UPDATE conversation_messages SET text=text||? WHERE id=?").run('\n\n'+notice,reply.id);
     const outbox=new DatabaseSync(join(f.app.config.runtime,'channels.sqlite'));
     try{
       outbox.prepare("INSERT INTO channel_outbox(messageId,bindingId,requestId,state) VALUES(?,?,?,'queued')").run(reply.id,bindingId,requestId);
@@ -1092,4 +1087,29 @@ test('a background turn can subscribe a task using the selected verified channel
   assert.equal(subscribed,true);
   assert.equal(sent.filter(packet=>packet.address.accountKey==='a'&&packet.part.kind==='text'&&packet.part.text==='Report ready').length,1);
  }finally{await f.close();}
+});
+
+test('a missing channel source fails its outbox item after retaining the sent text',async()=>{
+  const f=fixture(),sent:ChannelPacket[]=[];
+  const plugin=new ChannelPlugin(f.app,[{id:'simulation',async send(packet){sent.push(packet);return {state:'sent'};}}]);
+  try{
+    Object.assign(f.app,{hasChannelFileDelivery:plugin.hasFileDeliveryRoute.bind(plugin)});
+    const missing=join(f.app.config.workspace,'missing.txt'),kept=join(f.app.config.workspace,'kept.txt');
+    writeFileSync(kept,'still present');
+    f.setScript(async()=>nativeFinal(`Files. [First](${pathToFileURL(missing).href}) [Second](${pathToFileURL(kept).href})`));
+    plugin.bind(A);
+    await f.app.start();
+    plugin.receiveText(input(A,'file-missing','send files'));
+    await f.app.idle();
+    await plugin.synchronize();
+    await plugin.synchronize();
+    assert.deepEqual(sent.map(packet=>packet.part),[{kind:'text',text:'Files. First Second'}]);
+    const db=new DatabaseSync(join(f.app.config.runtime,'channels.sqlite'),{readOnly:true});
+    try{
+      const row=db.prepare('SELECT state,nextPart,receipts FROM channel_outbox WHERE messageId=?').get(sent[0]!.messageId)!;
+      assert.equal(row.state,'failed');
+      assert.equal(row.nextPart,1);
+      assert.deepEqual(JSON.parse(String(row.receipts)).map((part:{state:string})=>part.state),['sent']);
+    }finally{db.close();}
+  }finally{await plugin.close();await f.close();}
 });

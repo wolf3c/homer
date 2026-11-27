@@ -4,7 +4,6 @@ import {effectiveModelConfig,type Config} from './config.js';
 import type {Tool} from './engine.js';
 import {queryHomerTokenFailure,readHomerJsonResponse,readHomerResponseBytes} from './homer-account.js';
 import {detectMedia,MEDIA_POLICY} from './media-policy.js';
-import type {AttachmentRef} from './media-store.js';
 import {validateToolArguments} from './recursive-tools.js';
 import {object,string} from './tools.js';
 
@@ -18,9 +17,7 @@ const imageTool:Tool={
   inputSchema:{type:'object',required:['prompt'],additionalProperties:false,properties:{
     prompt:{type:'string',minLength:1,maxLength:maxPromptLength},
     model:{type:'string',enum:imageModels},
-    image:{type:'object',required:['assetId','revision'],additionalProperties:false,properties:{
-      assetId:{type:'string',minLength:1,maxLength:100},revision:{type:'integer',minimum:1},
-    }},
+    image:{type:'string',minLength:1,maxLength:4096,description:'Absolute path of the original JPEG or PNG.'},
   }},
 };
 export const audioModel='homer-tts';
@@ -150,7 +147,7 @@ export function createMembershipTools(config:Config){
     }
     throw Error('membership_web_result_unconfirmed');
   };
-  const image=async(args:unknown,readImage:(ref:AttachmentRef)=>Buffer<ArrayBuffer>)=>{
+  const image=async(args:unknown,readImage:(path:string)=>{bytes:Buffer<ArrayBufferLike>;mime:string})=>{
     validateToolArguments(args,imageTool.inputSchema);
     const a=object(args),prompt=string(a.prompt,maxPromptLength).trim();
     if(prompt.includes(token))throw Error('invalid_tool_arguments');
@@ -158,10 +155,10 @@ export function createMembershipTools(config:Config){
     const fields={model,prompt,n:1,output_format:'png'};
     let body:typeof fields|FormData=fields;
     if(a.image){
-      const bytes=readImage(a.image as AttachmentRef);
+      const {bytes,mime}=readImage(string(a.image,4096));
       const form=new FormData();
       for(const [name,value] of Object.entries(fields))form.set(name,String(value));
-      form.set('image',new Blob([bytes],{type:'image/png'}),'reference.png');
+      form.set('image',new Blob([new Uint8Array(bytes)],{type:mime}),mime==='image/jpeg'?'reference.jpg':'reference.png');
       body=form;
     }
     const reply=await post(a.image?'/images/edits':'/images/generations',body) as {data?:unknown}|null;

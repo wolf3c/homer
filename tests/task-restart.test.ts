@@ -34,7 +34,8 @@ for(const crash of [false,true])for(const desktop of [false,true])test(`original
  if(!desktop){
   const committed=app.store.db.prepare("SELECT responseJson FROM operations WHERE kind='request_final' AND state='confirmed'").get()!;
   const message=app.history.message(JSON.parse(String(committed.responseJson)).messageId)!;
-  assert.equal(app.media.readAttachment(message.attachments![0]!).bytes.toString(),'# Synthetic preserved bytes');
+  assert.equal(message.attachments,undefined);
+  assert.equal(app.readMessageFile({threadId:message.threadId,messageId:message.id,destination:pathToFileURL(report).href}).bytes.toString(),'# Synthetic preserved bytes');
  }
  assert.equal(workerStarts().length,1);
 });
@@ -70,7 +71,8 @@ for(const scenario of ['written-before-terminal','checkpoint','closed-before-ret
  else{
   const committed=app.store.db.prepare("SELECT responseJson FROM operations WHERE kind='request_final' AND state='confirmed'").get()!;
   const message=app.history.message(JSON.parse(String(committed.responseJson)).messageId)!;
-  assert.equal(app.media.readAttachment(message.attachments![0]!).bytes.toString(),'# Synthetic preserved bytes');
+  assert.equal(message.attachments,undefined);
+  assert.equal(app.readMessageFile({threadId:message.threadId,messageId:message.id,destination:pathToFileURL(report).href}).bytes.toString(),'# Synthetic preserved bytes');
  }
  const replies=app.store.db.prepare("SELECT payloadJson FROM agent_messages WHERE kind='worker_reply' AND senderRunId=?").all(run.id);assert.equal(replies.length,1);assert.equal(JSON.parse(String(replies[0]!.payloadJson)).text,'Synthetic report; date unknown.\n\n[Report]('+pathToFileURL(report).href+')');
 });
@@ -112,19 +114,14 @@ for(const state of ['accepted','dispatching'] as const)for(const desktop of [fal
  }
 });
 
-for(const scenario of ['message-before-commit','message-after-commit'] as const)for(const desktop of [false,true])test(`local message and attachment recover exactly once after ${scenario}, desktop pause=${desktop}`,{timeout:15000},async t=>{
+for(const scenario of ['message-before-commit','message-after-commit'] as const)for(const desktop of [false,true])test(`local reply and original link recover exactly once after ${scenario}, desktop pause=${desktop}`,{timeout:15000},async t=>{
  const {app,workerStarts}=await restart(t,scenario,true,desktop),before=scenario==='message-before-commit';
- const stages=app.store.db.prepare("SELECT * FROM operations WHERE kind='attachment_stage'").all();
- assert.equal(stages.length,1);assert.equal(stages[0]!.state,before?'failed':'confirmed');
+ assert.equal(app.store.db.prepare("SELECT 1 FROM operations WHERE kind='attachment_stage'").get(),undefined);
  const row=app.store.db.prepare("SELECT state,responseJson FROM operations WHERE kind='request_final'").get();
  const run=app.store.runs()[0]!,report=join(app.files.prepareRun(run.taskId,run.id),'report.md');
  assert.equal(readFileSync(report,'utf8'),'# Synthetic preserved bytes');
  if(before){
   assert.equal(row,undefined);
-  assert.equal(JSON.parse(String(stages[0]!.detailsJson)).failureCode,'message_not_committed');
-  assert.equal(app.store.db.prepare('SELECT count(*) n FROM media_pins').get()!.n,0);
-  const [{assetId}]=JSON.parse(String(stages[0]!.responseJson));
-  assert.equal(existsSync(join(app.config.runtime,'media',assetId)),false);
   assert.equal(app.history.list(app.store.meta('mainThread')!).filter(m=>m.attachments?.length).length,0);
  }else{
   assert.equal(row?.state,'confirmed');
@@ -132,9 +129,8 @@ for(const scenario of ['message-before-commit','message-after-commit'] as const)
   assert.equal(message.text,'Synthetic report; date unknown.\n\n[Report]('+pathToFileURL(report).href+')');
   writeFileSync(report,'Changed after original response');
   assert.equal(await app.message('send','send-request'),'重复请求的历史回执：\n'+message.text);
-  assert.equal(app.media.readAttachment(message.attachments![0]!).bytes.toString(),'# Synthetic preserved bytes');
-  assert.equal(app.store.db.prepare("SELECT count(*) n FROM media_pins WHERE scope=?").get('message:'+message.id)!.n,1);
-  assert.equal(app.history.list(app.store.meta('mainThread')!).filter(m=>m.attachments?.length).length,1);
+  assert.equal(message.attachments,undefined);
+  assert.equal(app.readMessageFile({threadId:message.threadId,messageId:message.id,destination:pathToFileURL(report).href}).bytes.toString(),'Changed after original response');
  }
  assert.equal(workerStarts().length,1);
 });

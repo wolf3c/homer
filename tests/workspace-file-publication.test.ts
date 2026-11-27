@@ -37,9 +37,7 @@ test('attachment selection rejects missing, protected, relative and linked files
   }
   assert.throws(()=>f.send([{path:f.original},{path:f.protectedFile}],'partial'),/artifact_path_denied/);
   assert.equal(f.history.message(f.replyId)?.attachments,undefined);
-  assert.equal(f.store.db.prepare("SELECT count(*) n FROM media_pins WHERE scope='operation:stage:partial'").get()?.n,0);
-  assert.equal(f.store.db.prepare("SELECT state FROM media_assets WHERE originOperationKey='stage:partial'").get()?.state,'deleted');
-  assert.equal(f.media.gc(),0,'only the partially staged local snapshot was collected');
+  assert.equal(f.store.db.prepare("SELECT state FROM media_assets WHERE originOperationKey='stage:partial'").get()?.state,'ready');
   assert.deepEqual(readFileSync(f.original),f.bytes);
   assert.equal(f.media.readAttachment(f.hidden).bytes.toString(),'uncommitted bytes');
   assert.deepEqual(readFileSync(f.send([{path:empty}],'empty-file').path),Buffer.alloc(0));
@@ -52,7 +50,6 @@ test('oversized local source is rejected before a message or a pin can be commit
   truncateSync(f.original,50*1024*1024+1);
   assert.throws(()=>f.send(),/file_type_or_size_denied|media_size_limit/);
   assert.equal(f.history.message(f.replyId)?.attachments,undefined);
-  assert.equal(f.store.db.prepare("SELECT count(*) n FROM media_pins WHERE scope='operation:stage:synthetic-send'").get()?.n,0);
  }finally{f.close();}
 });
 

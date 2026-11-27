@@ -642,7 +642,8 @@ export function homerWebBridge(app: Homer,{draftUpload=true}:{draftUpload?:boole
         return {message,files:files([message])};
       }
     },
-    media:{read:async input=>app.readAttachment(input),origin,reveal:input=>revealAttachmentFile(app.revealAttachment(input)),...(draftUpload?{upload:(input:import('./web-upload.js').WebUpload)=>app.uploadAttachment(input),discard:async(input:unknown)=>app.discardAttachment(input),previewDraft:async(input:unknown)=>app.readDraftImage(input)}:{})},
+    readPreviewOriginal:input=>app.readPreviewOriginal(input),
+    media:{read:async input=>app.readAttachment(input),origin,reveal:input=>revealAttachmentFile(app.revealAttachment(input)),...(draftUpload?{upload:(input:import('./web-upload.js').WebUpload)=>app.uploadAttachment(input),discard:async(input:unknown)=>app.discardAttachment(input),selectLocal:async(input:unknown)=>app.selectLocalAttachments(input),useLocalAnnotationImage:async(input:unknown)=>app.useLocalAnnotationImage(input),previewDraft:async(input:unknown,desktop?:boolean)=>app.readDraftImage(input,desktop)}:{})},
     submit: async (input,scope) => {
       if(scope){epoch(scope.readEpoch);if(scope.threadId!==app.store.meta('mainThread'))throw Error('queue_thread_conflict');}
       return app.submitMessage(input);

@@ -92,7 +92,6 @@ test('a native final commit rollback abandons the file stage and leaves no publi
     await assert.rejects(f.app.message('Reply once','final-rollback'),/synthetic_commit_failure/);
     assert.equal(db.prepare("SELECT count(*) n FROM operations WHERE kind='attachment_stage' AND state='failed'").get()?.n,1);
     assert.equal(db.prepare("SELECT count(*) n FROM operations WHERE kind='request_final'").get()?.n,0);
-    assert.equal(db.prepare("SELECT count(*) n FROM media_pins WHERE scope LIKE 'operation:%'").get()?.n,0);
     assert.equal(db.prepare('SELECT count(*) n FROM conversation_attachments').get()?.n,1);
     assert.equal(readTestConversation(f.app).messages.some(message=>message.text===text),false);
     await f.restart();
@@ -119,40 +118,101 @@ test('a path alias cannot attach a protected runtime file',async()=>{
   }finally{await f.close();}
 });
 
-test('first dispatch freezes an attachment and grants the selected Worker only',async()=>{
+test('desktop-selected originals survive message and host restart without creating a stored copy',async()=>{
   const f=fixture();
-  const path=join(f.app.config.workspace,'evidence.txt');
-  writeFileSync(path,'original worker bytes');
-  let taskId='',workerId='';
+  const filename='电子原件.txt',path=join(f.app.config.workspace,filename);
   try{
-    f.setScript(async(main,text)=>{
-      if(text==='Delegate to two Workers'){
-        const task=await main.call('task_create',{title:'Selected attachment',goal:'Read the selected attachment.'});
-        const args={taskId:task.taskId,attachments:[{path}]};
-        const first=await main.call('worker_open',args,'one-dispatch');
-        assert.deepEqual(await main.call('worker_open',args,'one-dispatch'),first);
-        taskId=first.taskId;
-        workerId=first.workerId;
-        await main.call('worker_open',{taskId,message:'Read only the task description.'});
-      }
-      return {status:'completed',text:'Workers scheduled.'};
-    });
     await f.app.start();
-    await f.app.message('Delegate to two Workers','delegate-two');
-    const {until}=await import('./fixtures/worker-chat-host.js');
-    await until(()=>f.engines.filter(engine=>engine.options.role==='worker'&&engine.finish).length===2);
-    const rows=f.app.store.db.prepare("SELECT payloadJson FROM agent_messages WHERE taskId=? AND kind='worker_input' AND recipientAgentId=?").all(taskId,'worker:'+workerId);
-    assert.equal(rows.length,1);
-    const [ref]=JSON.parse(String(rows[0]!.payloadJson)).attachments;
+    writeFileSync(path,'selected bytes');
+    const threadId=f.app.store.meta('mainThread')!,requestId='native-selection';
+    const [file]=f.app.selectLocalAttachments({threadId,requestId,paths:[path]});
+    assert.equal(file!.local,true);
+    assert.equal(f.app.media.originalPath(file!),path);
+    const {readdirSync}=await import('node:fs');
+    assert.deepEqual(readdirSync(join(f.app.config.runtime,'media')),[]);
+    f.app.submitMessage({requestId,text:'Read local original',attachments:[file!]});
+    await f.app.idle();
+    assert.match(f.inputs.at(-1)!,new RegExp(filename));
+    const messageId=f.app.history.inputs(threadId,[requestId]).get(requestId)!.id;
+    await f.restart();
+    writeFileSync(path,'current bytes');
+    assert.throws(()=>f.app.readAttachment({messageId,...file!}),/media_local_original_requires_desktop/);
+    assert.equal(Buffer.from(f.app.readAttachment({messageId,...file!,includeOriginal:true}).data,'base64').toString(),'current bytes');
+    assert.deepEqual(readdirSync(join(f.app.config.runtime,'media')),[]);
     unlinkSync(path);
-    const workers=f.engines.filter(engine=>engine.options.role==='worker');
-    const run=f.app.tasks.runs(taskId,workerId)[0]!;
-    const owner=workers.find(peer=>peer.threadId===f.app.tasks.run(run.id).threadId)!;
-    const other=workers.find(peer=>peer!==owner)!;
-    await assert.rejects(other.call('stage_file_result',{filename:'forbidden.txt',...ref}),/media_scope_denied/);
-    const saved=await owner.call('stage_file_result',{filename:'selected.txt',...ref});
-    const {readFileSync}=await import('node:fs');
-    assert.equal(readFileSync(saved.path,'utf8'),'original worker bytes');
-    assert.equal(f.app.tasks.runs(taskId).length,2);
+    assert.throws(()=>f.app.readAttachment({messageId,...file!,includeOriginal:true}),/artifact_missing/);
+  }finally{await f.close();}
+});
+
+test('uploads provide an original path to Main and preserve exact draft image bytes',async()=>{
+  const f=fixture();
+  try{
+    await f.app.start();
+    const threadId=f.app.store.meta('mainThread')!,requestId='original-upload';
+    const upload=async(filename:string,bytes:Buffer)=>f.app.uploadAttachment({threadId,requestId,uploadId:filename.replace('.','-'),filename,data:bytes.toString('base64')});
+    const note=await upload('note.txt',Buffer.from('read me on demand'));
+    const gif=Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7','base64');
+    const image=await upload('pixel.gif',gif);
+    const draft=f.app.readDraftImage({threadId,requestId,...image});
+    assert.equal(draft.mime,'image/gif');
+    assert.equal(draft.data,gif.toString('base64'));
+    f.app.submitMessage({requestId,text:'Read originals',attachments:[note,image]});
+    await f.app.idle();
+    assert.match(f.inputs.at(-1)!,new RegExp(note.assetId));
+    assert.doesNotMatch(f.inputs.at(-1)!,/inspect_attachment|第 1 张图/);
+    assert.equal(f.app.store.db.prepare('SELECT count(*) n FROM media_derivatives').get()?.n,0);
+  }finally{await f.close();}
+});
+
+test('dispatch checks the exact local image revision attached to a queued annotation',async()=>{
+  const f=fixture();
+  try{
+    await f.app.start();
+    const threadId=f.app.store.meta('mainThread')!,requestId='queued-local-image';
+    const path=join(f.app.config.workspace,'annotated.png');
+    const bytes=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEElEQVR4nGOI6tkCRwzEcQCU8hmhmgeEcAAAAABJRU5ErkJggg==','base64');
+    writeFileSync(path,bytes);
+    const destination=pathToFileURL(path).href;
+    f.app.history.record('local-image-source',threadId,`[Original](<${destination}>)`);
+    const {createHash}=await import('node:crypto');
+    const source={kind:'message-file' as const,messageId:'local-image-source',destination,title:'annotated.png',sha256:createHash('sha256').update(bytes).digest('hex')};
+    const image=f.app.useLocalAnnotationImage({threadId,requestId,source});
+    const resourceReference={kind:'image' as const,source,image,width:4,height:4,annotations:[{id:'note',comment:'Keep the original note',region:{x:1,y:1,width:2,height:2}}]};
+    const input={requestId,text:'Review',attachments:[image],resourceReference};
+    const project=()=>f.app['previewDispatch'](threadId,input);
+    assert.deepEqual(project().attachments,[image]);
+    assert.match(project().describe[0]!(()=> 'Image #1'),/Image #1/);
+    const originalDescription=project().describe[0]!(()=> 'Image #1');
+    writeFileSync(path,Buffer.concat([bytes,Buffer.from('different')]));
+    const replaced=project(),description=replaced.describe[0]!(()=> 'Image #1');
+    assert.deepEqual(replaced.attachments,[]);
+    assert.match(description,/Keep the original note/);
+    assert.doesNotMatch(description,/Image #1|region/);
+
+    unlinkSync(path);
+    const missing=project();
+    assert.deepEqual(missing.attachments,[image]);
+    assert.equal(f.app.media.originalPath(missing.attachments![0]!),path);
+    assert.equal(missing.describe[0]!(()=> 'Image #1'),originalDescription);
+    assert.deepEqual(f.app['previewDispatch'](threadId,{requestId,text:'Review',attachments:[image]}).attachments,[image]);
+  }finally{await f.close();}
+});
+
+test('channel reads verify the original bytes of confirmed membership audio',async()=>{
+  const f=fixture();
+  try{
+    await f.app.start();
+    const threadId=f.app.store.meta('mainThread')!,receipt='audio-00000000-0000-4000-8000-000000000001';
+    const path=join(f.app.config.workspace,receipt+'.mp3'),bytes=Buffer.from([0xff,0xfb,0x90,0x64,1]);
+    const {createHash}=await import('node:crypto');
+    const sha256=createHash('sha256').update(bytes).digest('hex');
+    f.app.store.db.prepare(`INSERT INTO operations(id,actorAgentId,scopeId,operationId,kind,payloadHash,state,detailsJson,responseJson)
+      VALUES(?,'host',?,'fixture','membership_audio','fixture','confirmed','{}',?)`)
+      .run(receipt,'membership_audio:'+threadId,JSON.stringify({path,bytes:bytes.length,sha256}));
+    writeFileSync(path,bytes);
+    assert.deepEqual(Buffer.from(f.app.readChannelFile(path).data,'base64'),bytes);
+    bytes[4]=2;
+    writeFileSync(path,bytes);
+    assert.throws(()=>f.app.readChannelFile(path),/membership_audio_receipt_unavailable/);
   }finally{await f.close();}
 });

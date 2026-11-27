@@ -1,57 +1,49 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {writeFileSync} from 'node:fs';
-import {htmlAttachmentFixture} from './canvas-html-publication-fixture.js';
+import {readFileSync,writeFileSync} from 'node:fs';
+import {join} from 'node:path';
+import {fixture} from './fixtures/worker-chat-host.js';
+import {commitSyntheticMessage} from './fixtures/synthetic-message.js';
 
-const body='实际合成文档内容';
-function fixture(){
- const f=htmlAttachmentFixture('answer.txt',Buffer.from(body)),sent=f.send();
- const {assetId,revision}=sent;
- return {...f,sent,inspect:()=>f.app.mediaTool('inspect_attachment',{assetId,revision})};
-}
-
-test('attachment inspection returns exact text and source digest without a separate inspection receipt',async()=>{
+test('work_inspect supplies the visible historical attachment path without extracting or granting a new action',async()=>{
  const f=fixture();
  try{
-  const operations=()=>f.store.db.prepare("SELECT id,kind,state FROM operations ORDER BY rowid").all();
-  const before=operations();
-  const result=await f.inspect();
-  assert.equal(result.extraction.state,'ready');
-  assert.equal(result.extraction.text,body);assert.equal(result.extraction.sourceHash,f.sent.sha256);
-  assert.equal(result.assetId,f.sent.assetId);assert.equal(result.revision,f.sent.revision);
-  assert.deepEqual(operations(),before);
- }finally{f.close();}
+  await f.app.start();
+  const threadId=f.app.store.meta('mainThread')!;
+  const sent=commitSyntheticMessage(f.app,threadId,'Previous delivery',[{filename:'answer.txt',content:'实际合成文档内容'}]);
+  const [ref]=sent.attachments;
+  let checked=false;
+  f.setScript(async main=>{
+   const inspected=await main.call('work_inspect',{messageId:sent.messageId});
+   const [file]=inspected.attachments;
+   assert.deepEqual(file,{...ref,filename:'answer.txt',mime:'text/plain',path:f.app.media.originalPath(ref!)});
+   assert.equal(readFileSync(file.path,'utf8'),'实际合成文档内容');
+   await assert.rejects(main.call('inspect_attachment',ref),/tool_denied/);
+   checked=true;
+   return {status:'completed',text:'Checked'};
+  });
+  await f.app.message('Read the previous file','read-historical-file');
+  assert.ok(checked);
+  assert.ok(f.app.history.revokeMessage(threadId,sent.messageId));
+  assert.throws(()=>f.app.readAttachment({messageId:sent.messageId,...ref!}),/media_scope_denied/);
+ }finally{await f.close();}
 });
 
-test('attachment inspection rejects changed bytes and invalid message provenance',async()=>{
+test('an unsent re-selection does not shadow the authorized original, and discarded images cannot be read',async()=>{
  const f=fixture();
  try{
-  writeFileSync(f.sent.path,Buffer.alloc(f.bytes.length,42));
-  await assert.rejects(f.inspect(),/media_integrity_failed/);
-  writeFileSync(f.sent.path,f.bytes);
-  const stage=f.media.asset(f.sent).originOperationKey!;
-  const edit=f.store.db.prepare('UPDATE operations SET state=? WHERE id=?');
-  edit.run('accepted',stage);
-  await assert.rejects(f.inspect(),/media_scope_denied/);
-  edit.run('confirmed',stage);
-  f.store.db.prepare('UPDATE operations SET detailsJson=? WHERE id=?').run('null',stage);
-  await assert.rejects(f.inspect(),/media_scope_denied/);
- }finally{f.close();}
-});
-
-test('attachment inspection cannot complete into a replaced main context',async()=>{
- const f=fixture();
- try{
-  const pending=f.inspect();f.app.mainContext={...f.app.mainContext};
-  await assert.rejects(pending,/tool_scope_denied/);
- }finally{f.close();}
-});
-
-test('revocation during extraction fences the in-flight attachment read',async()=>{
- const f=fixture();
- try{
-  const pending=f.inspect();
-  assert.ok(f.history.revokeMessage(f.threadId,f.sent.messageId));
-  await assert.rejects(pending,/media_scope_denied/);
- }finally{f.close();}
+  await f.app.start();
+  const threadId=f.app.store.meta('mainThread')!,path=join(f.app.config.workspace,'Image.gif');
+  writeFileSync(path,Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7','base64'));
+  const [previous]=f.app.selectLocalAttachments({threadId,requestId:'first',paths:[path]});
+  f.app.submitMessage({requestId:'first',text:'Use original',attachments:[previous!]});
+  await f.app.idle();
+  const [recent]=f.app.selectLocalAttachments({threadId,requestId:'next',paths:[path]});
+  const original=f.app['agentOriginal'](path);
+  assert.deepEqual(original?.ref,{assetId:previous!.assetId,revision:previous!.revision});
+  const draft={threadId,requestId:'next',assetId:recent!.assetId,revision:recent!.revision};
+  assert.equal(f.app.readDraftImage(draft,true).mime,'image/gif');
+  f.app.discardAttachment(draft);
+  assert.throws(()=>f.app.readDraftImage(draft,true),/media_scope_denied/);
+ }finally{await f.close();}
 });

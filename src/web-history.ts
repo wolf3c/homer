@@ -192,7 +192,7 @@ export class ConversationHistory {
   revokeMessage(threadId: string, id: string): boolean {
     return !!this.db.prepare("UPDATE conversation_messages SET revokedAt=? WHERE id=? AND threadId=? AND revokedAt IS NULL").run(Date.now(), id, threadId).changes;
   }
-  // The owner commits the operation receipt and pin transfer in this transaction.
+  // The owner commits the operation receipt in this transaction.
   commitAssistant(input: AssistantMessage): string {
     if (!this.db.isTransaction) throw Error("message_transaction_required");
     const {threadId, requestId = null, text, attachments = [], taskId = null, taskVersion = null, operationKey} = input;

@@ -9,7 +9,6 @@ function setup(){
  const send=(taskId:string,text:string,attachments:AttachmentRef[]=[])=>f.store.transaction(()=>{
   const operationKey='send:'+taskId;
   const id=f.history.commitAssistant({threadId:'thread:main',taskId,taskVersion:1,text,attachments,operationKey});
-  for(const ref of attachments)media.pinAttachment(ref,id);
   return id;
  });
  return {f,media,send,bridge:homerWebBridge(host)};

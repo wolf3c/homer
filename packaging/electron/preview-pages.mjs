@@ -117,6 +117,8 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
  const runtime=readFileSync(join(runtimeDirectory,'runtime.js'),'utf8'),css=readFileSync(join(runtimeDirectory,'runtime.css'),'utf8');
  const browserSession=session.fromPartition('persist:homer-preview');
  const localSession=session.fromPartition('homer-local-preview');
+ const localSource=source=>source.kind==='message-file'||source.kind==='attachment';
+ const localHtmlPolicy="default-src homer-preview: http: https: data: blob:; script-src 'unsafe-inline' 'unsafe-eval' homer-preview: http: https: data: blob:; style-src 'unsafe-inline' homer-preview: http: https:; connect-src http: https: ws: wss:; frame-src about: blob: http: https:; sandbox allow-scripts allow-forms";
  const preferences={session:browserSession,preload,sandbox:true,contextIsolation:true,nodeIntegration:false,webviewTag:false,backgroundThrottling:false};
  const publicPage=p=>({id:p.id,threadId:p.threadId,owner:p.owner,url:p.view.webContents.getURL(),title:(p.fileError?p.source.title:p.view.webContents.getTitle()||p.source.title).slice(0,500),document:p.document,control:p.control,locked:locked(p),agentAssigned:!!p.agentAssigned,source:p.source,loading:!!p.loading,...(p.resource?{resource:p.resource}:{}),...(p.hasOriginal?{hasOriginal:true}:{}),...(p.error?{error:p.error}:{}),...(p.fileError?{fileError:p.fileError}:{}),...(p.locationDenied?{locationDenied:true}:{}),...(p.locationApproval?{locationApproval:p.locationApproval}:{})});
  const changed=()=>{const w=window();if(w&&!w.isDestroyed())w.webContents.send('homer:preview:changed');};
@@ -210,7 +212,7 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
  }
  function make({threadId,owner,source,url},options={}){
   const id='page-'+randomUUID();
-  const view=new WebContentsView({...options,webPreferences:{...options.webPreferences,...preferences,...(source.kind==='message-file'?{session:localSession}:{})}});
+  const view=new WebContentsView({...options,webPreferences:{...options.webPreferences,...preferences,...(localSource(source)?{session:localSession}:{})}});
   const p={id,threadId,owner,source,view,document:0,operation:0,control:'user',closed:false,busy:false};pages.set(id,p);window().contentView.addChildView(view);
   view.webContents.on('before-input-event',event=>{if(locked(p))event.preventDefault();});
   view.webContents.on('focus',()=>{if(selected===id&&locked(p))window()?.webContents.focus();});
@@ -228,7 +230,7 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
   view.webContents.on('render-process-gone',()=>{if(!p.resultUnknown)p.error='网页进程已退出，请核对未完成操作后重新加载。';void release(p,true);settle(p,'preview_page_unavailable');changed();});
   view.webContents.once('destroyed',()=>close(id));
   view.webContents.setWindowOpenHandler(({url})=>{
-   if(p.source.kind==='message-file')return{action:'deny'};
+   if(localSource(p.source))return{action:'deny'};
    if(!/^https?:/.test(url)&&url!=='about:blank')return{action:'deny'};
    const link=p.popupLink;p.popupLink=undefined;
    return{action:'allow',overrideBrowserWindowOptions:{webPreferences:preferences},createWindow:options=>{
@@ -239,10 +241,10 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
    }};
   });
   view.webContents.on('will-navigate',(event,url)=>{
-   if(p.source.kind==='message-file'){
-    if(url.split('#')[0]!=='homer-preview://'+id+'/local/'+(p.source.resource??'index.html'))event.preventDefault();
-   }else if(p.resource&&url.startsWith('homer-preview:')&&url.split('#')[0]!==view.webContents.getURL().split('#')[0]
-    ||!/^https?:/.test(url)&&!url.startsWith('homer-preview://'+id+'/')&&url!=='about:blank')event.preventDefault();
+   if(localSource(p.source)){
+    const path=p.source.kind==='message-file'?'/local/'+(p.source.resource??'index.html'):'/attachment/'+(p.resource??'index.html');
+    if(url.split('#')[0]!=='homer-preview://'+id+path)event.preventDefault();
+   }else if(!/^https?:/.test(url)&&!url.startsWith('homer-preview://'+id+'/')&&url!=='about:blank')event.preventDefault();
   });
   changed();return p;
  }
@@ -254,7 +256,7 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
     if(!url.pathname.startsWith('/local/')||request.method!=='GET')return new Response(null,{status:403});
     const root='/local/'+(s.resource??'index.html');
     const document=p.document;
-    const response=await fetchMessageFile(p.threadId,s,url.pathname===root?s.resource:posix.relative('/local',url.pathname)).catch(()=>undefined);
+    const response=await fetchMessageFile(p.threadId,s,url.pathname===root?s.resource:posix.relative('/local',url.pathname),p.localPath).catch(()=>undefined);
     if(url.pathname!==root)return response?.ok
       ?new Response(response.body,{headers:{'Content-Type':response.headers.get('Content-Type')??'application/octet-stream'}})
       :new Response(null,{status:response?.status??403});
@@ -265,9 +267,9 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
      return new Response('来源已不可用',{status:403});
     }
     if(p.document===document&&p.fileError){p.fileError=undefined;changed();}
-    return new Response(await response.arrayBuffer(),{headers:{'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':"default-src homer-preview: http: https: data: blob:; script-src 'unsafe-inline' 'unsafe-eval' homer-preview: http: https: data: blob:; style-src 'unsafe-inline' homer-preview: http: https:; connect-src http: https: ws: wss:; frame-src about: blob: http: https:; sandbox allow-scripts allow-forms"}});
+    return new Response(await response.arrayBuffer(),{headers:{'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':localHtmlPolicy}});
    }
-   if(s.kind!=='attachment')throw Error('preview_source_mismatch');
+   if(s.kind!=='attachment'||!url.pathname.startsWith('/attachment/')||request.method!=='GET')throw Error('preview_source_mismatch');
    const root=!p.resource&&url.pathname==='/attachment/index.html';
    const document=p.document;
    const response=await fetchAttachment(s,root?undefined:posix.relative('/attachment',url.pathname));
@@ -278,7 +280,8 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
    }
    if(!response.ok)return new Response('资源读取失败',{status:response.status});
    if(root&&response.headers.get('X-Homer-Artifact-Hash')!==s.sha256)throw Error('preview_source_mismatch');
-   return new Response(await response.arrayBuffer(),{headers:{'Content-Type':response.headers.get('Content-Type')??'application/octet-stream'}});
+   const mime=response.headers.get('Content-Type')??'application/octet-stream';
+   return new Response(await response.arrayBuffer(),{headers:{'Content-Type':mime,...(mime.split(';')[0]==='text/html'?{'Content-Security-Policy':localHtmlPolicy}:{})}});
   }catch{return new Response('来源已不可用',{status:403});}
  });
  localSession.setPermissionRequestHandler((_contents,_permission,callback)=>callback(false));
@@ -487,10 +490,11 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
    if(input.pageId){const p=page(input.pageId);if(p.threadId!==actor.threadId)throw Error('preview_scope_denied');
     if(input.claim?.url===p.view.webContents.getURL()&&actor.requestId&&p.claimRequest!==actor.requestId){if(p.inFlight||locked(p)||p.manualTurn===turn)throw Error('preview_page_busy');expirePermissions(p);p.agentAssigned=true;p.claimRequest=actor.requestId;p.owner=actor.owner;p.control='user';p.readTurn=undefined;p.taskPaused=false;p.annotations={...p.annotations,active:false};sendState(p);changed();}
     if(p.owner!==actor.owner)throw Error('preview_scope_denied');return publicPage(p);}
+   if(localSource(input.source)&&input.url)throw Error('preview_action_denied');
    const existing=[...pages.values()].find(p=>p.threadId===actor.threadId&&p.owner===actor.owner&&p.resource===input.resource&&Object.keys(p.source).length===Object.keys(input.source).length&&Object.keys(p.source).every(key=>p.source[key]===input.source[key])&&(!input.url||input.url===p.openingUrl||input.url===p.view.webContents.getURL()));
    if(existing){if(input.user&&input.source.kind==='message-file'&&!existing.loading&&!locked(existing)&&!existing.inFlight)existing.view.webContents.reload();return publicPage(existing);}
    const p=make({...actor,source:input.source,url:input.url});if(!input.user)acquire(p,turn);p.agentAssigned=!input.user;p.loading=true;
-   p.resource=input.resource;
+   p.resource=input.resource;p.localPath=input.localPath;
    const target=input.url??(input.source.kind==='message-file'?'homer-preview://'+p.id+'/local/'+(input.source.resource??'index.html'):input.source.kind==='attachment'?'homer-preview://'+p.id+'/attachment/'+(p.resource??'index.html'):input.source.url);
    p.openingUrl=target;
    const loaded=p.view.webContents.loadURL(target).catch(error=>{
@@ -522,6 +526,7 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
   const permissionPending=[...permissions.values()].some(request=>request.page===p);
   if(permissionPending&&!['read','screenshot'].includes(action))throw Error('preview_user_control');
   if(p.inFlight)throw Error('preview_page_busy');
+  if(action==='navigate'&&localSource(p.source))throw Error('preview_action_denied');
   const write=['act','navigate','close'].includes(action);
   const document=input.document??p.document;
   if(document!==p.document)throw Error('preview_document_changed');

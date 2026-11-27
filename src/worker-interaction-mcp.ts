@@ -9,7 +9,7 @@ import { MAIN_INTERACTION_TOOLS, WORKER_INTERACTION_TOOLS } from "./worker-inter
 import type { Tool } from "./engine.js";
 import {MAIN_TOOLS} from './tools.js';
 import {RECURSIVE_TOOLS} from './recursive-tools.js';
-import { MEDIA_TOOLS,WORKER_MEDIA_TOOLS,WORKER_FILE_TOOLS } from './media-tools.js';
+import { MEDIA_TOOLS,WORKER_FILE_TOOLS } from './media-tools.js';
 
 import {INTERACTION_LIMITS,WORKER_APPROVAL_INSPECTION_BYTES} from './interaction-limits.js';
 import {audioTool,MEMBERSHIP_TOOLS} from './membership-web-tools.js';
@@ -18,7 +18,7 @@ import {BROWSER_PREVIEW_TOOLS}from'./browser-preview-tools.js';
 import {SCHEDULE_TOOLS} from './schedules.js';
 
 export const HOST_MCP_TOOLS = [...MAIN_TOOLS,...RECURSIVE_TOOLS,...EXECUTION_TOOLS,LIST_WORK_DIRECTORIES,...MAIN_INTERACTION_TOOLS,...MEDIA_TOOLS,...SCHEDULE_TOOLS];
-export const WORKER_HOST_MCP_TOOLS = [...WORKER_INTERACTION_TOOLS,...WORKER_FILE_TOOLS,...EXECUTION_TOOLS,...WORKER_MEDIA_TOOLS,...SCHEDULE_TOOLS];
+export const WORKER_HOST_MCP_TOOLS = [...WORKER_INTERACTION_TOOLS,...WORKER_FILE_TOOLS,...EXECUTION_TOOLS,...SCHEDULE_TOOLS];
 export function hostMcpTools(role:'main'|'worker',membership=false,nativeWebSearch=false,cua=false,browser=false,audio=false){
   const tools=role==='worker'?(cua?[...WORKER_HOST_MCP_TOOLS,...CUA_TOOLS]:WORKER_HOST_MCP_TOOLS):HOST_MCP_TOOLS;
   const catalog=browser?[...tools,...BROWSER_PREVIEW_TOOLS]:tools;

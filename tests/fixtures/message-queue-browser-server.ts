@@ -26,8 +26,8 @@ export async function queueBrowserFixture(webDir:string,count=3,parent=resolve('
  await app.start();app.submitMessage({requestId:'A',text:'正在核对第一份合成材料，后续消息依次处理。'});await queueUntil(()=>!!release);
  const refs=[];
  for(let n=0;n<10;n++){
-  const ref=app.media.intent('B','web:'+app.store.meta('mainThread'),'file',`合成需求说明_第${n+1}份_待核对的完整文件名.txt`),lease=app.media.claim(ref)!;
-  app.media.ready(ref,lease,Buffer.from('Synthetic queue attachment '+n),'text/plain');refs.push(ref);
+  const ref=app.media.intent('B','web:'+app.store.meta('mainThread'),'file',`合成需求说明_第${n+1}份_待核对的完整文件名.txt`);
+  app.media.store(ref,Buffer.from('Synthetic queue attachment '+n),'text/plain');refs.push(ref);
  }
  if(count===3){
   app.submitMessage({requestId:'B',text:'整理需求说明，保留需要确认的事项。',attachments:refs});

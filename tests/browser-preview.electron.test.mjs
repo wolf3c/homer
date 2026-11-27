@@ -46,8 +46,9 @@ async function runPreview(linksOnly,modalOnly=false,linesOnly=false,moreOnly=fal
    }
    res.end('<!doctype html><meta charset="utf-8"><title>合成业务页面</title><style>body{font:18px/1.7 system-ui;padding:40px;background:#faf9f6;color:#233044}article{margin:24px 0;padding:24px;border:1px solid #ddd;background:white}input,button{font:inherit}h1{font-size:32px}</style><h1 id="heading">网页内容操作</h1><p>隔离产品源码验收 · 无真实账号</p><label>任务输入 <input aria-label="任务输入"></label><article><h2 id="target">需要完善的结论</h2><p>请在这里标记、备注并回到原对话草稿。</p></article><select aria-label="任务选项"><option value="a">甲</option><option value="b">乙</option></select><button id="business" onclick="this.textContent=\'已完成点击\'">业务操作</button><p><a href="/next">下一页</a></p><div style="height:500px"></div><h2 id="lower">页面下方的建议</h2>');
   });await new Promise(r=>site.listen(0,'127.0.0.1',r));const url='http://127.0.0.1:'+site.address().port;
-  const preload=(await readFile('packaging/electron/preload.cjs','utf8')).match(/ contextBridge\.exposeInMainWorld\('homerBrowserPreview',\{[\s\S]*?\n \}\);/)[0];
-  await writeFile(join(scratch,'preload.cjs'),"const{contextBridge,ipcRenderer}=require('electron');\n"+preload);
+  const preload=await readFile('packaging/electron/preload.cjs','utf8');
+  const bridge=name=>preload.match(new RegExp(" contextBridge\\.exposeInMainWorld\\('"+name+"',\\{[\\s\\S]*?\\n \\}\\);"))[0];
+  await writeFile(join(scratch,'preload.cjs'),"const{contextBridge,ipcRenderer,webUtils}=require('electron');\n"+bridge('homerBrowserPreview')+(linksOnly?'\n'+bridge('homerDesktopFiles'):''));
   await writeFile(join(scratch,'main.cjs'),`const{app,BrowserWindow,ipcMain,shell}=require('electron');app.setPath('userData',${JSON.stringify(join(scratch,'profile'))});
   globalThis.revealRequests=[];shell.showItemInFolder=path=>globalThis.revealRequests.push(path);
   globalThis.openRequests=[];globalThis.browserRequests=[];globalThis.failOpen=false;
@@ -56,12 +57,18 @@ async function runPreview(linksOnly,modalOnly=false,linesOnly=false,moreOnly=fal
   (async()=>{const{registerPreviewScheme,createBrowserPreview}=await import(${JSON.stringify(pathToFileURL(resolve('packaging/electron/preview-pages.mjs')).href)});registerPreviewScheme();await app.whenReady();
   const window=new BrowserWindow({width:1280,height:900,useContentSize:true,webPreferences:{preload:${JSON.stringify(join(scratch,'preload.cjs'))},contextIsolation:true,nodeIntegration:false,sandbox:true}});
   const access={'X-Homer-Desktop-Access':process.env.TEST_ACCESS};
+  ipcMain.handle('homer:files:select',async(event,scope,paths)=>{
+    if(event.sender!==window.webContents||event.senderFrame!==window.webContents.mainFrame)throw Error('media_scope_denied');
+    const response=await fetch(process.env.TEST_ORIGIN+'/api/uploads/local',{method:'POST',headers:{...access,Origin:process.env.TEST_ORIGIN,'Content-Type':'application/json'},body:JSON.stringify({...scope,paths})});
+    if(!response.ok)throw Error('file_selection_failed');
+    return response.json();
+  });
   window.webContents.session.webRequest.onBeforeSendHeaders({urls:[process.env.TEST_ORIGIN+'/api/*']},(details,callback)=>callback({requestHeaders:{...details.requestHeaders,...access}}));
   const messageFile=(suffix,input)=>fetch(process.env.TEST_ORIGIN+'/api/preview/message-file'+suffix,{method:'POST',headers:{...access,Origin:process.env.TEST_ORIGIN,'Content-Type':'application/json'},body:JSON.stringify(input)});
   globalThis.testWindow=window;globalThis.preview=createBrowserPreview({window:()=>window,runtimeDirectory:${JSON.stringify(resolve(runtime))},preload:${JSON.stringify(resolve('packaging/electron/preview-content-preload.cjs'))},ipcMain,uiCaller:event=>event.sender===window.webContents&&event.senderFrame===window.webContents.mainFrame,
     openFilesDirectory:${JSON.stringify(openFilesDirectory)},fileCanOpen:${previewFileCanOpen.toString()},
     actOnMessageFile:async(action,input)=>{const res=await messageFile('/'+action,input),result=await res.json();if(!res.ok)throw Error(result.error);return result;},
-    fetchMessageFile:(threadId,{messageId,destination},resource)=>messageFile('',{threadId,messageId,destination,resource}),
+    fetchMessageFile:(threadId,{messageId,destination},resource,path)=>path?fetch(process.env.TEST_ORIGIN+'/api/preview/agent-file',{method:'POST',headers:{...access,Origin:process.env.TEST_ORIGIN,'Content-Type':'application/json'},body:JSON.stringify({path,resource})}):messageFile('',{threadId,messageId,destination,resource}),
     fetchAttachment:(s,resource)=>fetch(process.env.TEST_ORIGIN+'/api/media/'+[s.messageId,s.assetId,s.revision].map(encodeURIComponent).join('/')+(resource?'/resource/'+encodeURIComponent(resource):''),{headers:access})});
   await window.loadURL(process.env.TEST_ORIGIN);window.on('closed',()=>{globalThis.preview.close();app.quit();});})().catch(e=>{console.error(e.stack);app.exit(1)});`);
   let beforeReveal;
@@ -73,7 +80,7 @@ async function runPreview(linksOnly,modalOnly=false,linesOnly=false,moreOnly=fal
   const quoteText='合成原文用于核对跨栏批注。'.repeat(10);
   f.setScript(async(main,text)=>{
    if(text.includes('接续任务页')){const pageId=text.match(/page-[a-f0-9-]{36}/)?.[0];assert.ok(pageId);claimed=await call(main,'preview_open',{pageId},'claim-user-reference');await new Promise(resolve=>{claimRelease=resolve;});return{status:'completed',text:'已接续同一页面'};}
-   if(text==='Delegate both pages'){for(const [index,goal] of ['Operate page A','Operate page B'].entries()){const {taskId}=await main.call('task_create',{title:goal,goal});await main.call('worker_open',{taskId,...(index===0&&webScreenshotRef?{attachments:[webScreenshotRef]}:{})});}return{status:'completed',text:'两个合成任务已创建'};}
+   if(text==='Delegate both pages'){for(const [index,goal] of ['Operate page A','Operate page B'].entries()){const {taskId}=await main.call('task_create',{title:goal,goal});await main.call('worker_open',{taskId,...(index===0&&webScreenshotRef?{message:'Read '+f.app.media.originalPath(webScreenshotRef)}:{})});}return{status:'completed',text:'两个合成任务已创建'};}
    if(text.includes('用户批注：补充可核对的数据和下一步行动。')){assert.equal((await f.app.capabilities()).currentInput.nativeImagesSubmitted,0);}
    const final={itemId:'preview-final',phase:'final_answer',text:text.includes('核对本地 HTML 的标题')||text.includes('核对第二处本地文本')||text.includes('测试本地图片批注')?'收到本地批注':text==='Emit Quote'?`${quoteText}\n\n[打开引用验收网页](${url}/quote)`:text==='Emit ZIP'?`[打开交付压缩包](${pathToFileURL(join(f.app.config.workspace,'delivered.zip')).href})`:text==='Emit Linked HTML'?`[打开附件方案](${pathToFileURL(join(f.app.config.workspace,'preview-linked.html')).href})`:text==='Emit HTML'?`HTML 已交付 [preview.html](${pathToFileURL(join(f.app.config.workspace,'preview.html')).href})`:`[打开业务网页](${url}/start)`};
    main.emit('agentMessage',{threadId:main.threadId,turnId:main.turnId,...final,completed:true});
@@ -1020,6 +1027,33 @@ async function runPreview(linksOnly,modalOnly=false,linesOnly=false,moreOnly=fal
    await close('附件相邻页');await selected('附件方案');
    await close('附件方案');
    record('native user link selects a Preview tab while script and Agent popups stay in background; Chromium keeps same-page history and late results stay in background');
+   const threadId=f.app.store.meta('mainThread'),requestId='isolated-uploaded-html';
+   const sample='<title>上传的 HTML</title><p>原件预览</p><script>document.body.dataset.ready="yes";try{localStorage.secret}catch(e){document.body.dataset.storage=e.name}</script>';
+   const attachment=await f.app.uploadAttachment({threadId,requestId,uploadId:'uploaded-html',filename:'uploaded.html',data:Buffer.from(sample).toString('base64')});
+   f.app.submitMessage({requestId,text:'打开合成 HTML 附件',attachments:[attachment]});
+   await f.app.idle();
+   await host.getByRole('button',{name:'在预览中打开',exact:true}).click();
+   await selected('上传的 HTML');
+   let uploadedPage;await until(()=>!!(uploadedPage=electron.context().pages().find(page=>page.url().endsWith('/attachment/index.html'))));
+   assert.deepEqual(await uploadedPage.locator('body').evaluate(body=>[body.dataset.ready,body.dataset.storage]),['yes','SecurityError']);
+   assert.equal(await electron.evaluate(({session,webContents},url)=>webContents.getAllWebContents().find(contents=>contents.getURL()===url).session===session.fromPartition('homer-local-preview'),uploadedPage.url()),true);
+   const listed=await host.evaluate(async id=>(await window.homerBrowserPreview.list(id)).find(page=>page.title==='上传的 HTML'),threadId);
+   await assert.rejects(()=>electron.evaluate((_,args)=>globalThis.preview.execute(args.actor,'navigate',args.input),{
+    actor:{threadId:listed.threadId,owner:listed.owner,turnId:'deny-local-navigation'},input:{pageId:listed.id,document:listed.document,url}
+   }),/preview_action_denied/);
+   await uploadedPage.screenshot({path:join(out,'isolated-uploaded-html.png')});
+   await close('上传的 HTML');
+   record('uploaded HTML keeps scripts but has an opaque origin in the isolated local Preview session');
+
+   const local=join(f.app.config.workspace,'dropped.txt');
+   await writeFile(local,'original desktop file');
+   await host.evaluate(()=>{const input=document.createElement('input');input.type='file';input.id='synthetic-drop-file';document.body.append(input);});
+   await host.locator('#synthetic-drop-file').setInputFiles(local);
+   const [selectedOriginal]=await host.evaluate(scope=>window.homerDesktopFiles.drop([...document.querySelector('#synthetic-drop-file').files],scope),{threadId,requestId:'desktop-drop'});
+   assert.equal(selectedOriginal.filename,'dropped.txt');
+   assert.equal(f.app.media.originalPath(selectedOriginal),local);
+   await host.locator('#synthetic-drop-file').evaluate(input=>input.remove());
+   record('real native-backed File survives the trusted drop bridge without upload');
    assert.deepEqual(errors,[]);
    await electron.close();
    assert.deepEqual(await electronExit,{code:0,signal:null});
@@ -1271,7 +1305,7 @@ async function runPreview(linksOnly,modalOnly=false,linesOnly=false,moreOnly=fal
   assert.equal(accepted.attachments[0].assetId,screenshot.assetId);
   assert(screenshot.region.x+screenshot.region.width<=screenshot.width);
   assert(screenshot.region.y+screenshot.region.height<=screenshot.height);
-  assert(f.inputs.some(text=>text.includes('inspect_attachment')&&text.includes(screenshot.assetId)));
+  assert(f.inputs.some(text=>text.includes('Image #1')&&text.includes('Image #2')));
   webScreenshotRef=accepted.attachments[0];
   record('web annotation pairs viewport image with coordinates and a model-readable attachment reference');
   {
@@ -1315,15 +1349,17 @@ async function runPreview(linksOnly,modalOnly=false,linesOnly=false,moreOnly=fal
 
   await f.app.message('Delegate both pages','delegate-browser-fixture');await until(()=>f.engines.filter(p=>p.options.role==='worker'&&p.finish).length===2);
   const workers=f.engines.filter(p=>p.options.role==='worker');
-  const image=await call(workers[0],'inspect_attachment',webScreenshotRef,'view-web-shot');
-  assert((image.content??image.mediaContent).some(c=>c.type==='image'));
-  await assert.rejects(call(workers[1],'inspect_attachment',webScreenshotRef,'wrong-web-shot'),/media_scope_denied/);
+  const originalScreenshot=f.app.media.originalPath(webScreenshotRef);
+  assert(workers[0].input.includes(originalScreenshot));
+  assert(!workers[1].input.includes(originalScreenshot));
+  const receipt=await call(workers[0],'stage_file_result',{path:originalScreenshot,filename:'viewport.png'},'view-web-shot');
+  assert.deepEqual(await readFile(receipt.path),await readFile(originalScreenshot));
   const screenshotSource=accepted.resourceReferences[0].source;
   assert.equal(screenshotSource.kind,'browser');assert(screenshotSource.messageId);
   f.app.history.revokeMessage(f.app.store.meta('mainThread'),screenshotSource.messageId);
-  await assert.rejects(call(workers[0],'inspect_attachment',webScreenshotRef,'revoked-web-shot'),/media_scope_denied/);
+  await assert.rejects(call(workers[0],'stage_file_result',{path:originalScreenshot,filename:'revoked.png'},'revoked-web-shot'),/media_scope_denied/);
 
-  record('only the Worker receiving the actual screenshot attachment can read it');
+  record('dispatch contains the selected screenshot path and export verifies the exact bytes');
   const opened=await Promise.all(workers.map((w,i)=>call(w,'preview_open',{url:url+'/worker-'+i},'open-'+i)));
   const snapshots=await Promise.all(workers.map((w,i)=>call(w,'preview_read',{pageId:opened[i].id},'read-'+i)));
   await assert.rejects(electron.evaluate((_,input)=>globalThis.preview.execute(input.actor,'act',input.input),{actor:{owner:opened[0].owner,threadId:opened[0].threadId,turnId:workers[0].turnId},input:{pageId:opened[0].id,document:snapshots[0].document,selector:'#does-not-exist',action:'click'}}),/preview_target_missing/);

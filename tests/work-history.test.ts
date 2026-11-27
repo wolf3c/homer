@@ -26,15 +26,14 @@ test('archive/restore retain Task identity, raw messages and exact attachment by
   const w=closedWorker(f),filePath=join(f.files.workspace,'valuable.md'),bytes=Buffer.from('# Keep valuable work\n');writeFileSync(filePath,bytes);
   const media=new MediaStore(f.store.db,join(f.dir,'media')),ref=media.snapshot('valuable',{filename:'valuable.md',kind:'file',mime:'text/markdown',bytes});
   const messageId=f.store.transaction(()=>{
-   const id=f.history.commitAssistant({threadId:main.threadId!,taskId:f.task.taskId,taskVersion:1,text:'Keep valuable work',attachments:[ref],operationKey:'valuable-message'});
-   media.pinAttachment(ref,'message:'+id);media.unpin('operation:valuable');return id;
+   return f.history.commitAssistant({threadId:main.threadId!,taskId:f.task.taskId,taskVersion:1,text:'Keep valuable work',attachments:[ref],operationKey:'valuable-message'});
   });
   const runs=f.tasks.runs(),a=mutation(f,'archive');
   assert.equal(f.tasks.archiveHistory(main,a,true).state,'archived');assert.deepEqual(f.tasks.listTasks(main).tasks,[]);assert.equal(f.tasks.listTasks(main,{includeArchived:true}).tasks[0]!.id,f.task.taskId);
   assert.deepEqual(f.tasks.archiveHistory(main,a,true).state,'archived');assert.deepEqual(f.history.message(messageId)?.attachments,[ref]);
   f.tasks.archiveHistory(main,mutation(f,'restore'),false);assert.equal(f.tasks.listTasks(main).tasks[0]!.id,f.task.taskId);assert.deepEqual(f.tasks.runs(),runs);
   assert.equal(f.tasks.workerRead(main,{workerId:w.worker.workerId,messageId:w.reply.messageId}).messages[0]!.text,'Synthetic investigation complete.');
-  assert.equal(media.gc(Date.now()+31*86400000),0);assert.deepEqual(media.readAttachment(ref).bytes,bytes);assert.deepEqual(readFileSync(filePath),bytes);
+  assert.deepEqual(media.readAttachment(ref).bytes,bytes);assert.deepEqual(readFileSync(filePath),bytes);
   assert.deepEqual(f.store.db.prepare('PRAGMA foreign_key_check').all(),[]);
  }finally{f.close();}
 });

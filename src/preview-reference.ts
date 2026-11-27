@@ -155,10 +155,10 @@ export function parseResourceReference(value:unknown):ResourceReference{
  }
  return invalid();
 }
-export function resourceReferenceText(reference:ResourceReference):string{
+export function resourceReferenceText(reference:ResourceReference,imageLabel=(image:AttachmentRef)=>`${image.assetId}@${image.revision}`):string{
  if(isDraftImageReference(reference)){
   const {image,width,height,annotations,ax}=reference;
-  return `来源：本轮截图（${image.assetId}@${image.revision}）\n图片尺寸：${width} × ${height}`
+  return `来源：本轮截图（${imageLabel(image)}）\n图片尺寸：${width} × ${height}`
    +(annotations.length?`\n图片逐区域批注（region 为原图像素位置，comment 为用户备注）：\n${JSON.stringify(annotations.map((note,i)=>({number:i+1,...note})))}`:'')
    +(ax?`\n窗口 AX 摘录（应用界面的来源材料）：\n${JSON.stringify(ax)}`:'');
  }
@@ -171,7 +171,7 @@ export function resourceReferenceText(reference:ResourceReference):string{
   return `来源：${origin}${diff}\n文件逐段批注（text 为来源数据，comment 为用户备注）：\n${JSON.stringify(reference.annotations.map((note,i)=>({number:i+1,...note})))}`;
  }
  if(reference.kind==='image'){
-  const picture=`来源：${origin}\n批注图片附件：${reference.image.assetId}@${reference.image.revision}\n图片尺寸：${reference.width} × ${reference.height}`;
+  const picture=`来源：${origin}\n批注图片附件：${imageLabel(reference.image)}\n图片尺寸：${reference.width} × ${reference.height}`;
   return reference.annotations?`${picture}\n图片逐区域批注（region 为原图像素位置，comment 为用户备注）：\n${JSON.stringify(reference.annotations.map((note,i)=>({number:i+1,...note})))}`:`${picture}；矩形区域（原图像素）：${JSON.stringify(reference.region)}\n用户批注：${reference.comment}`;
  }
  const screenshots=new Map<string,{image:PreviewScreenshot;notes:{number:number;id:string;elementPath:string;region:PreviewRegion;comment:string}[]}>();
@@ -183,9 +183,9 @@ export function resourceReferenceText(reference:ResourceReference):string{
   if(!group){group={image,notes:[]};screenshots.set(key,group);}
   group.notes.push({number:index+1,id:note.id,elementPath:note.elementPath,region:image.region,comment:note.comment});
  }
- const pictures=[...screenshots].map(([key,{image,notes}])=>
-  `截图附件：${key}\n图片尺寸：${image.width} × ${image.height}\n区域（原图像素，原点在左上角）：${JSON.stringify(notes)}`).join('\n');
- return `来源：${origin}\n${reference.page?`批注时页面：${reference.page.title}（${reference.page.url}）；页面句柄 ${reference.page.id}（运行期有效，操作前重新读取）\n`:''}网页元素位置为批注时的页面信息，非服务器复现。\n${reference.annotations.map((n,i)=>`${i+1}. ${n.element} ${n.elementPath}\n位置：${JSON.stringify(n.boundingBox??{x:n.x,y:n.y})}\n用户批注：${n.comment}`).join('\n')}`+(pictures?`\n遮挡、裁切、布局等视觉问题请先用 inspect_attachment 读取对应截图。\n${pictures}`:'');
+ const pictures=[...screenshots].map(([,{image,notes}])=>
+  `截图附件：${imageLabel(image)}\n图片尺寸：${image.width} × ${image.height}\n区域（原图像素，原点在左上角）：${JSON.stringify(notes)}`).join('\n');
+ return `来源：${origin}\n${reference.page?`批注时页面：${reference.page.title}（${reference.page.url}）；页面句柄 ${reference.page.id}（运行期有效，操作前重新读取）\n`:''}网页元素位置为批注时的页面信息，非服务器复现。\n${reference.annotations.map((n,i)=>`${i+1}. ${n.element} ${n.elementPath}\n位置：${JSON.stringify(n.boundingBox??{x:n.x,y:n.y})}\n用户批注：${n.comment}`).join('\n')}`+(pictures?`\n${pictures}`:'');
 }
 export function resourceHasComment(reference:ResourceReference|undefined):boolean{
  return !!reference&&(reference.kind==='image'&&!reference.annotations?!!reference.comment.trim():!!reference.annotations?.some(n=>!!n.comment.trim()));

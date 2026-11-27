@@ -47,6 +47,7 @@ export type TurnResult = {
   errorCode?: string;
   usage?: unknown;
   nativeOutputError?:string;
+  nativeOutputPaths?:string[];
   messages?:{itemId:string;phase:string|null;text:string}[];
 };
 export type EngineImage={url:string}|{path:string};
@@ -273,6 +274,7 @@ export class CodexEngine extends EventEmitter implements EngineLike {
     earlyEvents: string[];
     nativeImageItems?:Set<string>;
     nativeOutputError?:string;
+    nativeOutputPaths?:string[];
     deltaFenced?:boolean;
     reasoningSummary?:{itemId:string;itemIds:Set<string>;summaryIndex:number;text:string;completed?:boolean};
     messageOrder?:string[];
@@ -989,11 +991,11 @@ export class CodexEngine extends EventEmitter implements EngineLike {
       if(this.active.reasoningSummary)this.active.reasoningSummary.text='';
       this.emit('turnRetry',{threadId:p.threadId,turnId:p.turnId,...(connectionIssue?{connectionIssue:true}:{})});
     }
-    if(m.method==='item/completed'&&p.item?.type==='imageGeneration'&&p.item.status==='completed'&&!p.item.failure&&p.turnId===this.turnId&&this.active&&this.options.nativeTools){
+    if(m.method==='item/completed'&&p.item?.type==='imageGeneration'&&p.item.status==='completed'&&!p.item.failure&&p.threadId===this.threadId&&p.turnId===this.turnId&&this.active&&this.options.nativeTools){
       const seen=this.active.nativeImageItems??=new Set<string>();
       if(!seen.has(p.item.id)){
         seen.add(p.item.id);
-        try{const file=materializeNativeImage(this.options.cwd,this.threadId!,p.item.id,p.item.result);this.emit('nativeGeneratedFile',{threadId:p.threadId,turnId:p.turnId,...file});}
+        try{const file=materializeNativeImage(this.options.cwd,this.threadId!,p.item.id,p.item.result,p.item.savedPath,this.config.codexHome);if(file.fallback)(this.active.nativeOutputPaths??=[]).push(file.path);this.emit('nativeGeneratedFile',{threadId:p.threadId,turnId:p.turnId,...file});}
         catch(error){this.active.nativeOutputError=engineError(error);}
       }
     }
@@ -1096,7 +1098,7 @@ export class CodexEngine extends EventEmitter implements EngineLike {
       const errorCode=a.execution.snapshot.stopReason??(p.turn.error?(await this.modelError(p.turn.error)).message:undefined);
       if(this.active!==a)return;
       this.active = undefined;
-      const result:TurnResult={status:p.turn.status,text:a.messages.map(m=>m.text).join('\n').trim(),messages:a.messages,...(errorCode?{errorCode}:{}),usage:a.usage,...(a.nativeOutputError?{nativeOutputError:a.nativeOutputError}:{})};
+      const result:TurnResult={status:p.turn.status,text:a.messages.map(m=>m.text).join('\n').trim(),messages:a.messages,...(errorCode?{errorCode}:{}),usage:a.usage,...(a.nativeOutputError?{nativeOutputError:a.nativeOutputError}:{}),...(a.nativeOutputPaths?.length?{nativeOutputPaths:a.nativeOutputPaths}:{})};
       try{
         this.emit('nativeCompleted',{threadId:p.threadId,turnId:p.turn.id,status:p.turn.status,result});
       }catch(error){const failure=error instanceof Error?error:Error('engine_terminal_observer_failed');a.reject(failure);throw failure;}
@@ -1164,7 +1166,6 @@ export class CodexEngine extends EventEmitter implements EngineLike {
     }
     if(options?.cwd)this.options.cwd=options.cwd;
     if(options?.images?.some(image=>'path' in image ? !isAbsolute(image.path)||image.path.includes('\0') : !/^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+=*$/.test(image.url)))throw Error('engine_image_input_denied');
-    if(options?.images?.length&&this.liveModelSettings&&!await this.prepared(operation,this.modelImageCapability(this.config.model)))throw Error('engine_image_input_denied');
     let resultResolve!: (r: TurnResult) => void,
       resultReject!: (e: Error) => void;
     const completion = new Promise<TurnResult>((res, rej) => {

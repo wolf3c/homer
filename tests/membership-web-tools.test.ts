@@ -459,22 +459,17 @@ test('membership images generate and edit through MCP and publish a link to the 
             ? {name:'web_fetch',arguments:{url:'https://example.invalid/image'}}
             : {name:'web_search',arguments:{query:'Synthetic drawing reference'}});
           assert.equal(web.isError,false);
-          const inspect=(ref:AttachmentRef)=>rpc('tools/call',{name:'inspect_attachment',arguments:ref});
-          const allowed=await inspect(attachment);
-          assert.equal(allowed.isError,false);
-          assert.equal(JSON.parse(allowed.content[0].text).assetId,attachment.assetId);
-          for(const image of [foreign,unselected,{...attachment,revision:2}]){
-            const denied=await inspect(image);
-            const edit=await call({prompt:'unauthorized',image});
-            for(const reply of [denied,edit]){
-              assert.equal(reply.isError,true);
-              assert.equal(reply.content[0].text,'media_scope_denied');
-            }
+          const original=app.media.originalPath(attachment);
+          for(const ref of [foreign,unselected]){
+            const edit=await call({prompt:'unauthorized',image:app.media.originalPath(ref)});
+            assert.equal(edit.isError,true);
+            assert.equal(edit.content[0].text,'media_scope_denied');
           }
+          assert.equal((await call({prompt:'unauthorized',image:attachment})).content[0].text,'invalid_tool_arguments');
           if(!worker){
             for(const [prompt,error] of [['lost','membership_image_result_unconfirmed'],['redirect','membership_image_result_unconfirmed'],['invalid response','membership_image_result_unconfirmed'],['denied','engine_quota_insufficient'],['limited','engine_rate_limited'],['rejected','membership_image_request_rejected']])
               assert.equal((await call({prompt})).content[0].text,error);
-            for(const image of [undefined,attachment]){
+            for(const image of [undefined,original]){
               const rejected=await call({prompt:'misdirected',...(image?{image}:{})});
               assert.equal(rejected.content[0].text,'membership_image_request_rejected');
             }
@@ -484,7 +479,7 @@ test('membership images generate and edit through MCP and publish a link to the 
           for(const editing of [false,true]){
             const prompt=(worker?'worker':'main')+(editing?' edit':' generate');
             const model=(worker!==editing)?models[1]:models[0];
-            const reply=await call({prompt,...(model===models[1]?{model}:{}),...(editing?{image:attachment}:{})});
+            const reply=await call({prompt,...(model===models[1]?{model}:{}),...(editing?{image:original}:{})});
             assert.equal(reply.isError,false,reply.content[0].text);
             const result=JSON.parse(reply.content[0].text);
             assert.equal(result.model,model);assert.equal(result.mime,'image/png');assert.equal(result.sha256,createHash('sha256').update(png).digest('hex'));
@@ -499,7 +494,7 @@ test('membership images generate and edit through MCP and publish a link to the 
           }else{
             const dynamic=(tool:string,args:unknown)=>this.tool({threadId:this.threadId,turnId:this.turnId!,callId:tool,tool,arguments:args}) as Promise<Record<string,string>>;
             answer=`Synthetic image is ready. [${basename(generatedPath!)}](<${pathToFileURL(generatedPath!).href}>)`;
-            await openTaskWorker({call:dynamic},"Generate and edit a synthetic image",'Generate and edit a synthetic image',{attachments:[attachment]});
+            await openTaskWorker({call:dynamic},"Generate and edit a synthetic image",'Generate and edit a synthetic image',{message:'Use '+original});
           }
         });
       }catch(error){errors.push(error);}
@@ -511,8 +506,7 @@ test('membership images generate and edit through MCP and publish a link to the 
     await app.start();
     const attach=(requestId:string)=>{
       const ref=app.media.intent(requestId,'web:'+app.store.meta('mainThread'),'image','fixture.png');
-      app.media.ready(ref,app.media.claim(ref)!,png,'image/png');
-      app.media.derivative(requestId,ref,{bytes:png,mime:'image/png',width:4,height:4,transform:'synthetic-png'});
+      app.media.store(ref,png,'image/png');
       return ref;
     };
     attachment=attach('synthetic-image-user');foreign=attach('unrelated-user');
@@ -689,4 +683,38 @@ test('membership audio is gated by the Token catalog and approval, then delivers
     assert.deepEqual(posts.map(body=>(body as {input:string}).input),[' 原文 😀 ','421','lost','wrong format','stop','worker']);
     assert.ok(app!.history.list(app!.store.meta('mainThread')!).some(message=>message.text.includes('核对编号 '+results.lost.receipt)));
   }finally{await app?.close();}
+});
+
+test('membership reference uploads keep their original JPEG and PNG MIME and bytes',async t=>{
+  const {createMembershipTools}=await import('../src/membership-web-tools.js');
+  const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEElEQVR4nGOI6tkCRwzEcQCU8hmhmgeEcAAAAABJRU5ErkJggg==','base64');
+  const jpeg=Buffer.from([255,216,255,224,0,2,255,217]);
+  const files:{name:string;type:string;bytes:Buffer}[]=[];
+  const gateway=createServer(async(req,res)=>{
+    const chunks=[];for await(const chunk of req)chunks.push(chunk);
+    const form=await new Response(Buffer.concat(chunks),{headers:{'Content-Type':req.headers['content-type']!}}).formData();
+    const image=form.get('image') as File;
+    files.push({name:image.name,type:image.type,bytes:Buffer.from(await image.arrayBuffer())});
+    res.end(JSON.stringify({data:[{b64_json:png.toString('base64')}]}));
+  });
+  await new Promise<void>(ready=>gateway.listen(0,'127.0.0.1',ready));
+  t.after(()=>new Promise<void>(done=>gateway.close(()=>done())));
+  const baseUrl='http://127.0.0.1:'+(gateway.address() as AddressInfo).port+'/v1';
+  const settings={baseUrl,model:'gpt-6.1-terra',effort:'medium',fast:false as const,context:{contextWindow:32768,autoCompactTokenLimit:29000,autoCompactTokenLimitScope:'total' as const}};
+  const previous=process.env.HOMER_DEEPSEEK_TOKEN;
+  process.env.HOMER_DEEPSEEK_TOKEN='synthetic-reference-localhost';
+  t.after(()=>{if(previous===undefined)delete process.env.HOMER_DEEPSEEK_TOKEN;else process.env.HOMER_DEEPSEEK_TOKEN=previous;});
+  const root=mkdtempSync(join(resolve('.codex/scratch'),'member-ref-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const tools=createMembershipTools({runtime:'/synthetic/runtime',workspace:'/synthetic/workspace',codexHome:'/synthetic/codex',codexBin:'/synthetic/bin',
+    model:'synthetic',requiresOpenaiAuth:false,stopGraceMs:100,desktopModelSource:'website',dailyDeepSeek:true,
+    desktopConnection:{main:settings,worker:settings},pauseOldDesktopWork:true,desktopResources:syntheticDesktop(t,root)})!;
+  for(const [bytes,mime] of [[jpeg,'image/jpeg'],[png,'image/png']] as const){
+    await tools.image({prompt:'Synthetic edit',image:'/synthetic/workspace/ref'},path=>{
+      assert.equal(path,'/synthetic/workspace/ref');
+      return {bytes,mime};
+    });
+  }
+  await assert.rejects(tools.image({prompt:'Synthetic edit',image:'/unauthorized'},()=>{throw Error('media_scope_denied');}),/media_scope_denied/);
+  assert.deepEqual(files,[{name:'reference.jpg',type:'image/jpeg',bytes:jpeg},{name:'reference.png',type:'image/png',bytes:png}]);
 });

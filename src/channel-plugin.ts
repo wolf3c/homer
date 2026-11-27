@@ -105,6 +105,11 @@ export class ChannelPlugin {
           receipts TEXT NOT NULL DEFAULT '[]', CHECK((requestId IS NULL) <> (subscriptionId IS NULL)));`);
       if(!this.db.prepare('PRAGMA table_info(channel_outbox)').all().some(column=>column.name==='notice'))
         this.db.exec('ALTER TABLE channel_outbox ADD COLUMN notice TEXT');
+      for(const row of this.db.prepare(`SELECT r.id,r.bindingId FROM telegram_media m JOIN channel_requests r ON r.id=m.requestId
+        JOIN channel_bindings b ON b.id=r.bindingId WHERE m.state='pending' AND b.revokedAt IS NULL`).all()){
+        if(!app.hasAcceptedTelegramImages(String(row.id)))this.telegramNotice(String(row.id),String(row.bindingId),'failure','图片准备已中断，请重发。');
+      }
+      this.db.prepare("UPDATE telegram_media SET state='cleaned',members='[]' WHERE state IN ('pending','failed')").run();
       this.recoverSending();
       app.registerMainPluginTool({...subscriptionTool},(args,context)=>{
         const {taskId,messageId}=args as {taskId:string;messageId?:string};
@@ -504,7 +509,6 @@ export class ChannelPlugin {
   }
 
   acceptedTelegramImages(requestId:string){return this.app.hasAcceptedTelegramImages(requestId);}
-  telegramImageReady(requestId:string,bindingId:string,ref:AttachmentRef){return this.app.telegramImageReady(requestId,bindingId,ref);}
   storeTelegramImage(requestId:string,bindingId:string,ref:AttachmentRef,filename:string,bytes:Buffer,mime:string){
     this.app.storeTelegramImage(requestId,bindingId,ref,filename,bytes,mime);
   }
@@ -671,7 +675,6 @@ export class ChannelPlugin {
     if(this.shutdown||this.changing)return;
     for(const row of this.db.prepare(`SELECT r.id,r.bindingId FROM telegram_media m JOIN channel_requests r ON r.id=m.requestId
       JOIN channel_bindings b ON b.id=r.bindingId WHERE m.state='failed' OR (m.state='pending' AND b.revokedAt IS NOT NULL)`).all()){
-      this.app.discardTelegramImages(String(row.id),String(row.bindingId));
       this.db.prepare("UPDATE telegram_media SET state='cleaned',members='[]' WHERE requestId=?").run(row.id!);
     }
     // Existing outbox entries already own these message IDs in every send state.
@@ -732,12 +735,12 @@ export class ChannelPlugin {
       if(!binding||!message||!this.groupAllowed(binding.id,group)){this.db.prepare("UPDATE channel_outbox SET state='revoked' WHERE messageId=?").run(messageId);return;}
       if(!adapter||this.paused.has(binding.adapterId))return;
       const text='text' in message?message.text:message.status==='failed'?'Homer 未能完成本次请求。':'Homer 已中断本次回复。';
-      const attachments='attachments' in message?message.attachments??[]:[];
+      const attachments='parts' in message&&message.parts?message.parts:'attachments' in message?message.attachments??[]:[];
       const offset=text?1:0,count=offset+attachments.length,ref=attachments[row.nextPart-offset];
       let part:Part;
       try{
         if(row.nextPart===0&&text)part={kind:'text',text};
-        else if(ref)part={kind:'attachment',...this.app.readAttachment({messageId,...ref})};
+        else if(ref)part={kind:'attachment',...('path' in ref?this.app.readChannelFile(ref.path):this.app.readAttachment({messageId,...ref}))};
         else throw Error('channel_message_empty');
       }catch{this.db.prepare("UPDATE channel_outbox SET state='failed' WHERE messageId=?").run(messageId);return;}
       const attemptId=randomUUID();

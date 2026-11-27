@@ -49,15 +49,15 @@ test('Web binary upload -> scoped history -> original thread, safe retry/remove/
   const other=await unrelated.json() as {assetId:string;revision:number};
   assert.notEqual(other.assetId,ref.assetId);
   inspect=async()=>{
-   const read=await app['mediaTool']('inspect_attachment',input.attachments[0]);
-   assert.ok('extraction' in read);
-   assert.partialDeepStrictEqual(read.extraction,{state:'ready',text:fileText});
-   await assert.rejects(app['mediaTool']('inspect_attachment',{assetId:other.assetId,revision:other.revision}),/^Error: media_scope_denied$/);
+   const info=await app['mediaTool']('runtime_capabilities',{});
+   assert.equal(info.media.file.understanding,'read_original_by_path');
+   assert.equal(app.media.read(input.requestId,ref).bytes.toString(),fileText);
+   assert.throws(()=>app.media.read(input.requestId,other),/media_scope_denied/);
   };
   const sent=await fetch(web.url+'/api/messages',{method:'POST',headers:{Origin:web.url,'Content-Type':'application/json'},body:JSON.stringify(input)});assert.equal(sent.status,202);
   await app.idle();assert.ok(inspection);await inspection;
   assert.equal(turns.length,1);
-  assert.match(turns[0]!.text,/inspect_attachment/);
+  assert.doesNotMatch(turns[0]!.text,/inspect_attachment/);
   assert.ok(turns[0]!.text.includes(ref.assetId));
   assert.doesNotMatch(turns[0]!.text,/青铜风车七十六/);
   assert.equal(app.store.meta('mainThread'),'synthetic-upload-main');
@@ -70,24 +70,20 @@ test('Web binary upload -> scoped history -> original thread, safe retry/remove/
   // Prepared synthetic derivatives exercise selection, without a decoder or real model.
   const mixedRequest='mixed-images',png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEElEQVR4nGOI6tkCRwzEcQCU8hmhmgeEcAAAAABJRU5ErkJggg==','base64'),refs=[];
   for(let i=0;i<33;i++){
-   const image=app.media.intent(mixedRequest,'web:synthetic-upload-main','image','image-'+i+'.png');app.media.ready(image,app.media.claim(image)!,png,'image/png');
+   const image=app.media.intent(mixedRequest,'web:synthetic-upload-main','image','image-'+i+'.png');app.media.store(image,png,'image/png');
    refs.push(image);
   }
-  const video=app.media.intent(mixedRequest,'web:synthetic-upload-main','video','synthetic.mp4');app.media.ready(video,app.media.claim(video)!,Buffer.from('synthetic prepared video'),'video/mp4');
-  const frames=[0,12000,24000,36000,48000,59900].map(ms=>'video-frame-'+ms+'ms-v1');
-  for(const transform of frames)app.media.derivative(mixedRequest,video,{bytes:png,mime:'image/png',transform,width:4,height:4});
+  const video=app.media.intent(mixedRequest,'web:synthetic-upload-main','video','synthetic.mp4');app.media.store(video,Buffer.from('synthetic prepared video'),'video/mp4');
   refs.unshift(video);
-  const note=app.media.intent(mixedRequest,'web:synthetic-upload-main','file','empty.txt');app.media.ready(note,app.media.claim(note)!,Buffer.alloc(0),'text/plain');
-  const noFrames=app.media.intent(mixedRequest,'web:synthetic-upload-main','video','unavailable.mp4');app.media.ready(noFrames,app.media.claim(noFrames)!,Buffer.from('synthetic unavailable video'),'video/mp4');
+  const note=app.media.intent(mixedRequest,'web:synthetic-upload-main','file','empty.txt');app.media.store(note,Buffer.alloc(0),'text/plain');
+  const noFrames=app.media.intent(mixedRequest,'web:synthetic-upload-main','video','unavailable.mp4');app.media.store(noFrames,Buffer.from('synthetic unavailable video'),'video/mp4');
   const originals=refs.slice(1);refs.push(note,noFrames);
   inspect=async()=>{};app.submitMessage({requestId:mixedRequest,text:'Synthetic mixed image input',attachments:refs});await app.idle();
   const images=turns.at(-1)!.images??[];
-  assert.deepEqual(images.map(image=>'path' in image&&basename(image.path)),[
-   ...frames.map(frame=>video.assetId+'.'+frame),...originals.map(ref=>ref.assetId)
-  ]);
-  assert.ok(turns.at(-1)!.text.includes('第 6 张图：'+video.assetId+'@1，视频抽帧 video-frame-59900ms-v1'));
-  assert.ok(turns.at(-1)!.text.includes(noFrames.assetId+'@1：没有可提交的视频帧'));
-  assert.match(turns.at(-1)!.text,new RegExp('第 7 张图[^\\n]*'+refs[1]!.assetId));
+  assert.deepEqual(images.map(image=>'path' in image&&basename(image.path)),originals.map(ref=>ref.assetId));
+  assert.doesNotMatch(turns.at(-1)!.text,/视频抽帧|没有可提交的视频帧|第 7 张图/);
+  assert.match(turns.at(-1)!.text,new RegExp(video.assetId));
+  assert.match(turns.at(-1)!.text,new RegExp(noFrames.assetId));
   assert.deepEqual(readTestConversation(app).messages.find(m=>m.role==='user'&&m.requestId===mixedRequest)?.attachments?.map(({assetId,revision})=>({assetId,revision})),refs);
   failed=true;inspect=async()=>{};
   const failure=await app.message('Synthetic native failure','native-failure');

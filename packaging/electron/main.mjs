@@ -1212,6 +1212,18 @@ ipcMain.handle('homer:elicitation-link',async(event,action,ticket,address)=>{
  confirmedElicitationLink=undefined;
  try{await shell.openExternal(url.href);return true;}catch{return false;}
 });
+ipcMain.handle('homer:files:select',async(event,input,dropped)=>{
+ const frame=event.senderFrame,navigation=permissionNavigation;
+ if(!permissionCaller(event,frame)||!input||typeof input.threadId!=='string'||typeof input.requestId!=='string')throw Error('media_scope_denied');
+ const picked=dropped===undefined?await dialog.showOpenDialog(window,{properties:['openFile','multiSelections']}):{filePaths:dropped,canceled:false};
+ if(picked.canceled)return [];
+ if(navigation!==permissionNavigation||!permissionCaller(event,frame))throw Error('media_scope_denied');
+ const response=await fetch(origin+'/api/uploads/local',{method:'POST',headers:{'X-Homer-Desktop-Access':desktopAccessToken,Origin:origin,'Content-Type':'application/json'},
+  body:JSON.stringify({threadId:input.threadId,requestId:input.requestId,paths:picked.filePaths})});
+ const result=await response.json();
+ if(!response.ok)throw Error(result.error??'web_upload_failed');
+ return result;
+});
 function createWindow(){
  settingsSubscriber=undefined;
  captureSubscriber=undefined;cancelDesktopCapture();
@@ -1234,7 +1246,7 @@ function createWindow(){
   return result;
  },
  permissionEvent:input=>{if(!child?.stdin?.writable||closed||quitPending)return false;child.stdin.write(JSON.stringify({kind:'browser_permission',input})+'\n');return true;},
- fetchMessageFile:(threadId,{messageId,destination},resource)=>fetch(origin+'/api/preview/message-file',{method:'POST',headers:{'X-Homer-Desktop-Access':desktopAccessToken,Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({threadId,messageId,destination,resource})}),fetchAttachment:(source,resource)=>{
+ fetchMessageFile:(threadId,{messageId,destination},resource,path)=>fetch(origin+(path?'/api/preview/agent-file':'/api/preview/message-file'),{method:'POST',headers:{'X-Homer-Desktop-Access':desktopAccessToken,Origin:origin,'Content-Type':'application/json'},body:JSON.stringify(path?{path,resource}:{threadId,messageId,destination,resource})}),fetchAttachment:(source,resource)=>{
   const path='/api/media/'+[source.messageId,source.assetId,source.revision].map(encodeURIComponent).join('/')+(resource?'/resource/'+encodeURIComponent(resource):'');
   return fetch(origin+path,{headers:{'X-Homer-Desktop-Access':desktopAccessToken,Origin:origin}});
  }});
@@ -1245,7 +1257,7 @@ function createWindow(){
   try{
    const target=new URL(details.url);
    if(desktopAccessToken&&owned(details.url)&&target.pathname.startsWith('/api/')
-    &&!['/api/preview/message-file/open','/api/preview/message-file/reveal'].includes(target.pathname)
+    &&!['/api/preview/message-file/open','/api/preview/message-file/reveal','/api/preview/agent-file','/api/uploads/local'].includes(target.pathname)
     &&(!target.search||webMediaRoute(details.method,target)?.preview)
     &&['xhr','image','media','other'].includes(details.resourceType)&&details.initiatorOrigin===origin
     &&permissionCaller({sender:details.webContents,senderFrame:details.frame},details.frame))

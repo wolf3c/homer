@@ -32,12 +32,11 @@ test('draft image preview is available only to its original unsubmitted upload a
   const firstImage=await app.uploadAttachment({...sentScope,uploadId:'preview-submitted-first',filename:'other.png',data:bytes.toString('base64')});
   const screenshot={kind:'image' as const,source:{kind:'draft-image' as const},image:sentImage,width:32,height:32,annotations:[{id:'area',region:{x:0,y:0,width:10,height:10},comment:'核对报错'}],ax:[{role:'AXStaticText',value:'Synthetic E101'}]};
   const input={requestId:sentScope.requestId,text:'synthetic',attachments:[firstImage,sentImage],resourceReferences:[screenshot]};
-  assert.throws(()=>app.submitMessage({...input,resourceReferences:[{...screenshot,width:33}]}),/preview_source_mismatch/);
   assert.throws(()=>app.submitMessage({...input,requestId:'foreign-screenshot-request'}),/media_scope_denied/);
-  const originalReads=new Map<string,number>(),nativeImages=app.media.nativeImages.bind(app.media);
-  app.media.nativeImages=(requestId,ref)=>{
+  const originalReads=new Map<string,number>(),originalPath=app.media.originalPath.bind(app.media);
+  app.media.originalPath=ref=>{
    originalReads.set(ref.assetId,(originalReads.get(ref.assetId)??0)+1);
-   return nativeImages(requestId,ref);
+   return originalPath(ref);
   };
   app.submitMessage(input);
   assert.notEqual((await preview({...sentScope,...sentImage})).status,200);await app.idle();
@@ -45,6 +44,6 @@ test('draft image preview is available only to its original unsubmitted upload a
   assert.deepEqual([originalReads.get(firstImage.assetId),originalReads.get(sentImage.assetId)],[1,1]);
   assert.match(turns.at(-1)!.text,/AX 摘录.*来源材料/);
   assert.match(turns.at(-1)!.text,/Synthetic E101/);
-  assert.ok(turns.at(-1)!.text.includes(`第 2 张图：${sentImage.assetId}@${sentImage.revision}`));
+  assert.ok(turns.at(-1)!.text.includes('Image #2'));
  }finally{await web?.close();await app.close();rmSync(root,{recursive:true,force:true});}
 });

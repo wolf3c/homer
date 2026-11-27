@@ -6,7 +6,6 @@ import {assertWindowsPrivate} from '../scripts/windows-security.mjs';
 import {codexProxyEnvironment} from './engine.js';
 import {writeChannelConfig} from './channel-config.js';
 import type {ChannelAdapter, ChannelAddress, ChannelHealth, ChannelPacket, ChannelPlugin, TelegramImage} from './channel-plugin.js';
-import {imageThumbnail} from './media-decode.js';
 import {detectMedia,imageDimensions,MEDIA_POLICY} from './media-policy.js';
 import {MediaWorkQueue} from './media-work.js';
 import {telegramReplyContext,type TelegramContextMessage} from './telegram-context.js';
@@ -170,8 +169,7 @@ export class TelegramChannel implements ChannelAdapter {
   private readonly imageWork=new MediaWorkQueue(MEDIA_POLICY.concurrency,32);
 
   constructor(bots:unknown,private readonly http:typeof fetch,
-    private readonly openUpstream?:(token:string,signal:AbortSignal)=>TelegramUpstream|Promise<TelegramUpstream|undefined>,
-    private readonly verifyImage:(bytes:Buffer,mime:string,signal:AbortSignal)=>Promise<unknown>=async(bytes,mime,signal)=>imageThumbnail(bytes,mime,signal)){
+    private readonly openUpstream?:(token:string,signal:AbortSignal)=>TelegramUpstream|Promise<TelegramUpstream|undefined>){
     for(const bot of parseTelegramAccounts(bots))this.bots.set(telegramBotId(bot.token),bot);
   }
 
@@ -236,7 +234,6 @@ export class TelegramChannel implements ChannelAdapter {
     if(!stillImage(mime))throw Error('telegram_image_invalid');
     const dims=imageDimensions(bytes,mime);
     if(!dims?.width||!dims.height||dims.width*dims.height>MEDIA_POLICY.maxPixels)throw Error('media_pixel_limit');
-    await this.verifyImage(bytes,mime,signal);
     signal.throwIfAborted();
     return {bytes,mime,filename:image.filename||(mime==='image/png'?'图片.png':'图片.jpg')};
   }
@@ -255,18 +252,7 @@ export class TelegramChannel implements ChannelAdapter {
       try{
         if(members.some(member=>!member.image))throw Error('telegram_image_type');
         for(const {image,ref} of members){
-          if(plugin.telegramImageReady(requestId,bindingId,ref))continue;
-          const file=await this.imageWork.run(async()=>{
-            for(let attempt=1;;attempt++){
-              try{return await this.downloadImage(token,image!,AbortSignal.any([budget,AbortSignal.timeout(MEDIA_POLICY.downloadTimeoutMs)]));}
-              catch(error){
-                if(budget.aborted||attempt>=MEDIA_POLICY.attempts||!(error instanceof Error)||
-                  (error.message!=='telegram_api_unavailable'&&!(error instanceof TelegramRejected&&error.status===429)))throw error;
-                const delay=error instanceof TelegramRejected?error.retryAfter*1000:250;
-                await wait(Math.min(delay,Math.max(0,deadline-Date.now())),undefined,{signal:budget});
-              }
-            }
-          },budget);
+          const file=await this.imageWork.run(()=>this.downloadImage(token,image!,AbortSignal.any([budget,AbortSignal.timeout(MEDIA_POLICY.downloadTimeoutMs)])),budget);
           budget.throwIfAborted();
           plugin.storeTelegramImage(requestId,bindingId,ref,file.filename,file.bytes,file.mime);
         }
@@ -279,10 +265,6 @@ export class TelegramChannel implements ChannelAdapter {
         if(signal.aborted)return;
         const code=error instanceof Error?error.message:'';
         if(plugin.acceptedTelegramImages(requestId)){plugin.finishTelegramImages(requestId,bindingId);continue;}
-        if(code==='main_inbox_capacity'||code==='main_engine_unavailable'){
-          await wait(Math.min(250,remaining),undefined,{signal});
-          continue;
-        }
         notice=budget.aborted?'图片准备超时，请重发。'
           :code==='media_size_limit'||code==='media_message_size_limit'?'图片超过下载或附件容量上限，请缩小后重发。'
           :code==='telegram_image_type'?'本次含无法读取的图片或其他媒体，请仅发送 JPEG 或 PNG 图片。'

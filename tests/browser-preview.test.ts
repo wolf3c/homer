@@ -153,15 +153,10 @@ test('document links reuse exact message file authority and open HTML without a 
   });
   await f.app.message('交付方案和演示','deliver-linked-files');
   const reply=f.app.store.db.prepare('SELECT replyId FROM conversation_inputs WHERE requestId=?').get('deliver-linked-files')?.replyId as string;
-  assert.deepEqual(f.app.finalAttachmentDestinations(reply),[url(plan),url(demo)]);
-  writeFileSync(demo,'原件已变化');
+  assert.deepEqual(f.app.finalAttachmentDestinations(reply),[]);
+  writeFileSync(demo,'<!doctype html><p>原件已变化</p>');
   assert.deepEqual(await f.app.openBrowserPreview({threadId,source:source(reply),href:'demo.html'}),{page:{id:'opened'}});
-  assert.match(f.app.readMessageFile({threadId,messageId:reply,destination:url(demo)}).bytes.toString(),/<p>demo<\/p>/);
-  const attachments=f.app.history.message(reply)!.attachments!;
-  f.app.history.record('published-attachments',threadId,'方案和演示见附件');
-  f.app.store.db.prepare('INSERT INTO conversation_attachments VALUES(?,?)').run('published-attachments',JSON.stringify(attachments));
-  const ref={...attachments[0]!,messageId:'published-attachments'},document=f.app.readAttachment(ref);
-  assert.deepEqual(await f.app.openBrowserPreview({threadId,source:{...ref,kind:'attachment',title:document.filename,sha256:document.sha256},href:'demo.html'}),{page:{id:'opened'}});
+  assert.match(f.app.readMessageFile({threadId,messageId:reply,destination:url(demo)}).bytes.toString(),/原件已变化/);
  }finally{await f.close();}
 });
 
@@ -183,15 +178,13 @@ test('document links keep the attachment resource rules for each original format
     const requestId='deliver-'+filename.replace('.','-');
     await f.app.message('交付来源',requestId);
     const messageId=f.app.store.db.prepare('SELECT replyId FROM conversation_inputs WHERE requestId=?').get(requestId)?.replyId as string;
-    const ref=f.app.history.message(messageId)!.attachments![0]!;
-    const file=f.app.readAttachment({...ref,messageId});
-    const source={kind:'attachment',...ref,messageId,title:file.filename,sha256:file.sha256};
+    const source={kind:'message-file',messageId,destination:pathToFileURL(path).href,title:filename};
     const request={threadId,source,href:'demo.html'};
     if(filename.endsWith('.html')){
-      const result=await f.app.openBrowserPreview(request) as {page:{resource:string;show:boolean}};
-      assert.equal(result.page.resource,'demo.html');
+      const result=await f.app.openBrowserPreview(request) as {page:{source:{resource:string};show:boolean}};
+      assert.equal(result.page.source.resource,'demo.html');
       assert.equal(result.page.show,false);
-    }else await assert.rejects(f.app.openBrowserPreview(request),/media_preview_unavailable/);
+    }else await assert.rejects(f.app.openBrowserPreview(request),/message_file_scope_denied/);
   }
  }finally{await f.close();}
 });

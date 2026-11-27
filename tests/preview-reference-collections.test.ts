@@ -187,11 +187,11 @@ test('mixed intake rejects any forged source atomically while keeping independen
  const text:ResourceReference={kind:'text',source:source('text'),annotations:[{id:'t',text:'Trusted excerpt',comment:'Text note'}]};
  const html:ResourceReference={kind:'web',source:{...source('html'),title:'Page.html'},annotations:[{id:'h',element:'h1',elementPath:'h1',comment:'HTML note',x:1,y:1}]};
  const image:ResourceReference={kind:'image',source:source('image'),image:asset,width:20,height:10,annotations:[{id:'i',region:{x:1,y:1,width:2,height:2},comment:'Image note'}]};
- let published=true,imageHash='a'.repeat(64),dimensions={width:20,height:10},fileReads=0;
+ let published=true,imageHash='a'.repeat(64),fileReads=0;
  const owner={validateBrowserSource:(Homer.prototype as any).validateBrowserSource,history:f.history,readAttachment:({messageId:id}:{messageId:string})=>{
   fileReads++;if(!published)throw Error('media_scope_denied');
   return {sha256:'a'.repeat(64),filename:id==='html'?'Page.html':'同名.txt',mime:id==='html'?'text/html':'text/plain',data:Buffer.from('Trusted excerpt').toString('base64')};
- },media:{asset:()=>({kind:'image',hash:imageHash,bindingId:'web:'+thread}),imageSize:()=>dimensions}};
+ },media:{asset:()=>({kind:'image',hash:imageHash,bindingId:'web:'+thread})}};
  const validate=(Homer.prototype as unknown as {validateResourceReference:(thread:string,input:ConversationInput,reference:ResourceReference)=>void}).validateResourceReference;
  const inputs=new MainInputs(f.tasks,f.history,input=>{f.history.validateQuotes(thread,input);for(const ref of referencesOf(input))validate.call(owner,thread,input,ref);});
  const input:ConversationInput={requestId,text:'Body',quote,resourceReferences:[text,html,image],attachments:[asset]};
@@ -204,7 +204,6 @@ test('mixed intake rejects any forged source atomically while keeping independen
   reject({...input,quote:{...quote,messageId:f.history.add('other-thread','visible message')}},/quote_source_mismatch/);
   for(const bad of [{...text,source:{...text.source,sha256:'b'.repeat(64)}},{...text,source:{...text.source,title:'wrong.txt'}},{...text,annotations:[{id:'x',text:'forged excerpt',comment:'note'}]}])reject({...input,resourceReferences:[bad as ResourceReference,html,image]},/preview_source_mismatch/);
   published=false;reject(input,/media_scope_denied/);published=true;
-  dimensions={width:21,height:10};reject(input,/preview_source_mismatch/);dimensions={width:20,height:10};
   imageHash='b'.repeat(64);reject(input,/preview_source_mismatch/);imageHash='a'.repeat(64);
   reject({...input,attachments:[]},/preview_image_missing/);
   const before=fileReads;assert.equal(inputs.accept(input).fresh,true);assert.equal(fileReads-before,3,'each resource verified once');
@@ -235,11 +234,11 @@ test('dispatch excludes an unauthorized reference and its image but keeps user i
  const owner={validateResourceReference(_thread:string,_input:ConversationInput,reference:ResourceReference){
   if(reference.source.kind==='attachment'&&reference.source.messageId==='revoked')throw Error('media_scope_denied');
  }};
- const project=(Homer.prototype as unknown as {previewDispatch:(thread:string,input:ConversationInput)=>{context:string;attachments:ConversationInput['attachments']}}).previewDispatch;
+ const project=(Homer.prototype as unknown as {previewDispatch:(thread:string,input:ConversationInput)=>{describe:((label:()=>string)=>string)[];attachments:ConversationInput['attachments']}}).previewDispatch;
  const projected=project.call(owner,'thread',input);
- assert.match(projected.context,/Keep my note/);
- assert.match(projected.context,/备注 allowed/);
- assert.doesNotMatch(projected.context,/同名\.txt（revoked/);
+ assert.match(projected.describe.map(describe=>describe(()=>'Image #1')).join('\n'),/Keep my note/);
+ assert.match(projected.describe.map(describe=>describe(()=>'Image #1')).join('\n'),/备注 allowed/);
+ assert.doesNotMatch(projected.describe.map(describe=>describe(()=>'Image #1')).join('\n'),/同名\.txt（revoked/);
  assert.deepEqual(projected.attachments,[independent]);
  assert.deepEqual(input.attachments,[image,independent]);
 });
@@ -254,7 +253,7 @@ test('local image annotations require a content digest and distinguish versions 
  assert.notEqual(referenceKey(accepted),referenceKey(parseResourceReference({...reference,source:{...source,sha256:'b'.repeat(64)}})));
 });
 
-test('queued web screenshots remain opt-in tool input and missing images keep the note',()=>{
+test('web screenshots carry the same original reference and native input ordinal',()=>{
  const image={assetId:'asset-00000000-0000-4000-8000-000000000001',revision:1};
  const other={assetId:'asset-00000000-0000-4000-8000-000000000002',revision:1};
  const input=conversationInput({requestId:'web-shot',text:'Review',attachments:[image,other],resourceReferences:[{
@@ -262,20 +261,10 @@ test('queued web screenshots remain opt-in tool input and missing images keep th
   annotations:[{id:'n1',element:'address',elementPath:'#address',comment:'Keep my note',x:0,y:0,screenshot:{...image,width:800,height:600,region:{x:0,y:0,width:8,height:6}}}],
  }]});
  const prototype=Homer.prototype as any;
- let available=true;
- const owner={
-  webScreenshotAvailable:prototype.webScreenshotAvailable,
-  validateResourceReference(){},
-  media:{validate(){},validateAttachments(){if(!available)throw Error('media_scope_denied');}},
- };
- const project=()=>prototype.previewDispatch.call(owner,'thread',input);
- assert.deepEqual(project().attachments,[other]);
- assert.match(project().context,new RegExp(image.assetId));
- available=false;
- assert.deepEqual(prototype.queuePreviewAttachments.call(owner,input),[other]);
- assert.deepEqual(project().attachments,[other]);
- assert.match(project().context,/Keep my note/);
- assert.doesNotMatch(project().context,new RegExp(image.assetId));
+ const projected=prototype.previewDispatch.call({validateResourceReference(){}},'thread',input);
+ assert.deepEqual(projected.attachments,[image,other]);
+ assert.match(projected.describe[0](()=> 'Image #1'),/Image #1/);
+ assert.match(projected.describe[0](()=> 'Image #1'),/Keep my note/);
 });
 
 test('diff excerpts keep exact paths from Git and unified file headers',()=>{

@@ -1,7 +1,10 @@
 import{createHash}from'node:crypto';
 import{constants,openSync,closeSync,fstatSync,readFileSync,writeFileSync,realpathSync,existsSync,unlinkSync}from'node:fs';
-import{resolve,join}from'node:path';
+import{resolve,join,basename,extname,isAbsolute}from'node:path';
 import{crc32}from'node:zlib';
+import{pathToFileURL}from'node:url';
+import type{TurnResult}from'./engine.js';
+import{inside}from'./files.js';
 import{MEDIA_POLICY,detectMedia,imageDimensions}from'./media-policy.js';
 const hash=(value:string|Buffer)=>createHash('sha256').update(value).digest('hex');
 function completePng(bytes:Buffer){
@@ -17,11 +20,31 @@ function completePng(bytes:Buffer){
  }
  return false;
 }
-// Consume the current native item, never an arbitrary savedPath or credentials.
-// The native original remains untouched. No authority or publication is created.
-export function materializeNativeImage(cwd:string,thread:string,item:string,encoded:string){
+export function materializeNativeImage(cwd:string,thread:string,item:string,encoded:string,savedPath?:unknown,codexHome?:string){
  if(!thread||!item||thread.length>200||item.length>200)throw Error('native_image_output_invalid');
- return materializePng(cwd,'native-image-'+hash(thread+'\0'+item).slice(0,24)+'.png',encoded);
+ if(typeof savedPath==='string'&&isAbsolute(savedPath)&&
+    (inside(cwd,savedPath)||codexHome&&inside(join(codexHome,'generated_images'),savedPath))&&/\.png$/i.test(extname(savedPath))){
+  let fd:number|undefined;
+  try{
+   if(realpathSync.native(savedPath)!==savedPath)throw Error('native_image_output_invalid');
+   fd=openSync(savedPath,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+   const stat=fstatSync(fd);
+   if(!stat.isFile()||stat.nlink!==1||stat.size>MEDIA_POLICY.imageBytes)throw Error('native_image_output_invalid');
+   const bytes=readFileSync(fd);
+   if(bytes.length===stat.size&&detectMedia(bytes)==='image/png'&&completePng(bytes))
+    return {path:savedPath,filename:basename(savedPath),sha256:hash(bytes),bytes:bytes.length,mime:'image/png',fallback:false};
+  }catch{/* The native item may provide its output inline instead. */}
+  finally{if(fd!==undefined)closeSync(fd);}
+ }
+ const file=materializePng(cwd,'native-image-'+hash(thread+'\0'+item).slice(0,24)+'.png',encoded);
+ return {...file,path:join(cwd,file.filename),fallback:true};
+}
+
+// Keep paths for inline outputs available in the completion report.
+export function nativeImageOutputReport(text:string,result:TurnResult){
+ const notes=(result.nativeOutputPaths??[]).map(path=>`[${basename(path)}](<${pathToFileURL(path).href}>)`);
+ if(result.nativeOutputError)notes.push('部分图片生成输出未能保存为可交付文件（'+result.nativeOutputError+'）。');
+ return notes.length?[text,...notes].filter(Boolean).join('\n\n'):text;
 }
 
 export function materializePng(cwd:string,filename:string,encoded:string){

@@ -12,22 +12,17 @@ import type {AttachmentRef} from '../src/media-store.js';
 
 // Requirement-derived fixture: scratch DB, injected Engine, localhost HTTP only.
 // No account, Keychain, actual model or external channel is constructed.
-test('Web image input and message attachment inspection retain source dimensions and accurate capabilities',async()=>{
+test('Web image input and final file links retain source dimensions and accurate capabilities',async()=>{
  assert.ok(ffmpegPath);
  const bytes=await mediaProcess(ffmpegPath,['-v','error','-filter_threads','1','-f','lavfi','-i','color=c=blue:s=4096x256','-frames:v','1','-f','image2pipe','-vcodec','png','-threads','1','pipe:1'],Buffer.alloc(0),1024*1024);
  const parent=resolve('.codex/scratch/web-upload-host');mkdirSync(parent,{recursive:true});const root=mkdtempSync(join(parent,'image-resolution-'));
  const requestId='synthetic-resolution-request',path=join(root,'workspace','prepared.png');
- let turnSequence=0;let fixtureError:unknown;let seenText='',seenImage:Buffer|undefined,upload:AttachmentRef,delivered:AttachmentRef;
- const inspectedImages:Buffer[]=[];
+ let turnSequence=0;let fixtureError:unknown;let seenText='',seenImage:Buffer|undefined,upload:AttachmentRef;
  class Engine extends EventEmitter{
   threadId='synthetic-resolution-main';turnId?:string;async start(){return this.threadId;}async imageCapability(){return false;}
   async turn(text:string,options?:{images?:EngineImage[];onStarted?:(id:string)=>void}):Promise<TurnResult>{
    this.turnId='synthetic-resolution-turn-'+ ++turnSequence;options?.onStarted?.(this.turnId);
    try{
-    const owner=app as unknown as {mediaTool(name:string,args:AttachmentRef):Promise<{mediaContent:{type:string;data?:string}[]}>};
-    const result=await owner.mediaTool('inspect_attachment',options?.images?.length?upload:delivered);
-    const image=result.mediaContent.find(item=>item.type==='image');assert.ok(image?.data);
-    inspectedImages.push(Buffer.from(image.data,'base64'));
     if(!options?.images?.length)return {status:'completed',text:'合成图片已检查'};
     seenText=text;const input=options.images[0]!;assert.ok('path' in input);seenImage=readFileSync(input.path);
     writeFileSync(path,bytes);
@@ -47,22 +42,18 @@ test('Web image input and message attachment inspection retain source dimensions
   assert.deepEqual(app.media.read(requestId,upload).bytes,bytes);
   const {replyId}=app.submitMessage({requestId,text:'检查合成图片',attachments:[upload]});await app.idle();
   assert.ifError(fixtureError);
-  const attachments=app.history.message(replyId)?.attachments??[];
-  assert.equal(attachments.length,1);delivered=attachments[0]!;
-  assert.deepEqual(Buffer.from(app.readAttachment({messageId:replyId,...delivered}).data,'base64'),bytes);
-  await app.message('检查已交付图片','synthetic-inspect-delivery');
-  assert.ifError(fixtureError);assert.ok(seenImage);assert.equal(inspectedImages.length,2);
-  for(const image of [seenImage,...inspectedImages])assert.deepEqual(imageDimensions(image,'image/png'),{width:4096,height:256});
-  assert.doesNotMatch(seenText,/2048/);assert.deepEqual(seenImage,bytes);assert.match(seenText,/引擎可能缩放、拒绝或省略/);assert.equal(app.store.meta('mainThread'),'synthetic-resolution-main');
+  assert.equal(app.history.message(replyId)?.attachments,undefined);
+  assert.deepEqual(app.readMessageFile({threadId:'synthetic-resolution-main',messageId:replyId,destination:pathToFileURL(path).href}).bytes,bytes);
+  assert.ok(seenImage);assert.deepEqual(imageDimensions(seenImage,'image/png'),{width:4096,height:256});
+  assert.doesNotMatch(seenText,/2048|inspect_attachment/);assert.deepEqual(seenImage,bytes);assert.equal(app.store.meta('mainThread'),'synthetic-resolution-main');
   const brokenScope={threadId:'synthetic-resolution-main',requestId:'incomplete-preview'};
   const broken=await app.uploadAttachment({...brokenScope,uploadId:'broken-image',filename:'broken.png',data:bytes.subarray(0,8).toString('base64')});
-  assert.equal(broken.state,'ready');assert.throws(()=>app.readDraftImage({...brokenScope,...broken}),/media_preview_unavailable/);
-  app.media.reconcile();assert.equal(app.media.state(brokenScope.requestId,[broken]),'ready');
-  assert.deepEqual(readFileSync(app.media.nativeImages(brokenScope.requestId,broken)[0]!.path),bytes.subarray(0,8));
+  assert.equal(broken.state,'ready');assert.equal(app.readDraftImage({...brokenScope,...broken}).data,bytes.subarray(0,8).toString('base64'));
+  assert.deepEqual(readFileSync(app.media.originalPath(broken)),bytes.subarray(0,8));
  }finally{await app.close();rmSync(root,{recursive:true,force:true});}
 });
 
-test('request-sourced screenshots lose Worker access on revocation and an expired queued screenshot leaves its note',async()=>{
+test('request-sourced screenshots keep their native ordinal and enforce the original source for export',async()=>{
  const {fixture,until}=await import('./fixtures/worker-chat-host.js');
  const f=fixture();
  let unblock:(()=>void)|undefined;
@@ -81,7 +72,7 @@ test('request-sourced screenshots lose Worker access on revocation and an expire
   f.setScript(async(main,text)=>{
    if(text.includes('Inspect authorized screenshot')){
     const {taskId}=await main.call('task_create',{title:'Inspect screenshot',goal:'Inspect screenshot'});
-    await main.call('worker_open',{taskId,attachments:[image]});
+    await main.call('worker_open',{taskId,message:'Read '+f.app.media.originalPath(image)});
    }
    if(text==='Hold queue')await new Promise<void>(resolve=>{unblock=resolve;});
    return {status:'completed',text:'Synthetic reply'};
@@ -89,25 +80,20 @@ test('request-sourced screenshots lose Worker access on revocation and an expire
   f.app.submitMessage(input('web-screenshot',image,'Inspect authorized screenshot'));
   await until(()=>f.engines.some(engine=>engine.options.role==='worker'&&engine.finish));
   const worker=f.engines.find(engine=>engine.options.role==='worker')!;
-  const {mcpCall}=await import('./fixtures/host-mcp-call.js');
-  const args=worker.options.interactionMcp!.args;
-  const inspect=async(id:string)=>{
-   worker.emit('hostMcpToolStarted',{threadId:worker.threadId,turnId:worker.turnId,itemId:id,tool:'inspect_attachment',arguments:image});
-   return mcpCall(args[args.indexOf('worker')-1]!,'inspect_attachment',image,{callId:id,'x-codex-turn-metadata':{turn_id:worker.turnId}});
-  };
-  const granted=await inspect('read-source-frame');
-  assert.equal(granted.error,undefined);
-  assert((granted.result.content??granted.result.mediaContent).some((item:{type:string})=>item.type==='image'));
+  const path=f.app.media.originalPath(image);
+  const granted=await worker.call('stage_file_result',{path,filename:'viewport.png'});
+  assert.deepEqual(readFileSync(granted.path),bytes);
+  assert.match(f.inputs.find(text=>text.includes('Inspect authorized screenshot'))!,/Image #1/);
 
   const queued=await upload('web-queued');
   const holding=f.app.message('Hold queue','web-queue-hold');
   await until(()=>!!unblock);
   f.app.submitMessage(input('web-queued',queued,'Keep queued screenshot note'));
-  f.app.media.revoke('web-queued');
+  rmSync(f.app.media.originalPath(queued));
   unblock!();
   await holding;
-  await until(()=>f.inputs.some(text=>text.includes('Keep queued screenshot note')&&text.includes('截图不可用')));
+  await until(()=>f.inputs.some(text=>text.includes('Keep queued screenshot note')&&text.includes('Image #1')));
   assert(f.app.history.revokeMessage(threadId,f.app.history.inputs(threadId,['web-origin']).get('web-origin')!.id));
-  assert.equal((await inspect('revoked-source-frame')).error,'media_scope_denied');
+  await assert.rejects(worker.call('stage_file_result',{path,filename:'revoked.png'}),/preview_source_mismatch|media_scope_denied/);
  }finally{unblock?.();await f.close();}
 });

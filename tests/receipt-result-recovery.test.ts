@@ -1,7 +1,7 @@
 // Durable native call identity and raw-message transactions; no model/account.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {writeFileSync} from 'node:fs';
+import {writeFileSync,readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {INTERACTION_LIMITS} from '../src/interaction-limits.js';
@@ -121,7 +121,6 @@ test('an unknown native terminal and restart preserve the historical message, re
   assert.deepEqual(committed?.attachments,sent.attachments);
   const data=f.app.readAttachment({messageId:sent.messageId,...sent.attachments[0]!}).data;
   assert.equal(Buffer.from(data,'base64').toString(),'# Preserved bytes');
-  assert.equal(f.app.media.gc(Date.now()+31*86400000),0);
 
   f.app.store.db.prepare("UPDATE operations SET responseJson=NULL WHERE id=?").run(operationKey);
   assert.equal(f.app.tasks.inspectOperation(actor,operationKey).operations[0]!.response,null);
@@ -152,8 +151,7 @@ test('restart clears accepted historical send and attachment intents without pub
    assert.equal(JSON.parse(operation.detailsJson).failureCode,'message_not_committed');
   }
   assert.equal(f.app.tasks.operation(send).responseJson,null);
-  assert.equal(f.app.store.db.prepare('SELECT count(*) n FROM media_pins').get()?.n,0);
-  assert.throws(()=>f.app.media.readAttachment(ref),/media/);
+  assert.equal(f.app.media.readAttachment(ref).bytes.toString(),'# Uncommitted');
   assert.equal(f.app.history.list(f.app.store.meta('mainThread')!).filter(message=>message.attachments?.length).length,0);
  }finally{await f.close();}
 });
@@ -166,7 +164,7 @@ test('equal raw bodies from different Workers retain distinct messages and both 
  }finally{f.close();}
 });
 
-test('final transaction failure rolls back the reply and collects only failed staging',async()=>{
+test('final transaction failure rolls back publication and preserves the underlying original',async()=>{
  const f=hostFixture();
  try{
   await f.app.start();
@@ -174,8 +172,7 @@ test('final transaction failure rolls back the reply and collects only failed st
   f.setScript(async ()=>({status:'completed',text,messages:[{itemId:'report',phase:'final_answer',text}]}));
   writeFileSync(report,'# Original report');
   await f.app.message('Publish original report','original-request');
-  const thread=f.app.store.meta('mainThread')!,deliveries=()=>f.app.history.list(thread).filter(message=>message.attachments?.length);
-  const original=deliveries()[0]!;
+  const deliveries=()=>f.app.store.db.prepare("SELECT 1 FROM operations WHERE kind='request_final'").all();
 
   writeFileSync(report,'# Updated report');
   f.app.store.db.exec("CREATE TEMP TRIGGER reject_final BEFORE INSERT ON operations WHEN NEW.kind='request_final' BEGIN SELECT RAISE(ABORT,'synthetic_commit_failure'); END");
@@ -185,17 +182,13 @@ test('final transaction failure rolls back the reply and collects only failed st
   assert.equal(reply.status,'interrupted');
   assert.equal(reply.operationKey,null);
   assert.equal(reply.attachments,undefined);
-  const stage=f.app.store.db.prepare("SELECT state,detailsJson FROM operations WHERE kind='attachment_stage' AND state='failed'").get()!;
-  assert.equal(JSON.parse(String(stage.detailsJson)).failureCode,'message_not_committed');
-  assert.equal(f.app.store.db.prepare("SELECT count(*) n FROM media_assets WHERE originOperationKey IS NOT NULL AND state='deleted'").get()!.n,1);
-  assert.equal(f.app.media.gc(),0);
-  assert.equal(f.app.media.readAttachment(original.attachments![0]!).bytes.toString(),'# Original report');
-  assert.deepEqual(deliveries().map(message=>message.requestId),['original-request']);
+  assert.equal(f.app.store.db.prepare("SELECT count(*) n FROM media_assets").get()?.n,0);
+  assert.equal(readFileSync(report,'utf8'),'# Updated report');
+  assert.equal(deliveries().length,1);
 
   await f.restart();
   await f.app.message('Authorize a new delivery','new-authorized-action');
-  assert.deepEqual(deliveries().map(message=>message.requestId),['original-request','new-authorized-action']);
-  assert.equal(f.app.media.readAttachment(deliveries()[1]!.attachments![0]!).bytes.toString(),'# Updated report');
+  assert.equal(deliveries().length,2);
  }finally{await f.close();}
 });
 

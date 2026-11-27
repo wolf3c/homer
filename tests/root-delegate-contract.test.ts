@@ -33,7 +33,7 @@ test('first dispatch records the later input atomically and preserves registrati
   const original=f.tasks.version(created.taskId,1);
   const next=f.source('source:start','Start this review'),actor={...f.actor,inputMessageId:next.messageId,sourceRequestId:'source:start'};
   const args={operationId:'dispatch',taskId:created.taskId,authority:{sourceRequestId:'source:start',description:'Read only'}};
-  assert.throws(()=>f.tasks.workerOpen(actor,args,()=>{throw Error('attachment failure');}),/attachment failure/);
+  assert.throws(()=>f.tasks.workerOpen(actor,{...args,text:' '}),/task_invalid_input/);
   assert.deepEqual(f.tasks.version(created.taskId,1),original);
   assert.equal(f.tasks.runs().length,0);
   const opened=f.tasks.workerOpen(actor,args);

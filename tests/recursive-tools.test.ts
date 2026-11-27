@@ -113,27 +113,15 @@ test('record-only and first-dispatch tools have separate effects', async () => {
   } finally {f.close();}
 });
 
-test('worker tool receives only exact attachment selectors and does not re-prepare on replay',async()=>{
+test('Worker tool passes paths in the original body and rejects the retired attachment field',async()=>{
  const f=fixture();try{
-  const ref={assetId:'asset-00000000-0000-0000-0000-000000000001',revision:1};
-  let prepared=0;
-  const tools=new RecursiveTools(f.tasks,{...f.effects,prepareAttachments:(actor,key,inputs,scope)=>{
-   prepared++;
-   assert.equal(actor.agentId,f.actor.agentId);
-   assert.deepEqual(inputs,[ref]);
-   assert.equal(f.tasks.operation(key).operationId,scope.operationId);
-   assert.ok(scope.messageId.startsWith('message-'));
-   return [ref];
-  }});
-  const args={taskId:(await f.create()).taskId,message:'Read selected source',attachments:[ref]};
-  const opened=await tools.call(f.actor,'worker_open',args,'open');
-  assert.deepEqual(await tools.call(f.actor,'worker_open',args,'open'),opened);
+  const {taskId}=await f.create(),args={taskId,message:'Read the original at /tmp/synthetic.txt'};
+  const opened=await f.tools.call(f.actor,'worker_open',args,'open') as {runId:string};
+  assert.equal(f.tasks.run(opened.runId).prompt,args.message);
+  assert.deepEqual(await f.tools.call(f.actor,'worker_open',args,'open'),opened);
   const before=f.counts();
-  for(const selector of [{path:'/tmp/example',...ref},{assetId:ref.assetId},{revision:1},{}]){
-   await assert.rejects(tools.call(f.actor,'worker_open',{...args,attachments:[selector]},'invalid'),/invalid_attachments/);
-  }
+  await assert.rejects(f.tools.call(f.actor,'worker_open',{...args,attachments:[{path:'/tmp/synthetic.txt'}]},'invalid'),/invalid_tool_arguments/);
   assert.deepEqual(f.counts(),before);
-  assert.equal(prepared,1);
  }finally{f.close();}
 });
 

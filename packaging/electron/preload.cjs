@@ -1,4 +1,4 @@
-const {contextBridge,ipcRenderer}=require('electron');
+const {contextBridge,ipcRenderer,webUtils}=require('electron');
 
 if(process.isMainFrame===true){
  contextBridge.exposeInMainWorld('homerElicitationLink',{
@@ -51,6 +51,13 @@ if(process.isMainFrame===true){
   openSystemSettings:(...args)=>args.length===1&&['screen','location'].includes(args[0])
    ?ipcRenderer.invoke('homer:desktop-permissions:open-system-settings',args[0])
    :invoke('homer:desktop-permissions:open-system-settings',args),
+ });
+ contextBridge.exposeInMainWorld('homerDesktopFiles',{
+  select:input=>ipcRenderer.invoke('homer:files:select',input),
+  drop:(files,input)=>{
+   const paths=files.map(file=>webUtils.getPathForFile(file));
+   if(paths.every(Boolean))return ipcRenderer.invoke('homer:files:select',input,paths);
+  },
  });
  contextBridge.exposeInMainWorld('homerMainDraft',{
   scope:()=>ipcRenderer.invoke('homer:main-draft:scope'),

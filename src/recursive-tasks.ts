@@ -1,3 +1,4 @@
+import {nativeImageOutputReport} from './native-generated-files.js';
 import {readWorkAssignments} from './task-overview.js';
 import {INTERACTION_LIMITS} from './interaction-limits.js';
 import {createHash,randomUUID} from 'node:crypto';
@@ -23,13 +24,11 @@ export type Worker={workerId:string;taskId:string;threadId:string|null;run:TaskR
 export type Operation={id:string;actorAgentId:string;scopeId:string;operationId:string;kind:string;payloadHash:string;state:string;detailsJson:string;responseJson:string|null;revision:number};
 export type AgentMessage={seq:number;id:string;senderAgentId:string;senderRunId:string|null;senderEpoch:number|null;recipientAgentId:string;taskId:string|null;taskVersion:number|null;targetRunId:string|null;kind:string;replyTo:string|null;causationId:string|null;operationKey:string;payloadJson:string};
 export type FileReceipt={path:string;sha256:string;bytes:number;state:'written';operationKey:string};
-export type RecursiveTaskLifecycle={validateActor(actor:Actor):void;validateFileRead?(path:string):void;validateWorkerAttachment?(ref:AttachmentRef,messageId:string):void;reviewExitConfirmed?(run:TaskRun):boolean;unconfirmedWorkerEffects?(threadId:string):boolean;operationConfirmed?(actor:Actor,key:string,kind:string,response:Record<string,unknown>):void};
-export type WorkerMessageScope={taskId:string;version:number;workerId:string;messageId:string;operationId:string};
+export type RecursiveTaskLifecycle={validateActor(actor:Actor):void;validateFileRead?(path:string):void;reviewExitConfirmed?(run:TaskRun):boolean;unconfirmedWorkerEffects?(threadId:string):boolean;operationConfirmed?(actor:Actor,key:string,kind:string,response:Record<string,unknown>):void};
 type WorkerMessageReceipt={taskId:string;workerId:string;runId:string;version:number;threadId:string|null;reason?:string;messageId?:string;expectedTurnId?:string}&(
  {route:'blocked';state:'blocked';reason:string;status:Run['status'];phase:string}|
  {route:'steer';state:'requested';messageId:string;epoch:number;expectedTurnId:string;status:Run['status'];phase:string}|
  {route:'followup';state:'queued';messageId:string});
-type PrepareAttachments=(operationKey:string,scope:WorkerMessageScope)=>AttachmentRef[];
 export const taskSourceRequestsSql=`SELECT sourceRequestId FROM task_versions WHERE taskId=?
  UNION SELECT json_extract(authorityJson,'$.sourceRequestId') FROM task_versions WHERE taskId=?
  UNION SELECT s.value FROM task_versions v,json_each(v.authorityJson,'$.sourceRequestIds') s WHERE v.taskId=?
@@ -259,13 +258,11 @@ export class RecursiveTasks{
     runId,task.id,workerId,task.headVersion,actor.sourceRequestId??null,version.goal,prompt,previous?previous.epoch+1:0,previous?.threadId??null,replace,cwd,Date.now());
   this.sql('UPDATE agent_messages SET targetRunId=? WHERE id=?',runId,messageId);return runId;
  }
- private workerInput(actor:Actor,key:string,task:Task,workerId:string,input:{operationId:string;text:string;workTitle?:string;attachments?:AttachmentRef[]},prepare?:PrepareAttachments,target:string|null=null,version=task.headVersion){
-  const messageId=id('message');
-  const attachments=prepare?.(key,{taskId:task.id,version,workerId,messageId,operationId:input.operationId})??input.attachments;
+ private workerInput(actor:Actor,key:string,task:Task,workerId:string,input:{text:string;workTitle?:string},target:string|null=null,version=task.headVersion){
   return this.message(actor,key,recipient(workerId),task.id,version,'worker_input',
-    {workerId,text:input.text,...(input.workTitle?{workTitle:text(input.workTitle,80)}:{}),...(attachments?.length?{attachments}:{})},target,messageId);
+    {workerId,text:input.text,...(input.workTitle?{workTitle:text(input.workTitle,80)}:{})},target);
  }
- workerOpen(actor:Actor,input:{operationId:string;taskId:string;text?:string;workTitle?:string;workingDirectory?:string;attachments?:AttachmentRef[]},prepare?:PrepareAttachments){
+ workerOpen(actor:Actor,input:{operationId:string;taskId:string;text?:string;workTitle?:string;workingDirectory?:string}){
   this.requireMain(actor);
   if(Object.hasOwn(input,'title'))throw Error('invalid_tool_arguments');
   const taskId=text(input.taskId,200);
@@ -273,7 +270,7 @@ export class RecursiveTasks{
    const task=this.task(taskId);
    this.writable(task);
    const version=this.version(taskId,task.headVersion),message=text(input.text===undefined?version.goal:input.text);
-   const workerId=id('run'),messageId=this.workerInput(actor,key,task,workerId,{...input,text:message},prepare);
+   const workerId=id('run'),messageId=this.workerInput(actor,key,task,workerId,{...input,text:message});
    const runId=this.newRun(actor,task,workerId,messageId,null,input.workingDirectory);
    return {taskId,workerId,runId,messageId,version:task.headVersion,state:'queued'};
   });
@@ -291,7 +288,7 @@ export class RecursiveTasks{
   this.writable(task);
   return {run,version:task.headVersion};
  }
- workerMessage(actor:Actor,input:{operationId:string;workerId:string;text:string;workTitle?:string;attachments?:AttachmentRef[]},prepare?:PrepareAttachments,questionId?:string,recovery?:{run:TaskRun;version:number;apply?:()=>void},questionRunId?:string){
+ workerMessage(actor:Actor,input:{operationId:string;workerId:string;text:string;workTitle?:string},questionId?:string,recovery?:{run:TaskRun;version:number;apply?:()=>void},questionRunId?:string){
   this.requireMain(actor);const worker=this.worker(input.workerId);
   return this.mutation<WorkerMessageReceipt>(actor,worker.taskId,input.operationId,'worker_message',input,key=>{
    const task=this.task(worker.taskId),run=this.worker(worker.workerId).run;
@@ -312,7 +309,7 @@ export class RecursiveTasks{
    if(active(run)){
     if(run.stopRequestedAt!==null)return blocked('worker_stop_requested');
     if(run.status!=='running'||run.phase!=='executing'||!run.threadId||!run.turnId||questionRunId&&questionRunId!==run.id)return blocked('worker_not_ready');
-    const messageId=this.workerInput(actor,key,task,run.workerId,{...input,workTitle:undefined},prepare,run.id,run.version);
+    const messageId=this.workerInput(actor,key,task,run.workerId,{...input,workTitle:undefined},run.id,run.version);
     this.sql("UPDATE operations SET kind='worker_steer' WHERE id=?",key);
     this.details(key,{toolName:'worker_message',workerId:run.workerId,runId:run.id,epoch:run.epoch,threadId:run.threadId,expectedTurnId:run.turnId,messageId});
     return {...facts,route:'steer',state:'requested',messageId,epoch:run.epoch,expectedTurnId:run.turnId};
@@ -323,44 +320,10 @@ export class RecursiveTasks{
    if(this.workerEffectUnconfirmed(run))return blocked('operation_uncertain');
    const neverSpawned=run.status==='failed'&&run.errorCode==='engine_spawn_failed'&&run.pid===null&&run.turnId===null;
    if(!run.threadId&&!neverSpawned)return blocked('worker_thread_unavailable');
-   const messageId=this.workerInput(actor,key,task,run.workerId,neverSpawned?{...input,workTitle:undefined}:input,prepare);
+   const messageId=this.workerInput(actor,key,task,run.workerId,neverSpawned?{...input,workTitle:undefined}:input);
    const runId=this.newRun(actor,task,run.workerId,messageId,run.status==='interrupted'||neverSpawned?run.id:null);
    return {taskId:task.id,workerId:run.workerId,runId,version:task.headVersion,threadId:run.threadId,route:'followup',state:'queued',messageId};
   });
- }
- workerAttachments(actor:Actor){
-  const task=this.guard(actor,['executing','rpc_wait'],true),run=this.run(actor.runId!);
-  const rows=this.all<{messageId:string;refs:string}>(`SELECT m.id messageId,json_extract(m.payloadJson,'$.attachments') refs
-   FROM agent_messages m JOIN agent_receipts r ON r.messageId=m.id AND r.recipientAgentId=m.recipientAgentId
-   JOIN runs target ON target.id=m.targetRunId AND target.workerId=? AND target.threadId=?
-   JOIN operations o ON o.id=m.operationKey
-   WHERE m.taskId=? AND m.recipientAgentId=? AND m.kind='worker_input' AND json_type(m.payloadJson,'$.attachments')='array'
-   AND ((r.state IN ('received','processed') AND r.offeredRunId=target.id AND r.offeredTurnId=target.turnId)
-    OR (o.kind='worker_steer' AND o.state='confirmed')
-    OR (o.kind='worker_steer' AND o.state='dispatching' AND target.id=? AND json_extract(o.detailsJson,'$.epoch')=?
-        AND json_extract(o.detailsJson,'$.expectedTurnId')=? AND json_extract(o.detailsJson,'$.threadId')=?))`,
-    run.workerId,run.threadId,task.id,recipient(run.workerId),run.id,run.epoch,run.turnId,run.threadId);
-  const refs=new Map<string,AttachmentRef>();
-  for(const row of rows)for(const ref of JSON.parse(row.refs) as AttachmentRef[]){
-   try{this.lifecycle?.validateWorkerAttachment?.(ref,row.messageId);}catch{continue;}
-   refs.set(attachmentReference(ref).id,ref);
-  }
-  return [...refs.values()];
- }
- offeredWorkerAttachments(runId:string){
-  const run=this.run(runId);
-  if(run.status!=='running'||run.phase!=='starting'||!this.canStart(run)||run.stopRequestedAt)throw Error('run_phase_denied');
-  const rows=this.all<{id:string;payloadJson:string}>(`SELECT m.id,m.payloadJson FROM agent_messages m
-   JOIN agent_receipts r ON r.messageId=m.id AND r.recipientAgentId=m.recipientAgentId
-   WHERE m.kind='worker_input' AND m.targetRunId=? AND m.taskId=? AND m.taskVersion=? AND m.recipientAgentId=?
-   AND r.state='offered' AND r.offeredRunId=m.targetRunId AND r.offeredEpoch=? ORDER BY m.seq`,
-   run.id,run.taskId,run.version,recipient(run.workerId),run.epoch);
-  const refs=new Map<string,AttachmentRef>();
-  for(const row of rows)for(const ref of (JSON.parse(row.payloadJson).attachments??[]) as AttachmentRef[]){
-   this.lifecycle?.validateWorkerAttachment?.(ref,row.id);
-   refs.set(attachmentReference(ref).id,ref);
-  }
-  return [...refs.values()];
  }
  workerRead(actor:Actor,input:{workerId:string;after?:number;limit?:number;messageId?:string;itemId?:string;offset?:number}){
   const worker=this.worker(input.workerId);this.readAllowed(actor,worker.taskId);if(actor.runId&&this.run(actor.runId).workerId!==input.workerId)throw Error('agent_scope_denied');
@@ -406,7 +369,13 @@ export class RecursiveTasks{
  }
  guardStarting(runId:string,epoch:number,acknowledging=false){
   const run=this.run(runId);if(run.status!=='running'||run.epoch!==epoch||run.phase!=='starting'||run.stopRequestedAt||!acknowledging&&!this.canStart(run))throw Error('run_epoch_or_phase_conflict');
-  if(!acknowledging)this.validateQueuedQuestion(run);return run;
+  if(!acknowledging){
+   if(this.one(`SELECT 1 FROM agent_messages m JOIN agent_receipts r ON r.messageId=m.id
+     WHERE r.offeredRunId=? AND r.offeredEpoch=? AND r.state='offered' AND m.kind='worker_input'
+       AND json_array_length(m.payloadJson,'$.attachments')>0`,runId,epoch))throw Error('worker_input_attachment_upgrade_required');
+   this.validateQueuedQuestion(run);
+  }
+  return run;
  }
  bind(runId:string,epoch:number,threadId:string,turnId:string){
   const bind=()=>{const run=this.guardStarting(runId,epoch,true);text(threadId,200);text(turnId,200);
@@ -428,8 +397,8 @@ export class RecursiveTasks{
    if(state==='received'&&op.state!=='dispatching')throw Error('operation_state_conflict');
    if(state==='dispatching'){
     if(run.status!=='running'||run.phase!=='executing'||!this.canStart(run))throw Error('message_target_stale');
-    const message=this.one<AgentMessage>('SELECT * FROM agent_messages WHERE id=?',details.messageId)!;
-    for(const ref of JSON.parse(message.payloadJson).attachments??[])this.lifecycle?.validateWorkerAttachment?.(ref,message.id);
+    if(this.one("SELECT 1 FROM agent_messages WHERE id=? AND json_array_length(payloadJson,'$.attachments')>0",details.messageId))
+      throw Error('worker_input_attachment_upgrade_required');
    }
    this.details(operationKey,{rpcState:state});this.sql('UPDATE operations SET state=?,revision=revision+1 WHERE id=?',state==='received'?'confirmed':state,operationKey);
    if(state==='received')this.sql("UPDATE agent_receipts SET state='processed',processedBy=?,revision=revision+1 WHERE messageId=?",run.id,details.messageId);
@@ -452,7 +421,7 @@ export class RecursiveTasks{
   for(const message of terminal.messages??[]){const at=messages.findIndex(item=>item.itemId===message.itemId);if(at<0)messages.push(message);else messages[at]=message;}
   const final=messages.filter(message=>message.phase==='final_answer'),body=messages.length?(final.length?final:messages.filter(message=>message.phase===null||message.phase==='commentary')).map(message=>message.text).join('\n\n'):terminal.text;
   const key=id('op');this.insertOperation(key,'host',run.taskId,operationId,'worker_return',{},'confirmed');
-  const payload={workerId:run.workerId,runId:run.id,epoch,version:run.version,threadId:run.threadId,turnId:run.turnId,text:body,messages,execution:{status:terminal.status,errorCode:terminal.errorCode??null,nativeOutputError:terminal.nativeOutputError??null,exitConfirmed:engineClosed}};
+  const payload={workerId:run.workerId,runId:run.id,epoch,version:run.version,threadId:run.threadId,turnId:run.turnId,text:nativeImageOutputReport(body,terminal),messages,execution:{status:terminal.status,errorCode:terminal.errorCode??null,nativeOutputError:terminal.nativeOutputError??null,exitConfirmed:engineClosed}};
   const messageId=this.message({agentId:'host',runId:run.id,epoch},key,this.store.meta('mainAgentId')!,run.taskId,run.version,'worker_reply',payload);
   const response={messageId,state:engineClosed?'ended':'uncertain'};this.sql('UPDATE operations SET responseJson=? WHERE id=?',json(response),key);
   this.sql("UPDATE runs SET checkpointJson=json_remove(coalesce(checkpointJson,'{}'),'$.workerOutput','$.workerTerminal'),stateRevision=stateRevision+1 WHERE id=?",run.id);

@@ -6,7 +6,7 @@ import {loadPrompts} from '../src/prompts.js';
 import {MAIN_TOOLS} from '../src/tools.js';
 import {MAIN_TOOLS_HASH, RECURSIVE_TOOLS, validateToolArguments} from '../src/recursive-tools.js';
 import {HOST_MCP_TOOLS, WORKER_HOST_MCP_TOOLS} from '../src/worker-interaction-mcp.js';
-import {WORKER_MEDIA_TOOLS, WORKER_FILE_TOOLS} from '../src/media-tools.js';
+import {WORKER_FILE_TOOLS} from '../src/media-tools.js';
 import {fixture, until} from './fixtures/worker-chat-host.js';
 import {Homer} from '../src/service.js';
 
@@ -61,7 +61,7 @@ test('collaboration schemas cannot let a model supply host identity or concurren
     if (schema.items) visit(schema.items as Record<string, unknown>, name + '[]');
     if (Array.isArray(schema.oneOf)) for (const branch of schema.oneOf) visit(branch, name);
   };
-  for (const tool of [...RECURSIVE_TOOLS, ...WORKER_MEDIA_TOOLS, ...WORKER_FILE_TOOLS]) visit(tool.inputSchema, tool.name);
+  for (const tool of [...RECURSIVE_TOOLS, ...WORKER_FILE_TOOLS]) visit(tool.inputSchema, tool.name);
 });
 
 test('new Main validates titles before staging and commits one original dispatch receipt', async () => {

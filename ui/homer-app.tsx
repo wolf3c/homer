@@ -95,7 +95,7 @@ type CaptureScope={threadId:string;requestId:string;epoch:number};
 type CaptureResult={kind:'image';png:Uint8Array<ArrayBuffer>;width:number;height:number;ax?:WindowAXNode[];
   draft?:{id:string;action:'add'|'send';annotations:PreviewImageAnnotation[]}}|{kind:'too-large'|'unavailable'};
 type ScreenshotEdit={scope:CaptureScope;file:File;width:number;height:number;ax?:WindowAXNode[];attachment?:HomerAttachment;reference?:DraftImageReference;focusAnnotation?:string;upload?:HomerAttachment;cancelled?:boolean;committing?:boolean;joining?:boolean;annotations?:PreviewImageAnnotation[];error?:string};
-declare global{interface Window{homerDesktopUpdate?:{
+declare global{interface Window{homerDesktopFiles?:{select(input:{threadId:string;requestId:string}):Promise<MediaView[]>;drop?(files:File[],input:{threadId:string;requestId:string}):Promise<MediaView[]>|undefined};homerDesktopUpdate?:{
   state():Promise<DesktopUpdateState>;check?():Promise<DesktopUpdateState>;dismiss():Promise<DesktopUpdateState>;restart():Promise<DesktopUpdateState>;
   onChange(callback:()=>void):()=>void;
 };homerDesktopCapture?:{setReady(scope:CaptureScope|null,panel?:true):Promise<boolean>;acceptDraft?(id:string):Promise<boolean>;onResult(callback:(scope:CaptureScope,result:CaptureResult)=>void):()=>void}&Partial<CaptureShortcutBridge>;}}
@@ -176,17 +176,23 @@ function ResourceDownload({path,filename,mimeType,size}:{path:string;filename:st
 function MediaAttachment({asset,messageId,index,ratio='4:3',regions}:{asset:MediaView;messageId:string;index:number;ratio?:'auto'|'4:3';regions?:ReactNode}){
  const labels:Record<string,string>={received:'等待下载',downloading:'准备中',retryable_failed:'等待重试',failed:'准备失败',expired:'已过期',deleted:'已清理',revoked:'已撤回'};
  const path='/api/media/'+messageId+'/'+asset.assetId+'/'+asset.revision;
- const previewPath=asset.kind==='voice'?path+'?preview=voice':path;
- const previewable=asset.state==='ready'&&(asset.kind==='image'||asset.kind==='video'||(asset.kind==='voice'&&(!!asset.previewMime||asset.mime!=='audio/silk')));
+ const previewPath=path;
+ const openHtml=useContext(BrowserPreviewContext).openHtmlAttachment;
+ const canOpenHtml=!!openHtml&&!!window.homerBrowserPreview&&asset.state==='ready'&&(asset.mime?.startsWith('text/html')||/\.html?$/i.test(asset.filename));
+ const localUnavailable=asset.local&&!window.homerDesktopFiles;
+ const previewable=!localUnavailable&&asset.state==='ready'&&(asset.kind==='image'||asset.kind==='video'||asset.kind==='voice');
  const image=previewable&&asset.kind==='image';
  const [failedPath,setFailedPath]=useState(''),imageFailed=failedPath===previewPath;
  const previewError=useCallback(()=>setFailedPath(previewPath),[previewPath]);
  const previewStatus=useCallback((status:'loaded'|'error')=>setFailedPath(previous=>status==='error'?previewPath:previous===previewPath?'':previous),[previewPath]);
- const preview=previewable&&<LazyMedia key={previewPath} path={previewPath} kind={asset.kind as 'image'|'video'|'voice'} onError={image?previewError:undefined}>{url=>image?<ImageZoom src={url} alt={asset.filename}><ImagePreview src={url} alt={asset.filename} ratio={ratio} onStatusChange={previewStatus}/></ImageZoom>:asset.kind==='voice'?<audio controls preload="none" src={url} aria-label={'语音附件 '+(index+1)}/>:<video controls preload="metadata" src={url} aria-label={'视频附件 '+(index+1)}/>}</LazyMedia>;
+ const preview=previewable&&<LazyMedia key={previewPath} path={previewPath} kind={asset.kind as 'image'|'video'|'voice'} onError={image?previewError:undefined}>{url=>image?<ImageZoom src={url} alt={asset.filename}><ImagePreview src={url} alt={asset.filename} ratio={ratio} onStatusChange={previewStatus}/></ImageZoom>:asset.kind==='voice'?<audio controls preload="none" src={url} aria-label={'语音附件 '+(index+1)} onError={previewError}/>:<video controls preload="metadata" src={url} aria-label={'视频附件 '+(index+1)}/>}</LazyMedia>;
  return <ReferenceCard as="figure" className="message-attachment">
   {image?<ImageRoot className="homer-image-attachment">{preview}{!imageFailed&&regions}</ImageRoot>:preview}
+  {asset.kind==='voice'&&imageFailed&&<span role="status">当前设备无法播放此音频</span>}
   {(!image||imageFailed)&&<figcaption><FileRoot className="homer-media-file"><FileIconDisplay mimeType={asset.mime??undefined}/><FileName title={asset.filename}>{asset.filename}</FileName>{asset.size>0&&<FileSize bytes={asset.size}/>}
-   {asset.state==='ready'&&<ResourceDownload key={path} path={path} filename={asset.filename} size={asset.size} mimeType={asset.mime??'application/octet-stream'}/>}</FileRoot>
+   {canOpenHtml&&<button type="button" onClick={event=>openHtml(messageId,asset,event.currentTarget)}>在预览中打开</button>}
+   {localUnavailable&&<span>在 Homer 桌面打开原件</span>}
+   {!localUnavailable&&asset.state==='ready'&&<ResourceDownload key={path} path={path} filename={asset.filename} size={asset.size} mimeType={asset.mime??'application/octet-stream'}/>}</FileRoot>
    {asset.state!=='ready'&&<span role="status"> · {labels[asset.state]??'暂不可用'}{asset.error?'（'+asset.error+'）':''}</span>}</figcaption>}
  </ReferenceCard>;
 }
@@ -1072,6 +1078,23 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
     if(editor.upload?.homer.attempted){await finishScreenshot(editor,[]);return;}
     if(screenshotRef.current===editor){setScreenshot(null);focusInput();}
   }
+  async function selectAttachments(files?:File[]){
+    const desktop=window.homerDesktopFiles;
+    if(files&&!desktop?.drop)return uploadFiles(files);
+    if(!desktop){pickerBusy(true);fileInput.current?.click();return;}
+    if(blocked||uploadingRef.current||screenshotRef.current||answerRef.current)return;
+    const requestId=draftRequest.current,epoch=annotationDraft.read().epoch,scope={threadId:state.threadId,requestId};
+    let upload=false;
+    uploadingRef.current=true;setUploading(true);
+    try{
+      const assets=files?await desktop.drop!(files,scope):await desktop.select(scope);
+      if(!composerMounted.current||requestId!==draftRequest.current||epoch!==annotationDraft.read().epoch)return;
+      if(!assets)upload=true;
+      else for(const asset of assets)await aui.composer().addAttachment(attachmentOwner.restore(asset));
+    }catch(error){setDraftNotice('所选文件未能添加：'+(error instanceof Error?error.message:'web_upload_failed'));}
+    finally{uploadingRef.current=false;if(composerMounted.current)setUploading(false);}
+    if(upload)await uploadFiles(files!);
+  }
   async function uploadFiles(files:File[]){
     if(screenshotRef.current){setDraftNotice('请先完成或取消截图。');return;}
     if(answerRef.current){setDraftNotice('当前编辑不能添加附件；原普通草稿的附件已保留。');return;}
@@ -1317,12 +1340,21 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
       const candidate=parseResourceReference({...reference,image:asset??{assetId:'asset-00000000-0000-4000-8000-000000000000',revision:1}});
       const candidates=merged(candidate,true);
       checkCandidate(candidates);
-      if(!asset){if(uploadingRef.current)throw Error('原图正在准备，请稍后重试保存。');const issue=uploadIssue([file]);if(issue)throw Error(issue);annotationDraft.prepareImage(reference);await uploadFiles([file]);
+      let local:MediaView|undefined;
+      if(!asset&&reference.source.kind==='message-file'&&!reference.source.resource&&window.homerDesktopFiles){
+        const response=await fetch('/api/uploads/local-image',{method:'POST',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({threadId:state.threadId,requestId,source:reference.source})});
+        const result=await response.json();
+        if(!response.ok)throw Error(result.error??'preview_image_missing');
+        if(!current())throw Error('草稿或批注已变化，未写回旧编辑，请重新保存。');
+        local=result;
+        await aui.composer().addAttachment(attachmentOwner.restore(local!));
+      }else if(!asset){if(uploadingRef.current)throw Error('原图正在准备，请稍后重试保存。');const issue=uploadIssue([file]);if(issue)throw Error(issue);annotationDraft.prepareImage(reference);await uploadFiles([file]);
         if(!composerMounted.current||requestId!==draftRequest.current||epoch!==annotationDraft.read().epoch)throw Error('原草稿已经结束，未写回旧批注。');
         if(!annotationDraft.read().preparingImages?.[key])return;
       }
       if(!current())throw Error('草稿或批注已变化，未写回旧编辑，请重新保存。');
-      const confirmed=asset??attachmentOwner.asset(file);
+      const confirmed=asset??local??attachmentOwner.asset(file);
       if(!confirmed)throw Error('原图上传尚未确认，请重试上传后保存。');
       next={...reference,image:{assetId:confirmed.assetId,revision:confirmed.revision}};
     }else next=reference;
@@ -1403,7 +1435,7 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
     {answerEditing&&<div className="composer-answer-target"><span>回答：{answerEditing.item.questions?.[0]?.question??answerEditing.item.question}</span><button type="button" onClick={closeAnswer}>退出答复</button></div>}
     <ComposerPrimitive.Root className={'composer'+(blocked?' is-blocked':'')} onSubmit={event=>{event.preventDefault();submit();}}
       onDragOver={event=>{if(Array.from(event.dataTransfer.types).includes('Files')){event.preventDefault();event.dataTransfer.dropEffect=blocked||uploading||!state.features?.draftUpload||state.upgrade.phase!=='running'?'none':'copy';}}}
-      onDrop={event=>{if(event.defaultPrevented)return;const files=Array.from(event.dataTransfer.files);if(files.length){event.preventDefault();void uploadFiles(files);}}}>
+      onDrop={event=>{if(event.defaultPrevented)return;const files=Array.from(event.dataTransfer.files);if(files.length){event.preventDefault();void selectAttachments(files);}}}>
     {!answerEditing&&(scheduleContext||taskReference||quotes[0]||chipReferences.length>0||attachments.length>0||retryAttachments.length>0||uploading)&&<div className="composer-context">
     <div className="composer-reference-strip" role="region" aria-label="引用、批注与附件，横向滚动查看更多" tabIndex={0}>
     {scheduleContext&&<ScheduleChip value={scheduleContext} onRemove={()=>{setScheduleContext(undefined);focusInput();}}/>}
@@ -1436,9 +1468,9 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
     {uploading&&<div className="composer-upload-status" role="status">正在处理附件…</div>}
     </div>}
     {!answerEditing&&retryAttachments.length>0&&<div className="composer-upload-actions"><button type="button" disabled={uploading||blocked||state.upgrade.phase!=='running'} onClick={()=>void uploadFiles(retryAttachments.map(attachment=>attachmentOwner.retryFile(attachment)))}>重试上传</button><button type="button" disabled={uploading||blocked} onClick={()=>void discardUnconfirmed()}>不添加这些附件</button></div>}
-    <HomerComposerInput className="composer-input" aria-label={boundTask?'给事项发消息':'给荷马发消息'} placeholder={boundTask?'补充这项事项…':answerEditing?'回答上面的问题…':accountRequired?'请先连接账号':connected ? quotes.length ? "说说你对这段原文的要求…" : state.queueDispatch?.awaitingUser ? "发送消息，说明如何继续…" : "说说你想办的事…" : "连接恢复后继续发送，草稿会保留"} autoFocus={!boundTask} disabled={blocked} onFiles={files=>void uploadFiles(files)} onPaste={answerEditing?event=>{if(event.clipboardData?.files.length){event.preventDefault();setDraftNotice('答复时不能添加附件，原普通草稿已保留。');}}:undefined}/>
+    <HomerComposerInput className="composer-input" aria-label={boundTask?'给事项发消息':'给荷马发消息'} placeholder={boundTask?'补充这项事项…':answerEditing?'回答上面的问题…':accountRequired?'请先连接账号':connected ? quotes.length ? "说说你对这段原文的要求…" : state.queueDispatch?.awaitingUser ? "发送消息，说明如何继续…" : "说说你想办的事…" : "连接恢复后继续发送，草稿会保留"} autoFocus={!boundTask} disabled={blocked} onFiles={(files,source)=>void(source==='drop'?selectAttachments(files):uploadFiles(files))} onPaste={answerEditing?event=>{if(event.clipboardData?.files.length){event.preventDefault();setDraftNotice('答复时不能添加附件，原普通草稿已保留。');}}:undefined}/>
     <div className="composer-toolbar">
-      {!answerEditing&&state.features?.draftUpload&&<><input ref={node=>{fileInput.current=node;if(node)node.oncancel=()=>pickerBusy(false);}} type="file" multiple hidden aria-label="选择附件" onChange={event=>{pickerBusy(false);void uploadFiles(Array.from(event.target.files??[]));}}/><button type="button" className="attach-button" aria-label="添加附件" title="添加附件" aria-busy={uploading} disabled={blocked||uploading||state.upgrade.phase!=='running'} onClick={()=>{pickerBusy(true);fileInput.current?.click();}}><ComposerIcon name="paperclip"/></button></>}
+      {!answerEditing&&state.features?.draftUpload&&<><input ref={node=>{fileInput.current=node;if(node)node.oncancel=()=>pickerBusy(false);}} type="file" multiple hidden aria-label="选择附件" onChange={event=>{pickerBusy(false);void uploadFiles(Array.from(event.target.files??[]));}}/><button type="button" className="attach-button" aria-label="添加附件" title="添加附件" aria-busy={uploading} disabled={blocked||uploading||state.upgrade.phase!=='running'} onClick={()=>void selectAttachments()}><ComposerIcon name="paperclip"/></button></>}
       <div className="composer-actions">
       <button type="submit" className="send-button" aria-label={answerEditing?'提交答复':state.isRunning?'排队发送':'发送消息'} title={answerEditing?'提交答复':state.isRunning?'排队发送':'发送消息'} disabled={!!scopedStale||!!screenshot||(answerEditing?answerBlocked||!text.trim()||text.length>16000:blocked||uploading||preparingKeys.length>0||retryAttachments.length>0||!canSubmitMessage(text,quotes,attachments,resourceReference,resourceReferences))}><ComposerIcon name="arrow"/></button>
     </div></div>
@@ -2567,6 +2599,15 @@ function HomerApp() {
       if(claimed())setPageNotice(error.message==='message_file_scope_denied'?'这个文件未单独交付或链接，无法在预览中打开。':'链接无法打开（'+error.message+'）。');
     });
   }
+  function openHtmlAttachment(messageId:string,asset:MediaView,trigger:HTMLElement){
+    if(asset.local){
+      const destination=`/api/media/${messageId}/${asset.assetId}/${asset.revision}`;
+      openLocalFile(messageId,destination,asset.filename,trigger);
+    }else if(asset.sha256){
+      openArtifact({id:JSON.stringify([messageId,asset.assetId,asset.revision]),messageId,assetId:asset.assetId,revision:asset.revision,
+        sha256:asset.sha256,title:asset.filename,size:asset.size},trigger);
+    }
+  }
   function openBrowserLink(destination:string,trigger:HTMLAnchorElement,resources=artifacts){
     const returnTo=taskOrigin(trigger);
     const messageId=trigger.closest<HTMLElement>('[data-conversation-message]')?.dataset.conversationMessage;
@@ -2662,7 +2703,7 @@ function HomerApp() {
   const indicator=useMainProcessingIndicator(processing,processingInline,viewport,messageList);
   const featureTour = mobileView ? undefined : window.homerDesktopFeatureTour;
   const feedback = error || (!accountRequired&&!connected ? connectionError || (state.threadId ? "与荷马的连接暂时中断，正在自动重连。草稿已保留。" : "正在恢复主对话…") : "");
-  return <BrowserPreviewContext.Provider value={{openLink:openBrowserLink,openReference:openBrowserReference}}><QuoteNavigationContext.Provider value={quote=>locateMessage(quote.messageId,quote)}><TaskReferenceNavigationContext.Provider value={taskId=>setTaskLocation({taskId,threadId:state.threadId,readEpoch:state.history?.readEpoch})}><ScheduleNavigationContext.Provider value={connected?openScheduleDetail:undefined}><ArtifactsContext.Provider value={{files:artifacts,selectedId:canvasOpen?canvasArtifact?.id:undefined,open:openArtifact}}><AssistantRuntimeProvider runtime={runtime}><PreviewActionsContext.Provider value={{canQuote:()=>previewComposer.current?.canQuote()??false,openQuote:(snapshot,trigger)=>previewComposer.current?.openQuote(snapshot,trigger)??false,quoteNotice:message=>previewComposer.current?.quoteNotice(message),appendQuote:quote=>previewComposer.current?.appendQuote(quote)}}>
+  return <BrowserPreviewContext.Provider value={{openLink:openBrowserLink,openReference:openBrowserReference,openHtmlAttachment}}><QuoteNavigationContext.Provider value={quote=>locateMessage(quote.messageId,quote)}><TaskReferenceNavigationContext.Provider value={taskId=>setTaskLocation({taskId,threadId:state.threadId,readEpoch:state.history?.readEpoch})}><ScheduleNavigationContext.Provider value={connected?openScheduleDetail:undefined}><ArtifactsContext.Provider value={{files:artifacts,selectedId:canvasOpen?canvasArtifact?.id:undefined,open:openArtifact}}><AssistantRuntimeProvider runtime={runtime}><PreviewActionsContext.Provider value={{canQuote:()=>previewComposer.current?.canQuote()??false,openQuote:(snapshot,trigger)=>previewComposer.current?.openQuote(snapshot,trigger)??false,quoteNotice:message=>previewComposer.current?.quoteNotice(message),appendQuote:quote=>previewComposer.current?.appendQuote(quote)}}>
     <div className={canvasOpen?"app-shell canvas-open":"app-shell"} data-native-titlebar={nativeTitlebar||undefined} data-narrow-preview={narrowPreview||undefined}>
       {featureTour && <DesktopFeatureTour bridge={featureTour}
         ready={accountRequired || (connected && !!state.threadId && state.upgrade.phase === 'running')}

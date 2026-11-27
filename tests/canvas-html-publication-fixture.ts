@@ -3,7 +3,7 @@ import {mkdirSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {join,resolve} from 'node:path';
 import {Store} from '../src/store.js';
 import {Files} from '../src/files.js';
-import {RecursiveTasks} from '../src/recursive-tasks.js';
+import {RecursiveTasks,recursiveHash} from '../src/recursive-tasks.js';
 import {MainInputs} from '../src/recursive-main-inputs.js';
 import {ConversationHistory} from '../src/web-history.js';
 import {MediaStore} from '../src/media-store.js';
@@ -45,14 +45,29 @@ export function htmlAttachmentFixture(filename='正式预览.html',bytes=Buffer.
    // Seed an old-format published attachment with the existing media owners.
    const actor=app.mainActor(),context=app.mainContext;
    app.validateMainContext(context);
-   const staged=app.stageAttachments(actor,operationId,attachments,context) as {key:string;refs:AttachmentRef[]};
+   const key='stage:'+operationId,payloadHash=recursiveHash(attachments);
+   const prior=store.db.prepare('SELECT payloadHash,state,responseJson FROM operations WHERE id=?').get(key);
+   let refs:AttachmentRef[];
+   if(prior){
+    if(prior.payloadHash!==payloadHash)throw Error('operation_payload_conflict');
+    if(prior.state==='failed')throw Error('message_not_committed');
+    refs=JSON.parse(String(prior.responseJson));
+   }else{
+    store.db.prepare(`INSERT INTO operations(id,actorAgentId,scopeId,operationId,kind,payloadHash,state,detailsJson)
+      VALUES(?,?,?,?,'attachment_stage',?,'accepted',?)`).run(key,actor.agentId,'message-attachments',key,payloadHash,
+      JSON.stringify({inputs:attachments,sources:attachments.map(()=>null)}));
+    try{
+     refs=attachments.map(input=>media.snapshot(key,app.readLocalAttachment((input as {path:string}).path)));
+     store.db.prepare('UPDATE operations SET responseJson=? WHERE id=?').run(JSON.stringify(refs),key);
+    }catch(error){app.abandonMessageOperation(key);throw error;}
+   }
    const operationKey='send:'+operationId;
    const messageId=store.transaction(()=>{
-    const id=history.commitAssistant({threadId,requestId,text:'文件见附件',operationKey,attachments:staged.refs,...task});
+    const id=history.commitAssistant({threadId,requestId,text:'文件见附件',operationKey,attachments:refs,...task});
     store.db.prepare(`INSERT OR IGNORE INTO operations(id,actorAgentId,scopeId,operationId,kind,payloadHash,state,detailsJson,responseJson)
       VALUES(?,?,'user-messages',?,'send_user_message','synthetic','confirmed','{}',?)`)
       .run(operationKey,actor.agentId,operationId,JSON.stringify({messageId:id}));
-    app.commitAttachments(staged.key,staged.refs,id);
+    app.commitAttachments(key);
     return id;
    });
    const ref=history.message(messageId)?.attachments?.[0];

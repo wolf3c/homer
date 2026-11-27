@@ -8,6 +8,7 @@ const finder=async(command:string,args:string[])=>{await execute(command,args,{t
 type RevealTarget = {path:string;target:'source'|'snapshot'};
 
 export function attachmentSourcePath(db:DatabaseSync,asset:MediaAsset,explicitOnly=false):string|undefined{
+ if(asset.sourcePath)return asset.sourcePath;
  if(!asset.originOperationKey)return;
  const operation=db.prepare(`SELECT detailsJson,responseJson FROM operations
   WHERE id=? AND kind='attachment_stage' AND state='confirmed'`).get(asset.originOperationKey);

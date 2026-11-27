@@ -320,7 +320,7 @@ test('a later real user can reopen failed work and delegate only selected attach
     let originalRef:{assetId:string;revision:number},laterRef:{assetId:string;revision:number};
     f.setScript(async(main,text)=>{
       if(text.startsWith('start')){
-        taskId=(await openTaskWorker(main,"Inspect original source",'Inspect original source',{attachments:[originalRef]})).taskId;
+        taskId=(await openTaskWorker(main,"Inspect original source",'Inspect original source',{message:'Read '+f.app.media.originalPath(originalRef)})).taskId;
       }else if(!paused&&text.includes('"kind":"worker_reply"')){
         await main.call('task_update',{taskId,action:'pause'});
         await assert.rejects(main.call('worker_open',{taskId}),/task_not_open/);
@@ -329,26 +329,26 @@ test('a later real user can reopen failed work and delegate only selected attach
         const revised=await main.call('task_update',{taskId,goal:'Use the later assigned source'});
         await main.call('task_update',{taskId,action:'resume'});
         assert.equal(revised.version,2);assert.equal(f.app.tasks.runs(taskId).length,1);
-        followupId=(await main.call('worker_open',{taskId,message:'Use the later attachment only',attachments:[laterRef]})).workerId;
+        followupId=(await main.call('worker_open',{taskId,message:'Read '+f.app.media.originalPath(laterRef)})).workerId;
       }
       return {status:'completed',text:'Recorded'};
     });
     await f.app.start();
     originalRef=f.app.media.intent('original-primary',binding(),'file');
-    f.app.media.ready(originalRef,f.app.media.claim(originalRef)!,Buffer.from('Original bytes'),'text/plain');
+    f.app.media.store(originalRef,Buffer.from('Original bytes'),'text/plain');
     f.app.submitMessage({requestId:'original-primary',text:'start',attachments:[originalRef]});
     await until(()=>f.engines.some(engine=>engine.options.role==='worker'&&engine.finish));
     const original=f.engines.find(engine=>engine.options.role==='worker')!;
     original.finish!({status:'failed',text:'Original inspection failed',errorCode:'synthetic_failure'});
     await until(()=>paused);await f.app.idle();
     laterRef=f.app.media.intent('later-primary',binding(),'file');
-    f.app.media.ready(laterRef,f.app.media.claim(laterRef)!,Buffer.from('Later bytes'),'text/plain');
+    f.app.media.store(laterRef,Buffer.from('Later bytes'),'text/plain');
     f.app.submitMessage({requestId:'later-primary',text:'continue',attachments:[laterRef]});
     await until(()=>!!followupId&&f.engines.some(engine=>engine.options.role==='worker'&&engine!==original&&engine.finish));
     const worker=f.engines.find(engine=>engine.options.role==='worker'&&engine!==original)!;
     assert.equal(f.app.tasks.version(taskId,2).sourceRequestId,'later-primary');
-    assert.equal((await worker.call('stage_file_result',{filename:'later.txt',...laterRef})).bytes,Buffer.byteLength('Later bytes'));
-    await assert.rejects(worker.call('stage_file_result',{filename:'original.txt',...originalRef}),/media_scope_denied/);
+    assert.equal((await worker.call('stage_file_result',{filename:'later.txt',path:f.app.media.originalPath(laterRef)})).bytes,Buffer.byteLength('Later bytes'));
+    assert.doesNotMatch(worker.input!,new RegExp(originalRef.assetId));
     assert.equal(f.app.tasks.task(taskId).state,'open');assert.equal(f.app.tasks.tasks().length,1);
     worker.finish!({status:'completed',text:'Follow-up checked'});await f.app.idle();
   }finally{await f.close();}
@@ -358,11 +358,11 @@ test('a background Worker reply can delegate a selected attachment from the same
  const f=fixture();let assigned:{assetId:string;revision:number},foreign:{assetId:string;revision:number},checked=false;
  try{
   f.setScript(async(main,text)=>{
-   if(text.startsWith('start'))await openTaskWorker(main,"Use the assigned file",'Use the assigned file',{attachments:[assigned]});
+   if(text.startsWith('start'))await openTaskWorker(main,"Use the assigned file",'Use the assigned file',{message:'Read '+f.app.media.originalPath(assigned)});
    else if(!checked&&text.includes('"kind":"worker_reply"')){
     const {taskId}=await main.call('task_create',{title:'Borrow unrelated evidence',goal:'Borrow unrelated evidence'});
     const before=f.app.tasks.tasks().length;
-    const opened=await main.call('worker_open',{taskId,attachments:[foreign]});
+    const opened=await main.call('worker_open',{taskId,message:'Read '+f.app.media.originalPath(foreign)});
     assert.equal(opened.state,'queued');
     assert.equal(f.app.tasks.tasks().length,before);checked=true;
    }
@@ -371,20 +371,20 @@ test('a background Worker reply can delegate a selected attachment from the same
   await f.app.start();
   const binding='web:'+f.app.store.meta('mainThread');
   foreign=f.app.media.intent('foreign',binding,'file');
-  f.app.media.ready(foreign,f.app.media.claim(foreign)!,Buffer.from('Unrelated bytes'),'text/plain');
+  f.app.media.store(foreign,Buffer.from('Unrelated bytes'),'text/plain');
   f.app.submitMessage({requestId:'foreign',text:'Record foreign evidence',attachments:[foreign]});
   await f.app.idle();
   assigned=f.app.media.intent('assigned',binding,'file');
-  f.app.media.ready(assigned,f.app.media.claim(assigned)!,Buffer.from('Assigned bytes'),'text/plain');
+  f.app.media.store(assigned,Buffer.from('Assigned bytes'),'text/plain');
   f.app.submitMessage({requestId:'assigned',text:'start',attachments:[assigned]});
   await until(()=>f.engines.some(engine=>engine.options.role==='worker'&&engine.finish));
   const worker=f.engines.find(engine=>engine.options.role==='worker')!;
-  assert.equal((await worker.call('stage_file_result',{filename:'assigned.txt',...assigned})).bytes,Buffer.byteLength('Assigned bytes'));
-  await assert.rejects(worker.call('stage_file_result',{filename:'foreign.txt',...foreign}),/media_scope_denied/);
+  assert.equal((await worker.call('stage_file_result',{filename:'assigned.txt',path:f.app.media.originalPath(assigned)})).bytes,Buffer.byteLength('Assigned bytes'));
+  assert.doesNotMatch(worker.input!,new RegExp(foreign.assetId));
   worker.finish!({status:'completed',text:'Checked assigned evidence'});
   await until(()=>checked&&f.engines.some(engine=>engine!==worker&&engine.options.role==='worker'&&engine.finish));
   const next=f.engines.find(engine=>engine!==worker&&engine.options.role==='worker'&&engine.finish)!;
-  assert.equal((await next.call('stage_file_result',{filename:'selected.txt',...foreign})).bytes,Buffer.byteLength('Unrelated bytes'));
+  assert.equal((await next.call('stage_file_result',{filename:'selected.txt',path:f.app.media.originalPath(foreign)})).bytes,Buffer.byteLength('Unrelated bytes'));
   next.finish!({status:'completed',text:'Selected file checked'});
   await f.app.idle();
  }finally{await f.close();}
@@ -429,7 +429,7 @@ test('retry of a blocked message with a file reuses its receipt after the Worker
    if(text==='send file'){
     const run=f.app.tasks.run(workerId),path=join(f.app.config.workspace,'sample.txt');
     writeFileSync(path,'Synthetic file');
-    const args={workerId,message:'Read the sample',attachments:[{path}]};
+    const args={workerId,message:'Read '+path};
     f.app.tasks.rpc(run.id,run.epoch,true);
     const blocked=await main.call('worker_message',args,'send-file');
     assert.equal(blocked.route,'blocked');
@@ -438,8 +438,7 @@ test('retry of a blocked message with a file reuses its receipt after the Worker
     assert.deepEqual(await main.call('worker_message',args,'send-file'),blocked);
     const db=f.app.store.db;
     assert.equal(db.prepare("SELECT count(*) n FROM agent_messages WHERE kind='worker_input'").get()!.n,1);
-    assert.equal(db.prepare("SELECT state FROM operations WHERE kind='attachment_stage'").get()!.state,'failed');
-    assert.equal(db.prepare("SELECT count(*) n FROM media_pins WHERE scope LIKE 'operation:%'").get()!.n,0);
+    assert.equal(db.prepare("SELECT state FROM operations WHERE kind='attachment_stage'").get(),undefined);
     checked=true;
    }
    return {status:'completed',text:'Reviewed',messages:[]};
@@ -781,15 +780,15 @@ test('a committed staged attachment replays its native receipt after the source 
   const f=fixture();let ref:{assetId:string;revision:number},taskId='',runId='';
   try{
     f.setScript(async(main,text)=>{
-      if(text.startsWith('start'))({taskId,runId}=await openTaskWorker(main,"Stage the assigned source",'Stage the assigned source',{attachments:[ref]}));
+      if(text.startsWith('start'))({taskId,runId}=await openTaskWorker(main,"Stage the assigned source",'Stage the assigned source',{message:'Read '+f.app.media.originalPath(ref)}));
       return {status:'completed',text:'Started'};
     });
     await f.app.start();
     const source='stage-replay-source';ref=f.app.media.intent(source,'web:'+f.app.store.meta('mainThread'),'file');
-    f.app.media.ready(ref,f.app.media.claim(ref)!,Buffer.from('Synthetic staged bytes'),'text/plain');
+    f.app.media.store(ref,Buffer.from('Synthetic staged bytes'),'text/plain');
     f.app.submitMessage({requestId:source,text:'start',attachments:[ref]});
     await until(()=>f.engines.some(engine=>engine.options.role==='worker'&&engine.finish));
-    const worker=f.engines.find(engine=>engine.options.role==='worker')!,args={filename:'source.txt',...ref};
+    const worker=f.engines.find(engine=>engine.options.role==='worker')!,args={filename:'source.txt',path:f.app.media.originalPath(ref)};
     await assert.rejects(worker.call('stage_file_result',{filename:'legacy.txt',dataBase64:'AQ=='},'legacy'),/invalid_tool_arguments/);
     await assert.rejects(worker.call('stage_file_result',{...args,operationId:'forged'},'forged'),/invalid_tool_arguments/);
     await assert.rejects(worker.call('write_markdown',{filename:'legacy.md',content:'old'},'legacy-write'),/worker_tool_denied/);
@@ -833,8 +832,8 @@ test('selecting a broad working directory never authorizes host private files fo
     assert.match(f.app.history.message(accepted.replyId)!.text,/部分文件未能保存/);
     const reply=f.app.store.db.prepare("SELECT replyId FROM conversation_inputs WHERE requestId='file-boundary-source'").get()!;
     const committed=f.app.readCommittedMessage(String(reply.replyId),{requestId:'file-boundary-source'});
-    assert.equal(committed?.attachments?.length,1);
-    assert.equal(f.app.media.readAttachment(committed!.attachments![0]!).bytes.toString(),'Synthetic public report');
+    assert.equal(committed?.attachments,undefined);
+    assert.equal(Buffer.from(f.app.readChannelFile(publicPath).data,'base64').toString(),'Synthetic public report');
   }finally{await f.close();}
 });
 
@@ -845,7 +844,7 @@ test('a dispatched Worker can read its exact attachment before the user turn end
  try{
   f.setScript(async(main,text)=>{
    if(text.startsWith('delegate')){
-    await openTaskWorker(main,"Read the current input",'Read the current input',{attachments:[ref]});
+    await openTaskWorker(main,"Read the current input",'Read the current input',{message:'Read '+f.app.media.originalPath(ref)});
     await mainEnd;
    }
    return {status:'completed',text:'Recorded'};
@@ -853,12 +852,12 @@ test('a dispatched Worker can read its exact attachment before the user turn end
   await f.app.start();
   const source='still-processing',thread=f.app.store.meta('mainThread')!;
   ref=f.app.media.intent(source,'web:'+thread,'file');
-  f.app.media.ready(ref,f.app.media.claim(ref)!,Buffer.from('Current attachment'),'text/plain');
+  f.app.media.store(ref,Buffer.from('Current attachment'),'text/plain');
   f.app.submitMessage({requestId:source,text:'delegate',attachments:[ref]});
   await until(()=>f.engines.some(engine=>engine.options.role==='worker'&&engine.finish));
   const worker=f.engines.find(engine=>engine.options.role==='worker')!;
   assert.equal(f.app.history.inputs(thread,[source]).get(source)?.status,'processing');
-  const receipt=await worker.call('stage_file_result',{filename:'input.txt',...ref});
+  const receipt=await worker.call('stage_file_result',{filename:'input.txt',path:f.app.media.originalPath(ref)});
   assert.equal(receipt.bytes,Buffer.byteLength('Current attachment'));
   worker.finish!({status:'completed',text:'Checked input'});
   release();await f.app.idle();

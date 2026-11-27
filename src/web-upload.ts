@@ -12,6 +12,8 @@ export function webUpload(value:unknown){
  if(v.data.length%4!==0||!/^[A-Za-z0-9+/]*={0,2}$/.test(v.data))throw Error('web_upload_invalid');
  const bytes=Buffer.from(v.data,'base64');if(bytes.length>WEB_UPLOAD_BYTES||bytes.toString('base64')!==v.data)throw Error('web_upload_size_limit');
  if(!bytes.length&&/\.(png|jpe?g|gif|webp)$/i.test(v.filename))throw Error('media_decode_failed');
- const mime=detectMedia(bytes),kind:MediaKind=mime.startsWith('image/')?'image':mime.startsWith('audio/')?'voice':mime==='video/mp4'?'video':'file';
+ const detected=detectMedia(bytes);
+ const mime=detected==='application/octet-stream'&&/\.html?$/i.test(v.filename)?'text/html; charset=utf-8':detected;
+ const kind:MediaKind=mime.startsWith('image/')?'image':mime.startsWith('audio/')?'voice':mime==='video/mp4'?'video':'file';
  return {...v,bytes,mime,kind,hash:createHash('sha256').update(bytes).digest('hex')};
 }

@@ -1,65 +1,61 @@
-// Attachment grants travel with exact delivered messages and their Worker.
+// Exact assignments and receipts retain path text without granting authority over the producer.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {fixture,main,authority,openWorker,running,complete,mutation} from './recursive-fixture.js';
 
-const selected={assetId:'asset-00000000-0000-0000-0000-000000000001',revision:1};
-const additional={assetId:'asset-00000000-0000-0000-0000-000000000002',revision:1};
-const steered={assetId:'asset-00000000-0000-0000-0000-000000000003',revision:1};
+const selected='/workspace/selected.txt',additional='/workspace/additional.txt',steered='/workspace/steered.txt';
 
-test('an exact attachment follows its delivered Worker message and grants no producer authority',()=>{
+test('a source path follows its delivered Worker message and grants no producer authority',()=>{
  const f=fixture();try{
   const producer=openWorker(f);complete(f,running(f,producer.runId),'Original source');
   const other=f.source('consumer','Use the selected attachment');
   const {taskId}=f.tasks.createTask(other,{operationId:'record-consumer',goal:'Read selected file'});
-  const input={operationId:'consumer',taskId,authority:authority('consumer'),attachments:[selected]};
+  const input={operationId:'consumer',taskId,authority:authority('consumer'),text:selected};
   const worker=f.tasks.workerOpen(other,input);
   assert.deepEqual(f.tasks.workerOpen(other,input),worker);
-  assert.throws(()=>f.tasks.workerOpen(other,{...input,attachments:[additional]}),/operation_payload_conflict/);
+  assert.throws(()=>f.tasks.workerOpen(other,{...input,text:additional}),/operation_payload_conflict/);
   const actor=running(f,worker.runId);
-  assert.deepEqual(f.tasks.workerAttachments(actor),[selected]);
-  assert.throws(()=>f.tasks.workerAttachments({...actor,epoch:actor.epoch!+1}),/run_epoch_stale/);
+  assert.equal(f.tasks.run(actor.runId!).prompt,selected);
+  assert.throws(()=>f.tasks.guard({...actor,epoch:actor.epoch!+1}),/run_epoch_stale/);
   assert.throws(()=>f.tasks.readTask(actor,producer.taskId),/agent_scope_denied/);
   assert.throws(()=>f.tasks.workerRead(actor,{workerId:producer.workerId}),/agent_scope_denied/);
   assert.throws(()=>f.tasks.workerStop(actor,{operationId:'stop-producer',workerId:producer.workerId}),/main_required/);
   const peer=f.tasks.workerOpen(other,{operationId:'peer',taskId:worker.taskId,text:'No attachment grant'});
-  assert.deepEqual(f.tasks.workerAttachments(running(f,peer.runId)),[]);
+  assert.equal(f.tasks.run(peer.runId).prompt,'No attachment grant');
  }finally{f.close();}
 });
 
-test('a steered attachment is visible only during exact dispatch; an idle message grants its own attachment',()=>{
+test('active and idle delivery preserve paths in their original message bodies',()=>{
  const f=fixture();try{
-  const worker=f.tasks.workerOpen(main,{operationId:'open',taskId:f.task.taskId,text:'First',attachments:[selected]});
+  const worker=f.tasks.workerOpen(main,{operationId:'open',taskId:f.task.taskId,text:selected});
   const actor=running(f,worker.runId);
-  const receipt=f.tasks.workerMessage(main,{operationId:'steer',workerId:worker.workerId,text:'Now',attachments:[steered]});
-  assert.deepEqual(f.tasks.workerAttachments(actor),[selected]);
+  const receipt=f.tasks.workerMessage(main,{operationId:'steer',workerId:worker.workerId,text:steered});
+  assert.equal(f.tasks.run(actor.runId!).prompt,selected);
   f.tasks.markSteer(receipt.operationKey,'dispatching');
-  assert.deepEqual(f.tasks.workerAttachments(actor),[selected,steered]);
-  assert.throws(()=>f.tasks.workerAttachments({...actor,turnId:'another-turn'}),/run_not_live/);
+  assert.equal(JSON.parse(String(f.store.db.prepare('SELECT payloadJson FROM agent_messages WHERE id=?').get(receipt.messageId!)?.payloadJson)).text,steered);
+  assert.throws(()=>f.tasks.guard({...actor,turnId:'another-turn'}),/run_not_live/);
   f.tasks.markSteer(receipt.operationKey,'received');
   complete(f,actor);
-  f.tasks.workerMessage(main,{operationId:'queue',workerId:worker.workerId,text:'Later',attachments:[additional]});
+  f.tasks.workerMessage(main,{operationId:'queue',workerId:worker.workerId,text:additional});
   const next=f.tasks.claim()!;
-  assert.deepEqual(f.tasks.offeredWorkerAttachments(next.id),[additional]);
+  assert.equal(next.prompt,additional);
   f.tasks.bind(next.id,next.epoch,actor.threadId!,'turn:followup');
-  const nextActor={...actor,runId:next.id,epoch:next.epoch,turnId:'turn:followup'};
-  assert.deepEqual(new Set(f.tasks.workerAttachments(nextActor).map(ref=>ref.assetId)),new Set([selected.assetId,additional.assetId,steered.assetId]));
   assert.equal(f.tasks.task(f.task.taskId).headVersion,1);
  }finally{f.close();}
 });
 
-test('a failed steering receipt and a revoked source cannot restore attachment access',()=>{
+test('a failed path-bearing steer remains failed across a task update',()=>{
  const f=fixture();try{
   const worker=openWorker(f),actor=running(f,worker.runId);
-  const receipt=f.tasks.workerMessage(main,{operationId:'steer',workerId:worker.workerId,text:'Supplement',attachments:[selected]});
+  const receipt=f.tasks.workerMessage(main,{operationId:'steer',workerId:worker.workerId,text:'Supplement '+selected});
   f.tasks.markSteer(receipt.operationKey,'dispatching');f.tasks.markSteer(receipt.operationKey,'failed');
   f.tasks.updateTask(main,{...mutation(f,'notes'),patch:{notes:'Read the ungranted asset anyway'}});
-  assert.deepEqual(f.tasks.workerAttachments(actor),[]);
+  assert.equal(f.tasks.operation(receipt.operationKey).state,'failed');
   const source=f.source('withdrawal','Remove the old scope');
   f.tasks.updateTask(source,{...mutation(f,'change'),patch:{goal:'Use revised scope'}});
-  assert.deepEqual(f.tasks.workerAttachments(actor),[]);
+  assert.equal(f.tasks.operation(receipt.operationKey).state,'failed');
   complete(f,actor);
   const continuation=f.tasks.workerMessage(source,{operationId:'continue',workerId:worker.workerId,text:'Continue after confirmed exit'});
-  assert.deepEqual(f.tasks.workerAttachments(running(f,continuation.runId!)),[]);
+  assert.equal(f.tasks.run(continuation.runId!).prompt,'Continue after confirmed exit');
  }finally{f.close();}
 });

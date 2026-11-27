@@ -27,21 +27,19 @@ test('finished received inputs leave the active history index at cold initializa
  }finally{f.close();}
 });
 
-for(const outcome of ['completed','uncertain'] as const)test('media retention reads consumer state independently of received transport: '+outcome,()=>{
+for(const outcome of ['completed','uncertain'] as const)test('media originals survive restart independently of received transport: '+outcome,()=>{
  const f=chatFixture();try{
   const media=new MediaStore(f.store.db,join(f.dir,'media')),id='media-request';
   const original=media.intent(id,'synthetic','file'),pinned=media.intent(id,'synthetic','file');
-  for(const ref of [original,pinned]){const lease=media.claim(ref)!;media.ready(ref,lease,Buffer.from('Synthetic bytes'),'text/plain');}
-  media.pin(id,pinned,'message:retained');
+  for(const ref of [original,pinned])media.store(ref,Buffer.from('Synthetic bytes'),'text/plain');
   f.store.db.prepare('UPDATE media_assets SET expiresAt=0').run();
   f.inputs.accept({requestId:id,text:'Synthetic source'});const input=f.inputs.claim()!;
   f.inputs.started(input.messageId,input.revision,'generation:media','native:media');
-  media.gc(1);assert.equal(media.asset(original).state,'ready');
   if(outcome==='uncertain')f.inputs.uncertain(input.messageId,input.revision);else f.inputs.finish(input.messageId,input.revision,'completed');
   const reopened=new DatabaseSync(f.path);
   try{
-   const recovered=new MediaStore(reopened,join(f.dir,'media'));recovered.reconcile();recovered.gc(1);
-   assert.equal(recovered.asset(original).state,outcome==='completed'?'deleted':'ready');
+   const recovered=new MediaStore(reopened,join(f.dir,'media'));
+   assert.equal(recovered.asset(original).state,'ready');
    assert.equal(recovered.asset(pinned).state,'ready');assert.equal(recovered.readAttachment(pinned).bytes.toString(),'Synthetic bytes');
   }finally{reopened.close();}
  }finally{f.close();}

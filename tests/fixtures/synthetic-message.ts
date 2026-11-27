@@ -25,8 +25,6 @@ export function commitSyntheticMessage(
   operation.run(operationKey,actor,'user-messages',operationKey,'send_user_message','{}',JSON.stringify({messageId:id,operationKey,state:'confirmed'}));
   if(attachments.length){
    operation.run(stageKey,actor,'message-attachments',stageKey,'attachment_stage',JSON.stringify({sources:attachments.map(()=>null)}),JSON.stringify(attachments));
-   for(const ref of attachments)media!.pinAttachment(ref,'message:'+id);
-   media!.unpin('operation:'+stageKey);
   }
   return id;
  });

@@ -652,7 +652,7 @@ test('private Telegram album preserves image bytes, captions, order and one turn
   const batches:unknown[][]=[];
   const chat={id:A.chatId,type:'private'},from={id:A.userId,is_bot:false};
   const downloads:string[]=[],notices:string[]=[];
-  let interruptSecond=true;
+  let interruptSecond=false;
   const http:typeof fetch=async(url,init)=>{
     const path=String(url);
     if(path.endsWith('/getMe'))return ok({id:101,is_bot:true});
@@ -671,7 +671,7 @@ test('private Telegram album preserves image bytes, captions, order and one turn
     if(text.startsWith('相册可能不完整'))notices.push(text);
     return ok({message_id:999,chat,from:{id:101,is_bot:true}});
   };
-  const adapter=new TelegramChannel([A],http,undefined,async()=>{});
+  const adapter=new TelegramChannel([A],http);
   const f=fixture([adapter]);
   try{
     adapter.applyBindings(f.app.channels!);
@@ -682,8 +682,6 @@ test('private Telegram album preserves image bytes, captions, order and one turn
     const second=message(22,{media_group_id:'album',document:{file_id:'second',file_name:'original.png',mime_type:'image/png'}});
     batches.push([first],[second,first,message(23,{text:'follow-up'})]);
     await until(()=>downloads.length===2);
-    interruptSecond=false;
-    await f.restart(app=>adapter.applyBindings(app.channels!));
     const users=()=>f.app.store.db.prepare("SELECT id,text FROM conversation_messages WHERE role='user' ORDER BY rowid").all();
     await until(()=>users().length===2);
     assert.deepEqual(users().map(row=>row.text),['first','follow-up']);
@@ -698,7 +696,7 @@ test('private Telegram album preserves image bytes, captions, order and one turn
     await until(()=>batches.length===0);
     await wait(30);
     assert.equal(users().length,2);
-    assert.deepEqual(downloads,['first.png','second.png','second.png']);
+    assert.deepEqual(downloads,['first.png','second.png']);
     batches.push([message(24,{photo:[{file_id:'pure',width:1,height:1}]})]);
     await until(()=>users().length===3);
     assert.equal(users()[2]!.text,'');
@@ -710,6 +708,14 @@ test('private Telegram album preserves image bytes, captions, order and one turn
     assert.equal(notices.length,1);
     assert.equal(users().length,3);
     assert.ok(!downloads.includes('late.png'));
+    interruptSecond=true;
+    batches.push([message(26,{media_group_id:'interrupted',photo:[{file_id:'first',width:1,height:1}]}),
+      message(27,{media_group_id:'interrupted',photo:[{file_id:'second',width:1,height:1}]})]);
+    await until(()=>downloads.filter(path=>path==='second.png').length===2);
+    await f.restart(app=>adapter.applyBindings(app.channels!));
+    await wait(50);
+    assert.equal(downloads.filter(path=>path==='second.png').length,2);
+    assert.equal(users().length,3);
   }finally{await f.close();}
 });
 
@@ -738,7 +744,7 @@ test('Telegram rejects a mixed album before downloading and keeps an uncertain n
     notices.push(text);
     throw Error('lost response');
   };
-  const adapter=new TelegramChannel([A],http,undefined,async()=>{});
+  const adapter=new TelegramChannel([A],http);
   const f=fixture([adapter]);
   try{
     adapter.applyBindings(f.app.channels!);
@@ -768,6 +774,6 @@ test('Telegram rejects a mixed album before downloading and keeps an uncertain n
     assert.equal(fileRequests,2);
     assert.deepEqual(users(),['still works']);
     const asset=f.app.store.db.prepare('SELECT state FROM media_assets').all();
-    assert.deepEqual(asset.map(row=>row.state),['deleted']);
+    assert.deepEqual(asset.map(row=>row.state),['ready']);
   }finally{await f.close();}
 });

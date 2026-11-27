@@ -42,8 +42,7 @@ export type HomerComposerInputProps = Omit<LexicalComposerInputProps,
   onKeyDown?: (event: KeyboardEvent) => void;
   onPaste?: (event: ClipboardEvent) => void;
   onDrop?: (event: DragEvent) => void;
-  /** Connect to files => void uploadFiles(files); caller owns upload errors/state. */
-  onFiles?: (files: File[]) => void;
+  onFiles?: (files: File[],source:'paste'|'drop') => void;
 };
 
 function HomerInputPlugin({ disabled = false, onKeyDown, onPaste, onDrop, onFiles }: HomerComposerInputProps) {
@@ -70,7 +69,7 @@ function HomerInputPlugin({ disabled = false, onKeyDown, onPaste, onDrop, onFile
       onPaste?.(event);
       if (event.defaultPrevented) return true;
       const files = Array.from(event.clipboardData?.files ?? []);
-      if (files.length && onFiles) { event.preventDefault(); const text=event.clipboardData?.getData('text/plain');if(text)$getSelection()?.insertRawText(text);onFiles(files); return true; }
+      if (files.length && onFiles) { event.preventDefault(); const text=event.clipboardData?.getData('text/plain');if(text)$getSelection()?.insertRawText(text);onFiles(files,'paste'); return true; }
       return false;
     }, COMMAND_PRIORITY_CRITICAL),
     editor.registerCommand(DROP_COMMAND, event => {
@@ -78,7 +77,7 @@ function HomerInputPlugin({ disabled = false, onKeyDown, onPaste, onDrop, onFile
       onDrop?.(event);
       if (event.defaultPrevented) return true;
       const files = Array.from(event.dataTransfer?.files ?? []);
-      if (files.length && onFiles) { event.preventDefault(); onFiles(files); return true; }
+      if (files.length && onFiles) { event.preventDefault(); onFiles(files,'drop'); return true; }
       return false;
     }, COMMAND_PRIORITY_CRITICAL),
   ), [editor, blocked, onKeyDown, onPaste, onDrop, onFiles]);

@@ -18,7 +18,7 @@ for(const outcome of ['confirmed','uncertain','live-retry'] as const)test('a los
     await f.app.start();
     const requestId='selected-attachment-rpc';
     const ref=f.app.media.intent(requestId,'web:'+f.app.store.meta('mainThread'),'file');
-    f.app.media.ready(ref,f.app.media.claim(ref)!,Buffer.from('Synthetic attachment'),'text/plain');
+    f.app.media.store(ref,Buffer.from('Synthetic attachment'),'text/plain');
     const handler=f.app['mainTool'].bind(f.app);
     f.app['mainTool']=async call=>{
       const result=await handler(call);
@@ -47,10 +47,10 @@ for(const outcome of ['confirmed','uncertain','live-retry'] as const)test('a los
         assert.equal((await mcpCall(path,'task_create',create)).error,'schedule_call_scope_denied');
         assert.equal(f.app.tasks.tasks().length,0);
         const {taskId}=(await call('create','task_create',create)).result;
-        assert.equal((await call('foreign','worker_open',{taskId,attachments:[{...ref,revision:2}]})).error,'media_scope_denied');
+        assert.equal((await call('foreign','worker_open',{taskId,attachments:[{...ref,revision:2}]})).error,'invalid_tool_arguments');
         assert.equal((await call('forged','task_create',{...create,attachments:[ref]})).error,'invalid_tool_arguments');
         assert.equal(f.app.tasks.runs(taskId).length,0);
-        const args={taskId,attachments:[ref]},id='committed';
+        const args={taskId,message:'Read '+f.app.media.originalPath(ref)},id='committed';
         main.emit('hostMcpToolStarted',{threadId:main.threadId,turnId:main.turnId,itemId:id,tool:'worker_open',arguments:args});
         await new Promise<void>((done,reject)=>{
           const socket=activeSocket=createConnection(path);
@@ -64,7 +64,7 @@ for(const outcome of ['confirmed','uncertain','live-retry'] as const)test('a los
         const argv=worker.options.interactionMcp!.args;
         assert.equal((await mcpCall(argv[argv.indexOf('worker')-1]!,'task_create',create)).error,'interaction_tool_denied');
         if(outcome==='confirmed'){
-          const fileArgs={...ref,filename:'export.txt'},tool='stage_file_result';
+          const fileArgs={path:f.app.media.originalPath(ref),filename:'export.txt'},tool='stage_file_result';
           worker.emit('hostMcpToolStarted',{threadId:worker.threadId,turnId:worker.turnId,itemId:'export',tool,arguments:fileArgs});
           const exportReceipt=await mcpCall(argv[argv.indexOf('worker')-1]!,tool,fileArgs,{callId:'export','x-codex-turn-metadata':{turn_id:worker.turnId}});
           assert.equal(readFileSync(exportReceipt.result.path,'utf8'),'Synthetic attachment');
@@ -87,7 +87,7 @@ for(const outcome of ['confirmed','uncertain','live-retry'] as const)test('a los
   }finally{activeSocket?.destroy();await f.close();}
 });
 
-test('MCP exposes scoped attachment reads and rejects a duplicate business outlet',async()=>{
+test('MCP provides capabilities and the original path while rejecting retired or duplicate outlets',async()=>{
   const f=fixture(),calls:string[]=[];
   let child:ReturnType<typeof spawn>|undefined,complete=false;
   const server=new WorkerInteractionMcp(f.app.config.runtime,async(name,args)=>{
@@ -112,28 +112,19 @@ test('MCP exposes scoped attachment reads and rejects a duplicate business outle
     f.setScript(async(_main,text)=>{
       if(!text.includes('Read the selected file'))return {status:'completed',text:'Barrier'};
       assert.doesNotMatch(text,/\$fixture-skill/);
-      assert.match(text,/inspect_attachment/);
-      const facts=JSON.parse(text.split('\n').at(-1)!);
-      assert.equal(facts.length,1);
-      assert.equal(facts[0].assetId,ref.assetId);
-      assert.equal(facts[0].revision,ref.revision);
-      assert.equal(facts[0].kind,'file');
-      assert.equal(facts[0].state,'ready');
-      assert.equal(facts[0].filename,'notes.txt');
-      assert.ok(facts[0].reference);
-      assert.equal(facts[0].extraction,undefined);
-      const valid=await rpc('inspect_attachment',ref);
+      assert.doesNotMatch(text,/inspect_attachment/);
+      const [file]=JSON.parse(text.split('\n').at(-1)!);
+      assert.equal(file.filename,'notes.txt');
+      assert.equal(file.path,f.app.media.originalPath(ref));
+      assert.equal(readFileSync(file.path,'utf8'),body);
+      const valid=await rpc('runtime_capabilities',{});
       assert.equal(valid.isError,false);
       const result=JSON.parse(valid.content[0].text);
-      assert.equal(result.assetId,ref.assetId);
-      assert.equal(result.extraction.state,'ready');
-      assert.equal(result.extraction.text,body);
-      assert.deepEqual(await rpc('inspect_attachment',{...ref,revision:2}),{isError:true,content:[{type:'text',text:'media_scope_denied'}]});
-      f.app.store.db.prepare('UPDATE media_assets SET requestId=? WHERE id=?').run('private-foreign-source',ref.assetId);
-      assert.deepEqual(await rpc('inspect_attachment',ref),{isError:true,content:[{type:'text',text:'media_scope_denied'}]});
+      assert.equal(result.media.file.understanding,'read_original_by_path');
+      assert.deepEqual(await rpc('inspect_attachment',ref),{isError:true,content:[{type:'text',text:'interaction_tool_denied'}]});
       for(const name of ['task_create','worker_open','task_delegate'])
         assert.deepEqual(await rpc(name,{goal:'Private input'}),{isError:true,content:[{type:'text',text:'interaction_tool_denied'}]});
-      assert.deepEqual(calls,['inspect_attachment','inspect_attachment','inspect_attachment']);
+      assert.deepEqual(calls,['runtime_capabilities']);
       assert.equal(f.app.tasks.tasks().length,0);
       assert.equal(stderr,'');
       complete=true;

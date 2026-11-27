@@ -176,9 +176,7 @@ test('a finalized local link reads the current original independently of the tra
   await f.app.start();
   const [snapshot]=await f.attach('preview-file-final',[{filename:'result.md',content:'# Delivered'}]);
   const path=join(f.base,'workspace','result.md'),destination=pathToFileURL(path).href;
-  const operation=f.app.history.message(snapshot!.messageId)!.operationKey!;
-  const receipt=f.app.store.db.prepare('SELECT operationId FROM operations WHERE id=?').get(operation)!;
-  const input={threadId,messageId:String(receipt.operationId),destination};
+  const input={threadId,messageId:snapshot!.messageId,destination};
   writeFileSync(path,'# Changed');
   const linkedSnapshot=f.app.readMessageFile(input);
   assert.equal(linkedSnapshot.bytes.toString(),'# Changed');
@@ -316,7 +314,7 @@ test("quote source ID and selected text reach the existing main thread", async (
   } finally { await f.app.close(); }
 });
 
-test('the current Main turn can inspect and forward its exact uploaded attachment',async()=>{
+test('the current Main turn receives a path and can forward its exact uploaded attachment',async()=>{
  const f=fixture();
  try{
   await f.app.start();
@@ -327,11 +325,9 @@ test('the current Main turn can inspect and forward its exact uploaded attachmen
   const engine=f.engines.find(candidate=>!candidate.worker)!;
   engine.turn=async(input,options)=>{
    engine.turnId='active-upload-turn';options?.onStarted?.(engine.turnId);
-   const owner=f.app as unknown as {mediaTool(name:string,args:unknown):Promise<{extraction:{text:string}}>};
-   const inspected=await owner.mediaTool('inspect_attachment',ref);
-   assert.equal(inspected.extraction.text,bytes.toString());
    const source=f.app.history.inputs('synthetic-main',[requestId]).get(requestId)!;
-   const facts=JSON.parse(input.match(/\[本轮附件事实[^\n]*\]\n([^\n]+)/)?.[1]??'[]');
+   const facts=JSON.parse(input.match(/\[本轮文件原件[^\n]*\]\n([^\n]+)/)?.[1]??'[]');
+   assert.equal(facts[0]?.path,f.app.media.originalPath(ref));
    destination=facts[0]?.markdownUrl;
    assert.equal(destination,`/api/media/${source.id}/${ref.assetId}/${ref.revision}`);
    const text=`已附上原文。[打开原文](${destination})`;
@@ -343,10 +339,6 @@ test('the current Main turn can inspect and forward its exact uploaded attachmen
   assert.equal(output.text,`已附上原文。[打开原文](${destination})`);
   assert.deepEqual(output.attachments,[ref]);
   const bridge=homerWebBridge(f.app),attachment={messageId:output.id,...ref};
-  assert.equal((await bridge.media!.read(attachment)).data,bytes.toString('base64'));
-  rmSync(f.app.media.readAttachment(ref).path+'.local-document-text-v1');
-  f.app.media.reconcile();
-  assert.equal(f.app.media.asset(ref).error,'media_derivative_missing');
   assert.equal((await bridge.media!.read(attachment)).data,bytes.toString('base64'));
   assert.ok((await bridge.history!.state()).artifacts?.some(file=>file.messageId===output.id&&file.assetId===ref.assetId&&file.destination===destination));
   assert.equal(f.app.readCommittedMessage(output.id,{requestId})?.text,'已附上原文。打开原文');

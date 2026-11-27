@@ -181,10 +181,11 @@ export async function createWebServer({ bridge, port = 4780, uiDirectory, logoPa
         if(!bridge.messageFileInfo)return json(response,503,{error:'preview_unavailable'});
         return json(response,200,await bridge.messageFileInfo(await body(request),path.endsWith('/open')?'open':path.endsWith('/reveal')));
       }
-      if(path==='/api/preview/message-file'){
+      if(path==='/api/preview/message-file'||path==='/api/preview/agent-file'){
         if(!desktopAccess)return json(response,403,{error:'message_file_scope_denied'});
-        if(!bridge.readMessageFile)return json(response,503,{error:'preview_unavailable'});
-        const file=await bridge.readMessageFile(await body(request));
+        const read=path.endsWith('/agent-file')?bridge.readPreviewOriginal:bridge.readMessageFile;
+        if(!read)return json(response,503,{error:'preview_unavailable'});
+        const file=await read(await body(request));
         if(file.sourceLine)response.setHeader('X-Homer-Source-Line',file.sourceLine);
         if(file.sha256)response.setHeader('X-Homer-Artifact-Hash',file.sha256);
         response.writeHead(200,{'Content-Type':file.mime,'Content-Disposition':`attachment; filename*=UTF-8''${encodeURIComponent(file.filename)}`});
@@ -196,8 +197,17 @@ export async function createWebServer({ bridge, port = 4780, uiDirectory, logoPa
         if(!bridge.media?.reveal)throw Error('artifact_reveal_unsupported');
         return json(response,200,await bridge.media.reveal(media.attachment));
       }
+      if(path==='/api/uploads/local'){
+        if(!desktopAccess||!bridge.media?.selectLocal)return json(response,403,{error:'media_scope_denied'});
+        return json(response,201,await bridge.media.selectLocal(input));
+      }
+      if(path==='/api/uploads/local-image'){
+        if(!desktopAccess||!bridge.media?.useLocalAnnotationImage)return json(response,403,{error:'media_scope_denied'});
+        return json(response,201,await bridge.media.useLocalAnnotationImage(input));
+      }
       if(path==='/api/uploads/preview'){
-        const preview=await chat('media.preview',input) as {mime:string;data:string};
+        const preview=desktopAccess&&bridge.media?.previewDraft?await bridge.media.previewDraft(input,true):await chat('media.preview',input) as {mime:string;data:string};
+        if(!['image/png','image/jpeg','image/gif','image/webp'].includes(preview.mime))throw Error('media_preview_unavailable');
         response.writeHead(200,{'Content-Type':preview.mime});response.end(Buffer.from(preview.data,'base64'));return;
       }
       if(path==='/api/preview/open'&&!desktopAccess)

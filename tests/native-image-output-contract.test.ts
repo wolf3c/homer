@@ -1,5 +1,5 @@
 import {crc32} from 'node:zlib';
-import{test}from'node:test';import assert from'node:assert/strict';import{mkdtempSync,mkdirSync,readdirSync,rmSync}from'node:fs';import{resolve,join}from'node:path';import{CodexEngine}from'../src/engine.js';
+import{test}from'node:test';import assert from'node:assert/strict';import{mkdtempSync,mkdirSync,readdirSync,rmSync,writeFileSync}from'node:fs';import{resolve,join}from'node:path';import{CodexEngine}from'../src/engine.js';
 const png='iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEElEQVR4nGOI6tkCRwzEcQCU8hmhmgeEcAAAAABJRU5ErkJggg==';
 function fixture(){const root=resolve('.codex/scratch/image-output-contract');mkdirSync(root,{recursive:true});const dir=mkdtempSync(join(root,'case-'));const config={workspace:dir,runtime:join(dir,'runtime'),codexHome:join(dir,'codex'),nativeCodexHome:join(dir,'codex'),codexBin:'/synthetic',model:'synthetic',requiresOpenaiAuth:false,stopGraceMs:100};const engine=new CodexEngine(config,{cwd:dir,readRoots:[],tools:[],instructions:'Synthetic',nativeTools:'worker'},async()=>({})) as any;engine.threadId='owned';engine.turnId='current';engine.active={text:'',nativeImageCount:0};return{dir,engine,event:(thread='owned',turn='current',result=png)=>JSON.stringify({method:'item/completed',params:{threadId:thread,turnId:turn,item:{type:'imageGeneration',id:'native-image',status:'completed',result,savedPath:'/never-read-native-files-or-credentials'}}}),close:()=>rmSync(dir,{recursive:true,force:true})};}
 test('completed native image bytes are saved only for the current live thread and turn',async()=>{const f=fixture();try{await f.engine.receive(f.event('other'));await f.engine.receive(f.event('owned','old'));assert.equal(readdirSync(f.dir).length,0);await f.engine.receive(f.event());assert.equal(readdirSync(f.dir).filter(n=>n.endsWith('.png')).length,1);f.engine.active=undefined;await f.engine.receive(f.event('owned','current','invalid'));assert.equal(readdirSync(f.dir).length,1);}finally{f.close();}});
@@ -13,5 +13,21 @@ test('native image replay is idempotent and at least twelve distinct items persi
   assert.equal(readdirSync(f.dir).length,12);assert.equal(files.length,12);assert.equal(f.engine.active.nativeOutputError,undefined);
   const invalid=JSON.parse(f.event('owned','current','invalid'));invalid.params.item.id='invalid-after-twelve';await f.engine.receive(JSON.stringify(invalid));
   assert.equal(f.engine.active.nativeOutputError,'native_image_output_invalid');assert.equal(readdirSync(f.dir).length,12);
+ }finally{f.close();}
+});
+
+test('a trusted savedPath delivers a valid original with no second write',async()=>{
+ const f=fixture();
+ try{
+  const image=join(f.dir,'codex','generated_images','fixture.png');
+  mkdirSync(join(f.dir,'codex','generated_images'),{recursive:true});
+  writeFileSync(image,Buffer.from(png,'base64'));
+  const event=JSON.parse(f.event('owned','current','not needed'));
+  event.params.item.savedPath=image;
+  const files:{path:string}[]=[];
+  f.engine.on('nativeGeneratedFile',(file:{path:string})=>files.push(file));
+  await f.engine.receive(JSON.stringify(event));
+  assert.deepEqual(files.map(file=>file.path),[image]);
+  assert.deepEqual(readdirSync(f.dir),['codex']);
  }finally{f.close();}
 });

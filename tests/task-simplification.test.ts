@@ -12,7 +12,7 @@ test('first dispatch is atomic and reuses its original task and run',()=>{
   assert.equal(f.tasks.runs(opened.taskId).length,1);
   assert.equal(f.tasks.version(opened.taskId,1).goal,'Investigate locally');
   const taskCount=f.tasks.tasks().length;
-  assert.throws(()=>f.tasks.workerOpen(main,{...input,operationId:'failed-first-dispatch'},()=>{throw Error('attachment_failed');}),/attachment_failed/);
+  assert.throws(()=>f.tasks.workerOpen(main,{...input,operationId:'failed-first-dispatch',text:' '}),/task_invalid_input/);
   assert.equal(f.tasks.tasks().length,taskCount);
  } finally {f.close();}
 });

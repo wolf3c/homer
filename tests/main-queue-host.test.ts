@@ -38,24 +38,24 @@ test('desktop media maintenance waits for confirmed ownership and preserves refe
  try{
   const media=app.media,bytes=Buffer.from('Synthetic attachment bytes');
   const draft=media.intent('draft','binding','file'),pinned=media.snapshot('published',{kind:'file',filename:'published.txt',mime:'text/plain',bytes}),staged=media.snapshot('unconfirmed',{kind:'file',filename:'unconfirmed.txt',mime:'text/plain',bytes});
-  media.ready(draft,media.claim(draft)!,bytes,'text/plain');
-  media.pinAttachment(pinned,'message:published');media.unpin('operation:published');
-  const interrupted=media.intent('interrupted','binding','file'),lease=media.claim(interrupted)!;
+  media.store(draft,bytes,'text/plain');
+  const interrupted=media.intent('interrupted','binding','file');
+  app.store.db.prepare("UPDATE media_assets SET state='downloading',lease='old' WHERE id=?").run(interrupted.assetId);
   app.store.db.prepare('UPDATE media_assets SET expiresAt=0 WHERE id<>?').run(interrupted.assetId);
   const original=join(runtime,'media',draft.assetId);
   app.store.setMeta('lease:main',JSON.stringify({pid:process.pid,identity:'unverified test owner'}));
   await assert.rejects(app.start({keepManagementOnFailure:true}),/orphan_stop_unconfirmed/);
-  assert.ok(existsSync(original));assert.equal(media.asset(interrupted).lease,lease);
+  assert.ok(existsSync(original));assert.equal(media.asset(interrupted).lease,'old');
   app.store.db.prepare("DELETE FROM meta WHERE key='lease:main'").run();
   await app.close();
 
   app=open();
-  assert.ok(existsSync(original));assert.equal(app.media.asset(interrupted).lease,lease);
+  assert.ok(existsSync(original));assert.equal(app.media.asset(interrupted).lease,null);
   await app.start();
-  assert.equal(app.media.asset(draft).state,'deleted');assert.equal(existsSync(original),false);
+  assert.equal(app.media.asset(draft).state,'ready');assert.equal(existsSync(original),true);
   assert.deepEqual(app.media.readAttachment(pinned).bytes,bytes);
   assert.deepEqual(app.media.readAttachment(staged).bytes,bytes);
-  assert.equal(app.media.asset(interrupted).state,'retryable_failed');
+  assert.equal(app.media.asset(interrupted).state,'failed');
   assert.equal(app.media.asset(interrupted).lease,null);
  }finally{await app.close();rmSync(dir,{recursive:true,force:true});}
 });
