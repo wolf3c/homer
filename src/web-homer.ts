@@ -164,7 +164,8 @@ export function withTaskSources(db:DatabaseSync,messages:readonly DisplayMessage
   for(let at=0;at<keys.length;at+=200){const part=keys.slice(at,at+200);out.push(...db.prepare(sql.replace('$keys',part.map(()=>'?').join(','))).all(...part));}
   return out;
  };
- const eligible=messages.filter(m=>m.role==='assistant'&&m.threadId===threadId&&(m.text.trim()||m.attachments?.length||m.finalAnswers?.some(a=>a.text.trim())||m.process?.threadId===threadId&&m.process.sourceKind==='worker'&&m.process.turnIds.length>0));
+ const eligible=messages.filter(m=>m.role==='assistant'&&m.threadId===threadId&&(m.text.trim()||m.attachments?.length||m.finalAnswers?.some(a=>a.text.trim())||m.process?.threadId===threadId&&(m.process.sourceKind==='worker'&&m.process.turnIds.length>0||
+  m.process.items.some(item=>item.kind==='tool'&&item.activity?.action==='update_task'))));
  const formal=eligible.filter(m=>m.operationKey&&typeof m.taskId==='string'&&m.taskId&&typeof m.taskVersion==='number'&&Number.isSafeInteger(m.taskVersion)&&m.taskVersion>0);
  const main=db.prepare("SELECT value FROM meta WHERE key='mainAgentId'").get()?.value;
  const inputReceipt=`FROM agent_messages i JOIN agent_receipts ir ON ir.messageId=i.id AND ir.recipientAgentId=i.recipientAgentId
@@ -352,6 +353,7 @@ export function withTaskSources(db:DatabaseSync,messages:readonly DisplayMessage
    ...(unresolved.has(message.id)?{taskSourceUnresolved:true as const}:{})};
  });
 }
+import {withMessageReceipts} from './message-receipts.js';
 import { readTaskOverview, readTaskDetail, readTaskSummary } from './task-overview.js';
 import { businessOptions,projectQuestions } from './question-schema.js';
 import {attachmentSourcePath,revealAttachmentFile} from './artifact-reveal.js';
@@ -451,6 +453,8 @@ export function homerWebBridge(app: Homer,{draftUpload=true}:{draftUpload?:boole
     return {message,files:files([message])};
   };
   const pageReader=()=>app.webHistoryPages();
+  const addReceipts=(messages:DisplayMessage[],thread:string,taskId?:string)=>withMessageReceipts(app.store.db,
+    withCreatedTasks(app.store.db,messages,thread),thread,ref=>app.visibleScheduleSource(ref),taskId);
   const epoch=(value:string)=>{if(value!==app.webReadEpoch)throw Error('history_epoch_changed');};
   // Worker events already contain their immutable, explicitly public snapshot.
   const page=(request:import('./web-history-pages.js').HistoryPageRequest={})=>{
@@ -469,7 +473,7 @@ export function homerWebBridge(app: Homer,{draftUpload=true}:{draftUpload?:boole
       return [{id:item.id,kind:item.kind,state:item.state as 'cancelled'|'expired',...(item.code?{code:item.code}:{}),sourceRequestId:item.authority.sourceRequestId,...(process?{processId:process.id}:{messageId:user!.id})}];
     });
     const db=app.store.db,thread=result.threadId;
-    const messages=withCreatedTasks(db,withFollowupTaskSources(db,withTaskSources(db,result.messages,thread),thread),thread);
+    const messages=addReceipts(withFollowupTaskSources(db,withTaskSources(db,result.messages,thread),thread),thread);
     return {...result,artifacts,inactiveInteractions,inactiveMore,messages:withInteractionResponses(db,messages,thread).map(message=>({...message,...(message.process?{process:message.process}:{}),...(message.attachments?{media:message.attachments.map(ref=>app.media.view(ref))}:{}),...(message.source?.attachments?{source:{...message.source,media:message.source.attachments.map(ref=>app.media.view(ref))}}:{})}))};
   };
   const queuePage=(after=0)=>{const page=pageReader().queuePage(after);return {...page,items:page.items.map(item=>({...item,user:{...item.user,...(item.user.attachments?{media:item.user.attachments.map(ref=>app.media.view(ref))}:{})}}))};};
@@ -488,7 +492,7 @@ export function homerWebBridge(app: Homer,{draftUpload=true}:{draftUpload?:boole
         const db=app.store.db,thread=app.store.meta('mainThread')!;
         const result=readTaskConversation(db,pageReader(),thread,input.readEpoch,input.request,{
           responses:requests=>verifiedInteractionResponses(db,requests,thread).filter(row=>!['pending_user','pending_main'].includes(row.state)),
-          related:messages=>withTaskSources(db,messages,thread,true),
+          related:messages=>addReceipts(withTaskSources(db,messages,thread,true),thread,input.request.taskId),
           message:id=>app.history.message(id),
         });
         const messages=withInteractionResponses(app.store.db,result.messages,result.threadId).map(message=>({...message,

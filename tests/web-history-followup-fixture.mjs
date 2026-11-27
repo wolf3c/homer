@@ -11,7 +11,7 @@ import {MediaStore} from '../src/media-store.js';
 import { homerWebBridge } from '../src/web-homer.js';
 import { createWebServer } from '../src/web-server.js';
 const destination=resolve(syntheticRoot);
-export async function fixture(total, mode, media = false, stableRecent = false) {
+export async function fixture(total, mode, media = false, stableRecent = false, desktopAccessToken) {
     const f = historyFixture(total,160,stableRecent), reader = new WebHistoryPages(f.history, f.processes, f.inputs);
     const listeners = new Set();
     let server;
@@ -43,7 +43,7 @@ export async function fixture(total, mode, media = false, stableRecent = false) 
         const {asset,bytes}=mediaOwner.readAttachment(input);
         return {filename:asset.filename,mime:asset.mime,sha256:asset.hash,data:bytes.toString('base64')};
     };
-    server = await createWebServer({ bridge, connectionDirectory, port: 0, uiDirectory: process.env.HISTORY_FOLLOWUP_BUILD??join(destination, 'browser-' + mode), logoPath: resolve('assets/branding/odysseus-20261030/homer-odysseus-256.png') });
+    server = await createWebServer({ bridge, connectionDirectory, desktopAccessToken, port: 0, uiDirectory: process.env.HISTORY_FOLLOWUP_BUILD??join(destination, 'browser-' + mode), logoPath: resolve('assets/branding/odysseus-20261030/homer-odysseus-256.png') });
     assert.notEqual(new URL(server.url).port, '4780');
     const remove = f.store.db.onChange(() => { for (const listener of listeners)
         listener(); });

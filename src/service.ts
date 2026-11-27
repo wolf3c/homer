@@ -825,7 +825,7 @@ export class Homer {
   private pageReader?:WebHistoryPages;
   readonly webReadEpoch=randomUUID();
   webHistoryPages(){return this.pageReader??=new WebHistoryPages(this.history,this.processes,this.inputs,this.channels,ref=>this.visibleScheduleSource(ref));}
-  private visibleScheduleSource(ref:string){
+  visibleScheduleSource(ref:string){
     try{this.validateScheduleSource(JSON.parse(ref));return true;}catch{return false;}
   }
   onStateChange(observer:(reason?:StateChangeReason)=>void){this.stateObservers.add(observer);return ()=>{this.stateObservers.delete(observer);};}
@@ -2808,17 +2808,24 @@ export class Homer {
     };
     const identity=await this.scheduleCalls.authenticate(engine,name,args,meta,guard);
     const definition=SCHEDULE_TOOLS.find(tool=>tool.name===name);if(!definition)throw Error('schedule_tool_denied');
-    validateToolArguments(args,definition.inputSchema);
     const actor={...(slot?this.workerActor(slot):this.mainActor()),threadId:identity.threadId,turnId:identity.turnId};
-    const run=slot?this.tasks.run(slot.id):undefined;
-    const source:ScheduleSource={instanceId:this.store.meta('mainAgentId')!,threadId:this.store.meta('mainThread')!,creatorAgentId:actor.agentId};
-    const taskId=object(args).taskId;
-    if(typeof taskId==='string'){
-      if(run&&taskId!==run.taskId)throw Error('schedule_scope_denied');
-      const task=run?this.tasks.guard(actor):this.tasks.visibleTask(actor,taskId);
-      source.deliveryTask={taskId:task.id,taskVersion:run?.version??task.headVersion};
+    let beforeWrite=true;
+    try{
+      validateToolArguments(args,definition.inputSchema);
+      const run=slot?this.tasks.run(slot.id):undefined;
+      const source:ScheduleSource={instanceId:this.store.meta('mainAgentId')!,threadId:this.store.meta('mainThread')!,creatorAgentId:actor.agentId};
+      const taskId=object(args).taskId;
+      if(typeof taskId==='string'){
+        if(run&&taskId!==run.taskId)throw Error('schedule_scope_denied');
+        const task=run?this.tasks.guard(actor):this.tasks.visibleTask(actor,taskId);
+        source.deliveryTask={taskId:task.id,taskVersion:run?.version??task.headVersion};
+      }
+      beforeWrite=false;
+      return this.scheduleTools.handle({actor,source},name,object(args),identity.callId);
+    }catch(error){
+      this.scheduleTools.recordFailure(actor,name,identity.callId,engineError(error),beforeWrite);
+      throw error;
     }
-    return this.scheduleTools.handle({actor,source},name,object(args),identity.callId);
   }
   readSchedules(input:ScheduleReadRequest){
     return readScheduleDisplay(this.store.db,this.schedules,input,{threadId:this.store.meta('mainThread')!,readEpoch:this.webReadEpoch,validateSource:ref=>{this.validateScheduleSource(JSON.parse(ref));}});

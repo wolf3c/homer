@@ -38,9 +38,22 @@ try{
    if(holdList){const pending=holdList;holdList=undefined;onHeldList();await pending;}
    await route.fulfill({json});
   });
-  fixture.reset({features:{draftUpload:true,taskOverview:false,previewReferenceCollections:2,scheduleReference:1},artifacts:[artifact],messages:[{id:artifact.messageId,threadId:'composer-review',requestId:'synthetic-request',role:'assistant',text:'已按要求登记安排。后续如需调整，直接告诉我。',status:'completed',createdAt:1700000000000,media:[{...artifact,filename:artifact.title,kind:'file',state:'ready',mime:'text/markdown',size:45}]}]});
+  fixture.reset({features:{draftUpload:true,taskOverview:false,previewReferenceCollections:2,scheduleReference:1},artifacts:[artifact],messages:[{id:artifact.messageId,threadId:'composer-review',requestId:'synthetic-request',role:'assistant',text:'已按要求登记安排。后续如需调整，直接告诉我。',status:'completed',createdAt:1700000000000,receipts:[{key:'schedule-update',kind:'schedule',status:'已更新',title:rows[0].title.repeat(12),targetId:rows[0].scheduleId}],media:[{...artifact,filename:artifact.title,kind:'file',state:'ready',mime:'text/markdown',size:45}]}]});
   await page.goto(fixture.url);const editor=page.locator('[contenteditable=true]');await editor.waitFor();await editor.fill('把这个改到每天上午十点。');
   const assistant=page.locator('#message-synthetic-reply');
+  const receipt=assistant.getByRole('button',{name:/已更新，查看定时任务详情/});
+  await receipt.waitFor();
+  assert.ok(await receipt.locator('.lucide-corner-down-right').isVisible());
+  assert.ok(await receipt.locator('.lucide-clock3').isVisible());
+  await receipt.click();
+  await page.getByRole('dialog').getByRole('heading',{name:'整理 AI 行业简报',exact:true}).waitFor();
+  await page.screenshot({path:join(dest,'schedule-receipt-detail-'+width+'.png')});
+  await page.keyboard.press('Escape');
+  await page.getByRole('dialog').waitFor({state:'hidden'});
+  assert.ok(await receipt.evaluate(button=>document.activeElement===button));
+  await page.screenshot({path:join(dest,'schedule-receipt-'+width+'.png')});
+  reads=0;listReads=0;detailReads=0;
+
   assert.equal(await assistant.locator('.file-list-open').locator('..').getAttribute('data-slot'),'reference-card');
   await page.getByRole('button',{name:'预览 原文件.md',exact:true}).click();await page.locator('.canvas-markdown').waitFor();
   if(width<=800)await page.getByRole('button',{name:'收起预览',exact:true}).click();
@@ -222,7 +235,10 @@ try{
   await page.getByRole('button',{name:'查看定时任务详情：已取消的合成安排',exact:true}).waitFor();
   deny=true;fixture.update({isRunning:false});await page.getByText('定时任务未能读取，当前内容尚未确认。',{exact:false}).waitFor();assert.equal(await page.getByText('还没有定时任务',{exact:true}).count(),0);
   await page.getByRole('button',{name:'查看定时任务详情：已刷新：整理 AI 行业简报',exact:true}).click();await page.getByText('该定时任务暂不可用或未能读取。',{exact:true}).waitFor();assert.equal(await page.locator('.homer-schedule-detail [data-slot=spec-sheet]').count(),0);await page.keyboard.press('Escape');
-  deny=false;await page.getByRole('button',{name:'重试',exact:true}).click();await page.getByText('定时任务未能读取，当前内容尚未确认。',{exact:false}).waitFor({state:'hidden'});
+  const listRetry=page.getByRole('button',{name:'重试',exact:true});
+  await listRetry.waitFor();
+  deny=false;
+  if(await listRetry.isVisible())await listRetry.evaluate(button=>button.click());await page.getByText('定时任务未能读取，当前内容尚未确认。',{exact:false}).waitFor({state:'hidden'});
   paged=false;empty=true;fixture.update({});
   const example='每周五下午 5 点，提醒我写周报。';
   const useExample=page.getByRole('button',{name:'用示例开始',exact:true});

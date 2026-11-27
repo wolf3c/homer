@@ -15,7 +15,7 @@ import {AnnotationCommentForm} from './annotation-comment-form';
 import {createAnnotationDraft,useAnnotationDraft,annotationValidationReferences,withoutDraftImage,type AnnotationDraft,type AnnotationDraftState} from './annotation-draft';
 import {previewIntentTooLong} from '../src/user-intent';
 import {Group,Panel,Separator} from 'react-resizable-panels';
-import {ChevronRight,Clock3,CornerDownRight,ListTodoIcon,MessageCirclePlus,PanelRightIcon} from 'lucide-react';
+import {Clock3,CornerDownRight,ListTodoIcon,MessageCirclePlus,PanelRightIcon} from 'lucide-react';
 import {isDraftImageReference,parseResourceReference,parseResourceReferences,referenceKey,referencesOf,webScreenshotIds,type DraftImageReference,type PreviewImageAnnotation,type ResourceReference,type WindowAXNode} from '../src/preview-reference';
 import {PreviewActionsContext,ResourceReferenceBlock,AnnotationChips,ImageReferenceRegions,type PreviewComposer,type PreviewRequest} from './preview-reference';
 import {TaskStatusPopover} from './task-status';
@@ -282,6 +282,7 @@ function UserMessage() {
 }
 const ScheduleNavigationContext=createContext<((id:string,trigger:HTMLElement)=>void)|undefined>(undefined);
 const TaskPreviewNavigationContext=createContext<((id:string,trigger:HTMLElement)=>void)|undefined>(undefined);
+const TaskReceiptNavigationContext=createContext<((id:string,trigger:HTMLElement)=>void)|undefined>(undefined);
 const ProcessMessagesContext=createContext<ReadonlyMap<string,WebState['messages'][number]>>(new Map());
 function messageTaskTitles(message:WebState['messages'][number]|undefined){
   const process=message?.process;
@@ -329,7 +330,7 @@ function emptyWorkerProcess({message,hasBody}:ReplyPosition,notes:WebState['inac
   return message.role==='assistant'&&message.audience==='internal'&&message.status==='completed'&&
     process?.sourceKind==='worker'&&process.threadId===message.threadId&&process.messageId===message.id&&
     confirmedTerminal(process)&&process.status==='completed'&&
-    !hasAssistantBubble(message,hasBody,hasFiles)&&!message.taskSourceUnresolved&&
+    !hasAssistantBubble(message,hasBody,hasFiles)&&!message.receipts?.length&&!message.taskSourceUnresolved&&
     !process.items.some(processStartFailure)&&!notes?.length&&!message.interaction&&
     !hasRuntimeMessageActions(message)&&!visibleMessageSources(message.sources).length;
 }
@@ -343,6 +344,7 @@ function AssistantMessage() {
   const parts=useProcessParts();
   const openSchedule=useContext(ScheduleNavigationContext);
   const openTask=useContext(TaskPreviewNavigationContext);
+  const openReceiptTask=useContext(TaskReceiptNavigationContext)??openTask;
   // A synthetic runtime reply has no projected message.
   if(!original||!isVisibleConversationMessage(original))return null;
   const process=original?.process;
@@ -363,17 +365,26 @@ function AssistantMessage() {
       : <span key={key} className="message-task-static" title={title}>{title}</span>)
       : <span className="message-task-static" title="事项标题待确认">事项标题待确认</span>}
   </div>;
-  const createdTasks=openTask&&original.createdTasks?.length ? <div className="message-created-tasks">
-    {original.createdTasks.map(({taskId,title})=><div className="message-created-task" key={taskId}>
-      <CornerDownRight size={14} strokeWidth={1.75} aria-hidden/>
-      <span className="message-created-task-label" aria-hidden>已新建</span>
-      <button type="button" className="message-created-task-open" title={title} aria-label={'已新建，查看事项预览：'+title}
-        onClick={event=>openTask(taskId,event.currentTarget)}>
-        <span className="message-created-task-name">{title}</span><ChevronRight size={14} strokeWidth={1.75} aria-hidden/>
-      </button>
-    </div>)}
-  </div> : undefined;
-  const bubble=hasBubble&&<MessageBubble side="assistant" messageId={String(metadata.messageId)} fitTitle={scheduled||!!taskTitle||!!createdTasks}>
+  const receipts=[
+    ...(original?.createdTasks??[]).map(({taskId,title})=>({key:taskId,kind:'task' as const,status:'已新建',title,targetId:taskId})),
+    ...(original?.receipts??[]),
+  ];
+  const receiptRows=receipts.length>0&&<div className="message-created-tasks">
+    {receipts.map(({key,kind,status,title,targetId})=>{
+      const open=kind==='schedule'?openSchedule:openReceiptTask;
+      const Icon=kind==='schedule'?Clock3:ListTodoIcon;
+      const contents=<><CornerDownRight size={14} strokeWidth={1.75} aria-hidden/>
+        <span className="message-created-task-label">{status}</span>
+        <Icon size={14} aria-hidden/>
+        {title&&<span className="message-created-task-name">{title}</span>}</>;
+      return <div key={key} className="message-created-task">{targetId&&open
+        ? <button type="button" className="message-created-task-open" title={title}
+            aria-label={status+'，查看'+(kind==='schedule'?'定时任务详情':'事项预览')+'：'+title}
+            aria-haspopup={kind==='schedule'?'dialog':undefined} onClick={event=>open(targetId,event.currentTarget)}>{contents}</button>
+        : <span className="message-created-task-open" title={title}>{contents}</span>}</div>;
+    })}
+  </div>;
+  const bubble=hasBubble&&<MessageBubble side="assistant" messageId={String(metadata.messageId)} fitTitle={scheduled||!!taskTitle||!!receiptRows}>
     {hasBody&&<div data-aui-quote-selectable>{parts.renderAnswers(Markdown)}</div>}
     {!!original?.source&&<details><summary>查看原请求</summary>{draftQuotes(original.source).map((quote,i)=><blockquote key={i}><QuoteSource quote={quote} index={i}/>{quote.annotation&&<p>{quote.annotation}</p>}</blockquote>)}<MediaAttachments messageId={original.source.id} media={original.source.media??[]} references={referencesOf(original.source)}/><p style={{whiteSpace:'pre-wrap'}}>{original.source.text}</p></details>}
     <ArtifactFiles files={messageFiles}/>
@@ -385,12 +396,12 @@ function AssistantMessage() {
     {internal&&taskTitle}
     <ProcessMessageContent taskSourceUnresolved={original?.taskSourceUnresolved} node={process}>
     {hasBubble&&!internal&&taskTitle}
-    {(hasBubble||createdTasks)&&<MessageDetails runtime message={original} afterBubble={createdTasks}>{bubble}</MessageDetails>}
+    {(hasBubble||receiptRows)&&<MessageDetails runtime message={original} afterBubble={receiptRows}>{bubble}</MessageDetails>}
     {!!original&&!process&&status?.type === "running" && !content.some(part => part.type === "text" && part.text) && <p className="thinking" role="status">处理阶段待确认</p>}
     {status?.type === "incomplete" && <span className="message-state">{process?.status==='unknown'?"这条回复结束状态待核实，未自动重跑":status.reason === "cancelled" ? "这条回复已停止" : "这条回复未完成"}</span>}
     </ProcessMessageContent>
     <InactiveInteractionNotes items={metadata.inactiveInteractions as WebState['inactiveInteractions']}/>
-    {!hasBubble&&!createdTasks&&<MessageDetails runtime message={original}/>}
+    {!hasBubble&&!receiptRows&&<MessageDetails runtime message={original}/>}
     {!hasBubble&&!original?.text&&<MessageTimestamp messageId={String(metadata.messageId)}/>}
   </MessagePrimitive.Root></>;
 }
@@ -2726,9 +2737,9 @@ function HomerApp() {
        const original=(id:string,quote?:MessageQuote)=>{if(narrowPreview){canvasTrigger.current=null;closeCanvas();}locateMessage(id,quote);};
        return <TaskConversation key={historyKey} cache={cache} readEpoch={state.history.readEpoch} threadId={state.threadId} revision={state.history.page.revision} connected={connected} hostStateFrame={hostStateFrame.current}
         onTask={task=>setPreviewTabs(old=>({...old,tabs:old.tabs.map(item=>item.id===tab.id&&'kind'in item&&item.kind==='task'&&(item.task.revision!==task.revision||item.title!==taskName(task).text)?{...item,task,title:taskName(task).text}:item)}))}
-        onOriginal={original} render={(page,view,locate,task,refresh,onScroll,onRows)=><TaskReader key={task.id} page={page} view={view} locate={locate}
+        onOriginal={original} render={(page,view,locate,task,refresh,onScroll,onRows)=><TaskReceiptNavigationContext.Provider value={canOpenTask?openTaskConversation:undefined}><TaskReader key={task.id} page={page} view={view} locate={locate}
          original={(id,source,onUnavailable)=>locateMessage(id,undefined,{generation:previewScope.current.generation,source,onUnavailable})} task={task} state={state}
-         connected={connected} onSend={sendInput} submitScoped={(input,scope)=>scopedSend.current?.send(input,scope)} checkScoped={()=>scopedSend.current?.check()} taskUploads={uploads} scopeReceipts={scopeReceipts} refresh={refresh} onScroll={onScroll} onRows={onRows} openFile={openArtifact} openLink={openBrowserLink}/>}/>;
+         connected={connected} onSend={sendInput} submitScoped={(input,scope)=>scopedSend.current?.send(input,scope)} checkScoped={()=>scopedSend.current?.check()} taskUploads={uploads} scopeReceipts={scopeReceipts} refresh={refresh} onScroll={onScroll} onRows={onRows} openFile={openArtifact} openLink={openBrowserLink}/></TaskReceiptNavigationContext.Provider>}/>;
       }} scheduleContent={connected&&state.history?<ScheduledMessages key={state.history.readEpoch} threadId={state.threadId} readEpoch={state.history.readEpoch} refreshKey={hostStateFrame.current} onDetails={openScheduleDetail} onExample={example=>{
         const composer=previewComposer.current;
         if(!composer)return '暂时无法输入，请稍后重试。';

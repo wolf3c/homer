@@ -77,12 +77,12 @@ function taskMessages(db:DatabaseSync,reader:WebHistoryPages,thread:string,taskI
   AND json_extract(o.responseJson,'$.messageId')=? AND
    (v.sourceRequestId IS NULL OR EXISTS (SELECT 1 FROM conversation_inputs c WHERE c.requestId=v.sourceRequestId AND c.threadId=?))`);
  const provenance=new Map(sources.related(messages.filter(m=>m.role==='assistant'&&m.threadId===thread&&m.revokedAt==null&&
-  m.process?.threadId===thread)).map(m=>[m.id,m.taskSources??[]]));
+  m.process?.threadId===thread)).map(m=>[m.id,m]));
  return messages.flatMap(m=>{
   if(m.threadId!==thread||m.revokedAt!=null)return [];
   if(m.role==='user')return userMatches(m)?[publicReferences(m)]:[];
   const input=inputFor(m),node=m.process;
-  const checked=provenance.get(m.id)??[];
+  const projected=provenance.get(m.id),checked=projected?.taskSources??[];
   const linked=!!input&&(referencesTask(input)||relatedAnswers.get(String(input.requestId))===input.id||
    sourceRequests.has(input.requestId)&&checked.some(source=>source.origin.kind==='activity'&&source.target.taskId===taskId))&&
    (input.replyId===m.id||m.id==='input-outcome:'+input.replyId||
@@ -91,14 +91,18 @@ function taskMessages(db:DatabaseSync,reader:WebHistoryPages,thread:string,taskI
    !!formal.get(m.operationKey,taskId,m.taskVersion,m.id,thread);
   const confirmedWorker=visible(m,thread)&&m.status==='completed'&&node?.sourceKind==='worker'&&
    checked.some(source=>source.origin.kind==='message'&&source.origin.processId===node.id&&source.target.taskId===taskId);
-  if(!linked&&!delivered&&!confirmedWorker)return [];
-  const finals=node?.threadId===thread&&node.sourceKind==='user'?m.finalAnswers:undefined;
-  if(!visible(m,thread)&&!finals?.length)return [];
+  const receipts=projected?.receipts?.filter(receipt=>receipt.kind==='schedule'||receipt.targetId===taskId);
+  const includeAnswer=linked||delivered||confirmedWorker;
+  const includePublicBody=includeAnswer&&visible(m,thread);
+  const finals=includeAnswer&&node?.threadId===thread&&node.sourceKind==='user'?m.finalAnswers:undefined;
+  if(!includePublicBody&&!finals?.length&&!receipts?.length)return [];
   const {process:_process,source,sourceLabel:_sourceLabel,sourceMessageId:_sourceMessageId,toolActivities:_activities,finalAnswers:_finalAnswers,...publicMessage}=m;
-  const body=finals?.length?finals.map(part=>part.text).join('\n\n'):visible(m,thread)?m.text:'';
-  if(!body.trim()&&!m.attachments?.length)return [];
+  const body=finals?.length?finals.map(part=>part.text).join('\n\n'):includePublicBody?m.text:'';
+  if(!body.trim()&&!(includePublicBody&&m.attachments?.length)&&!receipts?.length)return [];
+  const createdTasks=projected?.createdTasks?.filter(task=>task.taskId===taskId);
   return [publicReferences({...publicMessage,text:body,
-   ...(!visible(m,thread)?{attachments:undefined,sources:undefined}:{}),
+   ...(receipts?.length?{receipts}:{}),...(createdTasks?.length?{createdTasks}:{}),
+   ...(!includePublicBody?{attachments:undefined,sources:undefined}:{}),
    ...(finals?.length?{finalAnswers:finals}:{}),
    ...(source&&userMatches(source)?{source:publicReferences(source)}:{})})];
  });

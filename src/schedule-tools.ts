@@ -23,6 +23,17 @@ export class ScheduleTools{
       return false;
     }
   }
+  recordFailure(actor:Actor,name:string,callId:string,code:string,beforeWrite=false){
+    if(name!=='schedule_create'&&name!=='schedule_update')return;
+    const status=beforeWrite||code.startsWith('schedule_')||code==='operation_payload_conflict'?'failed':'unknown';
+    try{
+      this.store.db.prepare(`INSERT OR IGNORE INTO operations
+        (id,actorAgentId,scopeId,operationId,kind,payloadHash,state,detailsJson,responseJson)
+        VALUES(?,?,'schedule-attempts',?,?,'','failed',?,?)`)
+        .run('op-'+randomUUID(),actor.agentId,toolOperationId(actor,callId),name,
+          JSON.stringify({inputMessageId:actor.inputMessageId??null,threadId:actor.threadId,turnId:actor.turnId}),JSON.stringify({status}));
+    }catch{/* Preserve the original error if storage is unavailable. */}
+  }
   handle(caller:Caller,name:string,args:Record<string,unknown>,callId:string):unknown{
     this.validateSource(caller.source);
     if(name==='schedule_list'){

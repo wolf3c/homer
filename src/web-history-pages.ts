@@ -127,6 +127,12 @@ export class WebHistoryPages{
    if(!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table))continue;
    for(const event of ['INSERT','UPDATE','DELETE'])execute(`CREATE TEMP TRIGGER IF NOT EXISTS web_revision_${table}_${event.toLowerCase()} AFTER ${event} ON main.${table} BEGIN UPDATE web_read_revision SET revision=revision+1;END;`);
   }
+  for(const event of ['INSERT','UPDATE','DELETE']){
+   const ref=event==='DELETE'?'old':'new';
+   execute(`CREATE TEMP TRIGGER IF NOT EXISTS web_schedule_receipt_${event.toLowerCase()} AFTER ${event} ON main.operations
+    WHEN ${ref}.kind IN ('schedule_create','schedule_update') AND ${ref}.scopeId IN ('schedules','schedule-attempts')
+    BEGIN UPDATE web_read_revision SET revision=revision+1;END;`);
+  }
   for(const table of ['agent_messages','agent_receipts'])for(const event of ['INSERT','UPDATE','DELETE']){
    const ref=event==='DELETE'?'old':'new';
    const request=table==='agent_messages'?`json_extract(${ref}.payloadJson,'$.requestId')`:`(SELECT json_extract(payloadJson,'$.requestId') FROM agent_messages WHERE id=${ref}.messageId)`;
@@ -139,6 +145,8 @@ export class WebHistoryPages{
     CREATE INDEX IF NOT EXISTS main_input_request_identity ON agent_messages(recipientAgentId,json_extract(payloadJson,'$.requestId')) WHERE kind='user_input';
     CREATE INDEX IF NOT EXISTS confirmed_worker_message_input ON operations(actorAgentId,json_extract(detailsJson,'$.inputMessageId'))
       WHERE kind='worker_message' AND state='confirmed';
+    CREATE INDEX IF NOT EXISTS schedule_receipt_turn ON operations(actorAgentId,json_extract(detailsJson,'$.threadId'),json_extract(detailsJson,'$.turnId'))
+      WHERE kind IN ('schedule_create','schedule_update') AND scopeId IN ('schedules','schedule-attempts');
     CREATE INDEX IF NOT EXISTS conversation_request_identity ON conversation_messages(requestId,role);
     CREATE INDEX IF NOT EXISTS conversation_outcome_identity ON conversation_messages(threadId,requestId) WHERE id GLOB 'input-outcome:*';
     CREATE INDEX IF NOT EXISTS web_interaction_state ON worker_interactions(state);

@@ -20,24 +20,18 @@
 
 .message-created-tasks{display:grid;gap:1px;font-size:13px;line-height:20px;min-width:0;user-select:none}
 .message-bubble-row:has(>.assistant-message-bubble)>.message-created-tasks{
-  container:created-tasks / inline-size;max-width:var(--message-bubble-width,100%);margin-top:2px
+  max-width:min(100%,max(160px,var(--message-bubble-width,100%)));margin-top:2px
 }
 .message-created-task{display:flex;align-items:center;gap:6px;min-width:0;padding-inline:17px 4px;color:var(--muted)}
 .message-created-task svg,.message-created-task-label{flex:none}
 .message-created-task-open{
-  display:inline-flex;align-items:center;gap:2px;min-width:0;min-height:24px;
-  padding:2px 0;border-radius:4px;background:transparent;color:var(--ink);font-weight:500;text-align:start
+  display:inline-flex;align-items:center;gap:6px;min-width:0;max-width:100%;min-height:24px;
+  padding:2px 0;border:0;border-radius:4px;background:transparent;color:var(--ink);font-weight:500;text-align:start
 }
-.message-created-task-open svg{color:var(--muted)}
+.message-created-task-open :is(svg,.message-created-task-label){color:var(--muted);font-weight:400}
 .message-created-task-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .message-created-task-open:is(:hover,:focus-visible) .message-created-task-name{text-decoration:underline;text-underline-offset:3px}
 @media(any-pointer:coarse){.message-created-task-open{min-height:44px}}
-@container created-tasks (width < 128px){
-  .message-created-task{padding-inline:2px}
-  .message-created-task>:is(svg,.message-created-task-label){display:none}
-  .message-created-task-open{width:100%}
-}
-
 @media(hover:hover) and (pointer:fine) and (not (any-pointer:coarse)){
   .message-bubble-row:has(>.message-actions){
     --actions-width:36px;

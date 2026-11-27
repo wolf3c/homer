@@ -43,6 +43,87 @@ test('Main four schedule tools authenticate calls and recover committed receipts
   }finally{await f.close();}
 });
 
+test('schedule receipts are projected on the originating Main turn across history reads',async()=>{
+  const f=fixture();
+  let id:string;
+  try{
+    const bridge=homerWebBridge(f.app);
+    f.setScript(async(main,text)=>{
+      if(text==='Create'){
+        const result=await call(main,'schedule_create',{text:'Original schedule',trigger:{cron:'0 9 * * *',timeZone:'Asia/Shanghai'}},'create');
+        assert.equal(result.error,undefined);
+        id=result.result.scheduleId;
+        const state=await bridge.history!.state();
+        assert.ok(state.messages.some(message=>message.receipts?.some(row=>row.targetId===id&&row.status==='已创建')));
+      }else{
+        assert.equal((await call(main,'schedule_update',{scheduleId:id,expectedRevision:1,text:'Updated schedule'},'update')).error,undefined);
+        assert.equal((await call(main,'schedule_update',{scheduleId:id,expectedRevision:1,text:'Stale'},'stale')).error,'schedule_revision_conflict');
+        const tools=f.app['scheduleTools'],handle=tools.handle;
+        tools.handle=()=>{throw Error('operation_uncertain');};
+        try{
+          assert.equal((await call(main,'schedule_update',{scheduleId:id,expectedRevision:2,text:'Unconfirmed'},'uncertain')).error,'operation_uncertain');
+        }finally{tools.handle=handle;}
+      }
+      return {status:'completed',text:'Synthetic reply'};
+    });
+    await f.app.start();
+    await f.app.message('Create','create-request');
+    await f.app.message('Update','update-request');
+    const {history,messages}=await bridge.history!.state();
+    const created=messages.find(message=>message.requestId==='create-request'&&message.role==='assistant'&&message.receipts)!;
+    assert.deepEqual(created.receipts?.map(({status,title})=>({status,title})),[{status:'已创建',title:'Original schedule'}]);
+    assert.ok(history);
+    const prior=await bridge.history!.page({readEpoch:history.readEpoch,request:{around:created.id,limit:1}});
+    assert.deepEqual(prior.messages.find(message=>message.id===created.id)?.receipts,created.receipts);
+    const updated=messages.find(message=>message.requestId==='update-request'&&message.role==='assistant'&&message.receipts)!;
+    assert.deepEqual(updated.receipts?.map(({status,title})=>({status,title})),[{status:'已更新',title:'Updated schedule'},{status:'更新失败',title:undefined},{status:'结果待核对',title:undefined}]);
+    assert.doesNotMatch(JSON.stringify(messages),/schedule_revision_conflict/);
+  }finally{await f.close();}
+});
+
+test('ordinary task updates attach to the exact Main turn and appear in task history',async()=>{
+  const f=fixture();
+  let taskId:string,otherTaskId:string;
+  try{
+    f.setScript(async(main,text)=>{
+      if(text==='Create work'){
+        ({taskId}=await main.call('task_create',{title:'Review notes',goal:'Review'}));
+        ({taskId:otherTaskId}=await main.call('task_create',{title:'Other work',goal:'Inspect'}));
+      }else{
+        await main.call('task_update',{taskId,notes:'Only in task details'});
+        const trigger={cron:'0 9 * * *',timeZone:'Asia/Shanghai'};
+        assert.equal((await call(main,'schedule_create',{text:'Other reminder',trigger,taskId:otherTaskId},'other-schedule')).error,undefined);
+        assert.equal((await call(main,'schedule_create',{text:'Own reminder',trigger,taskId},'own-schedule')).error,undefined);
+        assert.equal((await call(main,'schedule_create',{text:'Missing task',trigger,taskId:'task-00000000-0000-4000-8000-000000000001'},'missing-task')).error,'task_not_found');
+      }
+      const reply='Mixed operation reply';
+      main.emit('agentMessage',{threadId:main.threadId,turnId:main.turnId,itemId:'mixed-final',phase:'final_answer',text:reply,completed:true});
+      return {status:'completed',text:reply,messages:[{itemId:'mixed-final',phase:'final_answer',text:reply}]};
+    });
+    await f.app.start();
+    await f.app.message('Create work','work-create');
+    await f.app.message('Update work','work-update');
+    const bridge=homerWebBridge(f.app);
+    const {messages,history}=await bridge.history!.state();
+    const row=messages.find(message=>message.receipts?.some(receipt=>receipt.kind==='task'))!;
+    assert.equal(row.requestId,'work-update');
+    assert.deepEqual(row.receipts?.filter(receipt=>receipt.kind==='task').map(({kind,status,title,targetId})=>({kind,status,title,targetId})),
+      [{kind:'task',status:'已更新',title:'Review notes',targetId:taskId!}]);
+    assert.ok(history);
+    const taskPage=await bridge.history!.page({readEpoch:history.readEpoch,request:{taskId:taskId!,around:row.id}});
+    assert.deepEqual(row.receipts?.filter(receipt=>receipt.kind==='schedule').map(({status,title})=>({status,title})),[
+      {status:'已创建',title:'Other reminder'},{status:'已创建',title:'Own reminder'},{status:'创建失败',title:undefined},
+    ]);
+    assert.deepEqual(taskPage.messages.find(message=>message.id===row.id)?.receipts?.map(receipt=>receipt.title),['Own reminder','Review notes']);
+    const otherPage=await bridge.history!.page({readEpoch:history.readEpoch,request:{taskId:otherTaskId!,around:row.id}});
+    const otherRow=otherPage.messages.find(message=>message.id===row.id)!;
+    assert.deepEqual(otherRow.receipts?.map(receipt=>receipt.title),['Other reminder']);
+    assert.equal(otherRow.text,'');
+    assert.equal(otherRow.finalAnswers,undefined);
+    assert.doesNotMatch(JSON.stringify(row.receipts),/Only in task details/);
+  }finally{await f.close();}
+});
+
 test('Worker shares all four tools and its completed turn does not revoke a reminder',async t=>{
   let now=Date.now();t.mock.method(Date,'now',()=>now);
   const f=fixture();let firstId='';
@@ -63,6 +144,15 @@ test('Worker shares all four tools and its completed turn does not revoke a remi
     const other=(await call(worker,'schedule_create',{text:'Cancel this reminder',trigger:{cron:'0 9 * * *',timeZone:'Asia/Shanghai'}},'worker-second')).result as any;
     assert.equal(((await call(worker,'schedule_cancel',{scheduleId:other.scheduleId,expectedRevision:other.revision},'worker-cancel')).result as any).enabled,false);
     worker.finish!({status:'completed',text:'Reminder set',messages:[]});await f.app.idle();
+    const bridge=homerWebBridge(f.app);
+    const {messages,history}=await bridge.history!.state();
+    const workerReceipt=messages.find(message=>message.receipts?.some(row=>row.targetId===firstId));
+    assert.equal(workerReceipt?.process?.sourceKind,'worker');
+    assert.deepEqual(workerReceipt?.receipts?.filter(row=>row.targetId===firstId).map(row=>row.status),['已创建','已更新']);
+    const taskId=f.app.tasks.run(f.app.store.runs()[0]!.workerId).taskId;
+    assert.ok(history);
+    const taskPage=await bridge.history!.page({readEpoch:history.readEpoch,request:{taskId,around:workerReceipt!.id}});
+    assert.deepEqual(taskPage.messages.find(message=>message.id===workerReceipt!.id)?.receipts,workerReceipt!.receipts);
     now+=60000;f.app.recheckScheduledMessages();await f.app.idle();
     const reminder=f.inputs.find(text=>text.includes('[定时消息正文]\nWorker updated reminder'));
     assert.ok(reminder);

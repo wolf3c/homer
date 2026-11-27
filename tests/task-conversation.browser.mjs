@@ -11,8 +11,11 @@ let checks=0;
 const check=(value,label)=>{assert.ok(value,label);checks++;};
 try{
  for(const width of [1440,390,320]){
-  const f=await fixture(160,'after'),thread='synthetic-history',db=f.store.db;
+  const desktopAccessToken='a'.repeat(64);
+  const f=await fixture(160,'after',false,false,desktopAccessToken),thread='synthetic-history',db=f.store.db;
   const page=await chrome.page(f.server.url,width);
+  await page.command('Network.enable');
+  await page.command('Network.setExtraHTTPHeaders',{headers:{'X-Homer-Desktop-Access':desktopAccessToken}});
   const click=async selector=>{
    await exists(selector);
    const box=await page.evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});if(!e)return; e.scrollIntoView({block:'nearest'});const r=e.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2};})()`);
@@ -213,7 +216,7 @@ try{
    await focus(firstEntry);
    check(await page.evaluate(`(()=>{const list=document.querySelector(${JSON.stringify(entries)});
     return [...list.querySelectorAll('button')].every(button=>
-     button.parentElement.querySelector('.lucide-corner-down-right')&&button.querySelector('.lucide-chevron-right')&&
+     button.parentElement.querySelector('.lucide-corner-down-right')&&button.querySelector('.lucide-list-todo')&&
      button.parentElement.querySelector('.message-created-task-label')?.textContent==='已新建'&&
      button.getAttribute('aria-label')?.includes(${JSON.stringify(createdTitle)}));
    })()`),'creation rows identify the action and keep the full accessible title');
@@ -225,8 +228,8 @@ try{
    await page.until(`(()=>{
     const button=document.querySelector(${JSON.stringify(firstEntry)}),list=button.closest('.message-created-tasks');
     const bubble=list.previousElementSibling.getBoundingClientRect(),rect=button.getBoundingClientRect();
-    const title=button.querySelector('.message-created-task-name'),arrow=button.querySelector('.lucide-chevron-right').getBoundingClientRect();
-    return bubble.width<128&&rect.left>=bubble.left&&rect.right<=bubble.right+1&&button.getAttribute('aria-label')?.includes(${JSON.stringify(createdTitle)})&&
+    const title=button.querySelector('.message-created-task-name'),arrow=button.querySelector('.lucide-list-todo').getBoundingClientRect();
+    return bubble.width<128&&rect.left>=bubble.left&&rect.right<=bubble.left+Math.max(160,bubble.width)+1&&button.getAttribute('aria-label')?.includes(${JSON.stringify(createdTitle)})&&
      title.clientWidth>=13&&title.scrollWidth>title.clientWidth&&arrow.right<=rect.right&&rect.height>=${width===390?44:24}&&
      button.contains(document.elementFromPoint(arrow.x+arrow.width/2,arrow.y+arrow.height/2));
    })()`,7000);
@@ -245,7 +248,7 @@ try{
     return buttons.length===2&&document.activeElement===window.firstCreatedTaskButton&&
      buttons.every(button=>{const rect=button.getBoundingClientRect(),label=button.querySelector('.message-created-task-name');
       const marker=button.parentElement.querySelector('.lucide-corner-down-right').getBoundingClientRect();
-      return Math.abs(marker.left-bubble.left-17)<1&&rect.right<=bubble.right+1&&rect.top>=bubble.bottom+2&&
+      return Math.abs(marker.left-bubble.left-17)<1&&rect.right<=bubble.left+Math.max(160,bubble.width)+1&&rect.top>=bubble.bottom+2&&
        label.textContent===${JSON.stringify(createdTitle)}&&label.scrollWidth>label.clientWidth&&rect.height>=${width===390?44:24};
      })&&list.nextElementSibling?.matches('.message-actions');
    })()`),'two same-name rows retain their full names outside the multi-answer bubble and precede message actions');

@@ -5,7 +5,11 @@ import type {ChannelMessageSource} from './channel-plugin.js';
 
 export type DisplayQueueInput=QueuedInput & {user:ConversationMessage;editable:boolean;statusText:string};
 export type TaskMessageSource={key:string;target:import('./activity-facts.js').ActivityTarget;title:string;icon:import('./task-status.js').TaskSemanticIcon;origin:{kind:'activity';processId:string;itemId:string}|{kind:'message';processId?:string;messageId:string;senderEpoch?:number};phaseLabel:string;owner:'main'|'worker'|'ended'|'unknown';originalRequestMessageId?:string;previewVerified?:true};
-export type DisplayMessage=ConversationMessage & {process?:ProcessNode;finalAnswers?:{id:string;text:string;completed:boolean}[];sourceLabel?:string;scheduledSource?:{title:string;scheduleId?:string};sourceMessageId?:string;source?:ConversationMessage;inputState?:string;taskSources?:TaskMessageSource[];createdTasks?:{taskId:string;title:string}[];taskEventTargets?:Record<string,TaskMessageSource['target']>;taskSourceUnresolved?:true;channelSource?:ChannelMessageSource;interaction?:{id:string;kind:"authorization"|"question";title:string;description?:string;scope?:string;answers:{question?:string;text:string}[];unavailable?:true}};
+export type MessageReceipt =
+ | {key:string;kind:'task';status:'已更新'|'调整已受理';title:string;targetId:string}
+ | {key:string;kind:'schedule';status:'已创建'|'已更新';title:string;targetId:string}
+ | {key:string;kind:'schedule';status:'创建失败'|'更新失败'|'结果待核对';title?:undefined;targetId?:undefined};
+export type DisplayMessage=ConversationMessage & {process?:ProcessNode;finalAnswers?:{id:string;text:string;completed:boolean}[];sourceLabel?:string;scheduledSource?:{title:string;scheduleId?:string};sourceMessageId?:string;source?:ConversationMessage;inputState?:string;taskSources?:TaskMessageSource[];receipts?:MessageReceipt[];createdTasks?:{taskId:string;title:string}[];taskEventTargets?:Record<string,TaskMessageSource['target']>;taskSourceUnresolved?:true;channelSource?:ChannelMessageSource;interaction?:{id:string;kind:"authorization"|"question";title:string;description?:string;scope?:string;answers:{question?:string;text:string}[];unavailable?:true}};
 
 export type ConversationBoundary={visibleIds:ReadonlySet<string>;requestsWithNodes:ReadonlySet<string>;outcomes:ReadonlySet<string>;legacyReplies:ReadonlySet<string>;nodeRequests:ReadonlyMap<string,string>;continuedNodes:ReadonlySet<string>};
 
