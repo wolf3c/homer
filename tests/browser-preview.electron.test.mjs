@@ -147,6 +147,8 @@ async function runPreview(linksOnly,modalOnly=false,linesOnly=false,moreOnly=fal
     return {visible:page.getVisible()&&cover.getVisible(),sameBounds:JSON.stringify(page.getBounds())===JSON.stringify(cover.getBounds()),above:page!==cover&&cover.webContents.getURL().startsWith('data:text/html')};
    },url+'/lock-target');
    assert.deepEqual(layer,{visible:true,sameBounds:true,above:true});
+   const coverAction=code=>electron.evaluate((_,code)=>globalThis.testWindow.contentView.children.at(-1).webContents.executeJavaScript(code),code);
+   assert.equal(await coverAction('getComputedStyle(document.body).cursor'),'not-allowed');
    assert.equal(await host.getByRole('button',{name:'批注',exact:true}).isDisabled(),true);
    const captureGuard=await electron.evaluate(async({webContents},{url,document})=>{
     const contents=webContents.getAllWebContents().find(view=>view.getURL()===url);
@@ -178,10 +180,73 @@ async function runPreview(linksOnly,modalOnly=false,linesOnly=false,moreOnly=fal
    const parallel=await call(other,'preview_read',{pageId:otherPage.id},'read-other');
    await call(other,'preview_act',{pageId:parallel.pageId,document:parallel.document,action:'click',selector:'#business'},'click-other');
    assert.equal(await (await waitPage(url+'/lock-other')).locator('#business').textContent(),'已完成点击');
-   if(process.platform==='darwin'){
+   const coverState=()=>coverAction(`(()=>{
+    const bounds=id=>{const {x,y,width,height}=document.getElementById(id).getBoundingClientRect();return{x,y,width,height};};
+    return {hint:bounds('hint'),message:bounds('message'),visible:hint.hasAttribute('data-visible'),
+     fill:getComputedStyle(message).backgroundColor,shade:getComputedStyle(document.body).backgroundColor,width:innerWidth,height:innerHeight};
+   })()`);
+   let coverPage;
+   await until(()=>!!(coverPage=electron.context().pages().find(page=>page.url().startsWith('data:text/html'))));
+   const coverInput=await electron.context().newCDPSession(coverPage);
+   const move=async(x,y)=>{
+    await coverInput.send('Input.dispatchMouseEvent',{type:'mouseMoved',x,y});
+    await coverAction('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+   };
+   const capture=async name=>{
+    if(process.platform!=='darwin')return;
     const id=await electron.evaluate(()=>globalThis.testWindow.getMediaSourceId().split(':')[1]);
-    execFileSync('/usr/sbin/screencapture',['-x','-l',id,join(out,'lock-native.png')],{timeout:10000});
+    execFileSync('/usr/sbin/screencapture',['-x','-l',id,join(out,name)],{timeout:10000});
+   };
+   const viewport=host.locator('.browser-preview-viewport');
+   for(const width of [1280,390]){
+    await electron.evaluate((_,width)=>globalThis.testWindow.setContentSize(width,840),width);
+    await until(async()=>Math.abs((await coverState()).width-(await viewport.boundingBox()).width)<=1);
+    await target.evaluate(dark=>{
+     document.body.style.background=dark?'#16212d':'#faf9f6';
+     document.body.style.color=dark?'#f9eddb':'#233044';
+     document.querySelector('article').style.background=dark?'#243344':'white';
+     document.querySelector('a').style.color=dark?'#a6c9f1':'';
+     window.scrollTo(0,0);
+    },width===390);
+    await host.evaluate(dark=>{document.documentElement.dataset.theme=dark?'dark':'light';},width===390);
+    const {width:w,height:h,shade}=await coverState();
+    if(width===390)assert.ok(w<=390);
+    const tab=host.getByRole('tab').first();
+    await tab.focus();
+    assert.equal(await tab.evaluate(node=>document.activeElement===node),true);
+    await move(10,60);
+    await until(async()=>{const {visible,hint}=await coverState();return visible&&hint.x===26&&hint.y===76;});
+    const entered=await coverState();
+    assert.equal(entered.shade,shade);
+    assert.equal(entered.fill,'rgb(255, 250, 240)');
+    await move(Math.floor(w/2),h-20);
+    await until(async()=>{
+     const {hint,message}=await coverState();
+     return hint.x>30&&hint.y>76&&hint.y+hint.height<=message.y;
+    });
+    await move(w-12,h-20);
+    const {hint,message,visible}=await coverState();
+    assert.ok(visible&&hint.x>=0&&hint.y>=0&&hint.x+hint.width<w-12&&hint.y+hint.height<=h,JSON.stringify({hint,message,w,h}));
+    assert.ok(hint.y+hint.height<=message.y||hint.x>=message.x+message.width);
+    await capture(width===390?'lock-cursor-dark-narrow.png':'lock-cursor-light.png');
+    await move(-1,-1);
+    await until(async()=>{const {visible,fill}=await coverState();return !visible&&fill==='rgb(37, 40, 35)';});
+    await capture(width===390?'lock-bottom-dark-narrow.png':'lock-bottom-light.png');
    }
+   await coverAction("document.body.addEventListener('pointerdown',event=>document.body.dataset.input=event.pointerType,{once:true})");
+   await coverInput.send('Emulation.setTouchEmulationEnabled',{enabled:true});
+   await coverInput.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:20,y:61}]});
+   await coverInput.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+   await until(async()=>await coverAction('document.body.dataset.input')==='touch');
+   assert.equal((await coverState()).visible,false);
+   await coverInput.send('Emulation.setTouchEmulationEnabled',{enabled:false});
+   await coverInput.send('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
+   await move(12,61);
+   assert.equal(await coverAction("getComputedStyle(hint).display"),'none');
+   assert.equal(await coverAction('getComputedStyle(document.body).cursor'),'not-allowed');
+   await coverInput.send('Emulation.setEmulatedMedia',{features:[]});
+   await electron.evaluate(()=>globalThis.testWindow.setContentSize(1280,840));
+   record('mouse hint stays inside the natural wide and narrow native view, leaves the bottom notice clear, and yields to touch and reduced motion');
    await call(worker,'preview_show',{pageId,control:'request-user'},'handoff-lock');
    await assert.rejects(run('click','#business',undefined,'old-turn-write'),/preview_user_control/);
    assert.equal((await call(worker,'preview_read',{pageId},'check-unlocked')).locked,false);
@@ -206,7 +271,13 @@ async function runPreview(linksOnly,modalOnly=false,linesOnly=false,moreOnly=fal
     return {urls:views.slice(0,-1).filter(view=>view.getVisible()).map(view=>view.webContents.getURL()),coverVisible:cover.getVisible(),coverBounds:cover.getBounds()};
    });
    assert.equal(await present(opened,1_000_000,bounds),true);
+   await until(async()=>{const {width,height}=await coverState();return width===bounds.width&&height===bounds.height;});
+   await coverAction('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+   await move(24,68);
+   await until(async()=>(await coverState()).visible);
    assert.equal(await present(otherPage,1_000_002,bounds),true);
+   await until(async()=>(await coverAction('page'))===otherPage.id);
+   assert.equal((await coverState()).visible,false);
    assert.equal(await present(opened,1_000_001,{...bounds,x:400}),false);
    assert.deepEqual(await shownLayers(),{urls:[otherPage.url],coverVisible:true,coverBounds:bounds});
    assert.equal(await present(otherPage,1_000_004,null),true);
@@ -228,10 +299,16 @@ async function runPreview(linksOnly,modalOnly=false,linesOnly=false,moreOnly=fal
     await navigation;
     assert.match((await otherState()).error,/未确认/);
     assert.equal((await otherState()).locked,true);
+    assert.equal(await present(otherPage,1_000_006,bounds),true);
+    await until(async()=>await coverAction('label.textContent')==='操作结果待核对');
+    await move(12,64);
+    await until(async()=>(await coverState()).visible);
+    assert.equal(await coverAction('hint.textContent'),'结果待核对');
    } finally {releaseSlowPage();await navigation.catch(()=>{});}
    await until(async()=>(await otherState())?.locked===false);
    assert.match((await otherState()).error,/未确认/);
    record('terminal release waits for the raw navigation after its timeout; unknown evidence is retained');
+   await coverInput.detach();
    record('native cover, trusted AI click/fill/clear/select, separate pages and explicit handoff');
    await electron.close();const exit=await electronExit;
    clearTimeout(watchdog);electronClosed=true;

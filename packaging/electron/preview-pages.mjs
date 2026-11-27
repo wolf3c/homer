@@ -4,6 +4,75 @@ import{isAbsolute,join,posix}from'node:path';
 import{createHash,randomUUID}from'node:crypto';
 import{previewAutomation}from'./preview-automation.mjs';
 
+function previewLockCover(){
+ const script=`
+const label=document.getElementById('label'),detail=document.getElementById('detail');
+const message=document.getElementById('message'),hint=document.getElementById('hint');
+const motion=matchMedia('(prefers-reduced-motion: reduce)');
+let page,resultUnknown=false,point,frame;
+function hideHint(){
+ point=undefined;
+ hint.removeAttribute('data-visible');
+}
+function setLockState(nextPage,unknown){
+ if(page===nextPage&&resultUnknown===unknown)return;
+ page=nextPage;
+ resultUnknown=unknown;
+ hideHint();
+ label.textContent=unknown?'操作结果待核对':'AI 正在操作此页';
+ detail.textContent=unknown?'正在等待已发出的操作结束。':'可以查看。AI 操作结束后可使用此页。';
+ hint.textContent=unknown?'结果待核对':'AI 操作中';
+}
+function placeHint(){
+ frame=undefined;
+ if(!point)return;
+ const {clientX:x,clientY:y}=point;
+ if(x<0||y<0||x>=innerWidth||y>=innerHeight){hideHint();return;}
+ const margin=8,gap=16;
+ const width=hint.offsetWidth,height=hint.offsetHeight;
+ const maxLeft=innerWidth-width-margin,right=x+gap;
+ const left=Math.max(margin,Math.min(maxLeft,right<=maxLeft?right:x-gap-width));
+ const bottom=message.getBoundingClientRect();
+ const overlaps=left+width>bottom.left-margin&&left<bottom.right+margin;
+ const availableBottom=overlaps?bottom.top-margin:innerHeight-margin;
+ const maxTop=availableBottom-height;
+ if(maxTop<margin){hideHint();return;}
+ const top=Math.max(margin,Math.min(maxTop,y+gap<=maxTop?y+gap:y-gap-height));
+ hint.style.transform='translate('+left+'px,'+top+'px)';
+ hint.setAttribute('data-visible','');
+}
+function follow(event){
+ if(!page||event.pointerType!=='mouse'||motion.matches){hideHint();return;}
+ point=event;
+ if(frame===undefined)frame=requestAnimationFrame(placeHint);
+}
+document.body.addEventListener('pointerenter',follow);
+document.body.addEventListener('pointermove',follow);
+document.body.addEventListener('pointerleave',hideHint);
+document.body.addEventListener('pointercancel',hideHint);
+addEventListener('blur',hideHint);
+addEventListener('resize',hideHint);
+motion.addEventListener('change',hideHint);
+`;
+ const hash=createHash('sha256').update(script).digest('base64');
+ return `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+ <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-${hash}'">
+ <style>
+ html,body{height:100%;margin:0;overflow:hidden;touch-action:none;overscroll-behavior:none}
+ body{box-sizing:border-box;display:grid;align-content:end;justify-items:center;padding:min(18px,5vw);background:rgb(35 47 37 / .19);cursor:not-allowed;text-align:center;font:14px/1.4 system-ui}
+ #message,#hint{box-sizing:border-box;border:1px solid #fffaf0;background:#252823;color:#fffaf0;pointer-events:none;overflow-wrap:anywhere}
+ #message{width:max-content;max-width:100%;display:grid;gap:4px;padding:10px min(16px,5vw);border-radius:12px;box-shadow:0 4px 14px rgb(0 0 0 / .27)}
+ strong{font-size:20px}
+ #hint{position:absolute;inset:0 auto auto 0;max-width:calc(100% - 16px);padding:5px 9px;border-radius:6px;font-weight:650;box-shadow:0 3px 8px rgb(0 0 0 / .24);visibility:hidden}
+ #hint[data-visible]{visibility:visible}
+ @media(hover:hover) and (pointer:fine){body:hover #message{border-color:#363a30;background:#fffaf0;color:#20251d}}
+ @media(prefers-reduced-motion:reduce){#hint{display:none}}
+ @media(forced-colors:active){#message,#hint{border-color:CanvasText;background:Canvas;color:CanvasText;box-shadow:none}body:hover #message{border-color:Highlight;background:Canvas;color:CanvasText}}
+ </style>
+ <body aria-hidden="true"><div id="message"><strong id="label">AI 正在操作此页</strong><span id="detail">可以查看。AI 操作结束后可使用此页。</span></div>
+ <span id="hint">AI 操作中</span><script>${script}</script></body></html>`;
+}
+
 export function registerPreviewScheme(){protocol.registerSchemesAsPrivileged([{scheme:'homer-preview',privileges:{standard:true,secure:true,supportFetchAPI:true}}]);}
 export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,uiCaller,fetchAttachment,fetchMessageFile,actOnMessageFile,fileCanOpen=()=>false,permissionFile,permissionEvent}){
  const pages=new Map(),pending=new Map();let selected,cover,layoutFrame,layoutRevision=0;
@@ -74,24 +143,25 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
  function updateCover(){
   const w=window(),p=pages.get(selected);
   if(!w||w.isDestroyed())return;
-  if(!p||!locked(p)){cover?.setVisible(false);return;}
+  if(!p||!locked(p)){
+   if(cover?.getVisible()){
+    cover.setVisible(false);
+    if(!cover.webContents.isLoading())void cover.webContents.executeJavaScript('setLockState(null,false)').catch(()=>{});
+   }
+   return;
+  }
   if(!cover){
    cover=new WebContentsView({webPreferences:{sandbox:true,contextIsolation:true,nodeIntegration:false}});
    cover.setBackgroundColor('#00000000');
    cover.webContents.setWindowOpenHandler(()=>({action:'deny'}));
    cover.webContents.on('will-navigate',event=>event.preventDefault());
-   const html=`<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><style>
-   html,body{height:100%;margin:0;overflow:hidden;touch-action:none;overscroll-behavior:none}body{box-sizing:border-box;display:grid;align-content:end;justify-items:center;gap:4px;padding:18px;text-align:center;background:rgb(35 47 37 / .19);color:#20251d;font:14px system-ui;-webkit-text-stroke:2px white;paint-order:stroke fill}
-   @media(hover:hover){body:hover{background:rgb(35 47 37 / .36)}}strong{font-size:20px}</style>
-   <body aria-hidden="true"><strong id="label">AI 正在操作此页</strong><span id="detail">可以查看。AI 操作结束后可使用此页。</span></body></html>`;
-   void cover.webContents.loadURL('data:text/html;charset=utf-8,'+encodeURIComponent(html)).then(updateCover,()=>{});
+   void cover.webContents.loadURL('data:text/html;charset=utf-8,'+encodeURIComponent(previewLockCover())).then(updateCover,()=>{});
   }
   w.contentView.addChildView(cover);
   cover.setBounds(p.view.getBounds());
   cover.setVisible(true);
   if(!cover.webContents.isLoading()){
-   const text=p.resultUnknown?['操作结果待核对','正在等待已发出的操作结束。']:['AI 正在操作此页','可以查看。AI 操作结束后可使用此页。'];
-   void cover.webContents.executeJavaScript(`[label.textContent,detail.textContent]=${JSON.stringify(text)}`).catch(()=>{});
+   void cover.webContents.executeJavaScript(`setLockState(${JSON.stringify(p.id)},${!!p.resultUnknown})`).catch(()=>{});
   }
   if(p.view.webContents.isFocused())w.webContents.focus();
  }
