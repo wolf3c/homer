@@ -2,8 +2,13 @@ import {openTaskWorker} from './fixtures/open-task-worker.js';
 import {readTestConversation} from './fixtures/read-test-conversation.js';
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import {chmodSync,mkdirSync,realpathSync,rmSync,statSync,symlinkSync,truncateSync,writeFileSync} from 'node:fs';
-import {join} from 'node:path';
+import {createWebChat} from '../src/web-chat.js';
+import {createHash} from 'node:crypto';
+import {CodexEngine} from '../src/engine.js';
+import {conversationInput} from '../src/web-history.js';
+import {referenceKey,type PreviewSource,type PreviewTextAnnotation} from '../src/preview-reference.js';
+import {chmodSync,unlinkSync,mkdirSync,realpathSync,rmSync,statSync,symlinkSync,truncateSync,writeFileSync} from 'node:fs';
+import {join,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import type {Message} from "../src/service.js";
 import { homerWebBridge } from "../src/web-homer.js";
@@ -665,4 +670,80 @@ test('schedule read uses host authority and current epoch without a live model; 
   assert.equal((await query({readEpoch:'stale',view:'list'})).body.error,'history_epoch_changed');
   assert.equal((await query({readEpoch:epoch,view:'list',owner:'other'})).body.error,'schedule_query_invalid');
  }finally{await web?.close();await f.app.close();}
+});
+
+test('patch annotations bind the authorized bytes, verify both views, and survive source changes after acceptance',async()=>{
+ const f=fixture(),threadId='synthetic-main',token='a'.repeat(64);
+ const wire=new CodexEngine({...f.app.config,codexBin:resolve('tests/fixtures/mock-app-server.mjs'),model:'image-input-check'},
+  {cwd:f.app.config.workspace,readRoots:[],instructions:'Synthetic patch dispatch',tools:[]},async()=>({}));
+ const oldPath='report2026-01-01 10:00:00 +0000.txt';
+ const patch=`diff --git a/${oldPath} b/after.ts\r\n--- a/${oldPath}\t\r\n+++ b/after.ts\r\n@@ -8,3 +8,3 @@\r\n-same 😀\r\n+same 😀\r\n \r\n final�\r\n\\ No newline at end of file\r\n`;
+ const bytes=Buffer.from('\uFEFF'+patch),path=join(realpathSync.native(f.base),'workspace','changes.patch');
+ const destination=pathToFileURL(path).href;
+ const local={kind:'message-file' as const,title:'changes.patch',messageId:'linked-patch',destination,sha256:createHash('sha256').update(bytes).digest('hex')};
+ const note={id:'color',comment:'Both sides',text:'-same 😀\n+same 😀\n \n fin',anchor:{
+  format:'preview-diff-v1',representation:'diff',file:0,hunk:0,firstLine:0,lastLine:3,start:0,end:3,
+  oldPath:'a/'+oldPath,newPath:'b/after.ts',oldLine:8,newLine:8,
+ }} satisfies PreviewTextAnnotation;
+ const raw={id:'raw',comment:'Raw patch',text:' final�\r\n',anchor:{
+  format:'preview-text-v1',representation:'patch',start:patch.indexOf(' final�'),end:patch.indexOf(' final�')+9,
+  exact:' final�\r\n',prefix:'',suffix:'',
+ }} satisfies PreviewTextAnnotation;
+ const reference=(source:PreviewSource,annotations:PreviewTextAnnotation[]=[note,raw])=>({kind:'text' as const,source,annotations});
+ const submit=(requestId:string,source:PreviewSource=local,annotations:PreviewTextAnnotation[]=[note,raw])=>f.app.submitMessage(
+  conversationInput({requestId,text:'Review patch',resourceReferences:[reference(source,annotations)]}));
+ const server=await createWebServer({bridge:homerWebBridge(f.app),port:0,desktopAccessToken:token});
+ try{
+  await Promise.all([f.app.start(),wire.start()]);
+  writeFileSync(path,bytes);
+  f.app.history.record(local.messageId,threadId,`[Patch](${destination})`);
+  const response=await fetch(server.url+'/api/preview/message-file',{method:'POST',headers:{origin:server.url,'x-homer-desktop-access':token,'content-type':'application/json'},body:JSON.stringify({threadId,messageId:local.messageId,destination})});
+  assert.equal(response.status,200);
+  assert.equal(response.headers.get('X-Homer-Artifact-Hash'),local.sha256);
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()),bytes);
+  assert.notEqual(referenceKey(reference(local)),referenceKey(reference({...local,sha256:'f'.repeat(64)})));
+  const fixed=(await f.attach('fixed-patch',[{filename:'fixed.patch',content:bytes}]))[0]!;
+  const deviceFile=await createWebChat(homerWebBridge(f.app))('media.read',{messageId:fixed.messageId,assetId:fixed.assetId,revision:fixed.revision}) as {sha256:string;data:string};
+  assert.equal(deviceFile.sha256,fixed.sha256);
+  assert.deepEqual(Buffer.from(deviceFile.data,'base64'),bytes);
+  assert.throws(()=>submit('missing-prefix',local,[{...note,anchor:{...note.anchor,oldPath}}]),/preview_source_mismatch/);
+  assert.throws(()=>submit('bad-path',local,[{...note,anchor:{...note.anchor,oldPath:'report'}}]),/preview_source_mismatch/);
+  assert.throws(()=>submit('bad-line',local,[{...note,anchor:{...note.anchor,oldLine:9}}]),/preview_source_mismatch/);
+  assert.throws(()=>submit('bad-excerpt',local,[{...note,text:'-some 😀'}]),/preview_source_mismatch/);
+  assert.throws(()=>submit('bad-offset',local,[{...raw,anchor:{...raw.anchor,start:raw.anchor.start+1,end:raw.anchor.end+1}}]),/preview_source_mismatch/);
+  assert.throws(()=>submit('no-hash',{...local,sha256:undefined}),/preview_source_mismatch/);
+  writeFileSync(path,Buffer.concat([bytes,Buffer.from('\n')]));
+  assert.throws(()=>submit('new-version'),/preview_source_mismatch/);
+  unlinkSync(path);assert.throws(()=>submit('missing-version'),/artifact_missing/);
+  writeFileSync(path,bytes);
+  const revoked={...local,messageId:'revoked-patch'};
+  f.app.history.record(revoked.messageId,threadId,`[Other link](${destination})`);
+  const hold=f.app.message('stream','hold-patch');
+  const driver=f.engines.find(engine=>!engine.worker)!;
+  await until(()=>!!driver.pending);
+  submit('local-snapshot');submit('fixed-missing',fixed);submit('local-revoked',revoked);
+  assert.equal(f.app.history.revokeMessage(threadId,revoked.messageId),true);
+  const fixedPath=f.app.media.readAttachment(fixed).path;
+  unlinkSync(fixedPath);assert.throws(()=>submit('missing-fixed',fixed),/media_file_missing/);
+  writeFileSync(path,'new version');
+  driver.pending!({status:'completed',text:'Released'});
+  await hold;await f.app.idle();
+  const [localTurn,fixedTurn,revokedTurn]=f.inputs.slice(-3);
+  const readWire=async(text:string)=>(JSON.parse((await wire.turn(text)).text) as {text:string}[])[0]!.text;
+  const localContext=await readWire(localTurn!),fixedContext=await readWire(fixedTurn!);
+  assert.match(localContext,/批注时所见/);
+  for(const expected of [JSON.stringify('a/'+oldPath),JSON.stringify('b/after.ts'),'补丁文件头中的路径','"oldLine":8','"newLine":8','Both sides','Raw patch',JSON.stringify(note.text)])assert.ok(localContext.includes(expected),expected);
+  assert.match(fixedContext,/来源不可用/);
+  assert.match(fixedContext,/Both sides/);
+  assert.doesNotMatch(fixedContext,/report2026|same 😀/);
+  const revokedContext=await readWire(revokedTurn!);
+  assert.match(revokedContext,/来源不可用/);
+  assert.match(revokedContext,/Both sides/);
+  assert.doesNotMatch(revokedContext,/report2026|same 😀/);
+  const saved=f.app.history.list(threadId).find(message=>message.requestId==='local-snapshot'&&message.role==='user');
+  assert.deepEqual(saved?.resourceReferences?.[0]?.annotations?.map(note=>note.comment),['Both sides','Raw patch']);
+ }finally{
+  await Promise.all([server.close(),wire.close(),f.app.close()]);
+  rmSync(f.base,{recursive:true,force:true});
+ }
 });

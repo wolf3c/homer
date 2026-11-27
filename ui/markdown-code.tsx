@@ -62,12 +62,12 @@ function renderSourceMarkup(content: DocumentFragment, code: string, range?: Sou
   return render(content);
 }
 
-export function SourceCodePreview({ name, code, size, range }: {
-  name: string; code: string; size: number; range?: SourceRange;
+export function SourceCodePreview({ name, code, size, range, representation='source' }: {
+  name: string; code: string; size: number; range?: SourceRange; representation?: 'source'|'patch';
 }) {
   const markup = useMemo(() => sourceMarkup(name, code, size), [name, code, size]);
   const parts = useMemo(() => markup && renderSourceMarkup(markup, code, range), [markup, code, range]);
-  return <pre data-preview-text className={parts ? 'preview-syntax' : undefined}>
+  return <pre data-preview-text={representation} className={parts ? 'preview-syntax' : undefined}>
     {range ? <>
       {parts?.[0] ?? code.slice(0, range.from)}
       <mark data-preview-source-target="">{parts?.[1] ?? code.slice(range.from, range.to)}</mark>

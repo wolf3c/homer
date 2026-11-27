@@ -27,9 +27,9 @@ export function useBrowserPages(threadId:string){
 }
 type LocationPanel={scope:string;session:symbol;grants?:string[];history?:boolean;busy?:boolean;notice?:string};
 const locationLabel=(type:string)=>type==='geolocation-approximate'?'近似位置':'位置';
-type Props={page:BrowserPage;annotationDraft:AnnotationDraft;onReference:(reference:PreviewRequest,file?:File,isCurrent?:()=>boolean,htmlNotes?:undefined,capture?:BrowserCaptureRegion)=>Promise<void>;enabled:boolean;focusId?:string;focusKey?:string;focusRequest?:string;historyNote?:PreviewAnnotation;suspended?:boolean;isCurrent?:()=>boolean;onLocationApproval?:(id:string)=>void};
+type Props={page:BrowserPage;annotationDraft:AnnotationDraft;onReference:(reference:PreviewRequest,file?:File,isCurrent?:()=>boolean,htmlNotes?:undefined,capture?:BrowserCaptureRegion)=>Promise<void>;enabled:boolean;focusId?:string;focusKey?:string;focusRequest?:string;historyNote?:PreviewAnnotation;suspended?:boolean;isCurrent?:()=>boolean;onLocationApproval?:(id:string)=>void;onSourceView?:(page:BrowserPage)=>void};
 let layoutRevision=0;
-export function BrowserPreview({page,annotationDraft,onReference,enabled:referenceEnabled,focusId:requestedFocus,focusKey,focusRequest,historyNote,suspended=false,isCurrent=()=>true,onLocationApproval}:Props){
+export function BrowserPreview({page,annotationDraft,onReference,enabled:referenceEnabled,focusId:requestedFocus,focusKey,focusRequest,historyNote,suspended=false,isCurrent=()=>true,onLocationApproval,onSourceView}:Props){
  const enabled=referenceEnabled&&!page.resource&&(page.source.kind!=='browser'||!!(page.source.requestId||page.source.messageId));
  const draft=useAnnotationDraft(annotationDraft),viewport=useRef<HTMLDivElement>(null),latest=useRef({page,onReference,enabled,isCurrent});latest.current={page,onReference,enabled,isCurrent};
  const locationPanel=useRef<HTMLElement>(null),locationButton=useRef<HTMLButtonElement>(null);
@@ -119,6 +119,10 @@ export function BrowserPreview({page,annotationDraft,onReference,enabled:referen
  const approval=page.locationApproval;
  const domain=url.protocol==='homer-preview:'?(page.source.kind==='message-file'?'本地 HTML':'HTML 附件'):url.host;
  const stamp={pageId:page.id,document:page.document};
+ const canViewSource=!!onSourceView&&!suspended&&!page.loading&&!page.error&&url.protocol==='homer-preview:'&&url.hostname===page.id&&!url.search&&(
+  page.source.kind==='message-file'&&url.pathname==='/local/'+(page.source.resource??'index.html')||
+  page.source.kind==='attachment'&&!page.resource&&url.pathname==='/attachment/index.html'
+ );
  const target={threadId:page.threadId,page:stamp};
  let items:PreviewMoreItem[]=[];
  if(locationBridge?.more&&!suspended&&!page.loading&&!page.error){
@@ -189,6 +193,7 @@ export function BrowserPreview({page,annotationDraft,onReference,enabled:referen
  const siteButton=(canManage||settings)&&<button type="button" className="aui-button-icon" ref={locationButton} title="网站定位权限" aria-label="网站定位权限" aria-expanded={!!shown} aria-controls={shown?locationId:undefined} onClick={toggleLocation}><MapPin size={16} aria-hidden/></button>;
  return <div className="browser-preview" data-location-open={shown?'true':undefined}><PreviewToolbar title={page.title} detail={page.loading?domain+' · 加载中':domain} identityStart={siteButton} identityEnd={approval&&<button type="button" className="aui-button-icon browser-location-pending" title="查看定位审批" aria-label="查看定位审批" onClick={()=>{dismissLocation();onLocationApproval?.(approval);}}><Clock size={16} aria-hidden/><span>待审批</span></button>} leading={<>{([{action:'back',label:'后退',Icon:ArrowLeft},{action:'forward',label:'前进',Icon:ArrowRight},{action:'reload',label:'重新加载',Icon:RotateCw}]as const).map(({action,label,Icon})=><TooltipIconButton side="top" key={action} disabled={page.locked} aria-label={label} tooltip={label} onClick={()=>void control(action)}><Icon size={16} aria-hidden/></TooltipIconButton>)}</>}>
   <AnnotationButton disabled={!enabled||page.loading||syncing||page.locked} aria-busy={syncing} active={active} aria-label="批注" tooltip={active?'退出网页批注':'选择网页元素批注'} onClick={()=>void control('takeover').then(ok=>{if(ok)setActive(value=>!value);})}/>
+  {canViewSource&&<div className="canvas-source-location"><button type="button" onClick={()=>{if(isCurrent())onSourceView?.(page);}}>查看源码</button></div>}
   {items.length>0&&<PreviewMoreMenu key={JSON.stringify([page.id,page.document])} nativePageId={page.id} onPopup={setMorePopup} items={items} onAction={input=>{
    void runPreviewMore(input,()=>latest.current.isCurrent()&&latest.current.page.id===stamp.pageId&&latest.current.page.document===stamp.document,setNotice);
   }}/>}

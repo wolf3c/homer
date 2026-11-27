@@ -5,16 +5,29 @@ import {useTextSelection} from '@mantine/hooks';
 import {Popover} from '@base-ui/react/popover';
 import {previewTextAnnotations,type PreviewSource,type PreviewTextAnnotation} from '../src/preview-reference';
 import type {PreviewRequest} from './preview-reference';
-import {captureTextAnchor,previewTextFlow,restoreTextRange} from './preview-text-anchor';
+import {capturePreviewNote,previewTextRoot,restorePreviewNote} from './preview-text-anchor';
+import type {parsePreviewDiff} from '../src/preview-diff';
 import {AnnotationCommentForm} from './annotation-comment-form';
 import './vendor/assistant-ui/quote.css';
 
-type Props={body:RefObject<HTMLDivElement|null>;source:PreviewSource;annotations:PreviewTextAnnotation[];representation:'plain'|'markdown';onReference:(reference:PreviewRequest)=>Promise<void>;onRemove:(id:string)=>void;onNotice:(notice:string)=>void;focusAnnotation?:string;focusRequest?:string;historyNote?:PreviewTextAnnotation};
+function revealRange(range:Range,body:HTMLDivElement){
+ const root=previewTextRoot(range.startContainer);
+ if(!root)return;
+ for(const viewport of root.dataset.previewText==='patch'?[root,body]:[body]){
+  const rect=range.getClientRects()[0],box=viewport.getBoundingClientRect();
+  if(!rect)continue;
+  if(rect.top<box.top||rect.bottom>box.top+viewport.clientHeight){
+   viewport.scrollTop+=rect.top-box.top-viewport.clientHeight/4;
+  }
+ }
+}
+
+type Props={body:RefObject<HTMLDivElement|null>;source:PreviewSource;annotations:PreviewTextAnnotation[];diffFiles?:ReturnType<typeof parsePreviewDiff>;onReference:(reference:PreviewRequest)=>Promise<void>;onRemove:(id:string)=>void;onNotice:(notice:string)=>void;focusAnnotation?:string;focusRequest?:string;historyNote?:PreviewTextAnnotation};
 const sameRange=(a:Range,b:Range)=>a.startContainer===b.startContainer&&a.startOffset===b.startOffset&&a.endContainer===b.endContainer&&a.endOffset===b.endOffset;
 
 // Only this leaf subscribes to selection. Saved notes belong to the composer;
 // this component owns only the current uncommitted editor and DOM locations.
-export function PreviewSelectionToolbar({body,source,annotations,representation,onReference,onRemove,onNotice,focusAnnotation,focusRequest,historyNote}:Props){
+export function PreviewSelectionToolbar({body,source,annotations,diffFiles,onReference,onRemove,onNotice,focusAnnotation,focusRequest,historyNote}:Props){
  const [editor,setEditor]=useState<PreviewTextAnnotation>(),[error,setError]=useState(''),[pending,setPending]=useState(false),[savedNotice,setSavedNotice]=useState('');
  const [positions,setPositions]=useState<{id:string;left:number;top:number}[]>([]);
  const selection=useTextSelection(),popup=useRef<HTMLDivElement>(null),textarea=useRef<HTMLTextAreaElement>(null);
@@ -23,18 +36,28 @@ export function PreviewSelectionToolbar({body,source,annotations,representation,
  const [dismissed,setDismissed]=useState<Range|null>(null);
  const saved=useRef<{range:Range;nativeRange:Range}|null>(null);
  useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;};},[]);
- const textBody=body.current?.querySelector('[data-preview-text]');
- const valid=!!selection&&selection.rangeCount===1&&!selection.isCollapsed&&!!selection.toString().trim()&&!!textBody&&textBody.contains(selection.anchorNode)&&textBody.contains(selection.focusNode);
+ const textBody=previewTextRoot(selection?.anchorNode??null);
+ const valid=!!selection&&selection.rangeCount===1&&!selection.isCollapsed&&!!selection.toString().trim()&&!!textBody&&body.current?.contains(textBody)&&textBody===previewTextRoot(selection.focusNode);
  if(valid&&!editor){const nativeRange=selection.getRangeAt(0);saved.current={range:nativeRange.cloneRange(),nativeRange};}
  const focused=!!popup.current?.contains(document.activeElement);
  const snapshot=valid||(focused&&selection?.isCollapsed)?saved.current:null;
  const range=snapshot?.range??null,nativeRange=snapshot?.nativeRange??null;
  useEffect(()=>{if(dismissed&&nativeRange!==dismissed)setDismissed(null);},[nativeRange,dismissed]);
- const bubble=!!range&&!!textBody?.contains(range.startContainer)&&!!textBody.contains(range.endContainer)&&nativeRange!==dismissed;
+ const selectedRoot=range&&previewTextRoot(range.startContainer);
+ const bubble=!!range&&!!selectedRoot&&selectedRoot===previewTextRoot(range.endContainer)&&nativeRange!==dismissed;
  const activeRange=editor?editorRange.current:range;
- const anchor=useMemo(()=>activeRange&&textBody?.contains(activeRange.startContainer)&&textBody.contains(activeRange.endContainer)?{contextElement:textBody,getBoundingClientRect:()=>activeRange.getBoundingClientRect(),getClientRects:()=>activeRange.getClientRects()}:body,[activeRange,textBody,body]);
- useLayoutEffect(()=>{if(editor)textarea.current?.focus({preventScroll:true});},[editor?.id]);
- function clearSelection(){const current=document.getSelection();if(current?.rangeCount&&textBody?.contains(current.anchorNode)&&textBody.contains(current.focusNode))current.removeAllRanges();}
+ const anchor=useMemo(()=>{const root=activeRange&&previewTextRoot(activeRange.startContainer);return activeRange&&root?{contextElement:root,getBoundingClientRect:()=>activeRange.getBoundingClientRect(),getClientRects:()=>activeRange.getClientRects()}:body;},[activeRange,body]);
+ useLayoutEffect(()=>{
+  if(!editor)return;
+  textarea.current?.focus({preventScroll:true});
+  const range=editorRange.current,container=body.current;
+  if(!existing.current||!range||!container)return;
+  // The target may have mounted during a lazy diff expansion. Reveal it
+  // after the editor and disclosure have committed their layout.
+  const frame=requestAnimationFrame(()=>revealRange(range,container));
+  return()=>cancelAnimationFrame(frame);
+ },[editor?.id,body]);
+ function clearSelection(){const current=document.getSelection();if(current?.rangeCount&&body.current?.contains(current.anchorNode)&&body.current.contains(current.focusNode))current.removeAllRanges();}
  function dismiss(){
   if(popup.current?.contains(document.activeElement))(trigger.current?.isConnected?trigger.current:body.current)?.focus({preventScroll:true});
   setEditor(undefined);setError('');setDismissed(nativeRange);clearSelection();editorRange.current=null;existing.current=false;
@@ -42,30 +65,26 @@ export function PreviewSelectionToolbar({body,source,annotations,representation,
  useEffect(()=>{if(editor&&existing.current&&!annotations.some(n=>n.id===editor.id))dismiss();},[annotations]);
  function begin(){
   setSavedNotice('');
-  if(!bubble||!snapshot||!textBody?.isConnected||busy.current)return;
+  if(!bubble||!snapshot||!selectedRoot?.isConnected||busy.current)return;
   const live=document.getSelection();if(live&&!live.isCollapsed&&(live.rangeCount!==1||!sameRange(snapshot.range,live.getRangeAt(0))))return;
-  const anchor=captureTextAnchor(textBody,snapshot.range,representation);
-  if(!anchor)return;
-  if(anchor.exact.length>16000){onNotice('选中文字超过16000字符，请缩小选区。');return;}
-  editorRange.current=restoreTextRange(textBody,anchor,representation)??snapshot.range;
-  existing.current=false;trigger.current=null;setEditor({id:crypto.randomUUID(),text:anchor.exact,comment:'',anchor});setDismissed(snapshot.nativeRange);setError('');clearSelection();onNotice('');
+  const note=capturePreviewNote(selectedRoot,snapshot.range,diffFiles);
+  if(!note){
+   if(selectedRoot.dataset.previewText==='diff')onNotice('请选择同一个差异块内的正文，或在原始补丁文本中批注。');
+   return;
+  }
+  if(note.text.length>16000){onNotice('选中文字超过16000字符，请缩小选区。');return;}
+  const draft={id:crypto.randomUUID(),comment:'',...note};
+  editorRange.current=restorePreviewNote(body.current!,draft,false,new Map())??snapshot.range;
+  existing.current=false;trigger.current=null;setEditor(draft);setDismissed(snapshot.nativeRange);setError('');clearSelection();onNotice('');
  }
  function edit(note:PreviewTextAnnotation,button?:HTMLButtonElement){
   setSavedNotice('');
   if(busy.current)return;
-  const range=textBody?restoreTextRange(textBody,note.anchor,representation,source.kind==='message-file'):undefined;
+  const range=body.current?restorePreviewNote(body.current,note,source.kind==='message-file',new Map()):undefined;
   editorRange.current=range??null;existing.current=true;trigger.current=button??body.current?.querySelector<HTMLButtonElement>('[data-annotation-id="'+CSS.escape(note.id)+'"]')??null;setEditor({...note});setError(range?'':'原文暂无法准确定位；摘录与批注已保留。');clearSelection();
-  if(range){const target=range.startContainer instanceof Element?range.startContainer:range.startContainer.parentElement;target?.scrollIntoView({block:'nearest'});}
+  if(range&&body.current)revealRange(range,body.current);
  }
- useEffect(()=>{
-  if(historyNote&&textBody){
-   const range=restoreTextRange(textBody,historyNote.anchor,representation,true);
-   if(range)range.startContainer.parentElement?.scrollIntoView({block:'nearest'});
-   else onNotice('原文暂无法准确定位；摘录与批注已保留。');
-   return;
-  }
-  if(focusAnnotation){const note=annotations.find(n=>n.id===focusAnnotation);if(note)edit(note);}
- },[focusAnnotation,focusRequest,textBody,historyNote]);
+ const focusedRequest=useRef<string>(undefined);
  async function save(){
   if(!mounted.current||!editor||busy.current)return;
   if(existing.current&&!annotations.some(n=>n.id===editor.id)){dismiss();return;}
@@ -77,38 +96,62 @@ export function PreviewSelectionToolbar({body,source,annotations,representation,
   finally{busy.current=false;if(mounted.current)setPending(false);}
  }
  useLayoutEffect(()=>{
-  const root=body.current?.querySelector('[data-preview-text]'),container=body.current;if(!root||!container)return;
-  const registry=CSS.highlights;let frame=0,dirty=true;
+  const container=body.current;if(!container)return;
+  const registry=CSS.highlights;let frame=0,revealFrame=0,dirty=true;
   let located:{id:string;range:Range}[]=[];
   const draw=()=>{
    if(dirty){
     dirty=false;
-    const flow=annotations.length||historyNote?previewTextFlow(root):undefined;
+    const flows=new Map();
     located=annotations.flatMap(note=>{
-     const range=restoreTextRange(root,note.anchor,representation,source.kind==='message-file',flow);
+     const range=restorePreviewNote(container,note,source.kind==='message-file',flows);
      return range?[{id:note.id,range}]:[];
     });
-    if(registry&&typeof Highlight!=='undefined'){
-     const historyRange=historyNote&&restoreTextRange(root,historyNote.anchor,representation,true,flow);
-     registry.set(highlightName,new Highlight(...located.map(note=>note.range),...(historyRange?[historyRange]:[])));
+    const historyRange=historyNote&&restorePreviewNote(container,historyNote,true,flows);
+    if(registry&&typeof Highlight!=='undefined')registry.set(highlightName,new Highlight(...located.map(note=>note.range),...(historyRange?[historyRange]:[])));
+    if(focusRequest&&focusedRequest.current!==focusRequest){
+     const note=historyNote??annotations.find(n=>n.id===focusAnnotation);
+     const range=historyNote?historyRange:located.find(n=>n.id===focusAnnotation)?.range;
+     if(range&&note){
+      focusedRequest.current=focusRequest;
+      if(historyNote){
+       revealRange(range,container);
+       revealFrame=requestAnimationFrame(()=>revealRange(range,container));
+      }else edit(note);
+     }else if(note&&note.anchor?.representation!=='diff'&&container.querySelector('[data-preview-text]')){
+      onNotice('原文暂无法准确定位；摘录与批注已保留。');
+     }
     }
    }
    const box=container.getBoundingClientRect(),next=located.flatMap(({id,range})=>{
-    const rect=range.getClientRects()[0];return rect?[{id,left:4,top:rect.top-box.top+container.scrollTop}]:[];
+    const rect=range.getClientRects()[0],root=previewTextRoot(range.startContainer);
+    if(!rect)return [];
+    if(root?.dataset.previewText==='patch'){
+     const viewport=root.getBoundingClientRect();
+     if(rect.bottom<viewport.top||rect.top>viewport.bottom)return [];
+    }
+    return [{id,left:4,top:rect.top-box.top+container.scrollTop}];
    });
    // Overlapping excerpts retain separate keyboard targets.
    next.sort((a,b)=>a.top-b.top);next.forEach((p,i)=>{if(i>0)p.top=Math.max(p.top,next[i-1]!.top+24);});
    setPositions(next);
   };
   const schedule=()=>{cancelAnimationFrame(frame);frame=requestAnimationFrame(draw);};draw();
-  const observer=new ResizeObserver(schedule);observer.observe(root);observer.observe(container);
-  const mutation=new MutationObserver(()=>{dirty=true;schedule();});mutation.observe(root,{subtree:true,childList:true,characterData:true});
-  container.addEventListener('scroll',schedule);window.addEventListener('resize',schedule);document.fonts.addEventListener('loadingdone',schedule);
-  return()=>{cancelAnimationFrame(frame);observer.disconnect();mutation.disconnect();container.removeEventListener('scroll',schedule);window.removeEventListener('resize',schedule);document.fonts.removeEventListener('loadingdone',schedule);registry?.delete(highlightName);};
- },[annotations,representation,body,textBody,highlightName,historyNote,source.kind]);
+  const observer=new ResizeObserver(schedule);observer.observe(container);
+  const mutation=new MutationObserver(records=>{
+   if(records.some(record=>previewTextRoot(record.target)||
+    record.target instanceof HTMLDetailsElement||
+    [...record.addedNodes,...record.removedNodes].some(node=>node instanceof Element&&
+     (node.matches('[data-preview-text]')||node.querySelector('[data-preview-text]'))))){
+    dirty=true;schedule();
+   }
+  });mutation.observe(container,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['open']});
+  container.addEventListener('scroll',schedule,true);window.addEventListener('resize',schedule);document.fonts.addEventListener('loadingdone',schedule);
+  return()=>{cancelAnimationFrame(frame);cancelAnimationFrame(revealFrame);observer.disconnect();mutation.disconnect();container.removeEventListener('scroll',schedule,true);window.removeEventListener('resize',schedule);document.fonts.removeEventListener('loadingdone',schedule);registry?.delete(highlightName);};
+ },[annotations,diffFiles,body,highlightName,historyNote,focusAnnotation,focusRequest,source.kind]);
  return <>
   <span className="sr-only" role="status">{savedNotice}</span>
-  <style>{`::highlight(${highlightName}){background-color:color-mix(in srgb,var(--focus) 25%,transparent);color:inherit}`}</style>
+  <style>{`:where([data-preview-text]:not([data-preview-text=diff]),[data-preview-text]:not([data-preview-text=diff]) *,[data-preview-diff-row])::highlight(${highlightName}){background-color:color-mix(in srgb,var(--focus) 25%,transparent);color:inherit}`}</style>
   <div className="text-annotation-markers" aria-label="原文批注">{positions.map(p=>{const i=annotations.findIndex(n=>n.id===p.id),note=annotations[i];if(!note)return null;return <button type="button" key={p.id} className="text-annotation-marker annotation-marker" data-annotation-id={p.id} style={{left:p.left,top:p.top}} aria-label={`批注 ${i+1}：${note.text}；${note.comment}`} onClick={event=>edit(note,event.currentTarget)}>{i+1}</button>;})}</div>
   <Popover.Root open={!!editor||bubble} onOpenChange={next=>{if(!next&&!busy.current)dismiss();}}>
    <Popover.Portal container={body}><Popover.Positioner anchor={anchor} positionMethod="fixed" side={editor?'bottom':'top'} sideOffset={8} collisionBoundary={body.current??undefined} collisionPadding={8} sticky collisionAvoidance={{side:'flip',align:'shift'}} className="preview-selection-positioner">

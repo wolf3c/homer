@@ -1,3 +1,4 @@
+import {parsePreviewDiff,previewDiffExcerpt} from '../src/preview-diff.js';
 import {test} from 'node:test';
 import {createHash} from 'node:crypto';
 import {Homer} from '../src/service.js';
@@ -98,6 +99,7 @@ test('versioned UTF-16 anchors round-trip and reject inconsistent offsets',()=>{
  const value={kind:'text',source:source('anchor'),annotations:[{id:'a',text:'😀中',comment:'注',anchor}]};
  assert.deepEqual(parseResourceReference(value),value);
  assert.throws(()=>parseResourceReference({...value,annotations:[{...value.annotations[0],anchor:{...anchor,end:5}}]}),/invalid_resource_reference/);
+ assert.throws(()=>parseResourceReference({...value,annotations:[{...value.annotations[0],anchor:{...anchor,representation:['source']}}]}),/invalid_resource_reference/);
 });
 test('main queue restores the collection exactly and refuses reference edits',()=>{
  const f=historyFixture(0);
@@ -274,4 +276,35 @@ test('queued web screenshots remain opt-in tool input and missing images keep th
  assert.deepEqual(project().attachments,[other]);
  assert.match(project().context,/Keep my note/);
  assert.doesNotMatch(project().context,new RegExp(image.assetId));
+});
+
+test('diff excerpts keep exact paths from Git and unified file headers',()=>{
+ const timestampPath='report2026-01-01 10:00:00 +0000.txt';
+ const quotedPath='带"引号\\和\t制表符.txt';
+ const quoted=String.raw`\345\270\246\"\345\274\225\345\217\267\\\345\222\214\t\345\210\266\350\241\250\347\254\246.txt`;
+ const row='@@ -8 +8 @@\n-same\n+same\n';
+ const first=`diff --git a/dir/${timestampPath} b/dir/${timestampPath}\n--- a/dir/${timestampPath}\t\n+++ b/dir/${timestampPath}\t\n`;
+ const second=`diff --git "a/${quoted}" "b/${quoted}"\n--- "a/${quoted}"\n+++ "b/${quoted}"\n`;
+ const ordinary='--- old tree/normal.ts\t2026-01-01 10:00:00.000000000 +0000\n+++ new tree/normal.ts\t2026-01-01 10:00:01.000000000 +0000\n';
+ const labels='--- a/name.txt\n+++ b/name.txt\n';
+ const mac='--- a/mac.txt\t2026-01-01 10:00:00\n+++ b/mac.txt\t2026-01-01 10:00:01\n';
+ const gitLabels='diff --git a/name.txt b/name.txt\n'+labels;
+ const files=parsePreviewDiff(first+row+second+row+ordinary+row+labels+row+mac+row+gitLabels+row);
+ assert.ok(files);
+ assert.deepEqual(files.map(({from,to})=>[from,to]),[
+  ['a/dir/'+timestampPath,'b/dir/'+timestampPath],['a/'+quotedPath,'b/'+quotedPath],['old tree/normal.ts','new tree/normal.ts'],
+  ['a/name.txt','b/name.txt'],['a/mac.txt','b/mac.txt'],['a/name.txt','b/name.txt'],
+ ]);
+ assert.deepEqual(previewDiffExcerpt(files,{file:1,hunk:0,firstLine:0,lastLine:1,start:0,end:4}),{
+  excerpt:'-same\n+same',oldPath:'a/'+quotedPath,newPath:'b/'+quotedPath,oldLine:8,newLine:8,
+ });
+ assert.deepEqual(previewDiffExcerpt(files,{file:3,hunk:0,firstLine:0,lastLine:1,start:0,end:4}),{
+  excerpt:'-same\n+same',oldPath:'a/name.txt',newPath:'b/name.txt',oldLine:8,newLine:8,
+ });
+ assert.deepEqual(previewDiffExcerpt(files,{file:5,hunk:0,firstLine:0,lastLine:1,start:0,end:4}),{
+  excerpt:'-same\n+same',oldPath:'a/name.txt',newPath:'b/name.txt',oldLine:8,newLine:8,
+ });
+ assert.equal(parsePreviewDiff(mac.replace('10:00:01','10:00:01 unknown')+row),undefined);
+ assert.equal(parsePreviewDiff(first.replace('txt\t\n+++','txt\tunexpected\n+++')+row),undefined);
+ assert.equal(parsePreviewDiff(second.replace('--- "a/','--- "a/\\q')+row),undefined);
 });

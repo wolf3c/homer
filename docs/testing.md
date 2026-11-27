@@ -826,6 +826,23 @@ node --import tsx tests/preview-tabs.browser.mjs
 需要项目 Node 22 依赖、现有预览批注 runtime 构建产物和已安装的 Chrome；缺少 runtime 时先按既有构建流程在独立副本准备，不操作日常 Homer。测试使用新建 Chrome profile、合成 HTTP owner 和临时存储，阻断页面外部请求；覆盖 1440／390／320px、真实输入事件、下载字节、剪贴板、回退、切换及资源清理，记录截图和局部 long task。手机宽度模拟不代替 iOS／Android 实机验收。浏览器脚本退出 0 仍须人工审阅截图；记录长任务不代表无卡顿。
 
 
+## 文本预览统一批注
+
+在隔离源码目录用 Node 22 安装锁定依赖并执行 `npm run build`。使用项目现有的 macOS Chrome、独立 Chrome profile 与合成 HOME、CODEX_HOME、SQLite 和 Mock App Server。执行：
+
+```sh
+HOMER_SYNTHETIC_ROOT="$PWD/.codex/scratch/text-preview/fixtures" \
+  node --import ./tests/fixtures/core-system-proxy.mjs --import tsx --test \
+  tests/diff-viewer-preview.test.mjs tests/preview-reference-collections.test.ts tests/web-service.test.ts tests/mobile-request.test.mjs
+
+HISTORY_FOLLOWUP_BUILD="$PWD/dist/web" \
+HOMER_SYNTHETIC_ROOT="$PWD/.codex/scratch/text-preview/fixtures" \
+HOMER_BROWSER_EVIDENCE="$PWD/.codex/scratch/text-preview/browser" \
+  node --import ./tests/fixtures/core-system-proxy.mjs --import tsx tests/preview-text-unified.browser.mjs
+```
+
+浏览器脚本已登记为显式 browser 专项。在桌面和窄屏触摸模拟中核对批注选区、发送、折叠后重开、获准附件以及本地补丁换版导致的草稿恢复。结果以浏览器正常退出回执和实际截图为据。移动协议使用固定附件的合成读取回归，手机真机、正式安装包和真实模型另行验收。
+
 ## 合成浏览器回归
 
 事项对话使用当前产品 UI 构建和本地合成宿主。专项检查桌面并排、390／320 CSS px 全宽、历史分页和撤回、事项详情、成果标签返回、主与事项草稿隔离、上传切换、明确拒收和未知回执。

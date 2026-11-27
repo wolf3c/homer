@@ -1,11 +1,12 @@
 "use client";
 
-import { type ComponentProps, useId, useMemo, useState } from "react";
+import { type ComponentProps, useEffect, useId, useMemo, useState } from "react";
 import type { SyntaxHighlighterProps } from "@assistant-ui/react-markdown";
 import { cva, type VariantProps } from "class-variance-authority";
 import { diffLines } from "diff";
 import { CheckIcon, CopyIcon } from "lucide-react";
 import parseDiff from "parse-diff";
+import type { PreviewDiffFile } from "../../../src/preview-diff";
 
 import { useCopyToClipboard } from "./use-copy-to-clipboard";
 import { cn } from "../task-status/utils";
@@ -15,6 +16,7 @@ type DiffLineType = "add" | "del" | "normal" | "marker";
 interface ParsedLine {
   type: DiffLineType;
   content: string;
+  position?: string;
   oldLineNumber?: number | undefined;
   newLineNumber?: number | undefined;
 }
@@ -25,6 +27,7 @@ interface ParsedHunk {
 }
 
 interface ParsedFile {
+  headers?: readonly [string, string] | undefined;
   oldName?: string | undefined;
   newName?: string | undefined;
   lines: ParsedLine[];
@@ -39,9 +42,13 @@ interface SplitLinePair {
 }
 
 function parsePatch(patch: string): ParsedFile[] {
-  const files = parseDiff(patch);
+  return projectPatch(parseDiff(patch));
+}
+
+function projectPatch(files:PreviewDiffFile[]):ParsedFile[]{
   return files.map((file) => {
-    const hunks = file.chunks.map((chunk) => {
+    const hunks = file.chunks.map((chunk,hunkIndex) => {
+      let rowIndex=0;
       const lines: ParsedLine[] = [];
       for (const change of chunk.changes) {
         if (change.content.startsWith("\\")) {
@@ -50,18 +57,21 @@ function parsePatch(patch: string): ParsedFile[] {
           lines.push({
             type: "add",
             content: change.content.slice(1),
+            position: hunkIndex+":"+rowIndex++,
             newLineNumber: change.ln,
           });
         } else if (change.type === "del") {
           lines.push({
             type: "del",
             content: change.content.slice(1),
+            position: hunkIndex+":"+rowIndex++,
             oldLineNumber: change.ln,
           });
         } else {
           lines.push({
             type: "normal",
             content: change.content.slice(1),
+            position: hunkIndex+":"+rowIndex++,
             oldLineNumber: change.ln1,
             newLineNumber: change.ln2,
           });
@@ -78,6 +88,7 @@ function parsePatch(patch: string): ParsedFile[] {
       if (line.type === "del") deletions++;
     }
     return {
+      headers: file.headers,
       oldName: file.from,
       newName: file.to,
       lines,
@@ -153,8 +164,10 @@ function formatDiffFileName(name: string | undefined, prefix: "a" | "b") {
 
 function formatUnifiedDiff(file: ParsedFile): string {
   return [
-    `--- ${formatDiffFileName(file.oldName, "a")}`,
-    `+++ ${formatDiffFileName(file.newName, "b")}`,
+    ...(file.headers ?? [
+      `--- ${formatDiffFileName(file.oldName, "a")}`,
+      `+++ ${formatDiffFileName(file.newName, "b")}`,
+    ]),
     ...file.hunks.flatMap((hunk) => [
       hunk.header,
       ...hunk.lines.map(formatDiffLine),
@@ -430,6 +443,7 @@ function DiffViewerLine({
       </span>
       <span
         data-slot="diff-viewer-content"
+        data-preview-diff-row={line.position}
         className="flex-1 pe-3.5 break-all whitespace-pre-wrap"
       >
         {line.content}
@@ -525,6 +539,8 @@ function DiffViewerSplitLine({
 
 interface DiffViewerFileContentProps {
   file: ParsedFile;
+  annotationFile?: number | undefined;
+  focusRequest?: string | undefined;
   splitLinePairs: SplitLinePair[];
   viewMode: "split" | "unified";
   showLineNumbers: boolean;
@@ -536,6 +552,8 @@ interface DiffViewerFileContentProps {
 
 function DiffViewerFileContent({
   file,
+  annotationFile,
+  focusRequest,
   splitLinePairs,
   viewMode,
   showLineNumbers,
@@ -546,6 +564,7 @@ function DiffViewerFileContent({
 }: DiffViewerFileContentProps) {
   const [isExpanded, setIsExpanded] = useState(false);
   const contentId = useId();
+  useEffect(()=>{if(focusRequest)setIsExpanded(true);},[focusRequest]);
   const renderedLineCount =
     viewMode === "split" ? splitLinePairs.length : file.lines.length;
   const isCollapsible =
@@ -567,7 +586,7 @@ function DiffViewerFileContent({
         copyText={formatUnifiedDiff(file)}
         copyable={copyable}
       />
-      <DiffViewerContent id={contentId} className="py-2">
+      <DiffViewerContent data-preview-diff-file={annotationFile} id={contentId} className="py-2">
         {viewMode === "split"
           ? splitLinePairs
               .slice(0, visibleLineCount)
@@ -608,6 +627,8 @@ function DiffViewerFileContent({
 export type DiffViewerProps = Partial<SyntaxHighlighterProps> &
   VariantProps<typeof diffViewerVariants> & {
     patch?: string | undefined;
+    previewFiles?: PreviewDiffFile[] | undefined;
+    annotationFocus?: {file:number;request:string} | undefined;
     oldFile?: { content: string; name?: string | undefined } | undefined;
     newFile?: { content: string; name?: string | undefined } | undefined;
     viewMode?: "split" | "unified" | undefined;
@@ -622,6 +643,8 @@ export type DiffViewerProps = Partial<SyntaxHighlighterProps> &
 function DiffViewer({
   code,
   patch,
+  previewFiles,
+  annotationFocus,
   oldFile,
   newFile,
   viewMode = "unified",
@@ -641,6 +664,7 @@ function DiffViewer({
   const newName = newFile?.name;
 
   const parsedFiles = useMemo<ParsedFile[]>(() => {
+    if(previewFiles)return projectPatch(previewFiles);
     if (diffPatch) {
       return parsePatch(diffPatch);
     }
@@ -661,7 +685,7 @@ function DiffViewer({
       ];
     }
     return [];
-  }, [diffPatch, oldContent, oldName, newContent, newName]);
+  }, [diffPatch, previewFiles, oldContent, oldName, newContent, newName]);
 
   const splitLinePairs = useMemo<SplitLinePair[][]>(() => {
     if (viewMode !== "split") return [];
@@ -685,6 +709,7 @@ function DiffViewer({
   return (
     <div
       data-slot="diff-viewer"
+      data-preview-text={previewFiles?"diff":undefined}
       data-view-mode={viewMode}
       data-variant={variant ?? "default"}
       data-size={size ?? "default"}
@@ -694,6 +719,8 @@ function DiffViewer({
         <DiffViewerFileContent
           key={fileIndex}
           file={file}
+          annotationFile={previewFiles?fileIndex:undefined}
+          focusRequest={annotationFocus?.file===fileIndex?annotationFocus.request:undefined}
           splitLinePairs={splitLinePairs[fileIndex] ?? []}
           viewMode={viewMode}
           showLineNumbers={showLineNumbers}

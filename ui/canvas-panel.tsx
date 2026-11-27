@@ -1,3 +1,5 @@
+import {canDecodePreviewText,decodePreviewText,isPatchFile,markdownPreview,MAX_PATCH_BYTES,PATCH_PREFIX_BYTES} from '../src/preview-text';
+import {parsePreviewDiff} from '../src/preview-diff';
 import type {BrowserCaptureRegion,MessageFileInfo} from '../src/browser-preview';
 import {LazyMarkdownImage} from './lazy-media';
 import {MOBILE_DOWNLOAD_LIMIT_NOTICE,mobileDownloadNotice,saveBlob} from './file-download';
@@ -37,11 +39,6 @@ import type {ImageAnnotationControl} from './image-annotation';
 import type {Element as HastElement,ElementContent,Root,RootContent} from 'hast';
 import type {PreviewImportGuard} from './preview-reference';
 const ImageAnnotation=lazy(()=>import('./image-annotation'));
-const MAX_PATCH_BYTES=256*1024,MAX_PATCH_LINES=2000,PATCH_PREFIX_BYTES=128*1024;
-function isPatchFile(name:string,mime:string){
-  return /^(text|application)\/x-(diff|patch)$/.test(mime)||
-    (['','application/octet-stream','text/plain'].includes(mime)&&/\.(patch|diff)$/i.test(name));
-}
 const LazyDiffViewer=lazy(()=>import('./vendor/assistant-ui/diff-viewer').then(module=>({default:module.DiffViewer})));
 class PatchPreviewBoundary extends Component<{children:ReactNode;fallback:ReactNode},{failed:boolean}>{
   state={failed:false};
@@ -49,8 +46,8 @@ class PatchPreviewBoundary extends Component<{children:ReactNode;fallback:ReactN
   render(){return this.state.failed?this.props.fallback:this.props.children;}
 }
 
-export type CanvasArtifact = {id:string;title:string;messageId:string;assetId:string;revision:number;sha256:string;size?:number;resource?:string;destination?:string;localOriginal?:true};
-type MessageFileTab={kind:'message-file';id:string;title:string;messageId:string;destination:string;reload:number;resource?:string};
+export type CanvasArtifact = {id:string;title:string;messageId:string;assetId:string;revision:number;sha256:string;size?:number;resource?:string;destination?:string;localOriginal?:true;sourceView?:true};
+type MessageFileTab={kind:'message-file';id:string;title:string;messageId:string;destination:string;reload:number;resource?:string;sourceView?:true};
 export type PreviewTab={kind:'task';id:string;title:string;task:import('../src/task-overview').OverviewTask}|CanvasArtifact|MessageFileTab|{kind:'schedules';id:'schedules';title:string}|{kind:'browser';id:string;title:string;page:BrowserPage};
 type LocalFileInfo=Extract<MessageFileInfo,{kind:'local'}>;
 const messageFileErrors:Record<string,string>={
@@ -90,7 +87,6 @@ type SourceLines={start:number;end:number};
 const markdownSourceText=/^(?:p|h[1-6])$/;
 const markdownSourceBlocks=/^(?:pre|tr|hr)$/;
 const listInlineElements=/^(?:a|br|code|del|em|img|input|span|strong|sup)$/;
-const textPreviewMime=(mime:string)=>mime.startsWith('text/')||/^application\/(json|javascript)/.test(mime);
 function rehypeSourceLines({start,end}:SourceLines){
   return ()=>(tree:Root)=>{
     const overlaps=({position}:RootContent)=>!!position&&position.start.line<=end&&
@@ -155,7 +151,7 @@ const markdownComponents:Components={
  img:LazyMarkdownImage,
  a:({href,children})=><a href={href} target="_blank" rel="noopener noreferrer">{children}</a>,
 };
-type CanvasPanelProps={annotationDraft:AnnotationDraft;annotationFocus?:{key:string;id:string;nonce:string;history?:PreviewRequest};artifact:CanvasArtifact|null;webSource?:WebPreviewSource;onClose:()=>void;onLocationApproval?:(id:string)=>void;returnFocusTo?:HTMLElement|null|(()=>HTMLElement|false|null);onReference:(reference:PreviewRequest,file?:File,isCurrent?:PreviewImportGuard,htmlNotes?:Annotation[],capture?:BrowserCaptureRegion)=>Promise<void>;referencesEnabled?:boolean;threadId?:string;tabs?:readonly PreviewTab[];activeId?:string|null;scheduleContent?:ReactNode;taskContent?:(tab:Extract<PreviewTab,{kind:'task'}>)=>ReactNode;onSelectArtifact?:(id:string)=>void;onCloseArtifact?:(id:string)=>void;onOpenLink?:(source:PreviewSource,href?:string,sourceCurrent?:()=>Promise<boolean>)=>void;isCurrent?:PreviewImportGuard};
+type CanvasPanelProps={annotationDraft:AnnotationDraft;annotationFocus?:{key:string;id:string;nonce:string;history?:PreviewRequest};artifact:CanvasArtifact|null;webSource?:WebPreviewSource;onClose:()=>void;onLocationApproval?:(id:string)=>void;onSourceView?:(page:BrowserPage)=>void;returnFocusTo?:HTMLElement|null|(()=>HTMLElement|false|null);onReference:(reference:PreviewRequest,file?:File,isCurrent?:PreviewImportGuard,htmlNotes?:Annotation[],capture?:BrowserCaptureRegion)=>Promise<void>;referencesEnabled?:boolean;threadId?:string;tabs?:readonly PreviewTab[];activeId?:string|null;scheduleContent?:ReactNode;taskContent?:(tab:Extract<PreviewTab,{kind:'task'}>)=>ReactNode;onSelectArtifact?:(id:string)=>void;onCloseArtifact?:(id:string)=>void;onOpenLink?:(source:PreviewSource,href?:string,sourceCurrent?:()=>Promise<boolean>)=>void;isCurrent?:PreviewImportGuard};
 
 export function CanvasPanel({tabs,activeId,scheduleContent,taskContent,threadId='',onSelectArtifact,onCloseArtifact,returnFocusTo,narrow,...readerProps}:CanvasPanelProps&{narrow:boolean}) {
   const {artifact,webSource,onClose}=readerProps;
@@ -191,7 +187,7 @@ export function CanvasPanel({tabs,activeId,scheduleContent,taskContent,threadId=
     ?{...failedPage.source,id:failedPage.id,reload:failedPage.document}
     :tabs?.find((tab):tab is MessageFileTab=>tab.id===selected&&'kind'in tab&&tab.kind==='message-file');
   const task=tabs?.find(tab=>tab.id===selected&&'kind' in tab&&tab.kind==='task');
-  const reader=task&&'kind' in task&&task.kind==='task'?taskContent?.(task):selected==='schedules'?scheduleContent:browser&&'kind'in browser&&browser.kind==='browser'&&!failedPage?<BrowserPreview onLocationApproval={readerProps.onLocationApproval} page={browser.page} annotationDraft={readerProps.annotationDraft} onReference={readerProps.onReference} enabled={!!readerProps.referencesEnabled} isCurrent={readerProps.isCurrent} focusId={readerProps.annotationFocus?.id} focusKey={readerProps.annotationFocus?.key} focusRequest={readerProps.annotationFocus?.nonce} historyNote={readerProps.annotationFocus?.history?.kind==='web'?readerProps.annotationFocus.history.annotations.find(note=>note.id===readerProps.annotationFocus?.id):undefined}/>:<CanvasReader {...readerProps} local={local} threadId={threadId} key={JSON.stringify([threadId,local?.id??artifact?.id??(webSource?[webSource.messageId,webSource.sourceId,webSource.url]:'empty')])} actions={actions} imageControl={imageControl}/>;
+  const reader=task&&'kind' in task&&task.kind==='task'?taskContent?.(task):selected==='schedules'?scheduleContent:browser&&'kind'in browser&&browser.kind==='browser'&&!failedPage?<BrowserPreview onLocationApproval={readerProps.onLocationApproval} onSourceView={readerProps.onSourceView} page={browser.page} annotationDraft={readerProps.annotationDraft} onReference={readerProps.onReference} enabled={!!readerProps.referencesEnabled} isCurrent={readerProps.isCurrent} focusId={readerProps.annotationFocus?.id} focusKey={readerProps.annotationFocus?.key} focusRequest={readerProps.annotationFocus?.nonce} historyNote={readerProps.annotationFocus?.history?.kind==='web'?readerProps.annotationFocus.history.annotations.find(note=>note.id===readerProps.annotationFocus?.id):undefined}/>:<CanvasReader {...readerProps} local={local} threadId={threadId} key={JSON.stringify([threadId,local?.id??artifact?.id??(webSource?[webSource.messageId,webSource.sourceId,webSource.url]:'empty')])} actions={actions} imageControl={imageControl}/>;
   const activeTitle=webSource?.title??tabs?.find(tab=>tab.id===selected)?.title??artifact?.title??'预览';
   const nativeBrowser=!!browser&&!failedPage;
   const statusBar=!nativeBrowser&&<PreviewToolbar title={activeTitle} detail={webSource?new URL(webSource.url).host:undefined}><div ref={setActions} className="canvas-tab-actions"/></PreviewToolbar>;
@@ -249,7 +245,7 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
   const body=useRef<HTMLDivElement>(null),webFrame=useRef<HTMLIFrameElement>(null);
   const bridge=useRef({onReference});bridge.current={onReference};
   const [readError,setReadError]=useState<FileReadFailure>(),[retry,setRetry]=useState(0),[notice,setNotice]=useState('');
-  const [file,setFile]=useState<{url:string;mime:string;text:string;name:string;blob:Blob;sha256:string|null;sourceLines?:SourceLines}|null>(null),[loading,setLoading]=useState(false);
+  const [file,setFile]=useState<{url:string;mime:string;text:string;decoded?:string;name:string;blob:Blob;sha256:string|null;sourceLines?:SourceLines}|null>(null),[loading,setLoading]=useState(false);
   const [sourceView,setSourceView]=useState<boolean>();
   const artifact=tabArtifact;
   const desktopMore=!mobileView&&window.homerBrowserPreview?.more;
@@ -299,7 +295,7 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
   }),[attachmentPath,source,canOpenLinks,local,threadId]);
   const imageFile=useMemo(()=>file&&source&&(source.kind==='attachment'||source.kind==='message-file'&&source.sha256)?new File([file.blob],file.name,{type:file.mime}):undefined,[file,source]);
   useLayoutEffect(()=>{
-    generation.current++;setFile(null);setSourceView(undefined);setLocalInfo(undefined);setReadError(undefined);setMediaError('');actionPending.current=false;setActing(false);setNotice('');setRuntime('');setReady(false);setSelection('idle');
+    generation.current++;setFile(null);setSourceView(local?.sourceView??artifact?.sourceView);setLocalInfo(undefined);setReadError(undefined);setMediaError('');actionPending.current=false;setActing(false);setNotice('');setRuntime('');setReady(false);setSelection('idle');
     if(!artifact&&!local||webSource){setLoading(false);return;}
     const controller=new AbortController();let objectUrl='';setLoading(true);
     void (async()=>{try{
@@ -322,17 +318,21 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
       if(tabArtifact&&!tabArtifact.resource&&sha256!==tabArtifact.sha256)throw new FileReadFailure('此文件的交付版本不可用，请重新打开。',false);
       if(artifact?.resource)sha256=null;
       const blob=await response.blob(),mime=(response.headers.get('Content-Type')??blob.type).split(';')[0]!.trim().toLowerCase();
-      if(local&&['image/png','image/jpeg','image/webp','image/gif'].includes(mime)&&blob.size<=8*1024*1024){
+      let name=local?.title??artifact!.title;try{const encoded=response.headers.get('Content-Disposition')?.match(/filename\*=UTF-8''([^;]+)/i)?.[1];if(encoded)name=decodeURIComponent(encoded);}catch{}
+      const patch=isPatchFile(name,mime);
+      const previewBlob=patch&&blob.size>MAX_PATCH_BYTES?blob.slice(0,PATCH_PREFIX_BYTES):blob;
+      const decoded=await (canDecodePreviewText(name,mime)
+        ?previewBlob.arrayBuffer().then(bytes=>decodePreviewText(new Uint8Array(bytes),mime,name,blob.size)):undefined);
+      const text=decoded??(patch?await previewBlob.text():'');
+      if(local&&blob.size<=8*1024*1024&&['image/png','image/jpeg','image/webp','image/gif'].includes(mime)){
         const digest=await crypto.subtle.digest('SHA-256',await blob.arrayBuffer());
         sha256=Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,'0')).join('');
       }
-      let name=local?.title??artifact!.title;try{const encoded=response.headers.get('Content-Disposition')?.match(/filename\*=UTF-8''([^;]+)/i)?.[1];if(encoded)name=decodeURIComponent(encoded);}catch{}
-      const text=isPatchFile(name,mime)?await blob.slice(0,blob.size>MAX_PATCH_BYTES?PATCH_PREFIX_BYTES:blob.size).text():!/^(audio|video)\//.test(mime)&&(textPreviewMime(mime)||!local&&/\.(txt|md|json|[cm]?[jt]sx?|css|py|sh)$/i.test(name))?await blob.text():'';
       if(controller.signal.aborted||!readerCurrent())return;
       const coordinate=(':'+response.headers.get('X-Homer-Source-Line')).match(messageFileLineSuffix);
       const start=Number(coordinate?.[1]),end=Number(coordinate?.[3]??coordinate?.[1]);
       const sourceLines=coordinate?.index===0&&start>0&&end>=start&&Number.isSafeInteger(start)&&Number.isSafeInteger(end)?{start,end}:undefined;
-      objectUrl=URL.createObjectURL(blob);setFile({url:objectUrl,mime,text,name,blob,sha256,sourceLines});
+      objectUrl=URL.createObjectURL(blob);setFile({url:objectUrl,mime,text,decoded,name,blob,sha256,sourceLines});
     }catch(error){if(!controller.signal.aborted&&readerCurrent())setReadError(error instanceof FileReadFailure?error:new FileReadFailure('成果读取失败，请重试。',true));}
     finally{if(!controller.signal.aborted&&readerCurrent())setLoading(false);}})();
     return()=>{
@@ -343,17 +343,19 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
       if(media){media.pause();media.removeAttribute('src');media.load();}
       if(objectUrl)URL.revokeObjectURL(objectUrl);
     };
-  },[tabArtifact?.id,local?.id,local?.reload,webSource?.url,retry,threadId]);
+  },[tabArtifact?.id,tabArtifact?.sourceView,local?.id,local?.reload,webSource?.url,retry,threadId]);
   const noteKey=source?referenceKey({kind:'image',source}):'';
   const htmlKey=source?referenceKey({kind:'web',source}):'';
   const textReference=referencesOf(draft).find(r=>r.kind==='text'&&source&&referenceKey(r)===referenceKey({kind:'text',source}));
   const imageReference=Object.values(draft.preparingImages??{}).find(r=>source&&referenceKey(r)===referenceKey({kind:'image',source}))??referencesOf(draft).find(r=>r.kind==='image'&&source&&referenceKey(r)===referenceKey({kind:'image',source}));
   const historicImage=annotationFocus?.history?.kind==='image'&&annotationFocus.key===noteKey?annotationFocus.history:undefined;
   const savedCount=referencesOf(draft).find(r=>r.kind==='web'&&referenceKey(r)===htmlKey)?.annotations?.length??0;
-  const focusId=annotationFocus&&source&&annotationFocus.key===referenceKey({kind:isImageSource()?'image':file?.mime==='text/html'?'web':'text',source})?annotationFocus.id:undefined;
+  const focusId=annotationFocus&&source&&[referenceKey({kind:isImageSource()?'image':'text',source}),htmlKey].includes(annotationFocus.key)?annotationFocus.id:undefined;
+  const historyText=focusId&&annotationFocus?.history?.kind==='text'?annotationFocus.history.annotations?.find(note=>note.id===focusId):undefined;
+  const focusedText=historyText??(textReference?.kind==='text'?textReference.annotations?.find(note=>note.id===focusId):undefined);
   useEffect(()=>{if(annotationFocus&&source&&!focusId&&!(file?.mime==='text/html'&&window.homerBrowserPreview))setNotice('当前预览无法准确定位这条批注，原摘录与备注已保留。');},[annotationFocus?.nonce,source]);
   function isImageSource(){return !!file&&file.mime.startsWith('image/');}
-  useEffect(()=>{if(focusId&&file?.mime==='text/html'&&!runtime)setNotice('已打开来源；点击“批注”后定位这条网页批注。');},[focusId,annotationFocus?.nonce,runtime]);
+  useEffect(()=>{if(focusId&&!focusedText&&file?.mime==='text/html'&&!runtime)setNotice('已打开来源；点击“批注”后定位这条网页批注。');},[focusId,annotationFocus?.nonce,runtime]);
   function stopHtmlAnnotation(error=false){
     generation.current++;setRuntime('');setReady(false);setSelection(error?'error':'idle');
     if(error)setNotice('批注加载失败，已返回预览；请点击批注重试。');
@@ -424,28 +426,25 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
     }catch{if(readerCurrent()&&current===generation.current)stopHtmlAnnotation(true);}
   }
   const isPatch=!!file&&isPatchFile(file.name,file.mime);
-  const patchFallback=useMemo(()=>{
-    if(!file||!isPatchFile(file.name,file.mime))return '';
-    if(file.blob.size>MAX_PATCH_BYTES)return '补丁较大，仅显示开头 128 KiB 的解码文本；可用默认应用查看原件。';
-    if(!file.text.trim())return '补丁为空或仅含空白。';
-    if(/[\0\uFFFD]/.test(file.text))return '内容可能不是 UTF-8 文本，显示解码结果。';
-    if(/^(GIT binary patch|Binary files .+ differ)\r?$/m.test(file.text))return '包含二进制差异，显示原文。';
-    if(/^diff --(cc|combined) |^@@@/m.test(file.text))return '暂不支持 combined 差异，显示原文。';
-    let lines=1;
-    for(let i=0;i<file.text.length;i++)if(file.text.charCodeAt(i)===10&&++lines>MAX_PATCH_LINES)return '补丁行数较多，显示原文。';
-    if(!/^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/m.test(file.text))return '未发现支持的 unified hunk，显示原文。';
-    return '';
-  },[file]);
-  const patchRaw=file&&<>{!localFile&&!downloadNotice&&!fixedAttachment&&<a href={file.url} download={file.name} onClick={event=>{event.preventDefault();void saveBlob(file.blob,file.name).then(()=>{if(readerCurrent())setNotice('');},()=>{if(readerCurrent())setNotice('下载未完成，请重新连接后重试。');});}}>下载原文件</a>}<pre>{file.text}</pre></>;
+  const diffFiles=useMemo(()=>isPatch&&file?.decoded!==undefined&&file.blob.size<=MAX_PATCH_BYTES?parsePreviewDiff(file.decoded):undefined,[file,isPatch]);
+  const patchFallback=file?.blob.size&&file.blob.size>MAX_PATCH_BYTES?'补丁较大，仅显示开头 128 KiB 的解码文本；可用默认应用查看原件。':
+    file?.decoded===undefined?'无法按 UTF-8 读取补丁，显示解码结果。':'无法以彩色差异准确显示此补丁，显示原文。';
+  const patchDetails=useRef<HTMLDetailsElement>(null);
+  useLayoutEffect(()=>{
+    if(focusedText?.anchor?.representation==='patch'&&patchDetails.current)patchDetails.current.open=true;
+    if(focusedText?.anchor?.representation==='source')setSourceView(true);
+    if(focusedText?.anchor?.representation==='markdown')setSourceView(false);
+  },[file,annotationFocus?.nonce,focusedText?.anchor?.representation]);
+  const patchRaw=file&&<>{!localFile&&!downloadNotice&&!fixedAttachment&&<a href={file.url} download={file.name} onClick={event=>{event.preventDefault();void saveBlob(file.blob,file.name).then(()=>{if(readerCurrent())setNotice('');},()=>{if(readerCurrent())setNotice('下载未完成，请重新连接后重试。');});}}>下载原文件</a>}{file.decoded===undefined?<pre>{file.text}</pre>:<SourceCodePreview name={file.name} code={file.text} size={file.blob.size} representation="patch"/>}</>;
   const mediaKind=file?.mime.startsWith('audio/')?'audio':file?.mime.startsWith('video/')?'video':null;
-  const isHtml=file?.mime==='text/html',isText=!!file&&!mediaKind&&(textPreviewMime(file.mime)||!!file.text);
-  const isMarkdown=file?.mime==='text/markdown'||!!file&&(!local||isText)&&/\.md$/i.test(file.name);
+  const isText=file?.decoded!==undefined,isHtml=isText&&file?.mime==='text/html';
+  const isMarkdown=isText&&!!file&&markdownPreview(file.name,file.mime);
   const sourceLines=isText&&!isPatch&&!annotationFocus?file?.sourceLines:undefined;
   const location=useMemo(()=>file&&sourceLines?fileLineRange(file.text,sourceLines):undefined,[file,sourceLines]);
   const sourceRange=location?.from===undefined?undefined:location;
   const hasMarkdownTarget=!!(isMarkdown&&file&&sourceRange&&/\S/.test(file.text.slice(sourceRange.from,sourceRange.to)));
   const markdownLinePlugin=useMemo(()=>hasMarkdownTarget&&sourceLines?rehypeSourceLines(sourceLines):undefined,[hasMarkdownTarget,sourceLines]);
-  const showSource=!!sourceLines&&(isHtml||(sourceView??(isMarkdown&&!!sourceRange&&!hasMarkdownTarget)));
+  const showSource=(isHtml||isMarkdown)&&(sourceView??(!!sourceLines&&(isHtml||!!sourceRange&&!hasMarkdownTarget)));
   const locationLabel=sourceLines&&(sourceLines.start===sourceLines.end?String(sourceLines.start):`${sourceLines.start}–${sourceLines.end}`);
   useLayoutEffect(()=>{
     const reader=body.current;
@@ -550,10 +549,10 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
           ?MOBILE_DOWNLOAD_LIMIT_NOTICE:'下载未完成，请重新连接后重试。');
       });
     }}/>,actions)}
-    {actions&&locationLabel&&createPortal(<div className="canvas-source-location">
-      <span role="status">{sourceRange?`源文件第 ${locationLabel} 行`:`第 ${locationLabel} 行超出范围（共 ${location?.lineCount} 行）`}</span>
-      {isMarkdown&&<button type="button" onClick={()=>setSourceView(!showSource)}>{showSource?'查看排版':'查看源码'}</button>}
-      {isHtml&&source&&canOpenLinks&&<button type="button" onClick={()=>{
+    {actions&&(locationLabel||isMarkdown||isHtml)&&createPortal(<div className="canvas-source-location">
+      {locationLabel&&<span role="status">{sourceRange?`源文件第 ${locationLabel} 行`:`第 ${locationLabel} 行超出范围（共 ${location?.lineCount} 行）`}</span>}
+      {(isMarkdown||isHtml)&&<button type="button" onClick={()=>setSourceView(!showSource)}>{showSource?(isHtml?'查看预览':'查看排版'):'查看源码'}</button>}
+      {isHtml&&!!locationLabel&&source&&canOpenLinks&&<button type="button" onClick={()=>{
         const epoch=generation.current;
         openLink.current?.(source,undefined,async()=>readerCurrent()&&generation.current===epoch);
       }}>查看页面</button>}
@@ -569,7 +568,7 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
     {!fileFallback&&(notice||downloadNotice)&&<p role="status" className="canvas-note">{notice||downloadNotice}</p>}
     {webSource&&<p className="canvas-note canvas-web-narrow-note">网页元素批注暂限桌面使用。</p>}
     {local&&isImage&&file&&file.blob.size>8*1024*1024&&<p role="status" className="canvas-note">图片超过草稿附件的 8 MiB 上限，可预览。</p>}
-    {referencesEnabled&&source&&!webSource&&isText&&!isHtml&&!isPatch&&!(isMarkdown&&showSource)&&<PreviewSelectionToolbar key={JSON.stringify([artifact?.id,file?.sha256])} body={body} source={source} annotations={textReference?.kind==='text'?textReference.annotations??[]:[]} representation={file?.mime==='text/markdown'||/\.md$/i.test(file?.name??'')?'markdown':'plain'} onReference={onReference} onRemove={id=>annotationDraft.remove(referenceKey({kind:'text',source}),id)} onNotice={setNotice} focusAnnotation={focusId} focusRequest={annotationFocus?.nonce} historyNote={annotationFocus?.history?.kind==='text'?annotationFocus.history.annotations?.find(note=>note.id===focusId):undefined}/>}
+    {referencesEnabled&&source&&!webSource&&isText&&(!isHtml||showSource)&&(!isPatch||file?.sha256)&&<PreviewSelectionToolbar key={JSON.stringify([artifact?.id,file?.sha256])} body={body} source={source} annotations={textReference?.kind==='text'?textReference.annotations??[]:[]} diffFiles={diffFiles} onReference={onReference} onRemove={id=>annotationDraft.remove(referenceKey({kind:'text',source}),id)} onNotice={setNotice} focusAnnotation={focusId} focusRequest={annotationFocus?.nonce} historyNote={historyText||undefined}/>}
     {webSource?<><p className="canvas-note">{ready?'网页已接入批注器，可使用页面内工具栏选择元素。':'网站可能禁止嵌入；未接入批注器的网页只能预览。'}</p><WebPreview origin={webSource.url} loading={false} onReload={()=>{setReady(false);if(webFrame.current)webFrame.current.src=webSource.url;}} onOpenExternal={()=>window.open(webSource.url,'_blank','noopener,noreferrer')}><iframe ref={webFrame} key={webSource.url} title="网页预览" onLoad={()=>setFrameRevision(value=>value+1)} src={webSource.url} sandbox="allow-scripts allow-forms" referrerPolicy="no-referrer"/></WebPreview></>:
     loading?<p role="status">{local?'正在读取本地文件…':'正在读取成果…'}</p>:readError||fileFallback?<div className="canvas-file-fallback">
       <span className="canvas-file-glyph"><FileIcon size={24} aria-hidden/></span>
@@ -584,10 +583,10 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
       </div>
       {fileFallback&&notice&&<p className="canvas-note" role="status">{notice}</p>}
     </div>:file?<>
-      {showSource?rawText:isPatch?patchFallback?<><p role="status" className="canvas-note">{patchFallback}</p>{patchRaw}</>:
+      {showSource?rawText:isPatch?!diffFiles?<><p role="status" className="canvas-note">{patchFallback}</p>{patchRaw}</>:
       <PatchPreviewBoundary key={JSON.stringify([artifact?.id,file.sha256,retry])} fallback={<><p role="status" className="canvas-note">差异预览失败，显示原文。</p>{patchRaw}</>}>
-        <details><summary>原始补丁文本</summary>{patchRaw}</details>
-        <Suspense fallback={<p role="status">加载差异预览…</p>}><LazyDiffViewer patch={file.text} maxCollapsedLines={200}/></Suspense>
+        <details ref={patchDetails}><summary>原始补丁文本</summary>{patchRaw}</details>
+        <Suspense fallback={<p role="status">加载差异预览…</p>}><LazyDiffViewer previewFiles={diffFiles} annotationFocus={focusedText?.anchor?.representation==='diff'&&annotationFocus?{file:focusedText.anchor.file,request:annotationFocus.nonce}:undefined} maxCollapsedLines={200}/></Suspense>
       </PatchPreviewBoundary>:isHtml?window.homerBrowserPreview&&source?<AttachmentBrowserPreview onFileError={local&&!artifact?code=>invalidateFile(readFailure(code,'无法打开本地 HTML。')):undefined} threadId={threadId} source={source} annotationDraft={annotationDraft} onReference={onReference} enabled={referencesEnabled} isCurrent={readerCurrent} focusId={annotationFocus?.id} focusKey={annotationFocus?.key} focusRequest={annotationFocus?.nonce}/>:<><iframe ref={webFrame} key={token} title="隔离 HTML 成果" sandbox="allow-scripts allow-forms" referrerPolicy="no-referrer" {...(mobileView?{srcDoc:htmlPreviewShell}:{src:'/preview/interactive'})} onLoad={event=>event.currentTarget.contentWindow?.postMessage({type:'homer-html-preview',html:file.text,runtime},'*')}/>
       {savedCount>0&&!interactive&&<p className="canvas-note html-notes-status">已保存 {savedCount} 条网页批注到输入草稿</p>}</>:
       mediaKind?<div className="canvas-media">
@@ -599,7 +598,7 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
         }}/>}
         {!localFile&&!downloadNotice&&!fixedAttachment&&<a href={file.url} download={file.name} onClick={event=>{event.preventDefault();void saveBlob(file.blob,file.name).catch(()=>setNotice('下载未完成，请重新连接后重试。'));}}>下载文件</a>}
       </div>:
-      isMarkdown?<div data-preview-text className="markdown canvas-markdown"><ReactMarkdown remarkPlugins={[remarkGfm,remarkMath,remarkPreviewMath]} rehypePlugins={markdownLinePlugin?[markdownLinePlugin,rehypeKatex]:[rehypeKatex]} urlTransform={(url,key)=>key==='href'&&source&&canOpenLinks&&isMessageFileLink(url)?url:defaultUrlTransform(url)} components={previewMarkdownComponents}>{file.text}</ReactMarkdown></div>:
+      isMarkdown?<div data-preview-text="markdown" className="markdown canvas-markdown"><ReactMarkdown remarkPlugins={[remarkGfm,remarkMath,remarkPreviewMath]} rehypePlugins={markdownLinePlugin?[markdownLinePlugin,rehypeKatex]:[rehypeKatex]} urlTransform={(url,key)=>key==='href'&&source&&canOpenLinks&&isMessageFileLink(url)?url:defaultUrlTransform(url)} components={previewMarkdownComponents}>{file.text}</ReactMarkdown></div>:
       isText?rawText:
       imagePreview?isImage&&referencesEnabled&&source&&imageFile&&imageActions?<Suspense fallback={<p role="status">加载图片批注器…</p>}><ImageAnnotation preview onLoadError={onImageError} initialEnabled={false} readOnly={!!historicImage} key={file.url} url={file.url} title={source.title} actions={imageActions} control={imageControl}
         notes={historicImage?.annotations??(imageReference?.kind==='image'?imageReference.annotations??[{id:'legacy-image-region',region:imageReference.region,comment:imageReference.comment}]:[])}

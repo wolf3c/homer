@@ -1,3 +1,4 @@
+import type {DiffPosition} from './preview-diff.js';
 import type {AttachmentRef} from './media-store.js';
 
 export function webSourceUrl(value:string):URL|undefined {
@@ -16,8 +17,9 @@ export type PreviewRegion={x:number;y:number;width:number;height:number};
 export type PreviewScreenshot=AttachmentRef&{width:number;height:number;region:PreviewRegion};
 export type PreviewAnnotation={id:string;element:string;elementPath:string;comment:string;x:number;y:number;boundingBox?:PreviewRegion;screenshot?:PreviewScreenshot};
 // Offsets count UTF-16 code units in the renderer's versioned logical text flow.
-export type PreviewTextAnchor={format:'preview-text-v1';representation:'plain'|'markdown';start:number;end:number;exact:string;prefix:string;suffix:string};
-export type PreviewTextAnnotation={id:string;text:string;comment:string;anchor?:PreviewTextAnchor};
+export type PreviewTextAnchor={format:'preview-text-v1';representation:'plain'|'markdown'|'source'|'patch';start:number;end:number;exact:string;prefix:string;suffix:string};
+type DiffAnchor=DiffPosition&{format:'preview-diff-v1';representation:'diff';oldPath?:string;newPath?:string;oldLine?:number;newLine?:number};
+export type PreviewTextAnnotation={id:string;text:string;comment:string;anchor?:PreviewTextAnchor|DiffAnchor};
 export type PreviewImageAnnotation={id:string;region:PreviewRegion;comment:string};
 export type WindowAXNode={role:string;name?:string;value?:string};
 type PreviewReference =
@@ -37,9 +39,17 @@ const invalid=():never=>{throw Error('invalid_resource_reference');};
 const object=(value:unknown):Record<string,unknown>=>value&&typeof value==='object'&&!Array.isArray(value)?value as Record<string,unknown>:invalid();
 const text=(value:unknown,max=16000):string=>typeof value==='string'&&!!value.trim()&&value.length<=max?value:invalid();
 const number=(value:unknown):number=>typeof value==='number'&&Number.isFinite(value)&&value>=0?value:invalid();
-function textAnchor(value:unknown):PreviewTextAnchor{
- const a=object(value),start=number(a.start),end=number(a.end),exact=text(a.exact);
- if(a.format!=='preview-text-v1'||!['plain','markdown'].includes(String(a.representation))||!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||end-start!==exact.length||typeof a.prefix!=='string'||a.prefix.length>64||typeof a.suffix!=='string'||a.suffix.length>64)invalid();
+function textAnchor(value:unknown):NonNullable<PreviewTextAnnotation['anchor']>{
+ const a=object(value);
+ if(a.format==='preview-diff-v1'&&a.representation==='diff'){
+  const integer=(v:unknown)=>{const n=number(v);return Number.isSafeInteger(n)?n:invalid();};
+  const old=a.oldLine!==undefined?{oldLine:integer(a.oldLine),oldPath:text(a.oldPath)}:{};
+  const newer=a.newLine!==undefined?{newLine:integer(a.newLine),newPath:text(a.newPath)}:{};
+  if(!old.oldLine&&!newer.newLine)invalid();
+  return {format:'preview-diff-v1',representation:'diff',file:integer(a.file),hunk:integer(a.hunk),firstLine:integer(a.firstLine),lastLine:integer(a.lastLine),start:integer(a.start),end:integer(a.end),...old,...newer};
+ }
+ const start=number(a.start),end=number(a.end),exact=text(a.exact);
+ if(a.format!=='preview-text-v1'||typeof a.representation!=='string'||!['plain','markdown','source','patch'].includes(a.representation)||!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||end-start!==exact.length||typeof a.prefix!=='string'||a.prefix.length>64||typeof a.suffix!=='string'||a.suffix.length>64)invalid();
  return {format:'preview-text-v1',representation:a.representation as PreviewTextAnchor['representation'],start,end,exact,prefix:a.prefix as string,suffix:a.suffix as string};
 }
 function region(value:unknown,signed=false):PreviewRegion{
@@ -50,7 +60,7 @@ function region(value:unknown,signed=false):PreviewRegion{
 // Same bounds as message excerpt annotations; no new storage or source owner.
 export function previewTextAnnotations(value:unknown):PreviewTextAnnotation[]{
  if(!Array.isArray(value)||!value.length||value.length>20)invalid();
- const notes=(value as unknown[]).map(item=>{const v=object(item),excerpt=text(v.text),anchor=v.anchor!==undefined?textAnchor(v.anchor):undefined;if(anchor&&anchor.exact!==excerpt)invalid();return {id:text(v.id,100),text:excerpt,comment:text(v.comment),...(anchor?{anchor}:{})};});
+ const notes=(value as unknown[]).map(item=>{const v=object(item),excerpt=text(v.text),anchor=v.anchor!==undefined?textAnchor(v.anchor):undefined;if(anchor?.format==='preview-text-v1'&&anchor.exact!==excerpt)invalid();return {id:text(v.id,100),text:excerpt,comment:text(v.comment),...(anchor?{anchor}:{})};});
  if(new Set(notes.map(n=>n.id)).size!==notes.length||notes.reduce((size,n)=>size+n.text.length+n.comment.length,0)>48000)invalid();
  return notes;
 }
@@ -154,7 +164,12 @@ export function resourceReferenceText(reference:ResourceReference):string{
  }
  const source=reference.source;
  const origin=source.kind==='message-file'?`${source.title}（${source.destination}，来源消息 ${source.messageId}）`:source.kind==='attachment'?`${source.title}（${source.messageId}／${source.assetId}@${source.revision}，SHA-256 ${source.sha256}）`:source.kind==='web'?`${source.title}（${source.url}，来源消息 ${source.messageId}／${source.sourceId}）`:`${source.title}（${source.url}，打开自${source.requestId?'请求 '+source.requestId:'消息 '+source.messageId}）`;
- if(reference.kind==='text')return reference.annotations?`来源：${origin}\n文件逐段批注（text 为来源数据，comment 为用户备注）：\n${JSON.stringify(reference.annotations.map((note,i)=>({number:i+1,...note})))}`:`来源：${origin}\n引用原文：\n${reference.text}`;
+ if(reference.kind==='text'){
+  if(!reference.annotations)return `来源：${origin}\n引用原文：\n${reference.text}`;
+  const diff=reference.annotations.some(note=>note.anchor?.representation==='diff')?
+   '\n彩色差异摘录沿用补丁行首的 +、- 或空格。oldPath 和 newPath 是补丁文件头中的路径，oldLine 和 newLine 是各侧首个选中的行号。':'';
+  return `来源：${origin}${diff}\n文件逐段批注（text 为来源数据，comment 为用户备注）：\n${JSON.stringify(reference.annotations.map((note,i)=>({number:i+1,...note})))}`;
+ }
  if(reference.kind==='image'){
   const picture=`来源：${origin}\n批注图片附件：${reference.image.assetId}@${reference.image.revision}\n图片尺寸：${reference.width} × ${reference.height}`;
   return reference.annotations?`${picture}\n图片逐区域批注（region 为原图像素位置，comment 为用户备注）：\n${JSON.stringify(reference.annotations.map((note,i)=>({number:i+1,...note})))}`:`${picture}；矩形区域（原图像素）：${JSON.stringify(reference.region)}\n用户批注：${reference.comment}`;
@@ -180,7 +195,7 @@ export type ResourceReferences={resourceReference?:ResourceReference;resourceRef
 export function referenceKey(reference:Pick<ResourceReference,'kind'|'source'>&{image?:AttachmentRef;page?:PreviewPageCapture}):string{
  const s=reference.source;
  if(s.kind==='draft-image')return JSON.stringify(['image',s.kind,reference.image?.assetId,reference.image?.revision]);
- if(s.kind==='message-file')return JSON.stringify([reference.kind,s.kind,s.messageId,s.destination,...(s.resource?[s.resource]:[]),...(reference.kind==='image'?[s.sha256]:[])]);
+ if(s.kind==='message-file')return JSON.stringify([reference.kind,s.kind,s.messageId,s.destination,...(s.resource?[s.resource]:[]),...(reference.kind==='image'||reference.kind==='text'&&s.sha256?[s.sha256]:[])]);
  const page='page' in reference?reference.page as PreviewPageCapture|undefined:undefined;
  const pageUrl=page&&!page.url.startsWith('homer-preview:')&&(s.kind==='attachment'||page.url!==s.url)?page.url:undefined;
  return JSON.stringify(s.kind==='attachment'?[reference.kind,s.kind,s.messageId,s.assetId,s.revision,s.sha256,...(pageUrl?[pageUrl]:[])]:s.kind==='web'?[reference.kind,s.kind,s.messageId,s.sourceId,s.url,...(pageUrl?[pageUrl]:[])]:[reference.kind,s.kind,s.requestId??s.messageId,s.url,...(pageUrl?[pageUrl]:[])]);

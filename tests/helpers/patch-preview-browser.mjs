@@ -27,7 +27,7 @@ export async function verifyPatchPreview({p,chrome,files,destination,width,recor
  const firstVisibleMs=Date.now()-start;
  assert.equal(await ev(()=>document.querySelectorAll('[data-slot=diff-viewer-file]').length),2);
  assert.ok(await ev(()=>document.querySelectorAll('[data-slot=diff-viewer-line-number]').length>=3));
- assert.equal(await ev(()=>!!document.querySelector('#canvas-panel [data-preview-text],#canvas-panel .preview-selection-positioner')),false);
+ assert.equal(await ev(()=>!!document.querySelector('#canvas-panel [data-preview-text=diff]')),true);
  assert.equal(await ev(()=>document.documentElement.scrollWidth<=innerWidth),true);record('real unified viewer shows multiple files and line numbers, long lines stay within the viewport');
  await p.screenshot('patch-unified-'+width+'.png');
  await click('#canvas-panel summary');await until(()=>document.querySelector('#canvas-panel details')?.open);
@@ -43,7 +43,7 @@ export async function verifyPatchPreview({p,chrome,files,destination,width,recor
  await ev(()=>document.querySelector('#canvas-panel summary').focus());
  for(const type of ['keyDown','keyUp'])await p.command('Input.dispatchKeyEvent',{type,key:'Tab',code:'Tab',windowsVirtualKeyCode:9});
  assert.equal(await ev(()=>document.activeElement?.getAttribute('download')),file('result-patch-small').title);record('Tab reaches the original-file download from the native disclosure');
- await open('result-patch-binary');await until(()=>document.querySelector('#canvas-panel')?.textContent.includes('二进制差异'));assert.equal(await ev(()=>!!document.querySelector('[data-slot=diff-viewer]')),false);
+ await open('result-patch-binary');await until(()=>document.querySelector('#canvas-panel')?.textContent.includes('显示原文'));assert.equal(await ev(()=>!!document.querySelector('[data-slot=diff-viewer]')),false);
  await p.screenshot('patch-binary-'+width+'.png');
  await open('result-patch-lines');await until(()=>document.querySelectorAll('[data-slot=diff-viewer-line]').length===200);
  const collapsedNodes=await ev(()=>document.querySelector('#canvas-panel').querySelectorAll('*').length);

@@ -1,6 +1,8 @@
 import {isExecutionGuardStop} from './execution-limits.js';
 import {businessOptions} from './question-schema.js';
 import {conversationUserText,userAuthorityDescription} from './user-intent.js';
+import {decodePreviewText,isPatchFile,markdownPreview,MAX_PATCH_BYTES,PATCH_PREFIX_BYTES} from './preview-text.js';
+import {parsePreviewDiff,previewDiffExcerpt} from './preview-diff.js';
 import {isUtf8} from 'node:buffer';
 import {isDraftImageReference,resourceReferenceText,referencesOf,webScreenshotIds,type ResourceReference} from './preview-reference.js';
 import {messageSourceParts,previewQuoteText} from './message-quote.js';
@@ -1515,13 +1517,29 @@ export class Homer {
     const file=this.validateBrowserSource(threadId,reference.source,reference.kind!=='image');
     if(!file)return;
     if(reference.kind==='text'){
-      const bytes=Buffer.from(file.data,'base64');
-      if(!isUtf8(bytes)||!(/^(text\/|application\/(json|javascript))/.test(file.mime)||/\.(md|txt|json|[cm]?[jt]sx?|css|py|sh)$/i.test(file.filename)))throw Error('preview_source_mismatch');
-      const original=/\.md$/i.test(file.filename)||file.mime==='text/markdown'?previewQuoteText(bytes.toString('utf8')):bytes.toString('utf8');
+      const bytes=Buffer.from(file.data,'base64'),mime=file.mime.split(';')[0]!.trim().toLowerCase();
+      const patch=isPatchFile(file.filename,mime);
+      const raw=decodePreviewText(patch&&bytes.length>MAX_PATCH_BYTES?bytes.subarray(0,PATCH_PREFIX_BYTES):bytes,mime,file.filename,bytes.length);
+      if(raw===undefined)throw Error('preview_source_mismatch');
+      const markdown=!patch&&markdownPreview(file.filename,mime);
       const normalize=(value:string)=>value.replace(/\s+/gu,' ').trim();
-      const normalized=normalize(original);
-      const excerpts=reference.annotations?reference.annotations.map(note=>note.text):[reference.text];
-      if(excerpts.some(excerpt=>!normalized.includes(normalize(excerpt))))throw Error('preview_source_mismatch');
+      let original:string|undefined;
+      const excerpts=reference.annotations??[{text:reference.text,anchor:undefined}];
+      const diff=patch&&bytes.length<=MAX_PATCH_BYTES&&excerpts.some(({anchor})=>anchor?.representation==='diff')?parsePreviewDiff(raw):undefined;
+      for(const {anchor,text} of excerpts){
+        if(anchor?.representation==='diff'){
+          const verified=diff&&previewDiffExcerpt(diff,anchor);
+          if(!verified||!file.sha256||verified.excerpt!==text||verified.oldLine!==anchor.oldLine||verified.newLine!==anchor.newLine||verified.oldPath!==anchor.oldPath||verified.newPath!==anchor.newPath)throw Error('preview_source_mismatch');
+        }else if(anchor?.representation==='source'||anchor?.representation==='patch'){
+          const {start,end,exact,prefix,suffix}=anchor;
+          if((anchor.representation==='patch'? !patch||!file.sha256 : patch)||
+            raw.slice(start,end)!==exact||raw.slice(Math.max(0,start-prefix.length),start)!==prefix||raw.slice(end,end+suffix.length)!==suffix)throw Error('preview_source_mismatch');
+        }else{
+          if(patch)throw Error('preview_source_mismatch');
+          original??=normalize(markdown?previewQuoteText(raw):raw);
+          if(!original.includes(normalize(text)))throw Error('preview_source_mismatch');
+        }
+      }
     }else if(reference.kind==='image'){
       const ref=input.attachments?.find(ref=>ref.assetId===reference.image.assetId&&ref.revision===reference.image.revision);
       if(!ref)throw Error('preview_image_missing');
@@ -2608,6 +2626,8 @@ export class Homer {
         sourceLine:inlineImage?undefined:this.messageFileSourceLine(suffix??(process.platform==='win32'?source.target?.suffix:undefined))};
     });
     if(inlineImage&&!inlineImageMimes.has(result.mime))throw Error('file_preview_unsupported');
+    if(!inlineImage&&isPatchFile(result.filename,result.mime.split(';')[0]!))
+      return {...result,sha256:createHash('sha256').update(result.bytes).digest('hex')};
     return result;
   }
   messageFileInfo(value:unknown,operation?:false):Promise<MessageFileInfo>;
