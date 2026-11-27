@@ -66,7 +66,33 @@ Homer 与 yezi2 的版本协商已在源码接入。线上启用前，由 AgentM
 
 - **配置回滚。** 网站恢复上一份已验证的模型、档位和完整配置，并对所有请求返回旧格式。若问题来自网关声明，先纠正该值，或清除该字段以恢复完整网站配置中的值。新版刷新后沿原安全重启流程生效，运行中的会话使用原快照直到退出。两套投影共存期间保留旧版需要的完整字段及路由。回滚保留 Token、本机资料和原线程。若还需降级到不认识已有 WS 缓存字段的客户端，先按[既有 WS 回退流程](../2026-11-04-membership-context-config.md#会员-websocket-兼容交付2026-11-14)刷新并关闭该能力，再降级。
 - **迁移验收。** 用候选网关和合成 Token 覆盖旧客户端连接新网站、新客户端连接旧网站，以及 GET 和兑换的两个版本投影。验证同模型去重、不同模型分别取值、受限 Token、斜杠 ID、缺省和显式 `false`、过期查询结果、非法档位及刷新失败。用固定 Codex 核对图片、搜索回退、目录与角色配置，再验证换模型、重启恢复、回滚和原线程及回执保全。已有[会员配置回归](../../tests/desktop-deepseek-engine.test.mjs)可作为入口。
-- **异步压缩独立验收。** 先用固定版 Codex 验证已声明 `compaction_trigger` 的路由完成 V2 显式压缩、同模型续聊、原会话恢复和扣费，再对照异步模式的耗时及用量。后台压缩结果即使被丢弃，已完成请求仍可能计费。现有公网网关证据覆盖 Luna 显式压缩，当前默认 Terra 沿用现有压缩行为。异步压缩的启用由专项结果决定，配置迁移可以独立发布。
+- **异步压缩独立验收。** 会员继续沿用常规压缩。Luna 的异步实测和 Terra 的显式压缩证据见[会员专项](member-model-selection.md#异步压缩专项验收)。后续启用范围和验收见下节，配置迁移可以独立发布。
+
+## 主 Agent 异步压缩方案（2026-11-27）
+
+**源码已接入，正式候选待验。** Homer 为 ChatGPT 套餐来源的 Main 根会话提供 Codex 原生 `async_compaction` 默认值，采用随包默认后台阈值 **65%**。普通自动压缩阈值由模型和原生配置决定。
+
+### 最小接线
+
+- `CodexEngine` 在 `thread/start`、`thread/resume` 和 `thread/fork` 的共享线程参数中设置 `"features.async_compaction": { "enabled": true }`。判定条件是宿主 Main、ChatGPT 来源和内置 `openai` 供应商。原生 `features.async_compaction_root_only` 限定根会话，排除继承配置的原生子会话和 Guardian。Worker 和配置管理连接直接采用各自的原生配置。已有会话在安全空闲重载时采用设置。产品回退可撤销线程默认注入后沿该流程恢复原线程。 [线程参数入口](../../src/engine.ts) · [原生子会话范围测试](https://github.com/openai/codex/blob/rust-v0.171.0-alpha.7/codex-rs/core/src/session/async_compaction_tests.rs#L226-L247)
+- `config/read` 提供有效原生设置，已有的布尔值和表优先，包括仅设阈值的表。`configRequirements/read` 提供托管策略，主开关存在明确要求或无法确定策略时采用原生配置。已有或托管要求的 `root_only: true` 直接沿用，未配置且无策略约束时补 `true`。明确关闭根会话限制时采用原生配置。原生执行托管校验和 `token_budget` 等门槛。 [配置策略 RPC](https://github.com/openai/codex/blob/rust-v0.171.0-alpha.7/codex-rs/app-server-protocol/src/protocol/v2/config.rs#L392-L445) · [原生 feature 门槛](https://github.com/openai/codex/blob/rust-v0.171.0-alpha.7/codex-rs/core/src/session/async_compaction.rs#L37-L47)
+- 固定引擎的前台推理请求带 `stream_request` 日志跨度。Main 只用本线程带该跨度的 `POST /responses` HTTP 诊断更新连接状态，后台压缩请求不会触发前台 HTTP 恢复流程。前台实际切换到 HTTP 时沿用空闲恢复机制。 [固定引擎前台采样](https://github.com/openai/codex/blob/rust-v0.171.0-alpha.7/codex-rs/core/src/session/turn.rs#L3004-L3035) · [宿主连接观察器](../../src/engine.ts)
+
+| 来源 | 随包 Codex `0.171.0-alpha.7` 能力与首批范围 |
+| --- | --- |
+| ChatGPT 套餐 | 内置 `openai` 按原生规则默认具备 V2。恢复会话沿用现有历史兼容代理，该代理可转发 HTTP `POST /responses`，仍须验证真实套餐路由的后台响应、回放和冷恢复。 [供应商能力](https://github.com/openai/codex/blob/rust-v0.171.0-alpha.7/codex-rs/model-provider/src/capabilities.rs#L30-L50) · [现有代理](../../src/native-history-bridge.ts#L45) |
+| Homer 会员 | `homer` 供应商当前未主动声明 V2。历史实测覆盖 Luna 后台压缩和 Terra 的 `default` 组渠道 6 显式压缩。Terra 65% 后台压缩、故障切换、其他模型及 DeepSeek 路由仍需单独验收。回显模型 ID 和普通 Responses 成功无法证明 V2。未来启用时按已验证路由声明能力，禁止按 GPT 名称或整个会员网关一律打开。 [会员专项](member-model-selection.md#异步压缩专项验收) |
+| 自定义连接 | 普通自定义 Responses 供应商默认走常规文本摘要。固定版识别的 Azure 连接可默认走 V2，其他网关也可显式声明 V2，实际部署须接受 `compaction_trigger` 并能回放返回的压缩项。微软公开的 `/responses/compact` 和阈值式压缩不足以确认这条协议。DeepSeek 官方直连当前支持普通 Responses，兼容表中未列出的输入项会被忽略，普通文本摘要可继续使用。 [Azure 识别](https://github.com/openai/codex/blob/rust-v0.171.0-alpha.7/codex-rs/codex-api/src/provider.rs#L4-L25) · [微软 Responses](https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/responses#context-compaction) · [DeepSeek 兼容表](https://api-docs.deepseek.com/guides/responses_api/#compatibility-details) |
+
+### 验证与上线条件
+
+后台压缩是独立的流式 HTTP 请求，携带发起时的活动历史快照。有效结果安装时只替换对应前缀，保留截点后按原序追加的问答、工具输出和状态变更。模型、认证归属或历史代次变化可使候选失效。普通阈值已到时，前台可能等待候选或运行常规压缩，开启后仍可能出现等待。后台请求增加并发、请求体流量和模型用量，完成的请求即使被丢弃也可能计费。 [后台请求与候选](https://github.com/openai/codex/blob/rust-v0.171.0-alpha.7/codex-rs/core/src/session/async_compaction.rs#L106-L199) · [前缀安装](https://github.com/openai/codex/blob/rust-v0.171.0-alpha.7/codex-rs/core/src/session/compaction_replacement.rs#L35-L98)
+
+实施前已用 macOS ARM64 安装包内的固定引擎、临时 HOME／CODEX_HOME、独立线程和回环 Responses 验证线程配置。合成 V2 供应商在新建、重启后恢复原 ID、跨来源 fork 切回 V2 时均收到后台触发请求。同进程及冷恢复的无覆写对照、普通自定义供应商、显式关闭和只设阈值表的对照均未发出后台请求。另已观察到前缀快照、并行续聊与回放，以及非 V2 达到普通阈值后等待文本摘要。该次内置 `openai` 的合成 API Key 对照完成普通轮，后台压缩在后续候选验证中观察到。
+
+Homer 源码验证已覆盖新建、原线程恢复和跨来源 fork 的默认参数，以及显式用户设置、合成托管策略、策略不可读和 Worker／自定义／控制连接。Apple 芯片随包 `0.171.0-alpha.7` 搭配候选源码、合成 API Key 和回环 Responses，已观察到 65% 默认门槛以上的后台 HTTP 压缩、并行前台 WebSocket、压缩项回放、经历史代理冷恢复同一线程，以及前台断线后实际降级 HTTP。真实 ChatGPT 套餐、正式桌面候选、其他平台及真实托管环境待验。真实套餐专项还需核对工具回执、提示词更新、限流和用量。 [隔离验证入口](../../tests/native-main-async-compaction.engine.test.mjs)
+
+跨供应商或模型的压缩历史兼容是同步和异步压缩共有的议题，单独验收。线程切换时的默认参数已通过合成验证，压缩后的密文能否被其他会员供应商或模型接收和有效使用仍需逐路由确认。
 
 ## 会员记忆模型（2026-11-19）
 

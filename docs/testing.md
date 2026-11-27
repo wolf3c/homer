@@ -1603,3 +1603,11 @@ HOMER_COMPONENT_BUILD="$quote_run/web" HOMER_BROWSER_EVIDENCE="$quote_run/eviden
 ```
 
 专项核对滚动前后选区保持、长选区离屏恢复、可见引用表单及离屏回退、合法时间戳边界和选区内容变化后拒绝旧点击。覆盖桌面键盘、触屏点击模拟以及浏览器提交完整摘录与独立批注。Chrome 正常退出是通过条件。
+
+## Main 异步压缩回环
+
+[Main 异步压缩回环](../tests/native-main-async-compaction.engine.test.mjs)登记于显式 `engine` 专项。指定随包 Codex `0.171.0-alpha.7`，用合成凭据和回环供应商检查实际压缩请求、并行 WebSocket、原线程冷恢复及真实传输切换的连接状态。单独运行可用以下命令。
+
+```sh
+HOMER_TEST_CODEX_BIN=/absolute/path/to/codex node --import tsx --test tests/native-main-async-compaction.engine.test.mjs
+```

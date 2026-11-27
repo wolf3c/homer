@@ -195,7 +195,7 @@ for(const role of ['main','worker'])for(const enabled of [false,true])test('memb
  try{
   assert.equal(await engine.start(),'synthetic-model-thread');const actual=(await engine.request('config/read',{})).config;
   assert.equal(actual.model_provider,'homer');assert.equal(actual.model_providers.homer.supports_websockets,enabled);assert.equal(actual.model_providers.homer.requires_openai_auth,false);assert.equal(actual.model_providers.homer.base_url,selected.baseUrl);assert.equal(engine.supportsWebSocket,enabled);
-  const observed=await engine.request('fixture/inspect',{});assert.deepEqual(observed.diagnostics,enabled?{format:'json',filter:'error,codex_otel.trace_safe=info'}:{});
+  const observed=await engine.request('fixture/inspect',{});assert.deepEqual(observed.diagnostics,enabled?{format:'json',filter:role==='main'?'error,codex_otel.trace_safe=info,codex_core::session::turn[stream_request]=trace':'error,codex_otel.trace_safe=info'}:{});
   assert.equal((await engine.turn('Protocol only.')).status,'completed');
  }finally{await engine.close();rmSync(root,{recursive:true,force:true});}
 });

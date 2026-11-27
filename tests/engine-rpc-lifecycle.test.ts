@@ -29,8 +29,8 @@ function peer(role?:'main'|'worker',patch:Partial<Config>={}) {
   return {engine, sent, receive, reply, event};
 }
 
-function transportPeer(){
- const p=peer('worker',{desktopModelSource:'codex',pauseOldDesktopWork:true,desktopResources:{bundleRoot:'synthetic',manifestSha256:'0'.repeat(64)}}),child=Object.assign(new EventEmitter(),{stderr:new PassThrough()});
+function transportPeer(role:'main'|'worker'='worker'){
+ const p=peer(role,{desktopModelSource:'codex',pauseOldDesktopWork:true,desktopResources:{bundleRoot:'synthetic',manifestSha256:'0'.repeat(64)}}),child=Object.assign(new EventEmitter(),{stderr:new PassThrough()});
  p.engine.version='0.171.0-alpha.7';p.engine['child']=child as any;
  assert.equal(typeof (p.engine as any).observeTransport,'function','native transport observation must exist');
  (p.engine as any).observeTransport(child);
@@ -143,6 +143,18 @@ test('native JSON transport facts exclude warmup, HTTP fallback and other thread
   p.child.stderr.write(p.record('codex.sse_event',{'event.kind':'response.completed',output_token_count:'3','error.message':'synthetic'}));assert.equal(successes.length,0);
   p.child.stderr.write(p.record('codex.sse_event',{'event.kind':'response.completed',output_token_count:'3'}));
   p.child.stderr.write(p.record('codex.sse_event',{'event.kind':'response.completed',output_token_count:'4'}));assert.equal(successes.length,1,'one signal per Worker process');
+ }finally{await p.close();}
+});
+
+test('Main reports foreground HTTP without treating background compaction as a downgrade',async()=>{
+ const p=transportPeer('main'),changes:unknown[]=[];
+ p.engine.on('modelTransport',value=>changes.push(value));
+ try{
+  p.child.stderr.write(p.record('codex.websocket_request',{success:'true'}));
+  p.child.stderr.write(p.record('codex.api_request',{endpoint:'/responses'},{spans:[{name:'model_client.stream_responses_api'}]}));
+  assert.deepEqual(changes,['websocket']);
+  p.child.stderr.write(p.record('codex.api_request',{endpoint:'/responses'},{spans:[{name:'stream_request'}]}));
+  assert.deepEqual(changes,['websocket','http']);
  }finally{await p.close();}
 });
 

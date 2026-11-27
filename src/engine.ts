@@ -317,7 +317,10 @@ export class CodexEngine extends EventEmitter implements EngineLike {
         if(event.target!=='codex_otel.trace_safe'||!fields||fields['app.version']!=='0.171.0-alpha.7'||!this.threadId||fields['conversation.id']!==(this.nativeThreadId??this.threadId))return;
         let transport:'http'|'websocket'|undefined;
         if(fields['event.name']==='codex.websocket_request'&&fields.success==='true'&&!fields['error.message'])transport='websocket';
-        if(fields['event.name']==='codex.api_request'&&fields.endpoint==='/responses')transport='http';
+        // Main uses the pinned engine's foreground stream_request span to exclude
+        // background V2 HTTP. Worker success still depends on its existing HTTP fence.
+        if(fields['event.name']==='codex.api_request'&&fields.endpoint==='/responses'&&
+          (this.options.role==='worker'||Array.isArray(event.spans)&&event.spans.some((span:{name?:string})=>span?.name==='stream_request')))transport='http';
         if(transport&&transport!==this.transport){this.transport=transport;this.emit('modelTransport',transport);}
         const output=Number(fields.output_token_count);
         if(!reported&&this.options.role==='worker'&&this.transport==='websocket'&&fields['event.name']==='codex.sse_event'&&fields['event.kind']==='response.completed'&&!fields['error.message']&&Number.isFinite(output)&&output>0){reported=true;this.emit('webSocketSucceeded');}
@@ -540,7 +543,10 @@ export class CodexEngine extends EventEmitter implements EngineLike {
       ...(process.platform==='win32'?{SystemRoot:process.env.SystemRoot,TEMP:process.env.TEMP,TMP:process.env.TEMP,USERPROFILE:userHome}:{ }),
       ...proxy,
     };
-    if((this.config.desktopModelSource==='codex'||this.membershipWebSocket)&&!this.options.controlOnly){env.LOG_FORMAT='json';env.RUST_LOG='error,codex_otel.trace_safe=info';}
+    if((this.config.desktopModelSource==='codex'||this.membershipWebSocket)&&!this.options.controlOnly){
+      env.LOG_FORMAT='json';
+      env.RUST_LOG='error,codex_otel.trace_safe=info'+(this.options.role==='worker'?'':',codex_core::session::turn[stream_request]=trace');
+    }
     if(this.historyBridge){env.NO_PROXY=[proxy.NO_PROXY??proxy.no_proxy,'127.0.0.1'].filter(Boolean).join(',');env.no_proxy=env.NO_PROXY;}
     if (this.config.keyEnv)
       env[this.config.keyEnv] = this.config.desktopModelSource==='website'?this.websiteToken:process.env[this.config.keyEnv];
@@ -641,10 +647,25 @@ export class CodexEngine extends EventEmitter implements EngineLike {
     const desktopAutoReview=this.config.desktopModelSource==='codex'||membershipAutoReview;
     const approvalPolicy=configured('approval_policy')?effective.config.approval_policy:undefined;
     let approvalsReviewer=configured('approvals_reviewer')?effective.config.approvals_reviewer:undefined;
+    const features=effective.config?.features;
+    const rootOnly=features?.async_compaction_root_only;
+    const canDefaultAsyncCompaction=this.options.nativeTools==='main'&&this.options.role!=='worker'&&
+      this.config.desktopModelSource==='codex'&&!this.config.baseUrl&&effective.config?.model_provider==='openai'&&
+      features&&features.async_compaction===undefined&&(rootOnly===undefined||rootOnly===true);
+    let requirements;
     if(desktopAutoReview&&approvalsReviewer===undefined){
-      const {requirements}=await this.request('configRequirements/read',{});
+      ({requirements}=await this.request('configRequirements/read',{}));
       approvalsReviewer=requirements?.allowedApprovalsReviewers?.includes('auto_review')===false?'user':'auto_review';
+    }else if(canDefaultAsyncCompaction){
+      try{({requirements}=await this.request('configRequirements/read',{}));}
+      catch{/* Without a policy response, leave Codex's feature configuration alone. */}
     }
+    const requiredFeatures=requirements?.featureRequirements;
+    const requiredRootOnly=requiredFeatures?.async_compaction_root_only;
+    const featuresPolicyKnown=requirements===null||requiredFeatures===null||
+      (requiredFeatures&&typeof requiredFeatures==='object'&&!Array.isArray(requiredFeatures));
+    const enableAsyncCompaction=canDefaultAsyncCompaction&&featuresPolicyKnown&&
+      requiredFeatures?.async_compaction===undefined&&(requiredRootOnly===undefined||requiredRootOnly===true);
     const permissionLayer=layers.find((layer:any)=>layer.name?.type==='sessionFlags'&&layer.config?.default_permissions!=null)
       ??layers.find((layer:any)=>layer.config?.default_permissions!=null||layer.config?.sandbox_mode!=null);
     const resumePermissions=this.options.threadId?{
@@ -666,7 +687,12 @@ export class CodexEngine extends EventEmitter implements EngineLike {
       environments: this.options.nativeTools?[{environmentId:"local",cwd:this.options.cwd,runtimeWorkspaceRoots:[this.options.cwd,...(this.options.nativeTools==="main"?[this.config.workspace]:[])]}]:[],
       config: { "skills.config": effective.config?.skills?.config??[], mcp_servers: {
         ...(interactionMcp ? { homer_interactions: interactionMcp } : {}),
-      }, ...memorySettings },
+      }, ...memorySettings,
+        ...(enableAsyncCompaction?{
+          'features.async_compaction':{enabled:true},
+          ...(rootOnly===undefined&&requiredRootOnly===undefined?{'features.async_compaction_root_only':true}:{}),
+        }:{}),
+      },
     };
     if(this.serviceTier){
       const model=await this.modelInfo();

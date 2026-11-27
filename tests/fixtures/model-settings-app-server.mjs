@@ -41,7 +41,7 @@ createInterface({input:process.stdin}).on('line',line=>{
   if(m.method==='thread/memoryMode/set')database.prepare('UPDATE threads SET memory_mode=? WHERE id=?').run(m.params.mode,m.params.threadId);
   if(m.method==='thread/settings/update'){threadSettings={...threadSettings,...m.params};settingsUpdates++;}
   if(m.method==='thread/backgroundTerminals/list')result={data:[]};
-  if(m.method==='fixture/inspect')result={diagnostics:{format:process.env.LOG_FORMAT,filter:process.env.RUST_LOG}};
+  if(m.method==='fixture/inspect')result={diagnostics:{format:process.env.LOG_FORMAT,filter:process.env.RUST_LOG},threadMethod,threadConfig:threadParams?.config};
   if(m.method==='turn/start'){turnId='synthetic-turn-'+randomUUID();result={turn:{id:turnId}};}
   send({id:m.id,result});
   if(m.method==='turn/start'){

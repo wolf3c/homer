@@ -8,6 +8,8 @@ import {loadConfig,effectiveModelConfig,type Config} from '../src/config.js';
 import {deepseekProfile} from '../src/deepseek-model.js';
 import {CHATGPT_MODEL_DEFAULTS,validateChatGPTSelection} from '../src/model-config.js';
 import {CodexEngine,type EngineOptions} from '../src/engine.js';
+import {NativeThreadBindings} from '../src/native-thread-bindings.js';
+import {Store} from '../src/store.js';
 
 const scratch=resolve('.codex/scratch/homer-main-medium-20261027/model-config-tests');
 test('daily desktop uses website roles only and has no model endpoint before login',()=>{
@@ -264,6 +266,64 @@ for(const role of ['main','worker'] as const)for(const resume of [false,true])fo
 test('ChatGPT refuses Ultrafast before creating a thread when the native catalog excludes the tier',async()=>{
  const f=fixture();const engine=new CodexEngine({...f.raw,codexBin:resolve('tests/fixtures/model-settings-app-server.mjs'),model:'original',requiresOpenaiAuth:true,stopGraceMs:100,desktopModelSource:'codex',pauseOldDesktopWork:true,desktopResources:{bundleRoot:'synthetic',manifestSha256:'a'.repeat(64)},chatgpt:{main:{model:'synthetic-no-ultra',effort:'high',serviceTier:'ultrafast'}}},{cwd:f.raw.workspace,readRoots:[],instructions:'Synthetic tier denial',tools:[]},async()=>({}));
  try{await assert.rejects(engine.start(),/engine_fast_unavailable/);assert.equal(engine.threadId,undefined);}finally{await engine.close();f.close();}
+});
+
+test('ChatGPT threads default async compaction only for a host Main without a native preference',async()=>{
+ const f=fixture();
+ const config:Config={...f.raw,codexBin:resolve('tests/fixtures/model-settings-app-server.mjs'),model:'synthetic-hot-text',requiresOpenaiAuth:true,stopGraceMs:100,desktopModelSource:'codex',pauseOldDesktopWork:true,desktopResources:{bundleRoot:'synthetic',manifestSha256:'a'.repeat(64)}};
+ const nativeOptions={cwd:f.raw.workspace,readRoots:[],instructions:'Synthetic compaction configuration',tools:[]};
+ const customConfig={...config,desktopModelSource:undefined,baseUrl:'http://127.0.0.1:1/v1'};
+ const store=new Store(join(f.dir,'bindings.sqlite')),nativeThreads=new NativeThreadBindings(store);
+ const cases:{threadId?:string;fork?:boolean;worker?:boolean;custom?:boolean;controlOnly?:boolean;features?:Record<string,unknown>;policy?:Record<string,boolean>;policyUnavailable?:boolean;expected:unknown[]}[]=[
+  {expected:[{enabled:true},true]},
+  {threadId:'synthetic-model-thread',expected:[{enabled:true},true]},
+  {fork:true,expected:[{enabled:true},true]},
+  {worker:true,expected:[undefined,undefined]},
+  {custom:true,expected:[undefined,undefined]},
+  {controlOnly:true,expected:[undefined,undefined]},
+  ...[false,true,{enabled:false},{model_async_compact_threshold_percent:42}].map(async_compaction=>({features:{async_compaction},expected:[undefined,undefined]})),
+  {features:{async_compaction_root_only:false},expected:[undefined,undefined]},
+  {features:{async_compaction_root_only:true},expected:[{enabled:true},undefined]},
+  {policy:{async_compaction:false},expected:[undefined,undefined]},
+  {policy:{async_compaction:true},expected:[undefined,undefined]},
+  {policy:{async_compaction_root_only:false},expected:[undefined,undefined]},
+  {policy:{async_compaction_root_only:true},expected:[{enabled:true},undefined]},
+  {policyUnavailable:true,expected:[undefined,undefined]},
+ ];
+ try{
+  for(const scenario of cases){
+   const role=scenario.worker?'worker':'main';
+   let threadId=scenario.threadId;
+   if(scenario.fork){
+    const seed=new CodexEngine(customConfig,nativeOptions,async()=>({}));
+    try{threadId=await seed.start();}finally{await seed.close();}
+   }
+   const engine=new CodexEngine(scenario.custom?customConfig:config,{...nativeOptions,nativeTools:role,role,controlOnly:scenario.controlOnly,threadId,nativeThreads},async()=>({}));
+   const request=engine.request.bind(engine);
+   engine.request=async(method,params)=>{
+    if(method==='configRequirements/read'){
+     if(scenario.policyUnavailable)throw Error('synthetic_requirements_unavailable');
+     return {requirements:scenario.policy?{featureRequirements:scenario.policy}:null};
+    }
+    if(method==='config/read'){
+     const result=await request(method,params);
+     if(scenario.features)Object.assign(result.config.features,scenario.features);
+     if(scenario.policyUnavailable){
+      result.config.approvals_reviewer='user';
+      result.layers[0].config.approvals_reviewer='user';
+     }
+     return result;
+    }
+    return request(method,params);
+   };
+   try{
+    await engine.start();
+    const {threadConfig,threadMethod}=await request('fixture/inspect',{});
+    assert.equal(threadMethod,scenario.controlOnly?undefined:scenario.fork?'thread/fork':threadId?'thread/resume':'thread/start');
+    assert.deepEqual([threadConfig?.['features.async_compaction'],threadConfig?.['features.async_compaction_root_only']],scenario.expected,JSON.stringify(scenario));
+   }finally{await engine.close();}
+  }
+ }finally{store.close();f.close();}
 });
 
 for(const model of ['synthetic-page-two','synthetic-page-standard'])test(`paginated native metadata preserves image capability and tier validation: ${model}`,async()=>{
