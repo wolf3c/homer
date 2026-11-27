@@ -1,6 +1,11 @@
 const {contextBridge,ipcRenderer}=require('electron');
 
 if(process.isMainFrame===true){
+ contextBridge.exposeInMainWorld('homerElicitationLink',{
+  confirm:(ticket,address)=>navigator.userActivation.isActive
+   ?ipcRenderer.invoke('homer:elicitation-link','confirm',ticket,address):Promise.resolve(false),
+  open:(ticket,address)=>ipcRenderer.invoke('homer:elicitation-link','open',ticket,address),
+ });
  contextBridge.exposeInMainWorld('homerBrowserPreview',{
   platform:process.platform,
   more:input=>navigator.userActivation.isActive

@@ -601,7 +601,8 @@ export class CodexEngine extends EventEmitter implements EngineLike {
       initialized = await Promise.race([
         this.request("initialize", {
           clientInfo: { name: "homer", version: "0.1.0" },
-          capabilities: { experimentalApi: true, requestAttestation: false },
+          capabilities: { experimentalApi: true, requestAttestation: false,
+            ...(this.options.onInteraction ? {extensions: {'openai/standard-form-input': {}}} : {}) },
         }),
         new Promise<never>((_, reject) => {
           initializeTimer = setTimeout(() => reject(new Error("engine_initialize_timeout")), 15000);
@@ -762,6 +763,8 @@ export class CodexEngine extends EventEmitter implements EngineLike {
     this.send({ method, params });
   }
   request(method: string, params: unknown, signal?: AbortSignal): Promise<any> {
+    if (method === 'mcpServer/tool/call' && (this.active || this.preparation || this.compaction || signal))
+      return Promise.reject(Error('interaction_scope_denied'));
     const native=this.nativeThreadId,logical=this.threadId;
     const mapped=native&&logical&&native!==logical&&params&&typeof params==='object'&&(params as any).threadId===logical?{...params,threadId:native}:params;
     return this.nativeRequest(method,mapped,signal).then(result=>native&&logical&&native!==logical&&result?.thread?.id===native?{...result,thread:{...result.thread,id:logical}}:result);
@@ -1139,7 +1142,7 @@ export class CodexEngine extends EventEmitter implements EngineLike {
       skills?:{name:string;path:string}[];
     },
   ): Promise<TurnResult> {
-    if (this.active||this.compaction||this.preparation) throw new Error("engine_turn_busy");
+    if (this.active||this.compaction||this.preparation||[...this.pending.values()].some(call=>call.method==='mcpServer/tool/call')) throw new Error("engine_turn_busy");
     if(this.closing||this.exited)throw Error("engine_closed");
     if (!this.threadId) throw new Error("engine_not_started");
     const operation={};this.preparation=operation;
@@ -1239,7 +1242,7 @@ export class CodexEngine extends EventEmitter implements EngineLike {
     return result;
   }
   async compact():Promise<void> {
-    if(this.active||this.compaction||this.preparation||!this.threadId||this.closing)throw Error('engine_compact_not_applicable');
+    if(this.active||this.compaction||this.preparation||!this.threadId||this.closing||[...this.pending.values()].some(call=>call.method==='mcpServer/tool/call'))throw Error('engine_compact_not_applicable');
     let resolve!: () => void, reject!: (error: Error) => void;
     const completed = new Promise<void>((res, rej) => { resolve = res; reject = rej; });
     completed.catch(() => {});

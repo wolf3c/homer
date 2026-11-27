@@ -1,3 +1,4 @@
+import type {WebInteraction,WebState} from './web-contract.js';
 import {projectAuthorization} from './main-native-approvals.js';
 import {readTaskConversation} from './task-conversation.js';
 import {taskSourceRequestsSql} from './recursive-tasks.js';
@@ -479,7 +480,7 @@ export function homerWebBridge(app: Homer,{draftUpload=true}:{draftUpload?:boole
   const queuePage=(after=0)=>{const page=pageReader().queuePage(after);return {...page,items:page.items.map(item=>({...item,user:{...item.user,...(item.user.attachments?{media:item.user.attachments.map(ref=>app.media.view(ref))}:{})}}))};};
   const interactionPage=(after=0)=>{
     if(!Number.isSafeInteger(after)||after<0)throw Error('history_cursor_invalid');
-    const rows=app.store.db.prepare("SELECT id,rowid position FROM worker_interactions WHERE state='pending_user' AND responseUserMessageId IS NULL AND rowid>? ORDER BY rowid LIMIT 81").all(after),selected=rows.slice(0,80);
+    const rows=app.store.db.prepare("SELECT id,rowid position FROM worker_interactions WHERE state='pending_user' AND responseUserMessageId IS NULL AND json_extract(details,'$.standardElicitation') IS NULL AND rowid>? ORDER BY rowid LIMIT 81").all(after),selected=rows.slice(0,80);
     const facts=new Map(selected.length?app.store.db.prepare(`SELECT i.id,t.title,(SELECT id FROM conversation_messages c WHERE c.threadId=? AND c.requestId=json_extract(i.authority,'$.sourceRequestId') AND c.role='user' ORDER BY c.rowid DESC LIMIT 1) sourceMessageId
       FROM worker_interactions i LEFT JOIN runs r ON r.id=CASE WHEN i.runId LIKE 'main-native:worker-native:%' THEN substr(i.runId,27) ELSE i.runId END LEFT JOIN tasks t ON t.id=r.taskId WHERE i.id IN (${selected.map(()=>'?').join(',')})`).all(app.store.meta('mainThread')!,...selected.map(row=>String(row.id))).map(row=>[String(row.id),row]):[]);
     return {items:selected.map(({id})=>app.interactions.inspect(String(id))).map(item=>({id:item.id,runId:item.runId,kind:item.kind,workTitle:String(facts.get(item.id)?.title??(item.runId.startsWith('main-native:worker-native:')?'后台原生请求':item.runId.startsWith('main-native:')?'主对话':'后台工作')),sourceRequestId:item.authority.sourceRequestId,...(facts.get(item.id)?.sourceMessageId?{sourceMessageId:String(facts.get(item.id)!.sourceMessageId)}:{}),...(item.source==='ask_main'&&item.kind==='question'&&item.details.userOptions?{options:businessOptions(item.details.userOptions)}:{}),question:item.userQuestion??'请补充完成这项工作所需的信息。',reason:item.escalationReason,...(item.kind==='authorization'&&item.details.approval?{approval:projectAuthorization(item.details)}:{}),...(item.details.method==='mcpServer/elicitation/request'&&(item.details.params as any)?._meta?.codex_approval_kind==='mcp_tool_call'?{canCancel:true as const}:{}),questions:item.runId.startsWith('main-native:')?projectQuestions(item.kind,item.details):undefined})),after:rows.length>80?Number(selected.at(-1)!.position):null};
@@ -559,13 +560,29 @@ export function homerWebBridge(app: Homer,{draftUpload=true}:{draftUpload?:boole
         const recent=page(),threadId=recent.threadId,queue=queuePage();
         const {messages:_messages,queue:_queue,artifacts,inactiveInteractions,...pageInfo}=recent;
         const pending=interactionPage(),interactions=pending.items;
+        const elicitationInteractions:WebInteraction[]=app.store.db.prepare(`SELECT w.id,w.runId,t.title FROM worker_interactions w
+          LEFT JOIN runs r ON r.id=w.runId LEFT JOIN tasks t ON t.id=r.taskId
+          WHERE w.state='pending_user' AND json_extract(w.details,'$.standardElicitation')=1
+            AND json_extract(w.details,'$.historyThreadId')=? ORDER BY w.rowid`).all(threadId).flatMap(({id,runId,title})=>{
+          const view=app.interactions.elicitation(String(id));
+          const workTitle=typeof title==='string'?title:String(runId).startsWith('main-native:')?'主对话':'后台工作';
+          return view?[{id:String(id),runId:String(runId),workTitle,kind:'authorization',question:'MCP 服务请求用户决定',reason:null,...view}]:[];
+        });
+        const recentDecision=app.store.db.prepare(`SELECT id,json_extract(decision,'$.action') action,deliveredAt,code
+          FROM worker_interactions WHERE json_extract(details,'$.standardElicitation')=1
+            AND json_extract(details,'$.historyThreadId')=? AND decision IS NOT NULL AND updatedAt>=?
+          ORDER BY updatedAt DESC LIMIT 1`).get(threadId,Date.now()-5*60*1000);
+        const action=recentDecision?.action;
+        const elicitationReceipt:WebState['elicitationReceipt']=(action==='approve'||action==='deny'||action==='cancel')?{id:String(recentDecision?.id),action,
+          state:recentDecision?.deliveredAt!=null?'resolved' as const:
+            recentDecision?.code&&recentDecision.code!=='interaction_user_cancelled'?'uncertain' as const:'submitted' as const}:undefined;
         const current=app.conversationControlState();
         const activity=current.mainActivity;
         if(activity?.source==='internal'){
           const receipt=recent.messages.find(message=>message.process?.id===activity.processId)?.process;
           if(receipt)activity.finalText=app.liveReceiptText(receipt);
         }
-        return {...current,threadId,messages:recent.messages,queue:queue.items,artifacts,inactiveInteractions,work:[],interactions,conversationView:CONVERSATION_VIEW,acceptedRequestIds:[],processNodes:[],taskOverviewRevision:pageReader().taskOverviewRevision,
+        return {...current,threadId,messages:recent.messages,queue:queue.items,artifacts,inactiveInteractions,work:[],interactions,elicitationInteractions,elicitationReceipt,conversationView:CONVERSATION_VIEW,acceptedRequestIds:[],processNodes:[],taskOverviewRevision:pageReader().taskOverviewRevision,
         queueDispatch:app.inputs.dispatchSummary(),runningTaskIds:app.runningTaskIds?.(),features:{draftUpload,taskOverview:true,taskConversation:1,taskArchive:1,taskReference:1,scheduleReference:1,workerEventCards:1,queueDispatch:1,queueSources:1,nativeQuestionAnswers:1,previewReferences:1,previewReferenceCollections:2},upgrade:{phase:'running'},
         history:{protocol:3,readEpoch:app.webReadEpoch,page:pageInfo,moreQueue:queue.after,moreInteractions:pending.after}};
         };
@@ -632,6 +649,10 @@ export function homerWebBridge(app: Homer,{draftUpload=true}:{draftUpload?:boole
     },
     queue:{edit:async input=>app.editQueued(input),cancel:async input=>app.cancelQueued(input),move:async input=>app.moveQueued(input),interrupt:async(input,target)=>app.submitMessage(input,undefined,target)},
     feedback: async (id, value) => app.history.feedback(app.store.meta('mainThread')!, id, value),
+    respondElicitation: (id, input) => {
+      if(app.interactions.inspect(id).details.historyThreadId!==app.store.meta('mainThread'))throw Error('interaction_scope_denied');
+      return app.respondMcpElicitation(id,input);
+    },
     respond: async (id, input) => 'optionId' in input?app.submitBusinessOption(id,input):app.submitMessage({ ...input, interactionId: id }),
   };
 }

@@ -1628,3 +1628,9 @@ HOMER_COMPONENT_BUILD="$quote_run/web" HOMER_BROWSER_EVIDENCE="$quote_run/eviden
 ```sh
 HOMER_TEST_CODEX_BIN=/absolute/path/to/codex node --import tsx --test tests/native-main-async-compaction.engine.test.mjs
 ```
+
+### Codex 标准 MCP 用户交互
+
+`tests/native-mcp-elicitation.engine.test.mjs` 属于显式 engine 专项，使用 `HOMER_TEST_CODEX_BIN` 指定固定 Codex。以 Node 22.22.0、独立用户目录和合成 HTTP Responses／MCP 服务运行。断言 Main 和 Worker 的原生回调归属、MCP 实际收件、两种传输、两代协议、三种决定及新版 URL 省略 `elicitationId` 的固定版限制。
+
+`tests/mcp-elicitation.browser.mjs` 属于显式 browser 专项。构建完整桌面 UI 到独立目录，设置 `HISTORY_FOLLOWUP_BUILD` 或 `HOMER_COMPONENT_BUILD` 和 `HOMER_BROWSER_EVIDENCE`，使用 `node --import tsx tests/mcp-elicitation.browser.mjs` 运行。Chrome 使用独立资料与模拟钥匙串，外部地址访问被阻断。验收保留宽窄视口截图和退出回执，系统浏览器桥接结果来自合成夹具。

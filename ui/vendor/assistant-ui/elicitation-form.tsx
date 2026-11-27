@@ -53,6 +53,10 @@ export function ElicitationForm({
   onAccept,
   submitDisabled = false,
   onDecline,
+  body,
+  cancel,
+  acceptLabel = "提交答复",
+  disableActions = false,
   className,
   ...props
 }: Omit<
@@ -74,6 +78,10 @@ export function ElicitationForm({
   onAccept?: () => void;
   submitDisabled?: boolean;
   onDecline?: () => void;
+  body?: React.ReactNode;
+  cancel?: React.ReactNode;
+  acceptLabel?: string;
+  disableActions?: boolean;
 }) {
   const fieldPrefix = useId();
   const { receiptRef, focusHandlers } = useReceiptFocus(props);
@@ -113,6 +121,7 @@ export function ElicitationForm({
 
       <p className="text-muted-foreground text-xs leading-relaxed">{message}</p>
 
+      {body}
       <div className="flex flex-col gap-2.5">
         {fields.map((item, index) => {
           const labelId = `${fieldPrefix}-${index}`;
@@ -231,7 +240,9 @@ export function ElicitationForm({
       <div className="flex h-8 items-center justify-end gap-2">
         {state === "request" ? (
           <>
+            {cancel}
             {onDecline && <button
+              disabled={disableActions}
               type="button"
               onClick={onDecline}
               className="text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground/90 h-8 rounded-full px-3.5 text-xs font-medium transition-[background-color,color,scale] duration-150 active:scale-[0.96]"
@@ -241,13 +252,13 @@ export function ElicitationForm({
             <button
               type="button"
               onClick={onAccept}
-              disabled={submitDisabled || missingRequired}
+              disabled={disableActions || submitDisabled || missingRequired}
               className={cn(
                 inkButton,
                 "flex h-8 items-center rounded-full px-3.5 text-xs font-medium disabled:pointer-events-none disabled:opacity-40",
               )}
             >
-              提交答复
+              {acceptLabel}
             </button>
           </>
         ) : (

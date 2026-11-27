@@ -985,7 +985,7 @@ export class Homer {
     this.interactions = new WorkerInteractions(this.store.db, {
       questionCurrent:item=>this.tasks.questionCurrent(item),
       userPending:id=>this.emitDesktopNotification('interaction',id),
-      persisted:id=>{if(!this.mainApprovals?.owns(id))this.tasks?.queueInteraction(id);},
+      persisted:id=>{if(!this.mainApprovals?.owns(id)&&!this.interactions.inspect(id).details.standardElicitation)this.tasks?.queueInteraction(id);},
       ready: id => {if(!this.mainApprovals?.owns(id))this.scheduleInputs();},
       waiting: id => {const slot=this.workers.get(id);if(slot)this.syncInteractionWaiting(slot);},
     });
@@ -2185,6 +2185,13 @@ export class Homer {
       if(context.event&&!context.workerInput)this.receptionTimings?.mark('round_end',{processId:context.processId,kind:'internal'},context.processStatus??'completed');
     }
   }
+  respondMcpElicitation(id:string,input:import('./mcp-elicitation.js').McpElicitationInput) {
+    if(this.closing||this.closed)throw Error('interaction_not_live');
+    const result=this.interactions.respondElicitation(id,input);
+    this.invalidateState('user-input');
+    return result;
+  }
+
   submitBusinessOption(interactionId:string,{requestId,optionId}:{requestId:string;optionId:string}){
     const prior=this.store.db.prepare(`SELECT c.threadId,json_extract(o.detailsJson,'$.interactionId') interactionId,
       json_extract(o.detailsJson,'$.optionId') optionId FROM conversation_inputs c
@@ -2206,6 +2213,8 @@ export class Homer {
     if(this.closing||this.closed||this.mainBroken)throw Error('main_engine_unavailable');
     if(acceptance?.source==='first_launch')throw Error('first_launch_retired');
     const input=conversationInput(value);
+    const interaction=input.interactionId?this.interactions.inspect(input.interactionId):undefined;
+    if(interaction?.details.standardElicitation)throw Error('interaction_response_kind');
     if(input.interactionId&&this.mainApprovals.owns(input.interactionId)){
       if(interrupt||acceptance&&[VIDEO_APPROVAL_METHOD,AUDIO_APPROVAL_METHOD].includes(String(this.interactions.inspect(input.interactionId).details.method)))throw Error('interaction_scope_denied');
       const accepted=this.mainApprovals.respond(input.interactionId,input,acceptance);if(accepted.fresh)this.invalidateState('user-input');return accepted;
@@ -2215,7 +2224,6 @@ export class Homer {
       this.media.validate(input.requestId,input.attachments);
       if(input.attachments.some(ref=>this.media.asset(ref).bindingId!=='web:'+this.store.meta('mainThread')))throw Error('media_source_required');
     }
-    const interaction=input.interactionId?this.interactions.inspect(input.interactionId):undefined;
     if(interaction?.kind==='authorization'&&interaction.details.review){
       if(interrupt)throw Error('interaction_scope_denied');
       const decision=approvalDecision(interaction,input);
@@ -2904,7 +2912,7 @@ export class Homer {
     if (!context || this.closing) throw new Error("tool_scope_denied");
     const a = object(args), id = string(a.interactionId, 100);
     const item = this.interactions.inspect(id);
-    if(this.mainApprovals.owns(id))throw Error("main_native_user_decision_required");
+    if(this.mainApprovals.owns(id)||item.details.standardElicitation)throw Error("main_native_user_decision_required");
     if (tool === "inspect_interaction") {
       const {review:_review,historyThreadId:_history,params,approval,...details}=item.details;
       if(params){
@@ -3099,11 +3107,12 @@ export class Homer {
     }catch{return;}
   }
   private openMainNativeInteraction(request:NativeRequest){
-    if(request.method==="mcpServer/elicitation/request"&&(request.details._meta as any).codex_approval_kind==='tool_suggestion')return this.openNativePluginInteraction(request);
+    if(request.method==="mcpServer/elicitation/request"&&(request.details._meta as any)?.codex_approval_kind==='tool_suggestion')return this.openNativePluginInteraction(request);
     const context=this.mainContext,scope=context?.generation??(request.kind==='authorization'?this.backgroundApprovalScope(context):undefined);
     if(!context||!scope||context.stopRequested||this.closing||!usesHomerNativeHome(this.config))throw Error("interaction_scope_denied");
     this.validateMainContext(context);
-    const opened=this.mainApprovals.open(request,{...scope,userText:context.userText??('userText' in scope?String(scope.userText):''),isCurrent:()=>!this.closing&&!context.stopRequested&&this.mainContext===context&&this.main?.threadId===scope.threadId&&this.main?.turnId===scope.turnId&&(!context.event||!!this.backgroundApprovalScope(context))&&(request.isCurrent?.()??true)});
+    const open=request.elicitation?this.mainApprovals.openElicitation:this.mainApprovals.open;
+    const opened=open.call(this.mainApprovals,request,{...scope,userText:context.userText??('userText' in scope?String(scope.userText):''),isCurrent:()=>!this.closing&&!context.stopRequested&&this.mainContext===context&&this.main?.threadId===scope.threadId&&this.main?.turnId===scope.turnId&&(!context.event||!!this.backgroundApprovalScope(context))&&(request.isCurrent?.()??true)});
     this.invalidateState();
     return opened.response;
   }
@@ -3133,13 +3142,15 @@ export class Homer {
     const run=this.tasks.run(input.runId);
     const authority=this.workerContext(run);
     if(native.kind==='authorization'){
-      const request=this.mainApprovals.open(native,{
+      const open=native.elicitation?this.mainApprovals.openElicitation:this.mainApprovals.open;
+      const request=open.call(this.mainApprovals,native,{
         threadId:native.threadId,turnId:native.turnId,generationId:run.id,
         worker:{runId:run.id,runEpoch:run.epoch,taskVersion:run.version},
         sourceRequestId:authority.sourceRequestId,userText:authority.description,isCurrent:()=>this.liveNativeInteraction(slot,native),
         historyThreadId:this.store.meta('mainThread')
       });
       slot.requests.set(JSON.stringify(['native',native.requestId]),request.id);
+      if(native.elicitation)this.invalidateState();
       return request;
     }
     const request = this.interactions.open({ ...input,runEpoch:run.epoch,taskVersion:run.version, authority: { ...authority, nativeApprovals: false } },
@@ -3418,7 +3429,7 @@ export class Homer {
         const startupRevision=this.nativeRevision;
         const engine=this.engine({role:"worker",threadId:run.threadId??undefined,nativeThreads:this.nativeThreads,
           isCurrent:()=>!this.closing&&!this.closed&&startupRevision===this.nativeRevision&&this.workers.get(run.id)===created&&!created.stopping&&this.tasks.run(run.id).epoch===created.epoch&&!this.tasks.run(run.id).stopRequestedAt&&!!created.lease&&this.store.meta('lease:'+run.id)===created.lease,
-          canFork:()=>!!run.threadId&&this.nativeForkAllowed(run.threadId,run.id),cwd:project,readRoots:[project],instructions:this.prompts.worker+this.nativeToolInstructions()+cuaInstructions,tools:[],nativeTools:"worker",interactionMcp:this.mcpOptions(endpoint,true),onInteraction:request=>this.nativeInteractionPower(created.engine,request,()=>request.method==='mcpServer/elicitation/request'&&(request.details._meta as any).codex_approval_kind==='tool_suggestion'?this.openNativePluginInteraction(request,created,project):this.openInteraction({runId:run.id,threadId:request.threadId,turnId:request.turnId,requestId:request.requestId,source:'native',kind:request.kind,details:{method:request.method,params:request.details}},request).response)},handle);
+          canFork:()=>!!run.threadId&&this.nativeForkAllowed(run.threadId,run.id),cwd:project,readRoots:[project],instructions:this.prompts.worker+this.nativeToolInstructions()+cuaInstructions,tools:[],nativeTools:"worker",interactionMcp:this.mcpOptions(endpoint,true),onInteraction:request=>this.nativeInteractionPower(created.engine,request,()=>request.method==='mcpServer/elicitation/request'&&(request.details._meta as any)?.codex_approval_kind==='tool_suggestion'?this.openNativePluginInteraction(request,created,project):this.openInteraction({runId:run.id,threadId:request.threadId,turnId:request.turnId,requestId:request.requestId,source:'native',kind:request.kind,details:{method:request.method,params:request.details}},request).response)},handle);
         created={id:run.id,epoch:run.epoch,engine,requests:new Map(),mcp:endpoint};pendingEndpoint=undefined;slot=created;this.workers.set(run.id,slot);
         engine.on('nativeWorkerEffect',(effect:{nativeId:string;turnId:string;itemId:string;status:string;completed:boolean;ownerNativeId:string;ownerTurnId:string})=>{
           const current=this.tasks.run(run.id),logical=current.threadId;

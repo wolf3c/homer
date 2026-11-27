@@ -3,7 +3,7 @@ import {ActivityIndicator,Alert,AppState,Image,Linking,Modal,PermissionsAndroid,
 import {SafeAreaProvider,SafeAreaView} from 'react-native-safe-area-context';
 import {CameraView,useCameraPermissions} from 'expo-camera';
 import * as SecureStore from 'expo-secure-store';
-import {randomUUID} from 'expo-crypto';
+import {CryptoDigestAlgorithm,digestStringAsync,randomUUID} from 'expo-crypto';
 import * as Device from 'expo-device';
 import * as Application from 'expo-application';
 import {requireOptionalNativeModule} from 'expo';
@@ -146,6 +146,7 @@ function Client({initialPreference}:{initialPreference:Preference}){
   try{await Linking.openSettings();}
   catch{if(active.current)Alert.alert('无法打开设置','请在系统设置中找到 Homer，检查相机权限。');}
  }
+ const confirmedLink=useRef<{ticket:string;digest:string;document:string;expires:number}|undefined>(undefined);
  async function message(data:string,url:string){
   try{
    if(data.length>12*1024*1024||navigation(url,LOCAL_ORIGIN)!=='internal')return;
@@ -161,6 +162,29 @@ function Client({initialPreference}:{initialPreference:Preference}){
     return;
    }
    if(item.nonce!==nonce.current)return;
+   if(item.type==='elicitation-link'){
+    const document=documentId.current,attempt=nonce.current;
+    if(!loaded.current||!document||typeof item.ticket!=='string'||! /^[a-f0-9-]{36}$/.test(item.ticket))return;
+    const current=()=>active.current&&loaded.current&&document===documentId.current&&attempt===nonce.current;
+    const result=(value:boolean)=>{if(current())web.current?.injectJavaScript('window.dispatchEvent(new CustomEvent("homer-elicitation-link",{detail:'+JSON.stringify({action:item.action,ticket:item.ticket,value})+'}));true;');};
+    if(typeof item.address!=='string'||item.address.length>8192||!/^https?:\/\//i.test(item.address))return;
+    const address=new URL(item.address);
+    if(!['http:','https:'].includes(address.protocol)||address.username||address.password)return;
+    const digest=await digestStringAsync(CryptoDigestAlgorithm.SHA256,address.href);
+    if(!current())return;
+    if(item.action==='confirm'){
+     Alert.alert('在系统浏览器打开链接？',item.address,[
+      {text:'取消',style:'cancel',onPress:()=>result(false)},
+      {text:'打开浏览器',onPress:()=>{if(current()){confirmedLink.current={ticket:item.ticket,digest,document,expires:Date.now()+30000};result(true);}}}
+     ],{cancelable:true,onDismiss:()=>result(false)});
+    }else if(item.action==='open'){
+     const target=confirmedLink.current;
+     if(!target||target.ticket!==item.ticket||target.document!==document||target.digest!==digest||Date.now()>target.expires)return;
+     confirmedLink.current=undefined;
+     try{await Linking.openURL(address.href);result(true);}catch{result(false);}
+    }
+    return;
+   }
    if(item.type==='update-busy'&&typeof item.busy==='boolean'){setPickerBusy(item.busy);return;}
    if(item.type==='update-dismiss'){void dismissUpdate();return;}
    if(item.type==='update-open'){void openUpdate();return;}

@@ -276,6 +276,7 @@ function authorizationReview(request: NativeRequest, worker = false) {
         case 'item/commandExecution/requestApproval': {
             const network = p.networkApprovalContext;
             approval.title = network ? '允许这次网络访问？' : p.kind === 'writeStdin' ? '允许向正在运行的命令发送输入？' : '允许执行这条命令？';
+            if (p.kind === 'writeStdin') unavailableScope = '当前原生请求未提供可核对的输入和目标进程，无法批准。';
             approval.scope = network ? '仅批准本次网络访问。' : p.kind === 'writeStdin' ? '仅批准本次输入。' : '仅批准当前命令。';
             if (network) context.push('网络目标：' + network.protocol + ' / ' + network.host);
             if (worker && p.environmentId) context.push('执行环境：' + p.environmentId);
@@ -360,6 +361,18 @@ export class MainNativeApprovals {
         const reason = review.reason ?? '仅批准所示安装或配置；不批准额外登录、费用、外发、系统权限或自动重试。取消或本轮结束后失效。';
         const approval: WebApproval = { title: review.question, scope: reason, ...(review.preview!==undefined?{details:review.preview}:{}), ...(review.method===LOCATION_APPROVAL_METHOD?{rememberLocation:true,previewPageId:String(review.details.pageId??'') }:{}) };
         return this.openReview(review.requestId,'authorization',{method:review.method??'homer_capability_operation',operation:review.details,approval},review.question,reason,scope);
+    }
+    openElicitation(request: NativeRequest, scope: MainApprovalScope) {
+        if (!request.elicitation || request.threadId !== scope.threadId || request.turnId !== scope.turnId || !scope.isCurrent())
+            throw Error('interaction_not_live');
+        const opened = this.interactions.open({
+            ...(scope.worker ?? {runId:ownerPrefix + scope.generationId}),
+            threadId:scope.threadId, turnId:scope.turnId, requestId:request.requestId, source:'native', kind:'authorization',
+            details:{method:request.method, standardElicitation:true, historyThreadId:scope.historyThreadId??scope.threadId},
+            authority:{description:'MCP 服务请求用户决定',sourceRequestId:scope.sourceRequestId,nativeApprovals:true}
+        },scope.isCurrent,decision=>{nativeResponse(request,decision);},request.elicitation);
+        if (!scope.worker) this.callbacks.set(request.requestId, opened.id);
+        return opened;
     }
     open(request: NativeRequest, scope: MainApprovalScope): {
         id: string;

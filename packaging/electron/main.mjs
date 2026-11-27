@@ -1185,12 +1185,33 @@ app.on('activate',()=>{if(!capturePanel)showWindow();});
 app.on('second-instance',showWindow);
 app.on('window-all-closed',()=>{});
 
+async function confirmExternal(address){
+ const {response}=await dialog.showMessageBox(window,{type:'question',title:'荷马',message:'在系统浏览器打开链接？',detail:address,buttons:['取消','打开浏览器'],defaultId:0,cancelId:0});
+ return response===1;
+}
 async function external(raw){
  let url;try{url=new URL(raw);}catch{return;}
  if(!['https:','http:','mailto:','irc:','ircs:','xmpp:','tel:'].includes(url.protocol))return;
- const {response}=await dialog.showMessageBox(window,{type:'question',title:'荷马',message:'在系统浏览器打开链接？',detail:url.href,buttons:['取消','打开浏览器'],defaultId:0,cancelId:0});
- if(response===1)await shell.openExternal(url.href);
+ if(await confirmExternal(url.href))await shell.openExternal(url.href);
 }
+let confirmedElicitationLink;
+ipcMain.handle('homer:elicitation-link',async(event,action,ticket,address)=>{
+ const frame=event.senderFrame,navigation=permissionNavigation;
+ if(!permissionCaller(event,frame)||typeof ticket!=='string'||! /^[a-f0-9-]{36}$/.test(ticket))throw Error('interaction_scope_denied');
+ const url=typeof address==='string'&&address.length<=8192&&URL.parse(address);
+ if(!url||!['http:','https:'].includes(url.protocol)||url.username||url.password)throw Error('interaction_scope_denied');
+ const digest=createHash('sha256').update(url.href).digest('hex');
+ if(action==='confirm'){
+  if(!await confirmExternal(address))return false;
+  if(navigation!==permissionNavigation||!permissionCaller(event,frame))return false;
+  confirmedElicitationLink={ticket,digest,navigation,validUntil:Date.now()+30000};
+  return true;
+ }
+ if(action!=='open'||confirmedElicitationLink?.ticket!==ticket||confirmedElicitationLink.navigation!==navigation||confirmedElicitationLink.digest!==digest||
+    Date.now()>confirmedElicitationLink.validUntil)throw Error('interaction_scope_denied');
+ confirmedElicitationLink=undefined;
+ try{await shell.openExternal(url.href);return true;}catch{return false;}
+});
 function createWindow(){
  settingsSubscriber=undefined;
  captureSubscriber=undefined;cancelDesktopCapture();
@@ -1232,7 +1253,7 @@ function createWindow(){
   }catch{} // Missing or detached request identity fails closed.
   callback({requestHeaders});
  });
- contents.on('did-start-navigation',details=>{if(details.isMainFrame){permissionNavigation++;if(window?.webContents===contents){cancelDesktopCapture();if(!details.isSameDocument){captureSubscriber=undefined;settingsSubscriber=undefined;notificationPage=undefined;void nativeAccount('channel-manage',{action:'cancel',input:{}}).catch(()=>{});}}}});
+ contents.on('did-start-navigation',details=>{if(details.isMainFrame){permissionNavigation++;confirmedElicitationLink=undefined;if(window?.webContents===contents){cancelDesktopCapture();if(!details.isSameDocument){captureSubscriber=undefined;settingsSubscriber=undefined;notificationPage=undefined;void nativeAccount('channel-manage',{action:'cancel',input:{}}).catch(()=>{});}}}});
  contents.setWindowOpenHandler(({url})=>{void external(url).catch(()=>showError('链接未能打开，请核对系统浏览器后重试。'));return {action:'deny'};});
  contents.on('will-navigate',event=>{if(!owned(event.url))event.preventDefault();});
  contents.on('will-redirect',event=>{if(!owned(event.url))event.preventDefault();});

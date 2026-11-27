@@ -1972,7 +1972,18 @@ test('preload exposes fixed Promise methods and allowlisted settings tokens in t
  for(const isMainFrame of [true,false,undefined]){
   const exposed=[],calls=[],userActivation={isActive:false};vm.runInNewContext(source,{process:{isMainFrame,platform:'linux'},navigator:{userActivation},require:name=>{assert.equal(name,'electron');return {contextBridge:{exposeInMainWorld:(...args)=>exposed.push(args)},ipcRenderer:{invoke:async(...args)=>{calls.push(args);return {synthetic:true};}}};}});
   if(isMainFrame!==true){assert.equal(exposed.length,0);continue;}
-  assert.equal(exposed.length,10);
+  assert.equal(exposed.length,11);
+  const nativeLink=exposed.find(([name])=>name==='homerElicitationLink')[1];
+  const address='https://example.invalid/verify';
+  assert.deepEqual(Object.keys(nativeLink),['confirm','open']);
+  assert.equal(await nativeLink.confirm('ticket',address),false);
+  assert.equal(calls.length,0);
+  userActivation.isActive=true;
+  await nativeLink.confirm('ticket',address);
+  assert.deepEqual(calls.at(-1),['homer:elicitation-link','confirm','ticket',address]);
+  await nativeLink.open('ticket',address);
+  assert.deepEqual(calls.at(-1),['homer:elicitation-link','open','ticket',address]);
+  userActivation.isActive=false;
   const draft=exposed.find(([name])=>name==='homerMainDraft')[1];
   assert.deepEqual(Object.keys(draft),['scope','read','write','onScope']);
   await draft.scope();assert.deepEqual(calls.at(-1),['homer:main-draft:scope']);
@@ -2376,3 +2387,30 @@ test('member settings reject a stale connection revision and never expose the bo
 });
 
 }
+
+test('MCP system-browser confirmation is scoped to a trusted frame and consumes one ticket',async()=>{
+ const address='https://example.invalid/verify?fixture=only';
+ const ticket='f1234567-1234-1234-1234-123456789abc';
+ let approved=false,fail=false;
+ const f=await fixture(undefined,undefined,undefined,{response:()=>approved?1:0,external:async()=>{if(fail)throw Error('private_browser_detail');}});
+ f.event({kind:'url',url:'http://127.0.0.1:56789/',desktopAccessToken:'a'.repeat(64)});
+ await f.tick();
+ const sender=f.windows[0].webContents,event={sender,senderFrame:sender.mainFrame};
+ const call=f.handlers.get('homer:elicitation-link');
+ await assert.rejects(call({...event,senderFrame:{...event.senderFrame}},'confirm',ticket,address),/interaction_scope_denied/);
+ await assert.rejects(call(event,'confirm',ticket,'file:///tmp/not-an-external-url'),/interaction_scope_denied/);
+ assert.equal(await call(event,'confirm',ticket,address),false);
+ await assert.rejects(call(event,'open',ticket,address),/interaction_scope_denied/);
+ approved=true;
+ assert.equal(await call(event,'confirm',ticket,address),true);
+ assert.equal(f.nativeCalls.filter(call=>call[0]==='external').length,0);
+ await assert.rejects(call(event,'open',ticket,'https://different.invalid/'),/interaction_scope_denied/);
+ fail=true;
+ assert.equal(await call(event,'open',ticket,address),false);
+ await assert.rejects(call(event,'open',ticket,address),/interaction_scope_denied/);
+ assert.deepEqual(f.nativeCalls.filter(call=>call[0]==='external'),[['external',address]]);
+ assert.equal(await call(event,'confirm',ticket,address),true);
+ sender.emit('did-start-navigation',{isMainFrame:true,isSameDocument:true});
+ await assert.rejects(call(event,'open',ticket,address),/interaction_scope_denied/);
+ assert.equal(f.nativeCalls.filter(call=>call[0]==='external').length,1);
+});

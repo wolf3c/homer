@@ -143,3 +143,27 @@ test('deep but valid JSON arguments fail safely without failing the engine conne
  await s.bridge.receive(1,'mcpServer/elicitation/request',{threadId:params.threadId,turnId:params.turnId,serverName:'any',mode:'form',message:'Review',requestedSchema:{type:'object',properties:{}},_meta:{codex_approval_kind:'mcp_tool_call',tool_params:deep}});
  assert.deepEqual(s.sent,[{id:1,error:{code:-32001,message:'interaction_unavailable'}}]);assert.deepEqual(s.invalidated,[1]);assert.equal(s.forwarded(),0);assert.equal(s.bridge.hasPending,false);
 });
+
+test('standard elicitation requires the exact owned root thread and turn even on a Worker process',async()=>{
+ const messages:unknown[]=[],invalidations:unknown[]=[];
+ const bridge=new WorkerNativeRequests({worker:true,current:()=>({active:true,threadId:'parent',turnId:'current'}),
+  send:m=>messages.push(m),invalidated:(...args)=>invalidations.push(args),delivered:()=>{},forward:async()=>assert.fail('unowned callback')});
+ const params={threadId:'parent',turnId:'current',serverName:'fixture',mode:'form',message:'Input',requestedSchema:{type:'object',properties:{}}};
+ for(const [id,patch] of [[1,{threadId:'child'}],['1',{turnId:'other'}],[2,{turnId:null}]] as const)
+  await bridge.receive(id,'mcpServer/elicitation/request',{...params,...patch});
+ assert.deepEqual(invalidations,[[1,'interaction_scope_denied'],['1','interaction_scope_denied'],[2,'interaction_scope_denied']]);
+ assert.equal(messages.length,3);
+});
+
+test('still-live standard timeout sends exactly one cancel and tracks callback closure',async()=>{
+ const messages:unknown[]=[],closed:unknown[]=[];
+ const params={threadId:'parent',turnId:'current',serverName:'fixture',mode:'form',message:'Input',requestedSchema:{type:'object',properties:{}}};
+ const bridge=new WorkerNativeRequests({current:()=>({active:true,threadId:'parent',turnId:'current'}),
+  send:m=>messages.push(m),invalidated:()=>{},delivered:id=>closed.push(id),
+  forward:async()=>({status:'expired',code:'interaction_elicitation_timeout'})});
+ await bridge.receive('1','mcpServer/elicitation/request',params);
+ await bridge.receive('1','mcpServer/elicitation/request',params);
+ bridge.resolved('parent',1);bridge.resolved('other','1');bridge.resolved('parent','1');
+ assert.deepEqual(messages,[{id:'1',result:{action:'cancel',content:null,_meta:null}}]);
+ assert.deepEqual(closed,['1']);
+});

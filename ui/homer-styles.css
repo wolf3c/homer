@@ -435,3 +435,17 @@ button.schedule-source>span,.message-task-open>span{text-decoration:underline;te
 .appearance-options input{margin:0;accent-color:var(--focus)}
 .appearance-settings:disabled label{cursor:wait}
 .appearance-settings [role=alert]{margin:12px 0 0;color:var(--error);font-size:13px}
+
+.mcp-elicitation [data-slot="elicitation-form"]{max-width:30rem}
+.mcp-elicitation [data-slot="elicitation-form"]>div:last-child{height:auto;flex-wrap:wrap}
+.mcp-elicitation button,.mcp-form-field input,.mcp-form-field select{min-height:44px}
+.mcp-form-fields,.mcp-form-choices{display:grid;gap:8px;border:0;margin:0;padding:0;min-width:0}
+.mcp-form-fields{gap:14px}
+.mcp-form-field label,.mcp-form-choices label{display:flex;gap:8px;align-items:center;font-size:14px}
+.mcp-form-field label{flex-direction:column;align-items:stretch}
+.mcp-form-choices label{min-height:44px}
+.mcp-form-field small,.mcp-form-choices small,.mcp-link-address,.mcp-receipt{font-size:13px;color:var(--muted)}
+.mcp-form-field input,.mcp-form-field select{font:inherit;color:var(--ink);background:var(--surface);border:1px solid var(--strong-line);border-radius:8px;padding:8px 10px;min-width:0}
+.mcp-form-choices button,.mcp-form-field button{width:fit-content}
+.mcp-elicitation [data-slot="elicitation-form"]>p,.mcp-link-address code{white-space:pre-wrap;overflow-wrap:anywhere}
+.mcp-elicitation [data-slot="elicitation-form"]>div:last-child>button:first-child{padding:0 10px;font-size:12px}

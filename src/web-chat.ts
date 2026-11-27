@@ -140,6 +140,19 @@ export function createWebChat(bridge:WebBridge){
   }
   const interaction = path.match(/^\/api\/interactions\/([\w-]{1,100})$/);
   if (interaction) {
+    if (input?.elicitation !== undefined) {
+      if (!bridge.respondElicitation || Object.keys(input).length !== 1) throw Error('interaction_response_kind');
+      const decision = input.elicitation;
+      if (!decision || typeof decision !== 'object' || Array.isArray(decision) || Buffer.byteLength(JSON.stringify(decision)) > 64000)
+        throw Error('interaction_response_kind');
+      const {action} = decision;
+      const extra = action === 'accept' ? 'content' : ['claim','opened','failed'].includes(action) ? 'ticket' : undefined;
+      if (!['accept','decline','cancel','claim','opened','failed'].includes(action) ||
+          Object.keys(decision).length !== (extra ? 2 : 1) || extra && !Object.hasOwn(decision, extra) ||
+          extra === 'ticket' && (typeof decision.ticket !== 'string' || !/^[a-f0-9-]{36}$/.test(decision.ticket)))
+        throw Error('interaction_response_kind');
+      return bridge.respondElicitation(interaction[1]!, decision);
+    }
     if(input&&typeof input==='object'&&Object.hasOwn(input,'optionId')){
       if(!id(input.requestId)||typeof input.optionId!=='string'||!/^[\w-]{1,64}$/.test(input.optionId)||
         Object.keys(input).some(key=>key!=='requestId'&&key!=='optionId'))throw Error('interaction_answer_scope');

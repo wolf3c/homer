@@ -78,7 +78,7 @@ test('ordinary MCP accepts arbitrary servers and keeps each decision scoped to t
 });
 test('MCP nullable scope and unsupported forms keep accurate local classifications',()=>{
  const p={threadId:'thread',turnId:'turn',serverName:'any',mode:'form',message:'Review',requestedSchema:{type:'object',properties:{}},_meta:{codex_approval_kind:'mcp_tool_call'}};
- for(const [patch,code] of [[{turnId:null},'interaction_scope_denied'],[{mode:'url',_meta:null},'interaction_elicitation_unavailable'],[{_meta:null},'interaction_elicitation_unavailable'],[{requestedSchema:{type:'object',properties:{},required:['hidden']}},'interaction_elicitation_unavailable'],[{_meta:{codex_approval_kind:'mcp_tool_call',tool_title:12}},'interaction_invalid_request']] as const)assert.throws(()=>nativeInteraction('mcpServer/elicitation/request',{...p,...patch}),new RegExp(code));
+ for(const [patch,code] of [[{turnId:null},'interaction_scope_denied'],[{mode:'url',_meta:null},'interaction_elicitation_unavailable'],[{mode:'openai/form',_meta:null},'interaction_elicitation_unavailable'],[{mode:'openaiForm',_meta:null},'interaction_elicitation_unavailable'],[{mode:'openai/userVerification',_meta:null},'interaction_elicitation_unavailable'],[{requestedSchema:{type:'object',properties:{},required:['hidden']}},'interaction_elicitation_unavailable'],[{_meta:{codex_approval_kind:'mcp_tool_call',tool_title:12}},'interaction_invalid_request']] as const)assert.throws(()=>nativeInteraction('mcpServer/elicitation/request',{...p,...patch}),new RegExp(code));
 });
 
 test('Worker native approval reports command and protocol size separately from malformed input',()=>{
@@ -91,4 +91,52 @@ test('Worker native approval reports command and protocol size separately from m
  assert.ok(nativeInteraction(method,{...fields,command:'x',reason},true));
  assert.throws(()=>nativeInteraction(method,{...fields,command:'x',reason:reason+'x'},true),/native_approval_protocol_too_large/);
  assert.throws(()=>nativeInteraction(method,{...fields,command:7},true),/interaction_invalid_request/);
+});
+
+test('standard MCP schemas retain original labels, defaults, primitive types and omitted values',()=>{
+ const params={threadId:'thread',turnId:'turn',serverName:'fixture',mode:'form',message:'Synthetic input',_meta:null,
+  requestedSchema:{type:'object',required:['enabled','count','topics'],properties:{
+   enabled:{type:'boolean',default:false},count:{type:'integer',minimum:0,maximum:9,default:0},
+   ratio:{type:'number',maximum:1},topics:{type:'array',items:{anyOf:[{const:'a',title:'Alpha'},{const:'b',title:'Beta'}]},maxItems:2},
+   legacy:{type:'string',enum:['short','long'],enumNames:['Same','Same']},
+   choice:{type:'string',oneOf:[{const:'one',title:'Display one'}]},day:{type:'string',format:'date'},notes:{type:'string',maxLength:2},
+  }}};
+ const method='mcpServer/elicitation/request';
+ const request=nativeInteraction(method,params)!;
+ assert.equal(request.elicitation?.mode,'form');
+ assert.deepEqual(request.details,{});
+ const elicitation=request.elicitation;
+ assert.ok(elicitation?.mode==='form');
+ assert.deepEqual(elicitation.fields.find(field=>field.name==='legacy')?.options,[{value:'short',label:'Same'},{value:'long',label:'Same'}]);
+ const content={enabled:false,count:0,ratio:0.25,topics:[],choice:'one',day:'2024-02-29',notes:'😀😀'};
+ assert.deepEqual(nativeResponse(request,{action:'approve',reason:'user',content}),{action:'accept',content,_meta:null});
+ for(const patch of [{count:'0'},{count:1.5},{ratio:2},{enabled:0},{topics:['a','a']},{topics:['other']},{topics:null},{day:'2025-02-29'},{notes:'😀😀😀'},{choice:'Display one'},{unknown:true}]){
+  assert.throws(()=>nativeResponse(request,{action:'approve',reason:'user',content:{...content,...patch}}),/interaction_answer_scope/);
+ }
+ assert.throws(()=>nativeResponse(request,{action:'approve',reason:'user',content:{enabled:false,count:0}}),/interaction_answer_scope/);
+ const empty=nativeInteraction(method,{...params,requestedSchema:{type:'object',properties:{}}})!;
+ assert.deepEqual(nativeResponse(empty,{action:'approve',reason:'user',content:{}}),{action:'accept',content:{},_meta:null});
+ for(const [action,result] of [['deny','decline'],['cancel','cancel']] as const)
+  assert.deepEqual(nativeResponse(request,{action,reason:'user'}),{action:result,content:null,_meta:null});
+});
+
+test('standard MCP URL rejects unsafe schemes and exposes the exact HTTP(S) address and parsed domain',()=>{
+ const params={threadId:'thread',turnId:'turn',serverName:'fixture',mode:'url',elicitationId:'url',message:'Synthetic URL'};
+ const method='mcpServer/elicitation/request';
+ for(const url of ['javascript:alert(1)','file:///etc/file','https://expected.example@other.example/',' https://example.com','https://example.com\\path'])
+  assert.throws(()=>nativeInteraction(method,{...params,url}),/interaction_elicitation_unavailable/);
+ const url='https://example.test:8443/path?fixture=one#section';
+ const request=nativeInteraction(method,{...params,url})!;
+ assert.deepEqual(request.elicitation,{mode:'url',server:'fixture',message:'Synthetic URL',url,host:'example.test:8443'});
+ assert.deepEqual(nativeResponse(request,{action:'approve',reason:'user'}),{action:'accept',content:null,_meta:null});
+});
+
+
+test('unreviewable stdin and an unoffered command decision are never allowed',()=>{
+ const command={threadId:'thread',turnId:'turn',itemId:'item',kind:'writeStdin',command:'running command',cwd:'/synthetic'};
+ const method='item/commandExecution/requestApproval';
+ const request=nativeInteraction(method,command)!;
+ assert.throws(()=>nativeResponse(request,{action:'approve',reason:'fixture'}),/interaction_approval_unavailable/);
+ assert.throws(()=>nativeInteraction(method,{...command,kind:'humanCommand'}),/interaction_approval_unavailable/);
+ assert.throws(()=>nativeInteraction(method,{...command,kind:'command',availableDecisions:['acceptForSession','cancel']}),/interaction_approval_unavailable/);
 });

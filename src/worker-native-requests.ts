@@ -10,6 +10,7 @@ type Entry = {
   cancel: () => void;
   ended: boolean;
   sent: boolean;
+  standardElicitation: boolean;
   owner: { threadId?: string; turnId?: string };
 };
 type Hooks = {
@@ -36,7 +37,7 @@ export class WorkerNativeRequests {
     const current = this.hooks.current();
     return !this.closed && current.active && !!current.threadId && !!current.turnId &&
       (!owner || current.threadId === owner.threadId && current.turnId === owner.turnId) &&
-      (this.hooks.worker || current.threadId === request.threadId && current.turnId === request.turnId);
+      (!request.elicitation && this.hooks.worker || current.threadId === request.threadId && current.turnId === request.turnId);
   }
   private error(id: string | number, code: string) {
     if (!this.closed) this.hooks.send({ id, error: { code: -32001, message: code } });
@@ -45,6 +46,7 @@ export class WorkerNativeRequests {
     if (!(NATIVE_INTERACTION_METHODS as readonly string[]).includes(method)) return false;
     if (this.closed) return true;
     const prior = this.entries.get(id);
+    if (prior?.standardElicitation && (prior.sent || prior.ended)) return true;
     let fingerprint: string;
     try { fingerprint = createHash("sha256").update(JSON.stringify([method, params])).digest("hex"); }
     catch (error) {
@@ -72,7 +74,7 @@ export class WorkerNativeRequests {
     }
     let cancel!: () => void;
     const cancelled = new Promise<undefined>(resolve => { cancel = () => resolve(undefined); });
-    const entry: Entry = { request, fingerprint, completion: Promise.resolve(), cancel, ended: false, sent: false, owner: this.hooks.current() };
+    const entry: Entry = { request, fingerprint, completion: Promise.resolve(), cancel, ended: false, sent: false, standardElicitation: !!request.elicitation, owner: this.hooks.current() };
     request.isCurrent = () => !entry.ended && this.bound(request, entry.owner);
     this.entries.set(id, entry);
     this.hooks.changed?.();
@@ -83,6 +85,12 @@ export class WorkerNativeRequests {
         if (entry.ended || !resolution) return;
         if (!this.bound(request, entry.owner)) { this.invalidate(entry, "worker_not_live"); return; }
         if ((resolution.status === "cancelled" || resolution.status === "expired") && resolution.decision?.action !== "cancel") {
+          if (request.elicitation && resolution.code === "interaction_elicitation_timeout") {
+            sending = true;
+            this.hooks.send({ id, result: nativeResponse(request, { action: "cancel", reason: resolution.code }) });
+            entry.sent = true;
+            return;
+          }
           this.invalidate(entry, resolution.code ?? "worker_not_live");
           // A still-running server receives an explicit refusal, never an empty answer.
           if (request.method === "mcpServer/elicitation/request" || resolution.code === "native_approval_inspection_too_large" || resolution.code === "native_approval_review_incomplete") { sending = true; this.error(id, resolution.code ?? "interaction_cancelled"); }
@@ -102,6 +110,7 @@ export class WorkerNativeRequests {
         this.invalidate(entry, code);
         if (canReply) this.error(id, code);
       } finally {
+        request.elicitation = undefined;
         this.hooks.changed?.();
       }
     })();
@@ -112,7 +121,8 @@ export class WorkerNativeRequests {
     if (entry.ended) return;
     entry.ended = true;
     entry.cancel();
-    this.hooks.invalidated(entry.request.requestId, code);
+    const unconfirmed = entry.standardElicitation && entry.sent && ['worker_turn_ended','worker_process_exited'].includes(code);
+    this.hooks.invalidated(entry.request.requestId, unconfirmed ? 'interaction_send_unconfirmed' : code);
     this.hooks.changed?.();
   }
   resolved(threadId: string, requestId: string | number) {
@@ -120,7 +130,10 @@ export class WorkerNativeRequests {
     if (!entry || entry.ended || entry.request.threadId !== threadId) return;
     if (entry.sent) {
       try { this.hooks.delivered(requestId); }
-      finally { entry.ended = true; }
+      finally {
+        entry.ended = true;
+        if (entry.standardElicitation) this.hooks.changed?.();
+      }
     } else this.invalidate(entry, "server_request_cleared");
   }
   endTurn(turnId: string, threadId = this.hooks.current().threadId) {

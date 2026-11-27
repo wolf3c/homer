@@ -1,4 +1,6 @@
-// Wire contract verified against codex-cli 0.154.0 and 0.163.0 generate-ts --experimental.
+// Wire contract from codex-cli 0.171.0-alpha.7 app-server generate-ts --experimental.
+import { elicitationContent, standardElicitation, type McpElicitation } from './mcp-elicitation.js';
+
 // Deliberately excludes session grants and policy amendments. Recheck on engine upgrades.
 export type InteractionDecision = {
   action: "approve" | "deny" | "answer" | "cancel";
@@ -8,6 +10,7 @@ export type InteractionDecision = {
   answers?: Record<string, string[]>;
   permissions?: unknown;
   rememberLocation?: true;
+  content?: unknown;
 };
 export type NativeInteraction = {
   method: string;
@@ -16,6 +19,7 @@ export type NativeInteraction = {
   itemId: string;
   kind: "authorization" | "question";
   details: Record<string, unknown>;
+  elicitation?: McpElicitation;
 };
 export const NATIVE_INTERACTION_METHODS = [
   "mcpServer/elicitation/request",
@@ -43,28 +47,33 @@ export function nativeInteraction(method: string, params: unknown, worker = fals
   if (!nonempty(p.turnId, 200) || (!mcp && !nonempty(p.itemId, 200))) fail();
   const workerApproval = worker && method !== "item/tool/requestUserInput";
   if (JSON.stringify(p).length > 128 * 1024) fail(workerApproval ? "native_approval_protocol_too_large" : undefined);
+  let elicitation: McpElicitation | undefined;
   if (mcp) {
-    if (p.mode !== "form") fail("interaction_elicitation_unavailable");
     if (!nonempty(p.serverName, 300) || !nonempty(p.message)) fail();
-    if (p._meta == null) fail("interaction_elicitation_unavailable");
-    const meta = record(p._meta), schema = record(p.requestedSchema);
-    if (schema.type !== "object" || Object.keys(record(schema.properties)).length ||
-        Object.keys(schema).some(key => !["$schema", "type", "properties", "required"].includes(key)) ||
-        (schema.$schema !== undefined && typeof schema.$schema !== "string") ||
-        (schema.required !== undefined && (!Array.isArray(schema.required) || schema.required.length)))
-      fail("interaction_elicitation_unavailable");
-    if (meta.codex_approval_kind === "tool_suggestion") {
-      if (p.serverName !== "codex_apps" || meta.tool_type !== "plugin" ||
-          meta.suggest_type !== "install" || !nonempty(meta.tool_id, 300))
+    const meta = p._meta == null ? {} : record(p._meta);
+    if (meta.codex_approval_kind === undefined) {
+      elicitation = standardElicitation(p);
+    } else {
+      if (p.mode !== "form") fail("interaction_elicitation_unavailable");
+      const schema = record(p.requestedSchema);
+      if (schema.type !== "object" || Object.keys(record(schema.properties)).length ||
+          Object.keys(schema).some(key => !["$schema", "type", "properties", "required"].includes(key)) ||
+          (schema.$schema !== undefined && typeof schema.$schema !== "string") ||
+          (schema.required !== undefined && (!Array.isArray(schema.required) || schema.required.length)))
         fail("interaction_elicitation_unavailable");
-    } else if (meta.codex_approval_kind === "mcp_tool_call") {
-      for (const key of ["tool_title", "tool_description", "tool_name", "source", "connector_id", "connector_name", "connector_description"])
-        if (meta[key] != null && typeof meta[key] !== "string") fail();
-      if (meta.tool_params_display != null && (!Array.isArray(meta.tool_params_display) || meta.tool_params_display.some(value => {
-        const d = record(value);
-        return typeof d.name !== "string" || typeof d.display_name !== "string" || !Object.hasOwn(d, "value");
-      }))) fail();
-    } else fail("interaction_elicitation_unavailable");
+      if (meta.codex_approval_kind === "tool_suggestion") {
+        if (p.serverName !== "codex_apps" || meta.tool_type !== "plugin" ||
+            meta.suggest_type !== "install" || !nonempty(meta.tool_id, 300))
+          fail("interaction_elicitation_unavailable");
+      } else if (meta.codex_approval_kind === "mcp_tool_call") {
+        for (const key of ["tool_title", "tool_description", "tool_name", "source", "connector_id", "connector_name", "connector_description"])
+          if (meta[key] != null && typeof meta[key] !== "string") fail();
+        if (meta.tool_params_display != null && (!Array.isArray(meta.tool_params_display) || meta.tool_params_display.some(value => {
+          const d = record(value);
+          return typeof d.name !== "string" || typeof d.display_name !== "string" || !Object.hasOwn(d, "value");
+        }))) fail();
+      } else fail("interaction_elicitation_unavailable");
+    }
   } else if (method === "item/tool/requestUserInput") {
     if (!Array.isArray(p.questions) || !p.questions.length || p.questions.length > 16) fail();
     const ids = new Set<string>();
@@ -80,17 +89,20 @@ export function nativeInteraction(method: string, params: unknown, worker = fals
   } else if (method === "item/permissions/requestApproval") {
     record(p.permissions);
   } else if (method === "item/commandExecution/requestApproval") {
+    if (p.kind === "humanCommand") fail("interaction_approval_unavailable");
     if (p.kind !== undefined && p.kind !== "command" && p.kind !== "writeStdin") fail();
     if (workerApproval && typeof p.command === "string" && p.command.length > 64000) fail("native_approval_command_too_large");
     if (p.command != null && !nonempty(p.command, 64000)) fail();
     if (p.availableDecisions != null && !Array.isArray(p.availableDecisions)) fail();
+    if (Array.isArray(p.availableDecisions) && !p.availableDecisions.includes('decline')) fail('interaction_approval_unavailable');
   }
   return {
     method, threadId: p.threadId as string, turnId: p.turnId as string,
     itemId: typeof p.itemId==="string"?p.itemId:"mcp-elicitation",
     kind: method === "item/tool/requestUserInput" ? "question" : "authorization",
     // Business state only; never emit this payload in diagnostic events.
-    details: JSON.parse(JSON.stringify(p)),
+    details: elicitation ? {} : JSON.parse(JSON.stringify(p)),
+    ...(elicitation ? { elicitation } : {}),
   };
 }
 
@@ -145,6 +157,13 @@ function permissionSubset(value: unknown, requestedValue: unknown): Record<strin
 
 export function nativeResponse(request: NativeInteraction, decision: InteractionDecision): unknown {
   if (!nonempty(decision.reason, 2000)) fail("interaction_reason_required");
+  if (request.elicitation) {
+    if (decision.action === 'answer') fail('interaction_response_kind');
+    const action = decision.action === 'approve' ? 'accept' : decision.action === 'deny' ? 'decline' : 'cancel';
+    const content = action === 'accept' && request.elicitation.mode === 'form'
+      ? elicitationContent(request.elicitation, decision.content) : null;
+    return { action, content, _meta: null };
+  }
   if(request.method==='mcpServer/elicitation/request'){
     const ordinary = (request.details._meta as Record<string, unknown>).codex_approval_kind === 'mcp_tool_call';
     if (decision.action !== 'approve' && decision.action !== 'deny' && !(ordinary && decision.action === 'cancel')) fail('interaction_response_kind');
@@ -174,7 +193,7 @@ export function nativeResponse(request: NativeInteraction, decision: Interaction
     if (request.method === "item/fileChange/requestApproval" && request.details.grantRoot) fail("interaction_approval_unavailable");
     const available = request.details.availableDecisions;
     if (Array.isArray(available) && !available.includes("accept")) fail("interaction_approval_unavailable");
-    if (request.method === "item/commandExecution/requestApproval" && !request.details.command && !request.details.networkApprovalContext) fail("interaction_approval_unavailable");
+    if (request.method === "item/commandExecution/requestApproval" && (request.details.kind === "writeStdin" || !request.details.command && !request.details.networkApprovalContext)) fail("interaction_approval_unavailable");
   }
   return { decision: decision.action === "approve" ? "accept" : "decline" };
 }

@@ -76,6 +76,7 @@ import {CodeHeader} from './vendor/assistant-ui/code-header';
 import {QuoteBlock} from './vendor/assistant-ui/quote';
 import { CONVERSATION_VIEW,type QueueReceipts,type WebState,type WebInteraction,type WebArtifact } from "../src/web-contract";
 import { QuestionFlow } from './vendor/assistant-ui/question-flow';
+import { McpElicitationCard } from './mcp-elicitation';
 import { ElicitationForm } from './vendor/assistant-ui/elicitation-form';
 import {questionReply} from '../src/question-schema';
 import type { ConversationInput, MessageQuote, AnnotatedQuote, TaskReference } from "../src/web-history";
@@ -1779,6 +1780,9 @@ function HomerApp() {
     const current=()=>generation===previewScope.current.generation&&isCurrent();
     await previewComposer.current.add(reference,file,current,htmlNotes,capture);
   },[]);
+  const latestElicitations=useRef<WebState['elicitationInteractions']>(undefined);
+  const [elicitationReceipt,setElicitationReceipt]=useState<{id:string;text:string}>();
+  const nativeElicitationReceipt=!elicitationReceipt||elicitationReceipt.id===state.elicitationReceipt?.id?state.elicitationReceipt:undefined;
   const activePages=useRef({queue:new ActiveReadPage<NonNullable<WebState['queue']>[number]>(),interactions:new ActiveReadPage<WebInteraction>()});
   const activeReads=useRef<{disposed:boolean;timers:Set<ReturnType<typeof setTimeout>>;controllers:Set<AbortController>}>({disposed:false,timers:new Set(),controllers:new Set()});
   useEffect(()=>()=>{activeReads.current.disposed=true;for(const timer of activeReads.current.timers)clearTimeout(timer);for(const controller of activeReads.current.controllers)controller.abort();},[]);
@@ -2056,12 +2060,13 @@ function HomerApp() {
       void loadPage('around',notice.id,undefined,undefined,true);
       return;
     }
+    if(state.elicitationInteractions?.some(item=>item.id===notice.id)){setInteractionFocus(notice.id);return;}
     void readActivePage('interactions',activePages.current.interactions.cursor,notice.id).then(found=>{
       if(latestNotificationTarget.current!==notice)return;
       if(found===true)setInteractionFocus(notice.id);
       else setPageNotice(found==='inactive'?'原请求已处理、失效或不可访问。':'暂时无法核对原请求。');
     });
-  },[notificationTarget,connected,state.threadId,state.history]);
+  },[notificationTarget,connected,state.threadId,state.history,state.elicitationInteractions]);
   useLayoutEffect(()=>{
     if(!interactionFocus)return;
     const card=document.getElementById('task-interaction-'+interactionFocus);
@@ -2163,6 +2168,7 @@ function HomerApp() {
     events.addEventListener("state", event => {
       if (disposed || activeEvents !== events) return;
       const next = JSON.parse((event as MessageEvent<string>).data) as WebState;
+      latestElicitations.current=undefined;
       if (!next.threadId || next.upgrade.phase==='management') {
         if(next.upgrade.phase==='management')setState(next);
         reader.current.connected=false;setConnected(false);setConnectionError(next.upgrade.code==='desktop_account_required'?'荷马尚未连接账号，请完成账号连接后重新打开。':next.upgrade.code==='main_tools_migration_required'?'原主会话使用旧版工具。请用原版本继续，或使用独立资料目录开始新会话。原记录已保留。':next.upgrade.code?'荷马启动未完成，请核对后重新打开。':'服务尚未就绪，正在等待主对话。');return;
@@ -2180,6 +2186,7 @@ function HomerApp() {
         loadedVersion.current = uiVersion;
       }
       verifiedThread.current = next.threadId;
+      latestElicitations.current=next.elicitationInteractions;
       const newScope=history.current.thread!==next.threadId||history.current.epoch!==next.history.readEpoch;
       const firstThread=reader.current.initializedThread!==next.threadId;
       if(newScope){if(reader.current.initializedThread===next.threadId&&anchor.current&&!next.messages.some(m=>m.id===anchor.current!.id))setPageNotice('原阅读位置已变化，可查看最新消息');invalidatePosition();anchor.current=null;}
@@ -2713,7 +2720,14 @@ function HomerApp() {
             {state.history?.moreInteractions&&<button type="button" disabled={activePages.current.interactions.checking} onClick={()=>loadMore('interactions')}>还有待答事项，查看下一页</button>}
             {queueDrafts.map(draft=><details className="queue-draft-recovery" key={draft.key}><summary>未提交的排队编辑草稿</summary><p style={{whiteSpace:'pre-wrap'}}>{draft.text}</p>{draftQuotes(draft).map((quote,i)=><blockquote key={i}><QuoteSource quote={quote} index={i}/>{quote.annotation&&<p>{quote.annotation}</p>}</blockquote>)}{referencesOf(draft).map(reference=><ResourceReferenceBlock key={referenceKey(reference)} reference={reference}/>)} {!!draft.attachments?.length&&<p>已保留 {draft.attachments.length} 个原附件引用；如另发消息，请重新添加文件。</p>}<button type="button" onClick={()=>setEditDraft({text:[draft.text,...draftQuotes(draft).map(quote=>quote.text+(quote.annotation?'\n批注：'+quote.annotation:''))].filter(Boolean).join('\n\n'),id:crypto.randomUUID()})}>{referencesOf(draft).length?'复制正文到输入草稿':'复制文字与引用到输入草稿'}</button></details>)}
             {questionDrafts.map(draft=><details className="queue-draft-recovery" key={draft.id}><summary>已保留的答复内容</summary><p>{draft.expired?'原问题已失效':'旧版问题状态需要核对'}；内容不会自动发送，接收情况以原请求回执为准。</p><p style={{whiteSpace:'pre-wrap'}}>{draft.text}</p><button type="button" onClick={()=>setEditDraft({text:draft.text,id:crypto.randomUUID()})}>复制到普通消息草稿</button></details>)}
-            <div className="interaction-list">{state.interactions.map(item => <InteractionCard key={state.threadId+':'+item.id} verified={connected&&!activePages.current.interactions.checking} item={item} threadId={state.threadId} messages={state.messages} acceptedRequestIds={state.acceptedRequestIds??[]} onError={setError} onNotLive={interactionNotLive} onAnswer={item=>setAnswerTarget({...item,historyThreadId:state.threadId})} onReveal={card=>claimPosition()(()=>card.scrollIntoView({block:'nearest',behavior:'instant'}))} onShowPreview={window.homerBrowserPreview?id=>{const page=browser.pages.find(value=>value.id===id);if(page)showBrowser(page);else setPageNotice('原网页已关闭。');}:undefined} structuredAnswers={!!state.features?.nativeQuestionAnswers} />)}</div>
+            <div className="interaction-list">{state.interactions.map(item => <InteractionCard key={state.threadId+':'+item.id} verified={connected&&!activePages.current.interactions.checking} item={item} threadId={state.threadId} messages={state.messages} acceptedRequestIds={state.acceptedRequestIds??[]} onError={setError} onNotLive={interactionNotLive} onAnswer={item=>setAnswerTarget({...item,historyThreadId:state.threadId})} onReveal={card=>claimPosition()(()=>card.scrollIntoView({block:'nearest',behavior:'instant'}))} onShowPreview={window.homerBrowserPreview?id=>{const page=browser.pages.find(value=>value.id===id);if(page)showBrowser(page);else setPageNotice('原网页已关闭。');}:undefined} structuredAnswers={!!state.features?.nativeQuestionAnswers} />)}{state.elicitationInteractions?.map(item=>item.elicitation&&
+              <McpElicitationCard key={state.threadId+':'+item.id} id={item.id} form={item.elicitation} workTitle={item.workTitle} claimed={item.elicitationClaimed} verified={connected}
+                isCurrent={()=>latestElicitations.current?.some(current=>current.id===item.id)===true}
+                respond={elicitation=>post('/api/interactions/'+item.id,{elicitation})} onReceipt={text=>setElicitationReceipt({id:item.id,text})}/>)}
+              {(nativeElicitationReceipt||elicitationReceipt)&&<p className="mcp-receipt" role="status">
+                {nativeElicitationReceipt?.state==='resolved'?(nativeElicitationReceipt.action==='cancel'?'MCP 等待已结束。':'Codex 已结束本次回调。'):
+                  nativeElicitationReceipt?.state==='uncertain'?'本次决定的回传结果未确认。':
+                  elicitationReceipt?.text||'已提交本次决定，等待 Codex 回调结束。'}</p>}</div>
             {!accountRequired&&<button type="button" className="scroll-latest" disabled={!history.current.archived&&isAtBottom&&!hasNewContent} onClick={returnLatest}>↓ {hasNewContent?'有新内容 · 最新消息':'最新消息'}</button>}
           </div>
           {processing&&<>
