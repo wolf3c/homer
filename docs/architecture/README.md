@@ -1,5 +1,7 @@
 # Homer 核心架构
 
+2026-11-27 [桌面与移动端外观主题方案](appearance-theme.md)。桌面暖黑与手机 OLED 纯黑已接入正式组件，提供浅色、深色与跟随系统。桌面 Web、移动双平台导出及隔离 Chrome 验证通过，安装版和真机待验。
+
 2026-11-27 [主输入区发送与中断](main-worker-chat-architecture.md#主输入区发送与中断)。源码已移除独立停止入口，隔离 Chrome 验证排队发送和旧路由退役。安装版待验。
 
 2026-11-25 [Preview 网页自动交接实施方案](preview-architecture.md#preview-网页自动交接实施方案)已接入源码，并与网页批注截图通过隔离组合验证。宿主与媒体 49 项、macOS Electron 专项 6 项通过，已核对原生整窗截图。实体输入、辅助功能、Windows、日常安装版和真实模型待验。

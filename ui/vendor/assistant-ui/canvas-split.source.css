@@ -3,6 +3,7 @@
 @source "./web-preview.tsx";
 @source "./diff-viewer.tsx";
 @source "./surfaces.ts";
+@custom-variant dark (&:where(html[data-theme="dark"] *));
 @theme inline {
  --color-background:var(--surface);
  --color-foreground:var(--ink);

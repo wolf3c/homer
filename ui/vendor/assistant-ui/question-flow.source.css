@@ -4,6 +4,7 @@
 @source "./option-list.tsx";
 @source "./elicitation-form.tsx";
 @source "./surfaces.ts";
+@custom-variant dark (&:where(html[data-theme="dark"] *));
 @theme inline {
  --color-background:var(--surface);
  --color-foreground:var(--ink);

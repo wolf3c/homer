@@ -7,6 +7,7 @@
 @source "./attachment-icon-button.tsx";
 @source "../../homer-attachments.tsx";
 @source "../../screenshot-dialog.tsx";
+@custom-variant dark (&:where(html[data-theme="dark"] *));
 @theme inline {
  --color-muted-foreground:var(--muted);
  --color-background:var(--surface);

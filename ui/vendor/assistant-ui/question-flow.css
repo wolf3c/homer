@@ -693,7 +693,7 @@
     }
   }
 :is([data-slot="question-flow"],[data-slot="option-list"],[data-slot="elicitation-form"]) .dark\:bg-foreground\/\[0\.06\], :is([data-slot="question-flow"],[data-slot="option-list"],[data-slot="elicitation-form"]):is(.dark\:bg-foreground\/\[0\.06\]) {
-    @media (prefers-color-scheme: dark) {
+    &:where(html[data-theme="dark"] *) {
       background-color: var(--ink);
       @supports (color: color-mix(in lab, red, red)) {
         background-color: color-mix(in oklab, var(--ink) 6%, transparent);
@@ -701,22 +701,22 @@
     }
   }
 :is([data-slot="question-flow"],[data-slot="option-list"],[data-slot="elicitation-form"]) .dark\:bg-popover, :is([data-slot="question-flow"],[data-slot="option-list"],[data-slot="elicitation-form"]):is(.dark\:bg-popover) {
-    @media (prefers-color-scheme: dark) {
+    &:where(html[data-theme="dark"] *) {
       background-color: var(--surface);
     }
   }
 :is([data-slot="question-flow"],[data-slot="option-list"],[data-slot="elicitation-form"]) .dark\:bg-transparent, :is([data-slot="question-flow"],[data-slot="option-list"],[data-slot="elicitation-form"]):is(.dark\:bg-transparent) {
-    @media (prefers-color-scheme: dark) {
+    &:where(html[data-theme="dark"] *) {
       background-color: transparent;
     }
   }
 :is([data-slot="question-flow"],[data-slot="option-list"],[data-slot="elicitation-form"]) .dark\:text-red-400, :is([data-slot="question-flow"],[data-slot="option-list"],[data-slot="elicitation-form"]):is(.dark\:text-red-400) {
-    @media (prefers-color-scheme: dark) {
+    &:where(html[data-theme="dark"] *) {
       color: var(--color-red-400);
     }
   }
 :is([data-slot="question-flow"],[data-slot="option-list"],[data-slot="elicitation-form"]) .dark\:hover\:bg-foreground\/\[0\.09\], :is([data-slot="question-flow"],[data-slot="option-list"],[data-slot="elicitation-form"]):is(.dark\:hover\:bg-foreground\/\[0\.09\]) {
-    @media (prefers-color-scheme: dark) {
+    &:where(html[data-theme="dark"] *) {
       &:hover {
         @media (hover: hover) {
           background-color: var(--ink);

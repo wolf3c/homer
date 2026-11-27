@@ -15,13 +15,7 @@ sheet.walkRules(rule=>{
  let parent=rule.parent;while(parent){if(parent.type==='atrule'&&parent.name==='keyframes')return;parent=parent.parent;}
  if(rule.selector.includes('&'))return;
  rule.selectors=rule.selectors.flatMap(selector=>{
-  if(selector===':root'||selector===':host'||selector==='html'||selector==='body'){
-   // Homer header currently has a fixed light surface. Only the floating
-   // component adopts the official dark palette; do not paint a dark rectangle
-   // over the existing header when the OS changes appearance.
-   let dark=false,ancestor=rule.parent;while(ancestor){if(ancestor.type==='atrule'&&ancestor.name==='media'&&/prefers-color-scheme:\s*dark/.test(ancestor.params))dark=true;ancestor=ancestor.parent;}
-   return [dark?'.homer-task-status:not(.header-brand-status)':'.homer-task-status'];
-  }
+  if([':root',':host','html','body'].includes(selector))return ['.homer-task-status'];
   // Pseudo-elements are invalid inside :is().
   if(selector.includes('::'))return selector.startsWith('::')?['.homer-task-status '+selector,'.homer-task-status'+selector]:['.homer-task-status '+selector];
   return ['.homer-task-status '+selector,'.homer-task-status:is('+selector+')'];

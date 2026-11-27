@@ -26,8 +26,8 @@ function archiveReason(reason:string){
   default:return '仍有事项记录待处理。';
  }
 }
-function TaskStatusRow({label,workerCount,running,archived,onReference,onOpen,archive}:{
- label:string;workerCount:number;running:boolean;archived:boolean;onReference?:()=>void;onOpen?:(trigger:HTMLElement)=>void;
+function TaskStatusRow({label,workerCount,running,archived,active,onReference,onOpen,archive}:{
+ label:string;workerCount:number;running:boolean;archived:boolean;active:boolean;onReference?:()=>void;onOpen?:(trigger:HTMLElement)=>void;
  archive?:{reason:string|null;pending:boolean;activate:()=>void};
 }){
  const archiveReasonId=useId();
@@ -35,6 +35,7 @@ function TaskStatusRow({label,workerCount,running,archived,onReference,onOpen,ar
  const openProps=onOpen?{
   type:'button' as const,
   'aria-label':label,
+  'aria-current':active?true:undefined,
   'aria-description':[running?'运行中':'',workerCount>0?workerCount+' 个 Worker':''].filter(Boolean).join('，')||undefined,
   onClick:(event:React.MouseEvent<HTMLElement>)=>onOpen(event.currentTarget),
  }:{};
@@ -57,10 +58,10 @@ function TaskStatusRow({label,workerCount,running,archived,onReference,onOpen,ar
  </div>;
 }
 type TaskLocation={taskId:string;threadId:string;readEpoch?:string};
-type ListProps={connected:boolean;refreshKey:unknown;running?:ReadonlySet<string>;onReference?:(value:TaskReference)=>void;location?:TaskLocation;onLocated?:()=>void;onOpen?:(task:OverviewTask,trigger:HTMLElement)=>void};
+type ListProps={activeTaskId?:string;connected:boolean;refreshKey:unknown;running?:ReadonlySet<string>;onReference?:(value:TaskReference)=>void;location?:TaskLocation;onLocated?:()=>void;onOpen?:(task:OverviewTask,trigger:HTMLElement)=>void};
 type TaskRead=ReturnType<typeof useTaskStatusData>;
-function TaskSection({archived,connected,read,tasks,tail,running,onReference,onOpen,onArchive,archiving}:{
- archived:boolean;connected:boolean;read:TaskRead;tasks:OverviewTask[];tail:React.RefObject<HTMLDivElement|null>;
+function TaskSection({archived,activeTaskId,connected,read,tasks,tail,running,onReference,onOpen,onArchive,archiving}:{
+ archived:boolean;activeTaskId?:string;connected:boolean;read:TaskRead;tasks:OverviewTask[];tail:React.RefObject<HTMLDivElement|null>;
  running?:ReadonlySet<string>;onReference?:ListProps['onReference'];onOpen?:ListProps['onOpen'];
  onArchive?:(task:OverviewTask)=>void;archiving?:ReadonlySet<string>;
 }){
@@ -80,7 +81,7 @@ function TaskSection({archived,connected,read,tasks,tail,running,onReference,onO
     reason:task.archiveBlocker?archiveReason(task.archiveBlocker):null,pending:archiving?.has(task.id)===true,activate:()=>onArchive(task),
    }:undefined;
    return <section key={task.id} id={'task-'+encodeURIComponent(task.id)} data-todo-id={task.id} aria-label={title} tabIndex={-1}>
-    <TaskStatusRow label={title} workerCount={task.workers.length} running={executing} archived={archived} archive={archive} onOpen={onOpen?trigger=>onOpen(task,trigger):undefined}
+    <TaskStatusRow label={title} workerCount={task.workers.length} running={executing} archived={archived} active={task.id===activeTaskId} archive={archive} onOpen={onOpen?trigger=>onOpen(task,trigger):undefined}
      onReference={onReference&&!stale?()=>onReference({taskId:task.id,version:task.headVersion,title}):undefined}/>
     {archived&&task.archiveReviewIssue&&<p className="status-archive-notice" role="status">{task.archiveReviewIssue==='failed'?'归档复核失败，事项已归档。':'归档复核结果待确认。'}</p>}
    </section>;
@@ -91,7 +92,7 @@ function TaskSection({archived,connected,read,tasks,tail,running,onReference,onO
  </section>;
 }
 
-function TaskList({connected,refreshKey,running,onReference,onOpen,location,onLocated,archiveScope}:ListProps&{archiveScope?:{threadId:string;readEpoch:string}}){
+function TaskList({activeTaskId,connected,refreshKey,running,onReference,onOpen,location,onLocated,archiveScope}:ListProps&{archiveScope?:{threadId:string;readEpoch:string}}){
  const [archived,setArchived]=useState(false);
  const list=useRef<HTMLDivElement>(null);
  const beforeArchive=useRef<ReturnType<typeof readAnchor>>(null);
@@ -276,24 +277,24 @@ function TaskList({connected,refreshKey,running,onReference,onOpen,location,onLo
   {locationError&&<p role="status">暂时无法定位所引用的事项。</p>}
   <div className="status-archive-notice" role="status">{archiveNotice}</div>
   {target?<><button type="button" className={ghostButton+' min-h-11 px-2 text-xs'} onClick={()=>{setTarget(null);list.current?.focus({preventScroll:true});}}>返回事项列表</button>
-   <TaskSection archived={target.view==='archived'} connected={connected} read={{...current,data:target.data,reading:null,failure:null,stale:!connected}}
+   <TaskSection activeTaskId={activeTaskId} archived={target.view==='archived'} connected={connected} read={{...current,data:target.data,reading:null,failure:null,stale:!connected}}
     tasks={target.view==='visible'?target.data.tasks.filter(stillCurrent):target.data.tasks} tail={currentTail}
     running={running} onReference={onReference} onOpen={onOpen} onArchive={onArchive} archiving={archiving}/>
   </>:<>
-  <TaskSection archived={false} connected={connected} read={current} tail={currentTail} running={running} onReference={onReference} onOpen={onOpen}
+  <TaskSection activeTaskId={activeTaskId} archived={false} connected={connected} read={current} tail={currentTail} running={running} onReference={onReference} onOpen={onOpen}
    onArchive={onArchive} archiving={archiving} tasks={currentTasks.filter(task=>stillCurrent(task)&&task.revision>=(archivedRevisions.get(task.id)??-1))}/>
   <div ref={archiveGroup}>
    <Collapsible.Root open={archived} onOpenChange={value=>{if(value)beforeArchive.current=readAnchor();setArchived(value);}}>
     <Collapsible.Trigger ref={archiveToggle} className={ghostButton+' status-archive-toggle min-h-11 w-full gap-1 px-1.5 text-xs'}>
      已归档<ChevronRightIcon aria-hidden="true" className={cn('size-3',archived&&'rotate-90')}/>
     </Collapsible.Trigger>
-    <Collapsible.Panel>{archived&&<TaskSection archived connected={connected} read={history} tail={archiveTail} onReference={onReference} onOpen={onOpen}
+    <Collapsible.Panel>{archived&&<TaskSection activeTaskId={activeTaskId} archived connected={connected} read={history} tail={archiveTail} onReference={onReference} onOpen={onOpen}
      tasks={archivedTasks.filter(task=>task.revision>(currentRevisions.get(task.id)??-1))}/>}</Collapsible.Panel>
    </Collapsible.Root>
   </div></>}
  </div>;
 }
-export function TaskStatusPopover({state,connected,refreshKey,asideContainer,wide,pinned,onPinnedChange,previewModal,onBeforeLayoutChange,onReference,onOpen,location,onLocated}:Omit<ListProps,'running'|'onReference'> & {state:WebState;asideContainer:HTMLElement|null;wide:boolean;pinned:boolean;onPinnedChange:(open:boolean)=>void;previewModal:boolean;onBeforeLayoutChange:()=>void;onReference?:(value:TaskReference)=>boolean}){
+export function TaskStatusPopover({state,activeTaskId,connected,refreshKey,asideContainer,wide,pinned,onPinnedChange,previewModal,onBeforeLayoutChange,onReference,onOpen,location,onLocated}:Omit<ListProps,'running'|'onReference'> & {state:WebState;asideContainer:HTMLElement|null;wide:boolean;pinned:boolean;onPinnedChange:(open:boolean)=>void;previewModal:boolean;onBeforeLayoutChange:()=>void;onReference?:(value:TaskReference)=>boolean}){
  const [popupOpen,setPopupOpen]=useState(false);
  const open=wide?pinned:popupOpen&&!previewModal;
  const focusComposer=useRef(false);
@@ -306,7 +307,7 @@ export function TaskStatusPopover({state,connected,refreshKey,asideContainer,wid
  const running=useMemo(()=>state.runningTaskIds&&new Set(state.runningTaskIds),[state.runningTaskIds]);
  const count=connected?running?.size:undefined;
  const title=count===undefined?(running?'工作状态，运行数量待核实':'工作状态'):count?'工作状态，'+count+' 项事项运行中':'工作状态，无运行中事项';
- const content=<TaskList key={state.threadId+':'+(state.history?.readEpoch??'legacy')} connected={connected} refreshKey={state.taskOverviewRevision??refreshKey}
+ const content=<TaskList activeTaskId={activeTaskId} key={state.threadId+':'+(state.history?.readEpoch??'legacy')} connected={connected} refreshKey={state.taskOverviewRevision??refreshKey}
   archiveScope={state.features?.taskArchive&&state.history&&state.threadId?{threadId:state.threadId,readEpoch:state.history.readEpoch}:undefined}
   running={running} onOpen={onOpen&&((task,trigger)=>{if(!wide)setPopupOpen(false);onOpen(task,wide?trigger:document.getElementById('task-status-trigger')??trigger);})} location={scopedLocation} onLocated={onLocated} onReference={onReference&&((ref)=>{
    if(onReference(ref)&&!wide){focusComposer.current=true;setPopupOpen(false);}

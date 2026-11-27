@@ -1,6 +1,7 @@
 @import "tailwindcss" source(none);
 @source "./sources.tsx";
 @source "./surfaces.ts";
+@custom-variant dark (&:where(html[data-theme="dark"] *));
 @theme inline {
   --color-foreground: var(--ink);
   --color-muted-foreground: var(--muted);

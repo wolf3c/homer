@@ -564,7 +564,7 @@
     }
   }
 [data-slot="sources"] .dark\:bg-foreground\/\[0\.06\], [data-slot="sources"]:is(.dark\:bg-foreground\/\[0\.06\]) {
-    @media (prefers-color-scheme: dark) {
+    &:where(html[data-theme="dark"] *) {
       background-color: var(--ink);
       @supports (color: color-mix(in lab, red, red)) {
         background-color: color-mix(in oklab, var(--ink) 6%, transparent);
@@ -572,17 +572,17 @@
     }
   }
 [data-slot="sources"] .dark\:bg-popover, [data-slot="sources"]:is(.dark\:bg-popover) {
-    @media (prefers-color-scheme: dark) {
+    &:where(html[data-theme="dark"] *) {
       background-color: var(--surface);
     }
   }
 [data-slot="sources"] .dark\:ring-popover, [data-slot="sources"]:is(.dark\:ring-popover) {
-    @media (prefers-color-scheme: dark) {
+    &:where(html[data-theme="dark"] *) {
       --tw-ring-color: var(--surface);
     }
   }
 [data-slot="sources"] .dark\:hover\:bg-foreground\/\[0\.09\], [data-slot="sources"]:is(.dark\:hover\:bg-foreground\/\[0\.09\]) {
-    @media (prefers-color-scheme: dark) {
+    &:where(html[data-theme="dark"] *) {
       &:hover {
         @media (hover: hover) {
           background-color: var(--ink);

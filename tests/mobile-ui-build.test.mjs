@@ -15,19 +15,26 @@ test('App bundles the original chat as local HTML without external executable or
   assert.doesNotMatch(html,/<script[^>]+src=|<link[^>]+(?:stylesheet|modulepreload)/i);
   assert.doesNotMatch(html,/url\(["']?(?:\.\/|\/assets\/)/);
   assert.ok(html.length>10000);
+  assert.match(html,/html\[data-theme=(?:"dark"|dark)\]\[data-mobile\]/);
+  assert.match(html,/:where\(html\[data-theme=(?:"dark"|dark)\] \*\)/);
   assert.doesNotMatch(html,/impeccable-live-start|localhost:8400\/live\.js/);
   const notices=html.match(/<script type="application\/json" id="homer-third-party-notices">([\s\S]*?)<\/script>/)?.[1];
   assert.ok(notices,"third-party licenses must travel inside the embedded page");
   assert.equal(JSON.parse(notices),readFileSync(out+'/assets/task-status-NOTICES.txt','utf8'));
   assert.match(JSON.parse(notices),/PolyForm Shield License 1\.0\.0/);
   assert.equal(readFileSync(out+'/chat.mjs','utf8').startsWith('export default '),true);
-  const browser=await chromium.launch({channel:'chrome',headless:true});
+  const browser=await chromium.launch({channel:'chrome',headless:true,args:['--use-mock-keychain']});
   try{
-   const page=await browser.newPage({viewport:{width:393,height:852}}),errors=[];
+   const page=await browser.newPage({viewport:{width:393,height:852},colorScheme:'light'}),errors=[];
    page.on('pageerror',error=>errors.push(error.message));
-   await page.addInitScript(()=>{window.__homerMobileNonce='synthetic-test';window.__homerMobileUpdate={version:'0.1.2',openError:false};window.__messages=[];window.ReactNativeWebView={postMessage:value=>window.__messages.push(JSON.parse(value))};});
+   await page.addInitScript(()=>{window.__homerMobileNonce='synthetic-test';window.__homerMobileUpdate={version:'0.1.2',openError:false};window.__messages=[];window.ReactNativeWebView={postMessage:value=>{
+     const message=JSON.parse(value);window.__messages.push(message);
+     if(message.type==='appearance-ready')window.dispatchEvent(new CustomEvent('homer-mobile-appearance',{detail:{document:'synthetic-document',appearance:{preference:'dark',theme:'dark'}}}));
+    }};});
    await page.goto(pathToFileURL(resolve(out,'index.html')).href);
    await page.getByRole('textbox').first().waitFor();
+   assert.deepEqual(await page.evaluate(()=>({theme:document.documentElement.dataset.theme,scheme:getComputedStyle(document.documentElement).colorScheme,canvas:getComputedStyle(document.querySelector('.conversation')).backgroundColor})),{theme:'dark',scheme:'dark',canvas:'rgb(0, 0, 0)'});
+   assert.equal(await page.evaluate(()=>window.__messages.filter(message=>message.type==='appearance-applied').length),1);
    const notice=page.getByRole('complementary',{name:'版本更新'});
    await notice.getByText('有新版本 0.1.2').waitFor();
    assert.equal(await notice.evaluate(element=>element.previousElementSibling.className),'conversation-header');
@@ -40,6 +47,7 @@ test('App bundles the original chat as local HTML without external executable or
    await notice.getByText('未能打开下载页，请重试。').waitFor();
    await notice.getByRole('button',{name:'前往更新'}).click();
    await page.setViewportSize({width:390,height:844});
+   mkdirSync('.codex/scratch/mobile-update-implementation-20261103',{recursive:true});
    await page.screenshot({path:'.codex/scratch/mobile-update-implementation-20261103/update-390.png'});
    const settings=page.getByRole('button',{name:'设置'}),brand=page.locator('.header-name img'),preview=page.getByRole('button',{name:'预览'});
    const [settingsBox,brandBox,previewBox]=await Promise.all([settings.boundingBox(),brand.boundingBox(),preview.boundingBox()]);
@@ -48,6 +56,22 @@ test('App bundles the original chat as local HTML without external executable or
    assert.equal(await settings.evaluate(element=>element.closest('.header-actions')!==null),true);
    await settings.click();
    const settingsPage=page.getByRole('dialog',{name:'设置'});await settingsPage.waitFor();
+   const dark=settingsPage.getByRole('radio',{name:'深色',exact:true}),light=settingsPage.getByRole('radio',{name:'浅色',exact:true});
+   assert.equal(await dark.isChecked(),true);
+   await light.press('Space');
+   await page.waitForFunction(()=>window.__messages.some(message=>message.type==='appearance-save'));
+   assert.equal(await dark.isDisabled(),true);
+   assert.equal(await dark.isChecked(),true);
+   await page.evaluate(()=>window.dispatchEvent(new CustomEvent('homer-mobile-appearance',{detail:{document:'synthetic-document',appearance:{preference:'dark',theme:'dark'},request:1,failed:true}})));
+   await settingsPage.getByRole('alert').waitFor();
+   assert.equal(await dark.isChecked(),true);assert.equal(await dark.isEnabled(),true);
+   assert.equal(await light.evaluate(input=>input===document.activeElement),true);
+   await light.press('Space');
+   await page.waitForFunction(()=>window.__messages.some(message=>message.type==='appearance-save'&&message.request===2));
+   await page.evaluate(()=>window.dispatchEvent(new CustomEvent('homer-mobile-appearance',{detail:{document:'synthetic-document',appearance:{preference:'light',theme:'light'},request:2}})));
+   assert.equal(await light.isChecked(),true);
+   assert.equal(await light.evaluate(input=>input===document.activeElement),true);
+   assert.equal(await page.evaluate(()=>document.documentElement.dataset.theme),'light');
    for(const name of ['完成','重新扫码','隐私政策']){const box=await settingsPage.getByRole('button',{name}).boundingBox();assert.ok(box.width>=44&&box.height>=44);}
    await settingsPage.getByRole('button',{name:'重新扫码'}).click();
    assert.deepEqual(await page.evaluate(()=>window.__messages.filter(message=>message.type==='open-scanner')),[{type:'open-scanner',nonce:'synthetic-test'}]);
@@ -79,7 +103,7 @@ test('bundled mobile HTML preview initializes its sandboxed srcdoc shell from th
  const server=createServer((_,response)=>response.writeHead(200,{'Content-Type':'text/html'}).end('<!doctype html><iframe title="outer" sandbox="allow-scripts"></iframe>'));
  server.listen(0,'127.0.0.1');await once(server,'listening');let browser;
  try{
-  browser=await chromium.launch({channel:'chrome',headless:true});const page=await browser.newPage();
+  browser=await chromium.launch({channel:'chrome',headless:true,args:['--use-mock-keychain']});const page=await browser.newPage();
   await page.goto('http://127.0.0.1:'+server.address().port);
   await page.evaluate(shell=>new Promise(resolve=>{
    const frame=document.querySelector('iframe');window.__previewReady=false;

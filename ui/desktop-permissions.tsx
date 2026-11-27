@@ -1,3 +1,4 @@
+import {AppearanceSettings,type DesktopAppearance} from './appearance';
 import {useCallback,useEffect,useId,useImperativeHandle,useLayoutEffect,useRef,useState,type KeyboardEvent,type Ref} from 'react';
 import homerLogo from '../assets/branding/odysseus-20261030/homer-odysseus-64.png';
 import type {NativeUsageSnapshot} from '../src/native-account';
@@ -24,7 +25,7 @@ type ActionResult={supported:false}|{ok:boolean;code?:string};
 type PermissionsBridge={check:()=>Promise<PermissionState>;openSystemSettings:(target?:'screen'|'location')=>Promise<ActionResult>};
 type CaptureShortcutState={shortcut:string;defaultShortcut:string;active:boolean;error?:'invalid'|'reserved'|'unavailable'|'save_failed'};
 export type CaptureShortcutBridge={platform?:'win32';getShortcut:()=>Promise<CaptureShortcutState>;setShortcut:(shortcut:string|null)=>Promise<CaptureShortcutState>};
-declare global{interface Window{homerDesktopPermissions?:PermissionsBridge;homerDesktopSettings?:{onOpen:(callback:(target?:'permissions')=>void)=>()=>void;getVersion?:()=>Promise<string>;openAboutLink?:(link:AboutLink)=>Promise<void>};}}
+declare global{interface Window{homerDesktopPermissions?:PermissionsBridge;homerDesktopSettings?:Partial<DesktopAppearance>&{onOpen:(callback:(target?:'permissions')=>void)=>()=>void;getVersion?:()=>Promise<string>;openAboutLink?:(link:AboutLink)=>Promise<void>};}}
 
 export type DesktopNotice={kind:'message'|'interaction'|'pairing';id:string;threadId:string};
 type NotificationPreferences={message:boolean;attention:boolean};
@@ -77,6 +78,7 @@ export function DesktopSettings({ref,onVisibilityChange,onCaptureRecordingChange
  const opener=useRef<HTMLElement|null>(null),feedbackClose=useRef(false);
  const currentView=useRef(view);currentView.current=view;
  const captureAvailable=!!window.homerDesktopCapture?.getShortcut&&!!window.homerDesktopCapture.setShortcut;
+ const appearanceAvailable=!!window.homerDesktopSettings?.saveAppearance;
  const aboutLink=window.homerDesktopSettings?.openAboutLink;
  const tourAvailable=!!window.homerDesktopFeatureTour;
  const openSettings=useCallback((target?:'permissions')=>{
@@ -109,6 +111,7 @@ export function DesktopSettings({ref,onVisibilityChange,onCaptureRecordingChange
       {captureAvailable&&<Tabs.Tab value="capture" ref={panel==='capture'?tab:undefined}><Scan size={18} aria-hidden/>截图批注</Tabs.Tab>}
       {window.homerDesktopPower&&<Tabs.Tab value="power" ref={panel==='power'?tab:undefined}><Power size={18} aria-hidden/>电源与唤醒</Tabs.Tab>}
       {window.homerDesktopNotifications&&<Tabs.Tab value="notifications" ref={panel==='notifications'?tab:undefined}><Bell size={18} aria-hidden/>通知</Tabs.Tab>}
+      {appearanceAvailable&&<Tabs.Tab value="appearance" ref={panel==='appearance'?tab:undefined}>外观</Tabs.Tab>}
       <Tabs.Tab value="mobile" ref={panel==='mobile'?tab:undefined}><Smartphone size={18}/>移动设备</Tabs.Tab>
       {window.homerDesktopChatApps&&<Tabs.Tab value="chat-apps" ref={panel==='chat-apps'?tab:undefined}><Link2 size={18}/>连接聊天应用</Tabs.Tab>}
       {aboutLink&&<Tabs.Tab value="about" ref={panel==='about'?tab:undefined}><Info size={18} aria-hidden/>关于</Tabs.Tab>}
@@ -119,6 +122,7 @@ export function DesktopSettings({ref,onVisibilityChange,onCaptureRecordingChange
       {captureAvailable&&<Tabs.Panel value="capture">{open&&panel==='capture'&&<DesktopCaptureSettings onRecordingChange={onCaptureRecordingChange}/>}</Tabs.Panel>}
       {window.homerDesktopPower&&<Tabs.Panel value="power">{open&&panel==='power'&&<DesktopPowerSettings/>}</Tabs.Panel>}
       {window.homerDesktopNotifications&&<Tabs.Panel value="notifications">{open&&panel==='notifications'&&<DesktopNotificationSettings/>}</Tabs.Panel>}
+      {appearanceAvailable&&<Tabs.Panel value="appearance">{open&&panel==='appearance'&&<AppearanceSettings/>}</Tabs.Panel>}
       <Tabs.Panel value="mobile">{open&&panel==='mobile'&&<MobileDeviceSettings pairingTarget={pairingTarget}/>}</Tabs.Panel>
       {window.homerDesktopChatApps&&<Tabs.Panel value="chat-apps">{open&&panel==='chat-apps'&&<DesktopChatApps/>}</Tabs.Panel>}
       {aboutLink&&<Tabs.Panel value="about">{open&&panel==='about'&&<DesktopAbout openLink={aboutLink}

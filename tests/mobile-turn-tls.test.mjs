@@ -57,7 +57,10 @@ for(const blockedUdp of [true,false])test(blockedUdp
   page.setDefaultTimeout(26000);
   await page.addInitScript(()=>{
    window.__homerMobileNonce='synthetic'; window.__qaMessages=[];
-   window.ReactNativeWebView={postMessage:value=>window.__qaMessages.push(JSON.parse(value))};
+   window.ReactNativeWebView={postMessage:value=>{
+    const message=JSON.parse(value);window.__qaMessages.push(message);
+    if(message.type==='appearance-ready')window.dispatchEvent(new CustomEvent('homer-mobile-appearance',{detail:{document:'synthetic-document',appearance:{preference:'system',theme:'light'}}}));
+   }};
    const Parent=window.RTCPeerConnection;
    window.RTCPeerConnection=class extends Parent{constructor(...args){super(...args);window.__qaPeer=this;}};
   });

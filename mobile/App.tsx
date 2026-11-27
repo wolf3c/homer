@@ -1,5 +1,5 @@
-import {useEffect,useRef,useState} from 'react';
-import {ActivityIndicator,Alert,AppState,Image,Linking,Modal,PermissionsAndroid,Platform,Pressable,StatusBar,StyleSheet,Text,View} from 'react-native';
+import {useEffect,useLayoutEffect,useRef,useState} from 'react';
+import {ActivityIndicator,Alert,AppState,Image,Linking,Modal,PermissionsAndroid,Platform,Pressable,StatusBar,StyleSheet,Text,View,useColorScheme} from 'react-native';
 import {SafeAreaProvider,SafeAreaView} from 'react-native-safe-area-context';
 import {CameraView,useCameraPermissions} from 'expo-camera';
 import * as SecureStore from 'expo-secure-store';
@@ -17,6 +17,10 @@ import {localNetworkAccess} from './local-network.mjs';
 
 const storageKey='homer.mobile-pairing';
 const cancelKey='homer.mobile-cancel';
+const appearanceKey='homer.mobile-appearance';
+type Preference='light'|'dark'|'system';
+const isPreference=(value:unknown):value is Preference=>value==='light'||value==='dark'||value==='system';
+type AppearanceReceipt={document:string;request:number;failed?:true};
 const source={html:chatHtml,baseUrl:LOCAL_ORIGIN+'/'};
 const updateKey=()=>`homer.mobile-update-dismissed.stable.${Platform.OS}`;
 let startupUpdate:Promise<MobileUpdate|null>|undefined;
@@ -37,8 +41,23 @@ async function checkForUpdate():Promise<MobileUpdate|null>{
   return availableUpdate(await fetchRelease(local.platform),local,dismissed);
  }catch{return null;}finally{clearTimeout(timer);}
 }
-export default function App(){return <SafeAreaProvider><StatusBar barStyle="dark-content"/><Client/></SafeAreaProvider>;}
-function Client(){
+export default function App(){
+ const [preference,setPreference]=useState<Preference>();
+ useEffect(()=>{
+  let active=true;
+  void SecureStore.getItemAsync(appearanceKey).then<Preference,Preference>(value=>isPreference(value)?value:'system',()=>'system')
+   .then(value=>{if(active)setPreference(value);});
+  return()=>{active=false;};
+ },[]);
+ return <SafeAreaProvider>{preference&&<Client initialPreference={preference}/>}</SafeAreaProvider>;
+}
+function Client({initialPreference}:{initialPreference:Preference}){
+ const system=useColorScheme();
+ const [{preference,receipt},confirmAppearance]=useState<{preference:Preference;receipt?:AppearanceReceipt}>({preference:initialPreference});
+ const theme=preference==='system'?(system==='dark'?'dark':'light'):preference;
+ const colors=palettes[theme],styles=appearanceStyles[theme];
+ const [appearanceApplied,setAppearanceApplied]=useState(false);
+ const documentId=useRef<string|undefined>(undefined),webUrl=useRef(source.baseUrl),appearanceSaving=useRef(false);
  const [uri]=useState(LOCAL_ORIGIN+'/'),[loading,setLoading]=useState(true),[webFailed,setWebFailed]=useState(false),[scanning,setScanning]=useState(false),[scanError,setScanError]=useState(false),[error,setError]=useState(''),[page,setPage]=useState(0);
  const [status,setStatus]=useState<ConnectionStatus>('restoring'),[wasConnected,setWasConnected]=useState(false),[canRestore,setCanRestore]=useState(false);
  const [update,setUpdate]=useState<MobileUpdate|null>(null),[openError,setOpenError]=useState(false),[updateBusy,setUpdateBusy]=useState(false),[pickerBusy,setPickerBusy]=useState(false);
@@ -49,6 +68,34 @@ function Client(){
  const updateVisible=!!update&&!scanning&&!updateBusy&&!pickerBusy&&!['restoring','pending','saving','save-error','cancelling','cancel-error','cancel-approved','cancel-manual'].includes(status)&&!replacing.current;
  const updateSnapshot=updateVisible?{version:update!.version,openError}:null;
  const snapshot=useRef(updateSnapshot);snapshot.current=updateSnapshot;
+ function beginWebLoad(url:string,loading:boolean){
+  const previous=webUrl.current;
+  webUrl.current=url;
+  // Android also reports completed in-page anchor jumps as load starts,
+  // without a corresponding load end. Keep the current document and connection.
+  if(Platform.OS==='android'&&loaded.current&&!loading&&url!==previous&&url.split('#')[0]===previous.split('#')[0])return;
+  loaded.current=false;documentId.current=randomUUID();setAppearanceApplied(false);setPickerBusy(false);setLoading(true);setWebFailed(false);
+ }
+ function endWebLoad(url:string){
+  webUrl.current=url;
+  documentId.current??=randomUUID();loaded.current=true;setLoading(false);syncAppearance();connect();
+ }
+ function syncAppearance(result?:AppearanceReceipt){
+  if(!loaded.current||!documentId.current)return;
+  const detail={appearance:{preference,theme},document:documentId.current,...(result?.document===documentId.current?{request:result.request,failed:result.failed}:{})};
+  web.current?.injectJavaScript('window.dispatchEvent(new CustomEvent("homer-mobile-appearance",{detail:'+JSON.stringify(detail)+'}));true;');
+ }
+ useLayoutEffect(()=>{syncAppearance(receipt);},[preference,theme,receipt]);
+ async function saveAppearance(next:Preference,result:AppearanceReceipt){
+  if(appearanceSaving.current){syncAppearance({...result,failed:true});return;}
+  appearanceSaving.current=true;
+  try{
+   await SecureStore.setItemAsync(appearanceKey,next);
+   if(active.current)confirmAppearance({preference:next,receipt:result});
+  }catch{
+   if(active.current)confirmAppearance(current=>({...current,receipt:{...result,failed:true}}));
+  }finally{appearanceSaving.current=false;}
+ }
  function syncUpdate(){if(loaded.current)web.current?.injectJavaScript('window.__homerMobileNonce='+JSON.stringify(nonce.current)+';window.__homerMobileUpdate='+JSON.stringify(snapshot.current)+';window.dispatchEvent(new Event("homer-mobile-update"));true;');}
  function connect(){if(!loaded.current||!bindingReady.current)return;web.current?.injectJavaScript('window.__homerMobileNonce='+JSON.stringify(nonce.current)+';window.dispatchEvent(new CustomEvent("homer-mobile-connect",{detail:'+JSON.stringify(binding.current?.invitation?{...binding.current,deviceName:Device.deviceName}:binding.current??null)+'}));true;');syncUpdate();}
  async function dismissUpdate(){
@@ -105,6 +152,14 @@ function Client(){
    const item=JSON.parse(data);
    // The local module can become ready after WKWebView's load-end event.
    if(item.type==='ready'){connect();return;}
+   if(item.type==='appearance-ready'){syncAppearance();return;}
+   if(item.type==='appearance-applied'||item.type==='appearance-save'){
+    if(!loaded.current||!documentId.current||item.document!==documentId.current)return;
+    if(item.type==='appearance-applied')setAppearanceApplied(true);
+    else if(isPreference(item.preference)&&Number.isSafeInteger(item.request)&&item.request>0)
+     void saveAppearance(item.preference,{document:item.document,request:item.request});
+    return;
+   }
    if(item.nonce!==nonce.current)return;
    if(item.type==='update-busy'&&typeof item.busy==='boolean'){setPickerBusy(item.busy);return;}
    if(item.type==='update-dismiss'){void dismissUpdate();return;}
@@ -194,35 +249,37 @@ function Client(){
  const failChatPage=()=>{loaded.current=false;setLoading(false);setWebFailed(true);setError('聊天页面加载失败，请重试。');};
  const privacyLink=<Pressable accessibilityRole="link" onPress={openPrivacy} style={styles.privacyLink}><Text style={styles.privacyText}>隐私政策</Text></Pressable>;
  const screen=connectionScreen(status,wasConnected);
+ const showWeb=screen==='chat'&&appearanceApplied&&!webFailed;
  const chatNotice:Partial<Record<ConnectionStatus,string>>={connecting:'正在连接电脑…',pending:'请在电脑确认绑定这台设备。',denied:'设备未获批准或已停用，请在电脑检查设备状态。',version:'App 与电脑版本不匹配，请更新后重试。',unavailable:'暂时无法连接电脑，正在自动重试。','invitation-expired':'二维码已失效，请在电脑重新生成后扫码。','approval-timeout':'等待确认已超时，请在电脑重新生成二维码后扫码。','pairing-busy':'已有待确认请求，请在电脑处理后重新生成二维码并扫码。'};
  return <SafeAreaView style={styles.page} edges={['top','bottom','left','right']}>
+  <StatusBar barStyle={theme==='dark'?'light-content':'dark-content'}/>
   {(screen!=='chat'||webFailed)&&<View style={styles.toolbar}><View style={styles.brand}>{screen!=='chat'&&<Image source={require('../assets/branding/odysseus-20261030/homer-odysseus-64.png')} accessible={false} style={styles.brandImage}/>}<Text style={styles.title}>Homer</Text></View>{screen==='chat'&&<Pressable accessibilityRole="button" onPress={beginScan} style={({pressed})=>[styles.scanButton,pressed&&styles.scanButtonPressed]}><Text style={styles.scanButtonText}>重新扫码</Text></Pressable>}</View>}
   {(screen!=='chat'||webFailed)&&updateVisible&&<View style={styles.updateNotice}><View style={styles.updateRow}><Text style={styles.updateText}>有新版本 {update!.version}</Text><Pressable accessibilityRole="link" onPress={()=>void openUpdate()} style={styles.button}><Text style={styles.buttonText}>前往更新</Text></Pressable><Pressable accessibilityRole="button" accessibilityLabel="关闭更新提示" onPress={()=>void dismissUpdate()} style={styles.updateClose}><Text style={styles.buttonText}>×</Text></Pressable></View>{openError&&<Text accessibilityLiveRegion="polite" style={styles.updateError}>未能打开下载页，请重试。</Text>}</View>}
   <View style={styles.web}>
-   <View style={[styles.web,screen!=='chat'&&styles.hiddenWeb]} pointerEvents={screen==='chat'?'auto':'none'} accessibilityElementsHidden={screen!=='chat'} importantForAccessibility={screen==='chat'?'auto':'no-hide-descendants'}>
-   <WebView<object> key={page} ref={web} source={source} style={styles.web} originWhitelist={['*']} incognito={false} cacheEnabled={false} thirdPartyCookiesEnabled={false} sharedCookiesEnabled={false} setSupportMultipleWindows={false}
+   <View style={[styles.web,screen!=='chat'&&styles.hiddenWeb]} pointerEvents={showWeb?'auto':'none'} accessibilityElementsHidden={!showWeb} importantForAccessibility={showWeb?'auto':'no-hide-descendants'}>
+   <WebView<object> key={page} ref={web} source={source} style={[styles.web,!showWeb&&styles.transparent]} originWhitelist={['*']} incognito={false} cacheEnabled={false} thirdPartyCookiesEnabled={false} sharedCookiesEnabled={false} setSupportMultipleWindows={false}
     onShouldStartLoadWithRequest={request=>{const route=navigation(request.url,LOCAL_ORIGIN,request.isTopFrame!==false);if(route==='external')void Linking.openURL(request.url).catch(()=>setError('无法打开外部链接。'));return route==='internal';}}
     onMessage={({nativeEvent})=>void message(nativeEvent.data,nativeEvent.url)}
     onOpenWindow={({nativeEvent})=>{const route=navigation(nativeEvent.targetUrl,LOCAL_ORIGIN);if(route==='external')void Linking.openURL(nativeEvent.targetUrl).catch(()=>setError('无法打开外部链接。'));else if(route==='internal')web.current?.injectJavaScript('location.assign('+JSON.stringify(nativeEvent.targetUrl)+');true;');}}
-    onLoadStart={()=>{loaded.current=false;setPickerBusy(false);setLoading(true);setWebFailed(false);}} onLoadEnd={()=>{loaded.current=true;setLoading(false);connect();}}
+    onLoadStart={({nativeEvent})=>beginWebLoad(nativeEvent.url,nativeEvent.loading)} onLoadEnd={({nativeEvent})=>endWebLoad(nativeEvent.url)}
     onError={failChatPage} onContentProcessDidTerminate={failChatPage} onRenderProcessGone={failChatPage}
     onHttpError={event=>{if(event.nativeEvent.url===uri&&event.nativeEvent.statusCode>=400){setWebFailed(true);setError('主端暂不可用，请稍后重试。');}}}
    />
-   {loading&&<ActivityIndicator style={styles.progress}/>}
+   {!webFailed&&(loading||!appearanceApplied)&&<ActivityIndicator color={colors.ink} style={styles.progress}/>}
    </View>
-   {screen==='loading'&&<ActivityIndicator style={styles.center}/>}
+   {screen==='loading'&&<ActivityIndicator color={colors.ink} style={styles.center}/>}
    {screen==='welcome'&&<View style={styles.flow}><Text accessibilityRole="header" style={styles.heading}>连接你的电脑</Text><Text style={styles.description}>还没有绑定电脑，扫码连接后即可使用 Homer。</Text><View style={styles.bottomAction}>{primary('开始扫码',beginScan)}</View></View>}
-   {screen==='connecting'&&<View style={styles.flow}><Text accessibilityRole="header" style={styles.heading}>正在连接电脑</Text><Text style={styles.description}>请保持电脑上的 Homer 运行。</Text><View style={styles.stateBox}><ActivityIndicator size="small" color="#30302e"/><Text style={styles.stateText}>正在连接</Text></View></View>}
-   {screen==='pending'&&<View style={styles.flow}><Text style={styles.eyebrow}>已扫码 · 还差一步</Text><Text accessibilityRole="header" style={styles.heading}>请在电脑确认绑定</Text><Text style={styles.description}>请在电脑上查看设备名称并确认绑定。</Text><View style={styles.stateBox}><ActivityIndicator size="small" color="#30302e"/><Text style={styles.stateText}>正在等待电脑确认</Text></View>{button('重新扫码',beginScan)}</View>}
+   {screen==='connecting'&&<View style={styles.flow}><Text accessibilityRole="header" style={styles.heading}>正在连接电脑</Text><Text style={styles.description}>请保持电脑上的 Homer 运行。</Text><View style={styles.stateBox}><ActivityIndicator size="small" color={colors.ink}/><Text style={styles.stateText}>正在连接</Text></View></View>}
+   {screen==='pending'&&<View style={styles.flow}><Text style={styles.eyebrow}>已扫码 · 还差一步</Text><Text accessibilityRole="header" style={styles.heading}>请在电脑确认绑定</Text><Text style={styles.description}>请在电脑上查看设备名称并确认绑定。</Text><View style={styles.stateBox}><ActivityIndicator size="small" color={colors.ink}/><Text style={styles.stateText}>正在等待电脑确认</Text></View>{button('重新扫码',beginScan)}</View>}
    {screen==='denied'&&<View style={styles.flow}><Text accessibilityRole="header" style={styles.heading}>设备未获批准或已停用</Text><Text style={styles.description}>请在电脑的「设置 → 移动设备」中检查设备状态，或重新生成二维码后扫码。</Text>{primary('重新扫码',beginScan)}</View>}
    {screen==='invitation-expired'&&<View style={styles.flow}><Text accessibilityRole="header" style={styles.heading}>二维码已失效</Text><Text style={styles.description}>请在电脑的「设置 → 移动设备」中重新生成二维码，然后扫码。</Text>{primary('重新扫码',beginScan)}</View>}
    {screen==='approval-timeout'&&<View style={styles.flow}><Text accessibilityRole="header" style={styles.heading}>等待确认已超时</Text><Text style={styles.description}>请在电脑的「设置 → 移动设备」中重新生成二维码，然后扫码。</Text>{primary('重新扫码',beginScan)}</View>}
    {screen==='pairing-busy'&&<View style={styles.flow}><Text accessibilityRole="header" style={styles.heading}>已有待确认请求</Text><Text style={styles.description}>请在电脑的「设置 → 移动设备」中处理已有请求，或重新生成二维码。要连接这台手机，请扫描新的二维码。</Text>{primary('重新扫码',beginScan)}</View>}
-   {screen==='unavailable'&&<View style={styles.flow}><Text accessibilityRole="header" style={styles.heading}>暂时无法连接电脑</Text><Text style={styles.description}>请确认电脑上的 Homer 正在运行，并检查手机和电脑的网络。</Text><View style={styles.stateBox}><ActivityIndicator size="small" color="#30302e"/><Text style={styles.stateText}>正在自动重试</Text></View><View style={styles.bottomAction}><Pressable accessibilityRole="button" onPress={beginScan} style={styles.secondary}><Text style={styles.secondaryText}>重新扫码</Text></Pressable></View></View>}
+   {screen==='unavailable'&&<View style={styles.flow}><Text accessibilityRole="header" style={styles.heading}>暂时无法连接电脑</Text><Text style={styles.description}>请确认电脑上的 Homer 正在运行，并检查手机和电脑的网络。</Text><View style={styles.stateBox}><ActivityIndicator size="small" color={colors.ink}/><Text style={styles.stateText}>正在自动重试</Text></View><View style={styles.bottomAction}><Pressable accessibilityRole="button" onPress={beginScan} style={styles.secondary}><Text style={styles.secondaryText}>重新扫码</Text></Pressable></View></View>}
    {screen==='version'&&<View style={styles.flow}><Text accessibilityRole="header" style={styles.heading}>版本不匹配</Text><Text style={styles.description}>App 与电脑上的 Homer 版本不匹配，请更新后重试。</Text>{button('重新扫码',beginScan)}</View>}
-   {screen==='saving'&&<View style={styles.flow}><Text accessibilityRole="header" style={styles.heading}>正在保存连接</Text><Text style={styles.description}>电脑已确认，请稍候。</Text><ActivityIndicator size="small" color="#30302e"/></View>}
+   {screen==='saving'&&<View style={styles.flow}><Text accessibilityRole="header" style={styles.heading}>正在保存连接</Text><Text style={styles.description}>电脑已确认，请稍候。</Text><ActivityIndicator size="small" color={colors.ink}/></View>}
    {screen==='save-error'&&<View style={styles.flow}><Text accessibilityRole="header" style={styles.heading}>连接信息未能保存</Text><Text style={styles.description}>请重试保存，成功后即可继续。{canRestore?'也可以返回原连接。':''}</Text>{primary('重新保存',()=>void saveApproved(true))}</View>}
-   {screen==='cancelling'&&<View style={styles.flow}><Text accessibilityRole="header" style={styles.heading}>正在取消绑定</Text><Text style={styles.description}>正在等待新电脑确认，请稍候。</Text><ActivityIndicator size="small" color="#30302e"/></View>}
+   {screen==='cancelling'&&<View style={styles.flow}><Text accessibilityRole="header" style={styles.heading}>正在取消绑定</Text><Text style={styles.description}>正在等待新电脑确认，请稍候。</Text><ActivityIndicator size="small" color={colors.ink}/></View>}
    {screen==='cancel-error'&&<View style={styles.flow}><Text accessibilityRole="header" style={styles.heading}>未能确认取消</Text><Text style={styles.description}>请保持新电脑上的 Homer 运行并重试；也可以先在电脑的「移动设备」中拒绝请求或重新生成二维码。</Text>{primary('重试取消',()=>void cancelReplacement())}{button('我已在电脑处理，返回原连接',()=>void finishCancellation())}</View>}
    {screen==='cancel-approved'&&<View style={styles.flow}><Text accessibilityRole="header" style={styles.heading}>电脑已确认绑定</Text><Text style={styles.description}>请先在新电脑的「移动设备」中删除这次绑定，再重试取消。</Text>{primary('重试取消',()=>void cancelReplacement())}</View>}
    {screen==='cancel-manual'&&<View style={styles.flow}><Text accessibilityRole="header" style={styles.heading}>请先在电脑处理请求</Text><Text style={styles.description}>无法确认请求是否已提交。请在新电脑的「移动设备」中拒绝待确认请求或重新生成二维码。</Text>{primary('我已在电脑处理，返回原连接',()=>void finishCancellation())}</View>}
@@ -230,7 +287,7 @@ function Client(){
    {canRestore&&!['saving','cancelling','cancel-error','cancel-approved','cancel-manual'].includes(screen)&&button('返回原连接',()=>void cancelReplacement())}
   </View>
   {screen==='chat'&&!!chatNotice[status]&&<View style={styles.notice}><Text accessibilityRole="alert" style={styles.message}>{chatNotice[status]}</Text></View>}
-  {!!error&&<View style={styles.notice}><Text accessibilityRole="alert" style={styles.message}>{error}</Text>{button('重试',()=>{loaded.current=false;setError('');setPage(value=>value+1);})}</View>}
+  {!!error&&<View style={styles.notice}><Text accessibilityRole="alert" style={styles.message}>{error}</Text>{button('重试',()=>{loaded.current=false;documentId.current=undefined;setAppearanceApplied(false);setError('');setPage(value=>value+1);})}</View>}
   {(screen!=='chat'||webFailed)&&privacyLink}
   <Modal visible={scanning} animationType="slide" onRequestClose={()=>{if(uri)setScanning(false);}}>
    <SafeAreaProvider>
@@ -248,9 +305,16 @@ function Client(){
   </Modal>
  </SafeAreaView>;
 }
-const styles=StyleSheet.create({
- privacyLink:{minHeight:44,paddingHorizontal:16,alignItems:'center',justifyContent:'center'},privacyText:{fontSize:13,color:'#67645f',textDecorationLine:'underline'},
- updateNotice:{backgroundColor:"#eeece8",borderBottomWidth:StyleSheet.hairlineWidth,borderColor:"#dedbd5"},updateRow:{flexDirection:"row",flexWrap:"wrap",alignItems:"center",paddingLeft:16},updateText:{fontSize:14,color:"#292825",flexGrow:1,flexShrink:1},updateClose:{minWidth:44,minHeight:44,alignItems:"center",justifyContent:"center"},updateError:{fontSize:14,color:"#67645f",paddingHorizontal:16,paddingBottom:10},
- scanButton:{minHeight:44,paddingHorizontal:12,borderWidth:1,borderColor:'#cbc7bf',borderRadius:10,backgroundColor:'#fff',justifyContent:'center',alignItems:'center'},scanButtonPressed:{backgroundColor:'#eeece8'},scanButtonText:{fontSize:15,color:'#30302e'},
- page:{flex:1,backgroundColor:'#f6f5f2'},web:{flex:1,backgroundColor:'#f6f5f2'},hiddenWeb:{position:'absolute',width:'100%',height:'100%',opacity:0},toolbar:{minHeight:48,paddingHorizontal:16,flexDirection:'row',alignItems:'center',justifyContent:'space-between',borderBottomWidth:StyleSheet.hairlineWidth,borderColor:'#dedbd5'},title:{fontSize:18,fontWeight:'600',color:'#292825'},brand:{flexDirection:'row',alignItems:'center',gap:7},brandImage:{width:24,height:24,resizeMode:'contain'},button:{minHeight:44,paddingHorizontal:14,justifyContent:'center',alignItems:'center',alignSelf:'flex-start'},buttonText:{fontSize:16,color:'#30302e'},primary:{minHeight:50,borderRadius:12,backgroundColor:'#30302e',justifyContent:'center',alignItems:'center',paddingHorizontal:16},primaryText:{fontSize:16,fontWeight:'600',color:'#fff'},secondary:{minHeight:50,borderRadius:12,borderWidth:1,borderColor:'#cbc7bf',justifyContent:'center',alignItems:'center'},secondaryText:{fontSize:16,fontWeight:'600',color:'#30302e'},center:{flex:1,alignItems:'center',justifyContent:'center',padding:24},message:{fontSize:16,lineHeight:24,color:'#292825',padding:16},notice:{borderTopWidth:StyleSheet.hairlineWidth,borderColor:'#dedbd5'},progress:{position:'absolute',top:8,alignSelf:'center'},flow:{flex:1,paddingHorizontal:24,paddingTop:48,paddingBottom:24},heading:{fontSize:26,lineHeight:34,fontWeight:'700',color:'#292825',marginBottom:12},description:{fontSize:16,lineHeight:25,color:'#67645f',marginBottom:24},eyebrow:{fontSize:14,fontWeight:'600',color:'#30302e',marginBottom:14},bottomAction:{marginTop:'auto'},stateBox:{minHeight:54,borderRadius:12,backgroundColor:'#eeece8',paddingHorizontal:16,flexDirection:'row',alignItems:'center',gap:12,marginBottom:18},stateText:{fontSize:15,fontWeight:'600',color:'#292825'},scanContent:{paddingHorizontal:24,paddingTop:42},scanHeading:{fontSize:23,lineHeight:30,fontWeight:'700',color:'#292825',marginBottom:8},cameraContainer:{marginHorizontal:24,marginTop:28,height:300,borderRadius:18,overflow:'hidden',alignItems:'center',justifyContent:'center'},camera:{width:'100%',height:'100%'},cameraFrame:{position:'absolute',width:170,height:170,borderWidth:2,borderColor:'#fff',borderRadius:18}
+const palettes={
+ light:{canvas:'#f6f5f2',surface:'#fff',navigation:'#f6f5f2',ink:'#292825',muted:'#67645f',line:'#dedbd5',outline:'#cbc7bf',soft:'#eeece8',control:'#30302e',controlInk:'#fff'},
+ dark:{canvas:'#000000',surface:'#151514',navigation:'#0c0c0b',ink:'#eeeae3',muted:'#b9b1a6',line:'#2b2a27',outline:'#6e6960',soft:'#151514',control:'#e8dfd2',controlInk:'#26221d'},
+};
+const createAppearanceStyles=(colors:typeof palettes.light)=>StyleSheet.create({
+ transparent:{opacity:0},
+ privacyLink:{minHeight:44,paddingHorizontal:16,alignItems:'center',justifyContent:'center'},privacyText:{fontSize:13,color:colors.muted,textDecorationLine:'underline'},
+ updateNotice:{backgroundColor:colors.soft,borderBottomWidth:StyleSheet.hairlineWidth,borderColor:colors.line},updateRow:{flexDirection:"row",flexWrap:"wrap",alignItems:"center",paddingLeft:16},updateText:{fontSize:14,color:colors.ink,flexGrow:1,flexShrink:1},updateClose:{minWidth:44,minHeight:44,alignItems:"center",justifyContent:"center"},updateError:{fontSize:14,color:colors.muted,paddingHorizontal:16,paddingBottom:10},
+ scanButton:{minHeight:44,paddingHorizontal:12,borderWidth:1,borderColor:colors.outline,borderRadius:10,backgroundColor:colors.surface,justifyContent:'center',alignItems:'center'},scanButtonPressed:{backgroundColor:colors.soft},scanButtonText:{fontSize:15,color:colors.ink},
+ page:{flex:1,backgroundColor:colors.canvas},web:{flex:1,backgroundColor:colors.canvas},hiddenWeb:{position:'absolute',width:'100%',height:'100%',opacity:0},toolbar:{backgroundColor:colors.navigation,minHeight:48,paddingHorizontal:16,flexDirection:'row',alignItems:'center',justifyContent:'space-between',borderBottomWidth:StyleSheet.hairlineWidth,borderColor:colors.line},title:{fontSize:18,fontWeight:'600',color:colors.ink},brand:{flexDirection:'row',alignItems:'center',gap:7},brandImage:{width:24,height:24,resizeMode:'contain'},button:{minHeight:44,paddingHorizontal:14,justifyContent:'center',alignItems:'center',alignSelf:'flex-start'},buttonText:{fontSize:16,color:colors.ink},primary:{minHeight:50,borderRadius:12,backgroundColor:colors.control,justifyContent:'center',alignItems:'center',paddingHorizontal:16},primaryText:{fontSize:16,fontWeight:'600',color:colors.controlInk},secondary:{minHeight:50,borderRadius:12,borderWidth:1,borderColor:colors.outline,justifyContent:'center',alignItems:'center'},secondaryText:{fontSize:16,fontWeight:'600',color:colors.ink},center:{flex:1,alignItems:'center',justifyContent:'center',padding:24},message:{fontSize:16,lineHeight:24,color:colors.ink,padding:16},notice:{borderTopWidth:StyleSheet.hairlineWidth,borderColor:colors.line},progress:{position:'absolute',top:8,alignSelf:'center'},flow:{flex:1,paddingHorizontal:24,paddingTop:48,paddingBottom:24},heading:{fontSize:26,lineHeight:34,fontWeight:'700',color:colors.ink,marginBottom:12},description:{fontSize:16,lineHeight:25,color:colors.muted,marginBottom:24},eyebrow:{fontSize:14,fontWeight:'600',color:colors.ink,marginBottom:14},bottomAction:{marginTop:'auto'},stateBox:{minHeight:54,borderRadius:12,backgroundColor:colors.soft,paddingHorizontal:16,flexDirection:'row',alignItems:'center',gap:12,marginBottom:18},stateText:{fontSize:15,fontWeight:'600',color:colors.ink},scanContent:{paddingHorizontal:24,paddingTop:42},scanHeading:{fontSize:23,lineHeight:30,fontWeight:'700',color:colors.ink,marginBottom:8},cameraContainer:{marginHorizontal:24,marginTop:28,height:300,borderRadius:18,overflow:'hidden',alignItems:'center',justifyContent:'center'},camera:{width:'100%',height:'100%'},cameraFrame:{position:'absolute',width:170,height:170,borderWidth:2,borderColor:'#fff',borderRadius:18}
 });
+
+const appearanceStyles={light:createAppearanceStyles(palettes.light),dark:createAppearanceStyles(palettes.dark)};

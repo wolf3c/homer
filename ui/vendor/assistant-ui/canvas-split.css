@@ -704,7 +704,7 @@
     }
   }
 :is([data-slot="canvas-split-document"],[data-slot="web-preview"]) .dark\:bg-foreground\/\[0\.04\], :is([data-slot="canvas-split-document"],[data-slot="web-preview"]):is(.dark\:bg-foreground\/\[0\.04\]) {
-    @media (prefers-color-scheme: dark) {
+    &:where(html[data-theme="dark"] *) {
       background-color: var(--ink);
       @supports (color: color-mix(in lab, red, red)) {
         background-color: color-mix(in oklab, var(--ink) 4%, transparent);
@@ -712,7 +712,7 @@
     }
   }
 :is([data-slot="canvas-split-document"],[data-slot="web-preview"]) .dark\:bg-foreground\/\[0\.06\], :is([data-slot="canvas-split-document"],[data-slot="web-preview"]):is(.dark\:bg-foreground\/\[0\.06\]) {
-    @media (prefers-color-scheme: dark) {
+    &:where(html[data-theme="dark"] *) {
       background-color: var(--ink);
       @supports (color: color-mix(in lab, red, red)) {
         background-color: color-mix(in oklab, var(--ink) 6%, transparent);
@@ -720,7 +720,7 @@
     }
   }
 :is([data-slot="canvas-split-document"],[data-slot="web-preview"]) .dark\:bg-foreground\/\[0\.08\], :is([data-slot="canvas-split-document"],[data-slot="web-preview"]):is(.dark\:bg-foreground\/\[0\.08\]) {
-    @media (prefers-color-scheme: dark) {
+    &:where(html[data-theme="dark"] *) {
       background-color: var(--ink);
       @supports (color: color-mix(in lab, red, red)) {
         background-color: color-mix(in oklab, var(--ink) 8%, transparent);
@@ -728,32 +728,32 @@
     }
   }
 :is([data-slot="canvas-split-document"],[data-slot="web-preview"]) .dark\:bg-popover, :is([data-slot="canvas-split-document"],[data-slot="web-preview"]):is(.dark\:bg-popover) {
-    @media (prefers-color-scheme: dark) {
+    &:where(html[data-theme="dark"] *) {
       background-color: var(--surface);
     }
   }
 :is([data-slot="canvas-split-document"],[data-slot="web-preview"]) .dark\:text-\[var\(--diff-add-text-dark\,var\(--color-green-400\)\)\],:is([data-slot="canvas-split-document"],[data-slot="web-preview"]):is(.dark\:text-\[var\(--diff-add-text-dark\,var\(--color-green-400\)\)\]) {
-    @media (prefers-color-scheme: dark) {
+    &:where(html[data-theme="dark"] *) {
       color: var(--diff-add-text-dark,var(--color-green-400));
     }
   }
 :is([data-slot="canvas-split-document"],[data-slot="web-preview"]) .dark\:text-\[var\(--diff-del-text-dark\,var\(--color-red-400\)\)\],:is([data-slot="canvas-split-document"],[data-slot="web-preview"]):is(.dark\:text-\[var\(--diff-del-text-dark\,var\(--color-red-400\)\)\]) {
-    @media (prefers-color-scheme: dark) {
+    &:where(html[data-theme="dark"] *) {
       color: var(--diff-del-text-dark,var(--color-red-400));
     }
   }
 :is([data-slot="canvas-split-document"],[data-slot="web-preview"]) .dark\:text-green-400, :is([data-slot="canvas-split-document"],[data-slot="web-preview"]):is(.dark\:text-green-400) {
-    @media (prefers-color-scheme: dark) {
+    &:where(html[data-theme="dark"] *) {
       color: var(--color-green-400);
     }
   }
 :is([data-slot="canvas-split-document"],[data-slot="web-preview"]) .dark\:text-red-400, :is([data-slot="canvas-split-document"],[data-slot="web-preview"]):is(.dark\:text-red-400) {
-    @media (prefers-color-scheme: dark) {
+    &:where(html[data-theme="dark"] *) {
       color: var(--color-red-400);
     }
   }
 :is([data-slot="canvas-split-document"],[data-slot="web-preview"]) .dark\:\[--_diff-add-bg\:color-mix\(in_oklab\,var\(--color-green-500\)_15\%\,transparent\)\],:is([data-slot="canvas-split-document"],[data-slot="web-preview"]):is(.dark\:\[--_diff-add-bg\:color-mix\(in_oklab\,var\(--color-green-500\)_15\%\,transparent\)\]) {
-    @media (prefers-color-scheme: dark) {
+    &:where(html[data-theme="dark"] *) {
       --_diff-add-bg: color-mix(in srgb,oklch(72.3% 0.219 149.579) 15%,transparent);
       @supports (color: color-mix(in lab, red, red)) {
         --_diff-add-bg: color-mix(in oklab,var(--color-green-500) 15%,transparent);
@@ -761,7 +761,7 @@
     }
   }
 :is([data-slot="canvas-split-document"],[data-slot="web-preview"]) .dark\:\[--_diff-del-bg\:color-mix\(in_oklab\,var\(--color-red-500\)_15\%\,transparent\)\],:is([data-slot="canvas-split-document"],[data-slot="web-preview"]):is(.dark\:\[--_diff-del-bg\:color-mix\(in_oklab\,var\(--color-red-500\)_15\%\,transparent\)\]) {
-    @media (prefers-color-scheme: dark) {
+    &:where(html[data-theme="dark"] *) {
       --_diff-del-bg: color-mix(in srgb,oklch(63.7% 0.237 25.331) 15%,transparent);
       @supports (color: color-mix(in lab, red, red)) {
         --_diff-del-bg: color-mix(in oklab,var(--color-red-500) 15%,transparent);
@@ -769,7 +769,7 @@
     }
   }
 :is([data-slot="canvas-split-document"],[data-slot="web-preview"]) .dark\:hover\:bg-foreground\/\[0\.09\], :is([data-slot="canvas-split-document"],[data-slot="web-preview"]):is(.dark\:hover\:bg-foreground\/\[0\.09\]) {
-    @media (prefers-color-scheme: dark) {
+    &:where(html[data-theme="dark"] *) {
       &:hover {
         @media (hover: hover) {
           background-color: var(--ink);

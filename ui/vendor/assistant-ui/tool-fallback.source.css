@@ -3,6 +3,7 @@
 @source "./tool-fallback.aui.tsx";
 @source "./tool-button.tsx";
 @source "./tool-textarea.tsx";
+@custom-variant dark (&:where(html[data-theme="dark"] *));
 @theme inline {
  --color-background:var(--surface);
  --color-foreground:var(--ink);

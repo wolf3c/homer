@@ -10,7 +10,7 @@ const cameraGranted={status:'granted',expires:'never',granted:true,canAskAgain:t
 const cameraUndetermined={status:'undetermined',expires:'never',granted:false,canAskAgain:true};
 const cameraDenied={status:'denied',expires:'never',granted:false,canAskAgain:false};
 const mocks={
- 'react-native':`const React=require('react'); exports.View='View';exports.Text='Text';exports.Image='Image';exports.Pressable='Pressable';exports.ActivityIndicator='ActivityIndicator';exports.StatusBar='StatusBar';exports.Modal=({visible,children,...props})=>visible?React.createElement('NativeModal',props,children):null;exports.StyleSheet={create:v=>v,hairlineWidth:1};exports.Platform={get OS(){return globalThis.__rebindTest.platform??'ios'},get Version(){return globalThis.__rebindTest.platform==='android'?33:'17.0'}};exports.PermissionsAndroid={};exports.Linking={openURL:url=>globalThis.__rebindTest.openURL?.(url),openSettings:async()=>globalThis.__rebindTest.openSettings?.()};exports.Alert={alert:(...args)=>globalThis.__rebindTest.alerts?.push(args)};exports.AppState={addEventListener:(_,fn)=>{globalThis.__rebindTest.foreground=fn;return {remove(){}}}};`,
+ 'react-native':`const React=require('react'); exports.useColorScheme=()=>globalThis.__rebindTest.systemTheme??'light';exports.View='View';exports.Text='Text';exports.Image='Image';exports.Pressable='Pressable';exports.ActivityIndicator='ActivityIndicator';exports.StatusBar='StatusBar';exports.Modal=({visible,children,...props})=>visible?React.createElement('NativeModal',props,children):null;exports.StyleSheet={create:v=>v,hairlineWidth:1};exports.Platform={get OS(){return globalThis.__rebindTest.platform??'ios'},get Version(){return globalThis.__rebindTest.platform==='android'?33:'17.0'}};exports.PermissionsAndroid={};exports.Linking={openURL:url=>globalThis.__rebindTest.openURL?.(url),openSettings:async()=>globalThis.__rebindTest.openSettings?.()};exports.Alert={alert:(...args)=>globalThis.__rebindTest.alerts?.push(args)};exports.AppState={addEventListener:(_,fn)=>{globalThis.__rebindTest.foreground=fn;return {remove(){}}}};`,
  'react-native-safe-area-context':`exports.SafeAreaProvider='SafeAreaProvider';exports.SafeAreaView='SafeAreaView';`,
  'expo-camera':`const {useState}=require('react');const granted=${JSON.stringify(cameraGranted)};
  exports.CameraView='CameraView';exports.useCameraPermissions=()=>{
@@ -19,14 +19,14 @@ const mocks={
   const update=async result=>{const value=await result;setPermission(value);return value;};
   return [permission,()=>update(camera.request()),()=>update(camera?.get?.()??granted)];
  };`,
- 'expo-secure-store':`exports.getItemAsync=key=>key.startsWith('homer.mobile-update-dismissed.')?(globalThis.__rebindTest.readUpdate?.(key)??Promise.resolve(null)):key==='homer.mobile-cancel'?Promise.resolve(globalThis.__rebindTest.cancel??null):globalThis.__rebindTest.read();exports.setItemAsync=(key,value)=>key.startsWith('homer.mobile-update-dismissed.')?(globalThis.__rebindTest.writeUpdate?.(key,value)??Promise.resolve()):key==='homer.mobile-cancel'?(globalThis.__rebindTest.storeCancel?globalThis.__rebindTest.storeCancel(value):(globalThis.__rebindTest.cancel=value,Promise.resolve())):globalThis.__rebindTest.write(value);exports.deleteItemAsync=key=>key==='homer.mobile-cancel'?(globalThis.__rebindTest.removeCancel?globalThis.__rebindTest.removeCancel():(globalThis.__rebindTest.cancel=null,Promise.resolve())):globalThis.__rebindTest.remove();`,
+ 'expo-secure-store':`exports.getItemAsync=key=>key==='homer.mobile-appearance'?(globalThis.__rebindTest.readAppearance?.()??Promise.resolve(null)):key.startsWith('homer.mobile-update-dismissed.')?(globalThis.__rebindTest.readUpdate?.(key)??Promise.resolve(null)):key==='homer.mobile-cancel'?Promise.resolve(globalThis.__rebindTest.cancel??null):globalThis.__rebindTest.read();exports.setItemAsync=(key,value)=>key==='homer.mobile-appearance'?globalThis.__rebindTest.writeAppearance(value):key.startsWith('homer.mobile-update-dismissed.')?(globalThis.__rebindTest.writeUpdate?.(key,value)??Promise.resolve()):key==='homer.mobile-cancel'?(globalThis.__rebindTest.storeCancel?globalThis.__rebindTest.storeCancel(value):(globalThis.__rebindTest.cancel=value,Promise.resolve())):globalThis.__rebindTest.write(value);exports.deleteItemAsync=key=>key==='homer.mobile-cancel'?(globalThis.__rebindTest.removeCancel?globalThis.__rebindTest.removeCancel():(globalThis.__rebindTest.cancel=null,Promise.resolve())):globalThis.__rebindTest.remove();`,
  'expo-application':`Object.defineProperties(exports,{applicationId:{get:()=>globalThis.__rebindTest.applicationId??'com.homer.mobile.qa'},nativeApplicationVersion:{get:()=> '0.1.1'},nativeBuildVersion:{get:()=> '3'}});exports.getAppleStoreEnvironmentAsync=async()=>('storeEnvironment' in globalThis.__rebindTest?globalThis.__rebindTest.storeEnvironment:'production');`,
  'expo':`exports.requireOptionalNativeModule=()=>globalThis.__rebindTest.storefrontMissing?null:({current:()=>globalThis.__rebindTest.readStorefront?.()??Promise.resolve('storefront' in globalThis.__rebindTest?globalThis.__rebindTest.storefront:'CHN')});`,
  'expo-device':`Object.defineProperties(exports,{deviceName:{get:()=>globalThis.__rebindDeviceName??null},supportedCpuArchitectures:{get:()=>globalThis.__rebindTest.abis??['arm64-v8a']}});`,
  'expo-crypto':`exports.randomUUID=()=>globalThis.__rebindTest.uuid();`,
  'expo-file-system':`exports.File=class{};exports.Paths={cache:'test'};`,
  'expo-sharing':`exports.isAvailableAsync=()=>globalThis.__rebindTest.sharingAvailable??Promise.resolve(false);exports.shareAsync=async()=>{};`,
- 'react-native-webview':`const React=require('react');exports.WebView=React.forwardRef((props,ref)=>{React.useImperativeHandle(ref,()=>({injectJavaScript:script=>(script.includes('__homerMobileUpdate=')?(globalThis.__rebindTest.updates??=[]):globalThis.__rebindTest.injections).push(script)}));return React.createElement('WebView',props)});`,
+ 'react-native-webview':`const React=require('react');exports.WebView=React.forwardRef((props,ref)=>{React.useImperativeHandle(ref,()=>({injectJavaScript:script=>(script.includes('__homerMobileUpdate=')?(globalThis.__rebindTest.updates??=[]):script.includes('homer-mobile-appearance')?(globalThis.__rebindTest.appearances??=[]):globalThis.__rebindTest.injections).push(script)}));return React.createElement('WebView',props)});`,
 };
 const entry=fileURLToPath(new URL('./App.tsx',import.meta.url));
 const code=(await build({entryPoints:[entry],bundle:true,write:false,platform:'node',format:'cjs',loader:{'.png':'dataurl'},external:['react','react/jsx-runtime'],plugins:[{name:'native-fixtures',setup(b){
@@ -40,14 +40,70 @@ const old={signalOrigin:'https://old.example',routeId:'a'.repeat(64),credential:
 const next={signalOrigin:'https://new.example',routeId:'b'.repeat(64),credential:'e'.repeat(43)};
 const qr='https://new.example/homer/mobile/'+'b'.repeat(64)+'#'+'d'.repeat(43);
 const web=tree=>tree.root.findByType('WebView');
+const navigationEvent=(loading,url='https://localhost/')=>({nativeEvent:{url,loading}});
 const text=tree=>tree.root.findAllByType('Text').map(t=>t.children.join('')).join('\n');
 const press=(tree,label)=>{const target=tree.root.findAllByType('Pressable').find(node=>node.findAllByType('Text').some(t=>t.children.join('')===label));assert.ok(target,`missing action ${label}`);return target.props.onPress();};
 const token=ctx=>JSON.parse(ctx.injections.findLast(script=>script.includes('__homerMobileNonce=')).match(/window\.__homerMobileNonce=("[^"]+")/)[1]);
 const send=(tree,ctx,item,nonce=token(ctx))=>web(tree).props.onMessage({nativeEvent:{url:'https://localhost/',data:JSON.stringify({...item,nonce})}});
-async function boot(ctx,Client=App){let tree;await act(async()=>{tree=Renderer.create(React.createElement(Client));await Promise.resolve();});await act(async()=>web(tree).props.onLoadEnd());await act(async()=>send(tree,ctx,{type:'connection-status',code:'active'}));return tree;}
+const appearanceSnapshot=ctx=>JSON.parse(ctx.appearances.at(-1).match(/detail:(.*)\}\)\);true;/)[1]);
+async function finishLoad(tree,ctx,acknowledge=true){
+ await act(async()=>web(tree).props.onLoadEnd(navigationEvent(false)));
+ if(acknowledge)await act(async()=>send(tree,ctx,{type:'appearance-applied',document:appearanceSnapshot(ctx).document},null));
+}
+async function boot(ctx,Client=App,acknowledge=true){let tree;await act(async()=>{tree=Renderer.create(React.createElement(Client));await Promise.resolve();});await finishLoad(tree,ctx,acknowledge);await act(async()=>send(tree,ctx,{type:'connection-status',code:'active'}));return tree;}
 async function scan(tree){await act(async()=>send(tree,globalThis.__rebindTest,{type:'open-scanner'}));await act(async()=>{tree.root.findByType('CameraView').props.onBarcodeScanned({data:qr});await Promise.resolve();});}
 const credential=(tree,ctx)=>send(tree,ctx,{type:'credential',routeId:next.routeId,credential:next.credential});
 async function cancelAndReturn(tree,ctx){const attempt=token(ctx);await act(async()=>press(tree,'返回原连接'));await act(async()=>send(tree,ctx,{type:'cancel-result',result:'absent'},attempt));}
+
+test('mobile appearance reveals only the current document, preserves the connection and keeps the last saved choice on write failure',async()=>{
+ globalThis.IS_REACT_ACT_ENVIRONMENT=true;
+ let serial=0,saved='system',release;
+ const writes=[];
+ const ctx={platform:'android',systemTheme:'light',injections:[],uuid:()=>`appearance-${++serial}`,read:async()=>JSON.stringify(old),readAppearance:async()=>saved,
+  writeAppearance:async value=>{writes.push(value);if(value==='light')throw Error('write failed');if(value==='dark')await new Promise(resolve=>{release=resolve;});saved=value;}};
+ globalThis.__rebindTest=ctx;
+ const snapshot=()=>appearanceSnapshot(ctx);
+ let tree;
+ try{
+  tree=await boot(ctx,App,false);
+  const first=snapshot();
+  const sendAppearance=(item,url='https://localhost/')=>web(tree).props.onMessage({nativeEvent:{url,data:JSON.stringify({document:snapshot().document,...item})}});
+  const opacity=()=>web(tree).props.style[1]?.opacity;
+  assert.equal(opacity(),0);
+  await act(async()=>sendAppearance({type:'appearance-applied',document:'previous-document'}));
+  assert.equal(opacity(),0);
+  await act(async()=>sendAppearance({type:'appearance-applied'}));
+  assert.equal(opacity(),undefined);
+  const source=web(tree).props.source,connectionCount=ctx.injections.length;
+  await act(async()=>sendAppearance({type:'appearance-save',request:1,preference:'dark'},'https://external.example/'));
+  await act(async()=>sendAppearance({type:'appearance-save',request:1,preference:'invalid'}));
+  assert.deepEqual(writes,[]);
+  await act(async()=>sendAppearance({type:'appearance-save',request:1,preference:'dark'}));
+  await act(async()=>sendAppearance({type:'appearance-save',request:2,preference:'system'}));
+  assert.deepEqual(writes,['dark']);assert.equal(snapshot().appearance.theme,'light');
+  await act(async()=>release());assert.deepEqual(snapshot().appearance,{preference:'dark',theme:'dark'});
+  assert.equal(tree.root.findByType('StatusBar').props.barStyle,'light-content');
+  assert.equal(tree.root.findByType('SafeAreaView').props.style.backgroundColor,'#000000');
+  await act(async()=>sendAppearance({type:'appearance-save',request:3,preference:'light'}));
+  assert.equal(snapshot().failed,true);assert.equal(snapshot().request,3);assert.equal(snapshot().appearance.theme,'dark');
+  assert.equal(web(tree).props.source,source);assert.equal(ctx.injections.length,connectionCount);
+  for(const url of ['https://localhost/#original','https://localhost/']){
+   await act(async()=>web(tree).props.onLoadStart(navigationEvent(false,url)));
+   assert.equal(opacity(),undefined);
+   assert.equal(snapshot().document,first.document);
+   assert.equal(ctx.injections.length,connectionCount);
+  }
+  ctx.systemTheme='dark';
+  await act(async()=>{web(tree).props.onLoadStart(navigationEvent(true));web(tree).props.onLoadEnd(navigationEvent(false));});
+  assert.equal(opacity(),0);assert.notEqual(snapshot().document,first.document);
+  await act(async()=>sendAppearance({type:'appearance-applied',document:first.document}));
+  assert.equal(opacity(),0);
+  await act(async()=>sendAppearance({type:'appearance-applied'}));assert.equal(opacity(),undefined);
+  ctx.systemTheme='light';
+  await act(async()=>tree.unmount());tree=await boot(ctx);
+  assert.deepEqual(snapshot().appearance,{preference:'dark',theme:'dark'});
+ }finally{if(tree)await act(async()=>tree.unmount());delete globalThis.__rebindTest;delete globalThis.IS_REACT_ACT_ENVIRONMENT;}
+});
 
 for(const platform of ['ios','android'])test('update check runs once across foreground, ready, reconnect and WebView reload; native owns URL and dismissal '+platform,async()=>{
  const originalFetch=globalThis.fetch,channel=process.env.EXPO_PUBLIC_HOMER_RELEASE_CHANNEL;
@@ -64,7 +120,7 @@ for(const platform of ['ios','android'])test('update check runs once across fore
   await act(async()=>ctx.foreground('active'));
   await act(async()=>send(tree,ctx,{type:'ready'}));
   await act(async()=>send(tree,ctx,{type:'connection-status',code:'unavailable'}));
-  await act(async()=>{web(tree).props.onLoadStart();web(tree).props.onLoadEnd();});
+  await act(async()=>{web(tree).props.onLoadStart(navigationEvent(true));web(tree).props.onLoadEnd(navigationEvent(false));});
   assert.equal(count,1);assert.equal(snapshot().version,'0.1.2');
   await act(async()=>send(tree,ctx,{type:'update-open',url:'https://evil.example'},'stale'));assert.equal(opened.length,0);
   await act(async()=>web(tree).props.onMessage({nativeEvent:{url:'https://evil.example',data:JSON.stringify({type:'update-dismiss',nonce:token(ctx)})}}));assert.equal(snapshot().version,'0.1.2');
@@ -194,7 +250,7 @@ test('an interrupted cancellation is recovered after restart without replacing t
   assert.deepEqual(JSON.parse(stored),old);
   await act(async()=>tree.unmount());ctx.injections=[];
   await act(async()=>{tree=Renderer.create(React.createElement(App));await Promise.resolve();});
-  await act(async()=>web(tree).props.onLoadEnd());
+  await finishLoad(tree,ctx);
   assert.match(ctx.injections.at(-1),/new\.example/);
   assert.match(text(tree),/未能确认取消/);
   const attempt=token(ctx);
@@ -249,7 +305,7 @@ test('replacement preserves the previous binding until approval and successful s
   reset();tree=await boot(ctx);await scan(tree);await act(async()=>credential(tree,ctx));fail=true;await act(async()=>send(tree,ctx,{type:'connection-status',code:'active'}));assert.deepEqual(JSON.parse(stored),old);assert.match(text(tree),/连接信息未能保存/);await cancelAndReturn(tree,ctx);assert.match(ctx.injections.at(-1),/old\.example/);await act(async()=>tree.unmount());
   reset();tree=await boot(ctx);await scan(tree);await act(async()=>credential(tree,ctx));assert.deepEqual(JSON.parse(stored),old);await act(async()=>send(tree,ctx,{type:'connection-status',code:'active'}));assert.deepEqual(JSON.parse(stored),next);assert.doesNotMatch(text(tree),/返回原连接/);await act(async()=>tree.unmount());
   reset();tree=await boot(ctx);await scan(tree);await act(async()=>credential(tree,ctx));delay=true;await act(async()=>send(tree,ctx,{type:'connection-status',code:'active'}));assert.match(text(tree),/正在保存连接/);assert.doesNotMatch(text(tree),/返回原连接/);await act(async()=>send(tree,ctx,{type:'connection-status',code:'unavailable'}));await act(async()=>releaseWrite());assert.deepEqual(JSON.parse(stored),next);assert.match(text(tree),/正在自动重试/,'disconnect while saving must remain visible');await act(async()=>tree.unmount());
-  reset();stored=null;await act(async()=>{tree=Renderer.create(React.createElement(App));await Promise.resolve();});await act(async()=>web(tree).props.onLoadEnd());await act(async()=>press(tree,'开始扫码'));await act(async()=>{tree.root.findByType('CameraView').props.onBarcodeScanned({data:qr});await Promise.resolve();});await act(async()=>send(tree,ctx,{type:'connection-status',code:'pairing-busy'}));assert.match(text(tree),/已有待确认请求/);assert.doesNotMatch(text(tree),/返回原连接/);await act(async()=>press(tree,'重新扫码'));assert.equal(tree.root.findAllByType('CameraView').length,1);await act(async()=>tree.unmount());
+  reset();stored=null;await act(async()=>{tree=Renderer.create(React.createElement(App));await Promise.resolve();});await act(async()=>web(tree).props.onLoadEnd(navigationEvent(false)));await act(async()=>press(tree,'开始扫码'));await act(async()=>{tree.root.findByType('CameraView').props.onBarcodeScanned({data:qr});await Promise.resolve();});await act(async()=>send(tree,ctx,{type:'connection-status',code:'pairing-busy'}));assert.match(text(tree),/已有待确认请求/);assert.doesNotMatch(text(tree),/返回原连接/);await act(async()=>press(tree,'重新扫码'));assert.equal(tree.root.findAllByType('CameraView').length,1);await act(async()=>tree.unmount());
  }finally{delete globalThis.__rebindTest;delete globalThis.IS_REACT_ACT_ENVIRONMENT;}
 });
 
@@ -261,7 +317,7 @@ test('first binding waits for secure storage and can retry a failed save after a
  let tree;
  try{
   await act(async()=>{tree=Renderer.create(React.createElement(App));await Promise.resolve();});
-  await act(async()=>web(tree).props.onLoadEnd());
+  await finishLoad(tree,ctx);
   await act(async()=>press(tree,'开始扫码'));
   await act(async()=>tree.root.findByType('CameraView').props.onBarcodeScanned({data:qr}));
   await act(async()=>credential(tree,ctx));
@@ -291,7 +347,7 @@ test('approval arriving during the first secure write cannot expose chat early',
  let tree;
  try{
   await act(async()=>{tree=Renderer.create(React.createElement(App));await Promise.resolve();});
-  await act(async()=>web(tree).props.onLoadEnd());
+  await finishLoad(tree,ctx);
   await act(async()=>press(tree,'开始扫码'));
   await act(async()=>tree.root.findByType('CameraView').props.onBarcodeScanned({data:qr}));
   await act(async()=>credential(tree,ctx));
@@ -305,7 +361,7 @@ test('approval arriving during the first secure write cannot expose chat early',
   assert.equal(tree.root.findAllByType('View').find(node=>node.props.accessibilityElementsHidden===false)?.props.pointerEvents,'auto');
   await act(async()=>tree.unmount());tree=undefined;ctx.injections=[];
   await act(async()=>{tree=Renderer.create(React.createElement(App));await Promise.resolve();});
-  await act(async()=>web(tree).props.onLoadEnd());
+  await finishLoad(tree,ctx);
   assert.match(ctx.injections.at(-1),/new\.example/,'restart must restore the saved binding');
  }finally{if(tree)await act(async()=>tree.unmount());delete globalThis.__rebindTest;delete globalThis.IS_REACT_ACT_ENVIRONMENT;}
 });
@@ -317,7 +373,7 @@ test('waiting requests computer confirmation without depending on a code',async(
  globalThis.__rebindTest=ctx;globalThis.__rebindDeviceName='测试手机';let tree;
  try{
   await act(async()=>{tree=Renderer.create(React.createElement(App));await Promise.resolve();});
-  await act(async()=>web(tree).props.onLoadEnd());
+  await finishLoad(tree,ctx);
   await act(async()=>press(tree,'开始扫码'));
   await act(async()=>tree.root.findByType('CameraView').props.onBarcodeScanned({data:qr}));
   assert.match(ctx.injections.at(-1),/测试手机/);
@@ -431,7 +487,7 @@ for(const event of ['onContentProcessDidTerminate','onRenderProcessGone'])test(`
   await act(async()=>press(tree,'重新扫码'));assert.equal(tree.root.findAllByType('CameraView').length,1);
   await act(async()=>press(tree,'取消'));assert.deepEqual(JSON.parse(stored),old);
   await act(async()=>press(tree,'重试'));assert.notEqual(web(tree),previous);
-  await act(async()=>web(tree).props.onLoadStart());await act(async()=>web(tree).props.onLoadEnd());
+  await act(async()=>web(tree).props.onLoadStart(navigationEvent(true)));await act(async()=>web(tree).props.onLoadEnd(navigationEvent(false)));
   assert.doesNotMatch(text(tree),/聊天页面加载失败|Homer\n重新扫码/);
  }finally{if(tree)await act(async()=>tree.unmount());delete globalThis.__rebindTest;delete globalThis.IS_REACT_ACT_ENVIRONMENT;}
 });
@@ -447,7 +503,7 @@ test('scanning after the chat process exits reloads the page before connecting t
   await act(async()=>tree.root.findByType('CameraView').props.onBarcodeScanned({data:qr}));
   assert.notEqual(web(tree),previous,'a terminated WebView must be recreated');
   assert.equal(ctx.injections.length,injections,'wait for the replacement page to load');
-  await act(async()=>web(tree).props.onLoadStart());await act(async()=>web(tree).props.onLoadEnd());
+  await act(async()=>web(tree).props.onLoadStart(navigationEvent(true)));await act(async()=>web(tree).props.onLoadEnd(navigationEvent(false)));
   assert.match(ctx.injections.at(-1),new RegExp(next.routeId));
   assert.deepEqual(JSON.parse(stored),old,'the old binding remains until approval');
  }finally{if(tree)await act(async()=>tree.unmount());delete globalThis.__rebindTest;delete globalThis.IS_REACT_ACT_ENVIRONMENT;}
@@ -462,7 +518,7 @@ test('privacy stays available before pairing, in scanner and after a chat page f
  try{
   await act(async()=>{tree=Renderer.create(React.createElement(createApp()));await Promise.resolve();});
   assert.match(text(tree),/连接你的电脑/);
-  await act(async()=>web(tree).props.onLoadEnd());
+  await finishLoad(tree,ctx);
   await act(async()=>send(tree,ctx,{type:'open-privacy'}));
   assert.equal(opened.length,0,'the chat bridge cannot open privacy before pairing');
   await act(async()=>press(tree,'隐私政策'));

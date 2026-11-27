@@ -26,7 +26,10 @@ test('bundled chat pairs, approves, sends, reconnects with one credential and re
   page.setDefaultTimeout(12000);
   page.on('pageerror',error=>errors.push(error.message));
   pageServer=createServer((request,response)=>{response.writeHead(request.url==='/'?200:404,{'Content-Type':'text/html'});response.end(request.url==='/'?html:'');});pageServer.listen(0,'127.0.0.1');await once(pageServer,'listening');
-  await page.addInitScript(()=>{window.__homerMobileNonce='synthetic';window.__qaMessages=[];window.ReactNativeWebView={postMessage:value=>window.__qaMessages.push(JSON.parse(value))};});
+  await page.addInitScript(()=>{window.__homerMobileNonce='synthetic';window.__qaMessages=[];window.ReactNativeWebView={postMessage:value=>{
+    const message=JSON.parse(value);window.__qaMessages.push(message);
+    if(message.type==='appearance-ready')window.dispatchEvent(new CustomEvent('homer-mobile-appearance',{detail:{document:'synthetic-document',appearance:{preference:'system',theme:'light'}}}));
+   }};});
   await page.goto('http://127.0.0.1:'+pageServer.address().port+'/');await page.getByRole('textbox').first().waitFor();
   await page.evaluate(binding=>window.dispatchEvent(new CustomEvent('homer-mobile-connect',{detail:binding})),binding);
   await page.waitForFunction(()=>window.__qaMessages.some(value=>value.type==='credential'));
@@ -111,7 +114,10 @@ test('desktop device controls isolate two RTC bindings through rename, disable, 
    await desktop.getByRole('button',{name:/^(添加移动设备|添加设备|重新生成二维码)$/}).click();const invite=await(await response).json();const u=new URL(invite.url);
    const qr=desktop.getByRole('img',{name:'用 Homer App 扫描此二维码连接主端',exact:true});await qr.waitFor();assert.equal(await qr.evaluate(img=>img.complete&&img.naturalWidth>0),true);
    const phone=await browser.newPage({viewport:{width:393,height:852}});phone.on('pageerror',e=>errors.push(e.message));
-   await phone.addInitScript(()=>{window.__homerMobileNonce='synthetic';window.__qa=[];window.ReactNativeWebView={postMessage:value=>window.__qa.push(JSON.parse(value))};});
+   await phone.addInitScript(()=>{window.__homerMobileNonce='synthetic';window.__qa=[];window.ReactNativeWebView={postMessage:value=>{
+    const message=JSON.parse(value);window.__qa.push(message);
+    if(message.type==='appearance-ready')window.dispatchEvent(new CustomEvent('homer-mobile-appearance',{detail:{document:'synthetic-document',appearance:{preference:'system',theme:'light'}}}));
+   }};});
    await phone.goto('http://127.0.0.1:'+pageServer.address().port+'/');await phone.getByRole('textbox').first().waitFor();
    await phone.evaluate(binding=>window.dispatchEvent(new CustomEvent('homer-mobile-connect',{detail:binding})),{signalOrigin,routeId:u.pathname.split('/').at(-1),invitation:u.hash.slice(1),deviceName:name});
    await desktop.getByRole('region',{name:'待确认设备',exact:true}).getByText(name,{exact:true}).waitFor();await desktop.getByRole('button',{name:'确认绑定',exact:true}).click();

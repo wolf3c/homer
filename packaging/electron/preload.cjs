@@ -103,6 +103,13 @@ if(process.isMainFrame===true){
   visibility:(id,visible)=>ipcRenderer.invoke('homer:notification','visibility',id,visible),
  });
  contextBridge.exposeInMainWorld('homerDesktopSettings',{
+  getAppearance:(...args)=>invoke('homer:settings:appearance',args),
+  saveAppearance:(...args)=>ipcRenderer.invoke('homer:settings:appearance-save',...args),
+  onAppearance:callback=>{
+   const listener=(_event,value)=>callback(value);
+   ipcRenderer.on('homer:settings:appearance-changed',listener);
+   return()=>ipcRenderer.removeListener('homer:settings:appearance-changed',listener);
+  },
   getVersion:(...args)=>invoke('homer:settings:version',args),
   openAboutLink:(...args)=>ipcRenderer.invoke('homer:settings:open-about-link',...args),
   onOpen:callback=>{

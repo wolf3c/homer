@@ -707,7 +707,7 @@
     }
   }
 [data-slot="tool-fallback-root"] .dark\:bg-muted\/50, [data-slot="tool-fallback-root"]:is(.dark\:bg-muted\/50) {
-    @media (prefers-color-scheme: dark) {
+    &:where(html[data-theme="dark"] *) {
       background-color: var(--soft);
       @supports (color: color-mix(in lab, red, red)) {
         background-color: color-mix(in oklab, var(--soft) 50%, transparent);
@@ -715,7 +715,7 @@
     }
   }
 [data-slot="tool-fallback-root"] .dark\:hover\:bg-muted, [data-slot="tool-fallback-root"]:is(.dark\:hover\:bg-muted) {
-    @media (prefers-color-scheme: dark) {
+    &:where(html[data-theme="dark"] *) {
       &:hover {
         @media (hover: hover) {
           background-color: var(--soft);
@@ -724,7 +724,7 @@
     }
   }
 [data-slot="tool-fallback-root"] .dark\:aria-invalid\:border-destructive\/50, [data-slot="tool-fallback-root"]:is(.dark\:aria-invalid\:border-destructive\/50) {
-    @media (prefers-color-scheme: dark) {
+    &:where(html[data-theme="dark"] *) {
       &[aria-invalid="true"] {
         border-color: var(--error);
         @supports (color: color-mix(in lab, red, red)) {
@@ -734,7 +734,7 @@
     }
   }
 [data-slot="tool-fallback-root"] .dark\:aria-invalid\:ring-destructive\/40, [data-slot="tool-fallback-root"]:is(.dark\:aria-invalid\:ring-destructive\/40) {
-    @media (prefers-color-scheme: dark) {
+    &:where(html[data-theme="dark"] *) {
       &[aria-invalid="true"] {
         --tw-ring-color: var(--error);
         @supports (color: color-mix(in lab, red, red)) {

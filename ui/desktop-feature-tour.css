@@ -5,8 +5,12 @@
   background: #23201c5c;
 }
 
-@media (prefers-color-scheme: dark) {
-  .desktop-feature-tour-backdrop { background: #0009; }
+[data-theme="dark"] .desktop-feature-tour-backdrop { background: var(--veil); }
+[data-theme="dark"] .desktop-feature-tour {
+  --tour-paper: var(--surface);
+  --tour-ink: var(--ink);
+  --tour-muted: var(--muted);
+  background: var(--navigation);
 }
 
 .desktop-feature-tour {
@@ -167,6 +171,7 @@
 }
 
 .desktop-feature-tour-next:hover { background: #403d37; }
+[data-theme="dark"] .desktop-feature-tour-next:hover { background: var(--control-hover); }
 
 @media (max-width: 540px) {
   .desktop-feature-tour { --tour-title-space: 58px; --tour-navigation-space: 36px; }

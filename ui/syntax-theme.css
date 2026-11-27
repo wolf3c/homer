@@ -1,0 +1,17 @@
+/* Scope the dark syntax colors to Homer-rendered Markdown and source. */
+[data-theme="dark"] .hljs{color:var(--ink);background:var(--soft)}
+[data-theme="dark"] :is(.hljs-doctag,.hljs-keyword,.hljs-template-tag,.hljs-template-variable,.hljs-type,.hljs-variable.language_,.hljs-deletion){color:var(--error)}
+[data-theme="dark"] :is(.hljs-title,.hljs-title.class_,.hljs-title.function_){color:#d5bbf6}
+[data-theme="dark"] :is(.hljs-attr,.hljs-attribute,.hljs-literal,.hljs-meta,.hljs-number,.hljs-operator,.hljs-selector-attr,.hljs-selector-class,.hljs-selector-id,.hljs-variable){color:#a6c8ed}
+[data-theme="dark"] :is(.hljs-regexp,.hljs-string,.hljs-meta .hljs-string,.hljs-name,.hljs-quote,.hljs-selector-tag,.hljs-selector-pseudo,.hljs-addition){color:var(--positive)}
+[data-theme="dark"] :is(.hljs-built_in,.hljs-symbol){color:var(--link)}
+[data-theme="dark"] :is(.hljs-comment,.hljs-code,.hljs-formula){color:var(--muted)}
+[data-theme="dark"] :is(.hljs-addition,.hljs-deletion){background:transparent}
+[data-theme="dark"] .canvas-panel{--source-range-fill:var(--marked);--source-range-edge:var(--marked-edge)}
+[data-theme="dark"] .canvas-panel div[data-preview-source-target]>pre{background:var(--marked)}
+[data-theme="dark"] .canvas-panel [data-preview-text]:has([data-preview-source-target])::selection{background:var(--focus);color:var(--control-ink)}
+[data-theme="dark"] [data-slot="diff-viewer"]{
+ --diff-add-bg:var(--positive-bg);--diff-del-bg:var(--error-bg);
+ --diff-add-rule:var(--positive);--diff-del-rule:var(--error);
+ --diff-add-text-dark:var(--positive);--diff-del-text-dark:var(--error)
+}

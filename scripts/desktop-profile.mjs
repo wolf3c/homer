@@ -36,6 +36,8 @@ export function saveDesktopCaptureShortcut(root,shortcut){
 }
 export function readDesktopNotificationPreferences(root){return JSON.parse(privateFile(join(root,markerName))).notifications;}
 export function saveDesktopNotificationPreferences(root,notifications){writeDesktopProfile(root,{notifications});}
+export function readDesktopAppearance(root){return JSON.parse(privateFile(join(root,markerName))).appearance;}
+export function saveDesktopAppearance(root,appearance){writeDesktopProfile(root,{appearance});}
 export function readDesktopPowerConfig(root){return JSON.parse(privateFile(join(root,markerName))).power;}
 export function saveDesktopPowerConfig(root,power){writeDesktopProfile(root,{power});}
 export function readMainComposerDraft(root){

@@ -214,19 +214,8 @@
 :is(.homer-schedules,.homer-schedule-detail) .gap-0\.5, :is(.homer-schedules,.homer-schedule-detail):is(.gap-0\.5) {
     gap: calc(var(--spacing) * 0.5);
   }
-:is(.homer-schedules,.homer-schedule-detail) .gap-2, :is(.homer-schedules,.homer-schedule-detail):is(.gap-2) {
-    gap: calc(var(--spacing) * 2);
-  }
-:is(.homer-schedules,.homer-schedule-detail) .gap-2\.5, :is(.homer-schedules,.homer-schedule-detail):is(.gap-2\.5) {
-    gap: calc(var(--spacing) * 2.5);
-  }
 :is(.homer-schedules,.homer-schedule-detail) .gap-3, :is(.homer-schedules,.homer-schedule-detail):is(.gap-3) {
     gap: calc(var(--spacing) * 3);
-  }
-:is(.homer-schedules,.homer-schedule-detail) .truncate, :is(.homer-schedules,.homer-schedule-detail):is(.truncate) {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
 :is(.homer-schedules,.homer-schedule-detail) .overflow-hidden, :is(.homer-schedules,.homer-schedule-detail):is(.overflow-hidden) {
     overflow: hidden;
@@ -464,7 +453,7 @@
     }
   }
 :is(.homer-schedules,.homer-schedule-detail) .dark\:bg-foreground\/\[0\.06\], :is(.homer-schedules,.homer-schedule-detail):is(.dark\:bg-foreground\/\[0\.06\]) {
-    @media (prefers-color-scheme: dark) {
+    &:where(html[data-theme="dark"] *) {
       background-color: var(--ink);
       @supports (color: color-mix(in lab, red, red)) {
         background-color: color-mix(in oklab, var(--ink) 6%, transparent);
@@ -472,12 +461,12 @@
     }
   }
 :is(.homer-schedules,.homer-schedule-detail) .dark\:bg-popover, :is(.homer-schedules,.homer-schedule-detail):is(.dark\:bg-popover) {
-    @media (prefers-color-scheme: dark) {
+    &:where(html[data-theme="dark"] *) {
       background-color: var(--surface);
     }
   }
 :is(.homer-schedules,.homer-schedule-detail) .dark\:hover\:bg-foreground\/\[0\.09\], :is(.homer-schedules,.homer-schedule-detail):is(.dark\:hover\:bg-foreground\/\[0\.09\]) {
-    @media (prefers-color-scheme: dark) {
+    &:where(html[data-theme="dark"] *) {
       &:hover {
         @media (hover: hover) {
           background-color: var(--ink);

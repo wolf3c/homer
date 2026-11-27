@@ -1,4 +1,4 @@
-import {app,BrowserWindow,Menu,dialog,shell,ipcMain,systemPreferences,globalShortcut,screen,desktopCapturer,powerSaveBlocker,powerMonitor,Notification} from 'electron';
+import {app,BrowserWindow,Menu,dialog,shell,ipcMain,systemPreferences,globalShortcut,screen,desktopCapturer,powerSaveBlocker,powerMonitor,Notification,nativeTheme} from 'electron';
 import {readFileSync,existsSync,mkdirSync,createReadStream} from 'node:fs';
 import {lstat,writeFile} from 'node:fs/promises';
 import {join,resolve,win32} from 'node:path';
@@ -10,7 +10,7 @@ import {types} from 'node:util';
 import{registerPreviewScheme,createBrowserPreview}from'./preview-pages.mjs';
 registerPreviewScheme();
 // This entry is copied to Resources/app.asar/main.mjs by Forge.
-import {prepareDesktopProfile,recoverDesktopOwner,assertDesktopControlPaths,readDesktopModelSource,saveDesktopModelSource,readDesktopChatGPTConfig,readDesktopCaptureShortcut,saveDesktopCaptureShortcut,readDesktopPowerConfig,saveDesktopPowerConfig,readDesktopNotificationPreferences,saveDesktopNotificationPreferences,readMainComposerDraft,saveMainComposerDraft} from '../homer/scripts/desktop-profile.mjs';
+import {prepareDesktopProfile,recoverDesktopOwner,assertDesktopControlPaths,readDesktopModelSource,saveDesktopModelSource,readDesktopChatGPTConfig,readDesktopCaptureShortcut,saveDesktopCaptureShortcut,readDesktopPowerConfig,saveDesktopPowerConfig,readDesktopNotificationPreferences,saveDesktopNotificationPreferences,readMainComposerDraft,saveMainComposerDraft,readDesktopAppearance,saveDesktopAppearance} from '../homer/scripts/desktop-profile.mjs';
 import {DesktopPowerCoordinator,POWER_DEFAULTS,validatePowerPreferences} from '../homer/dist/desktop-power.js';
 import {createMacWakeAdapter} from '../homer/scripts/macos-power.mjs';
 import {createWindowsWakeAdapter} from '../homer/scripts/windows-power.mjs';
@@ -971,6 +971,38 @@ async function showDesktopNotification(notice){
  });
  try{toast.show();}catch{release();}
 }
+const appearancePreference=value=>value==='light'||value==='dark'||value==='system';
+const appearanceBackground=theme=>theme==='dark'?'#10100f':'#f6f5f2';
+let appearance={preference:'system',theme:'light'};
+function registerDesktopAppearance(profile){
+ let preference;
+ try{preference=readDesktopAppearance(profile);}catch{/* A missing preference uses the OS appearance. */}
+ const resolveAppearance=preference=>({preference,theme:preference==='system'?(nativeTheme.shouldUseDarkColors?'dark':'light'):preference});
+ appearance=resolveAppearance(appearancePreference(preference)?preference:'system');
+ function apply(next){
+  const changed=appearance.theme!==next.theme;
+  appearance=next;
+  if(changed&&window&&!window.isDestroyed())window.setBackgroundColor(appearanceBackground(next.theme));
+ }
+ nativeTheme.on('updated',()=>{
+  const next=resolveAppearance(appearance.preference);
+  if(next.theme===appearance.theme)return;
+  apply(next);
+  if(!window||window.isDestroyed())return;
+  const contents=window.webContents,frame=contents.mainFrame;
+  if(permissionCaller({sender:contents,senderFrame:frame},frame))frame.send('homer:settings:appearance-changed',appearance);
+ });
+ ipcMain.handle('homer:settings:appearance', (event,...args)=>{
+  if(args.length||!permissionCaller(event,event.senderFrame))throw Error('desktop_settings_forbidden');
+  return appearance;
+ });
+ ipcMain.handle('homer:settings:appearance-save', (event,...args)=>{
+  if(args.length!==1||!appearancePreference(args[0])||!permissionCaller(event,event.senderFrame))throw Error('desktop_settings_forbidden');
+  try{saveDesktopAppearance(profile,args[0]);}catch{throw Error('desktop_appearance_save_failed');}
+  apply(resolveAppearance(args[0]));
+  return appearance;
+ });
+}
 function registerDesktopSettings(){
  ipcMain.handle('homer:settings:ready',async(event,...args)=>{
   if(args.length!==1||typeof args[0]!=='boolean'||!permissionCaller(event,event.senderFrame))throw Error('desktop_settings_forbidden');
@@ -1163,7 +1195,7 @@ function createWindow(){
  settingsSubscriber=undefined;
  captureSubscriber=undefined;cancelDesktopCapture();
  const nativeMac=process.platform==='darwin';
- window=new BrowserWindow({title:'荷马 · 正在启动',width:1080,height:780,minWidth:380,minHeight:420,...(nativeMac?{titleBarStyle:'hiddenInset',titleBarOverlay:true,trafficLightPosition:{x:12,y:15}}:{}),webPreferences:{preload:fileURLToPath(new URL('./preload.cjs',import.meta.url)),nodeIntegration:false,contextIsolation:true,sandbox:true,webviewTag:false,partition:'homer-desktop'}});
+ window=new BrowserWindow({title:'荷马 · 正在启动',backgroundColor:appearanceBackground(appearance.theme),width:1080,height:780,minWidth:380,minHeight:420,...(nativeMac?{titleBarStyle:'hiddenInset',titleBarOverlay:true,trafficLightPosition:{x:12,y:15}}:{}),webPreferences:{preload:fileURLToPath(new URL('./preload.cjs',import.meta.url)),nodeIntegration:false,contextIsolation:true,sandbox:true,webviewTag:false,partition:'homer-desktop'}});
  if(nativeMac)window.on('resize',()=>{
   const y=window.getContentBounds().width<=800?19:15,position=window.getWindowButtonPosition();
   if(position?.x!==12||position?.y!==y)window.setWindowButtonPosition({x:12,y});
@@ -1265,6 +1297,7 @@ try{
   app.whenReady().then(async()=>{
   registerDesktopPermissions();
   registerDesktopSettings();
+  registerDesktopAppearance(profile);
   registerDesktopNotifications(profile,test?'app.homer.desktop.candidate':manifest.appId??'app.homer.desktop');
   registerDesktopFeatureTour(profile);
   registerDesktopCapture(profile);
