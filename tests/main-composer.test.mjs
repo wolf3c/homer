@@ -37,7 +37,7 @@ const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 function fixture({text='draft',draft,queueEditor,request,queueRead,collections=2,capture=false,acceptCapture=async()=>true,staleAttachmentSnapshot=false,connected=true,running=true,upgrade={phase:'running'},pending=[],desktopDraft,mainDraft,onSend,isDraftCurrent=()=>true,completeQuote=async value=>value.quote}={}){
   const state={threadId:'synthetic-composer',conversationView:CONVERSATION_VIEW,messages:[],isRunning:running,activeMessageId:running?'active':null,generation:running?{messageId:'active',generationId:'generation'}:null,work:[],interactions:[],features:{draftUpload:true,previewReferenceCollections:collections},upgrade};
-  const cache=new Map(),calls=[],sends=[],hooks=[],effects=[],revoked=[];let cursor=0,dirty=false,tree,stops=0,focuses=0,preview,startFeedback;
+  const cache=new Map(),calls=[],sends=[],hooks=[],effects=[],revoked=[];let cursor=0,dirty=false,tree,focuses=0,preview,startFeedback;
   if(draft)cache.set('homer-draft:'+state.threadId+(desktopDraft?':'+desktopDraft.key:''),draft);
   if(queueEditor)cache.set('homer-queue-editor:'+state.threadId,queueEditor);
   if(pending.length)cache.set('homer-unconfirmed:'+state.threadId,pending);
@@ -63,7 +63,7 @@ function fixture({text='draft',draft,queueEditor,request,queueRead,collections=2
   const useComposerInputFocus=productionFunction(new URL('../ui/homer-composer-input.tsx',import.meta.url),'useComposerInputFocus',{useContext,ComposerInputFocusContext,useCallback:(callback,deps)=>useMemo(()=>callback,deps)});
   const MainComposer=productionFunction(appPath,'MainComposer',{flushSync:callback=>callback(),...client,...references,CONVERSATION_VIEW,ReferenceCard,ScheduleChip:'schedule-chip',ScreenshotDialog:'screenshot-dialog',mobileView:false,ContextOrder,contextKey,previewIntentTooLong,annotationValidationReferences,Popover:{Root:'popover',Portal:'portal',Positioner:'positioner',Popup:'popup'},AnnotationCommentForm:'quote-form',QuoteBlock:{Root:'quote-block',Text:'quote-text'},completeSourceQuote:completeQuote,locateSourceQuote:async()=>undefined,AnnotationChips:'annotation-chips',MessageCirclePlus:'quote-icon',ExecutionUsage:'usage',QueueDraftRecovery:'legacy-panel',useAnnotationDraft:owner=>owner.read(),ArtifactsContext,BrowserPreviewContext,useState,useRef,useEffect,useLayoutEffect:useEffect,useMemo,useCallback:(callback,deps)=>useMemo(()=>callback,deps),useContext,interactionDraft:key=>({text:storage.read(key+':draft')??'',answers:{}}),ComposerInputFocusContext,useComposerInputFocus,useAui:()=>({composer:()=>composer}),useAuiState:selector=>selector({composer:runtime}),attachmentAsset,HomerAttachmentByIndex:'attachment',ComposerPrimitive:{Root:'form'},ComposerQuotePreview:{Root:'quote-root',Icon:'quote-icon',Text:'quote-text',Dismiss:'quote-dismiss'},requestAnimationFrame:fn=>fn(),Node:class {static [Symbol.hasInstance](node){return !!node&&typeof node==='object';}},document:{querySelector:()=>null},CSS:{escape:value=>value},HomerComposerInput:'editor',ComposerIcon:()=>null,storage,fetch,post,window:{homerDesktopCapture,homerMainDraft:mainDraft,addEventListener(){},removeEventListener(){}},URL:{createObjectURL:()=> 'blob:synthetic',revokeObjectURL:url=>revoked.push(url)}});
   const composerRuntime={...composer,subscribe:listener=>{listeners.add(listener);return ()=>listeners.delete(listener);},getState:()=>runtime,getAttachmentByIndex:index=>composer.attachment({id:runtime.attachments[index].id})};
-  const props={state,connected,desktopDraft,isDraftCurrent,annotationDraft,bindPreview(value){preview=value;},bindFeedback(value){startFeedback=value;},interactionsVerified:true,onAnswerTarget:item=>{props.answerTarget=item;dirty=true;},attachmentOwner,composerRuntime,bindAttachments:read=>{attachmentRead=read;},stopping:null,onSend:async(...args)=>{sends.push(args);return onSend?.(...args);},onStop:()=>{stops++;}};
+  const props={state,connected,desktopDraft,isDraftCurrent,annotationDraft,bindPreview(value){preview=value;},bindFeedback(value){startFeedback=value;},interactionsVerified:true,onAnswerTarget:item=>{props.answerTarget=item;dirty=true;},attachmentOwner,composerRuntime,bindAttachments:read=>{attachmentRead=read;},onSend:async(...args)=>{sends.push(args);return onSend?.(...args);}};
   const queueEvents=new EventTarget();
   const queueModule={};
   if(queueRead){
@@ -77,7 +77,7 @@ function fixture({text='draft',draft,queueEditor,request,queueRead,collections=2
   const button=label=>find(node=>node.type==='button'&&(node.props['aria-label']===label||node.props.children===label));
   const editor=()=>find(node=>node.type==='editor');
   const form=()=>find(node=>node.type==='form');
-  render();return {state,props,runtime,cache,calls,sends,revoked,annotationDraft,capture(result){assert.ok(captureScope);captureResult(captureScope,result);render();},refreshQueue:()=>queueEvents.dispatchEvent(new Event('homer-queue-updated')),preview:()=>preview,startFeedback:close=>startFeedback?.(close),remove:name=>composer.attachment({id:runtime.attachments.find(a=>a.name===name).id}).remove(),render,find,button,editor,form,get captureReady(){return !!captureScope;},get stops(){return stops;},get focuses(){return focuses;},close(){for(const hook of hooks)hook?.cleanup?.();}};
+  render();return {state,props,runtime,cache,calls,sends,revoked,annotationDraft,capture(result){assert.ok(captureScope);captureResult(captureScope,result);render();},refreshQueue:()=>queueEvents.dispatchEvent(new Event('homer-queue-updated')),preview:()=>preview,startFeedback:close=>startFeedback?.(close),remove:name=>composer.attachment({id:runtime.attachments.find(a=>a.name===name).id}).remove(),render,find,button,editor,form,get captureReady(){return !!captureScope;},get focuses(){return focuses;},close(){for(const hook of hooks)hook?.cleanup?.();}};
 }
 function submit(f){f.form().props.onSubmit({preventDefault(){}});f.render();}
 const asset={assetId:'asset-synthetic',revision:1,filename:'image.png',size:24,state:'ready',kind:'image'};
@@ -591,13 +591,11 @@ test('consecutive queued sends clear long text, quote and attachments while reta
   assert.equal(f.focuses,2);f.close();
 });
 
-test('production stop is independent of draft, quote, attachments, queued and unconfirmed input',async()=>{
-  const old={input:{requestId:'unconfirmed',text:'old'}};
-  const f=fixture({draft:{text:'keep me',quotes:[{messageId:'source',text:'quote',annotation:''}],attachments:[asset]},pending:[old]});
-  await tick();f.render();f.state.queue=[{input:{requestId:'queued',text:'queued'},state:'queued'}];
-  const before=structuredClone([...f.cache]);f.button('停止回复').props.onClick();f.render();
-  assert.equal(f.stops,1);assert.equal(f.sends.length,0);assert.equal(f.runtime.text,'keep me');assert.deepEqual([...f.cache],before);assert.equal(f.state.queue[0].state,'queued');
-  f.props.stopping='active';assert.equal(f.button('停止回复').props.disabled,true);f.close();
+test('production composer only offers queued send while a main reply is active',()=>{
+  const f=fixture();
+  const actions=f.find(node=>node.props.className==='composer-actions');
+  assert.deepEqual(nodes(actions).filter(node=>node.type==='button').map(node=>node.props['aria-label']),['排队发送']);
+  f.close();
 });
 
 test('production submit guards empty/quote only, upload busy, uncertain upload and acceptance fence',async()=>{

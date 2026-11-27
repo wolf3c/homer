@@ -495,13 +495,13 @@ declare global{interface Window{homerMainDraft?:{
   onScope:(callback:(scope:MainDraftScope)=>void)=>()=>void;
 };}}
 
-function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connected, stopping, onSend,onStop,editDraft,attachmentOwner,composerRuntime,bindAttachments,queueContent,onQueueBusy,answerTarget,onAnswerTarget,interactionsVerified,onAccount,captureShortcutRecording,splitPreview,boundTask,scopeReceipts,submitScoped,bindScopedSend,onScopedReceipt,onTaskStale,checkScoped,taskUploads,desktopDraft,isDraftCurrent }: {
-  annotationDraft:AnnotationDraft;bindPreview:(value:PreviewComposer|null)=>void;state: WebState; connected: boolean; stopping: string | null;
+function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connected, onSend,editDraft,attachmentOwner,composerRuntime,bindAttachments,queueContent,onQueueBusy,answerTarget,onAnswerTarget,interactionsVerified,onAccount,captureShortcutRecording,splitPreview,boundTask,scopeReceipts,submitScoped,bindScopedSend,onScopedReceipt,onTaskStale,checkScoped,taskUploads,desktopDraft,isDraftCurrent }: {
+  annotationDraft:AnnotationDraft;bindPreview:(value:PreviewComposer|null)=>void;state: WebState; connected: boolean;
   bindFeedback:(start:StartFeedback|null)=>void;
   editDraft?: {text:string;id:string;source?:'welcome'};
   answerTarget?:WebInteraction;onAnswerTarget:(item:WebInteraction|undefined)=>void;interactionsVerified:boolean;
   attachmentOwner:HomerAttachmentAdapter;composerRuntime:ThreadComposerRuntime;bindAttachments:(read:()=>DraftContext)=>void;
-  onSend: (input: ConversationInput,target?:UnconfirmedInput['target'],scope?:WebSendScope,isCurrent?:()=>boolean) => Promise<void>;onStop:()=>void;
+  onSend: (input: ConversationInput,target?:UnconfirmedInput['target'],scope?:WebSendScope,isCurrent?:()=>boolean) => Promise<void>;
   desktopDraft?:MainDraftScope;isDraftCurrent?:(scope:MainDraftScope)=>boolean;
   queueContent?:ReactNode;onQueueBusy?:(busy:boolean)=>void;onAccount?:()=>void;captureShortcutRecording?:boolean;splitPreview:boolean;boundTask?:TaskReference;
   scopeReceipts?:ReadonlyMap<string,ScopedReceipt>;submitScoped?:SubmitScoped;bindScopedSend?:(owner:ScopedSendOwner|null)=>void;
@@ -1421,7 +1421,6 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
     <div className="composer-toolbar">
       {!answerEditing&&state.features?.draftUpload&&<><input ref={node=>{fileInput.current=node;if(node)node.oncancel=()=>pickerBusy(false);}} type="file" multiple hidden aria-label="选择附件" onChange={event=>{pickerBusy(false);void uploadFiles(Array.from(event.target.files??[]));}}/><button type="button" className="attach-button" aria-label="添加附件" title="添加附件" aria-busy={uploading} disabled={blocked||uploading||state.upgrade.phase!=='running'} onClick={()=>{pickerBusy(true);fileInput.current?.click();}}><ComposerIcon name="paperclip"/></button></>}
       <div className="composer-actions">
-      {!boundTask&&state.activeMessageId&&<button type="button" className="stop-button" aria-label="停止回复" title="停止回复" aria-busy={!!stopping} disabled={!!stopping||!connected} onClick={onStop}><ComposerIcon name="square"/><span>{stopping?'停止中':'停止'}</span></button>}
       <button type="submit" className="send-button" aria-label={answerEditing?'提交答复':state.isRunning?'排队发送':'发送消息'} title={answerEditing?'提交答复':state.isRunning?'排队发送':'发送消息'} disabled={!!scopedStale||!!screenshot||(answerEditing?answerBlocked||!text.trim()||text.length>16000:blocked||uploading||preparingKeys.length>0||retryAttachments.length>0||!canSubmitMessage(text,quotes,attachments,resourceReference,resourceReferences))}><ComposerIcon name="arrow"/></button>
     </div></div>
   </ComposerPrimitive.Root>
@@ -1622,7 +1621,7 @@ function TaskReader({page,view,locate,original,task,state,connected,onSend,submi
      <TaskMessageOriginContext.Provider value={{open:openOrigin,pendingId:originStatus?.pendingId}}><TaskMessageRows onRows={onRows}/></TaskMessageOriginContext.Provider>
     </MessageTimestamps></div>
    </div>
-   <MainComposer state={state} connected={connected} stopping={null} onStop={()=>{}} onSend={onSend}
+   <MainComposer state={state} connected={connected} onSend={onSend}
     boundTask={{taskId:task.id,version:task.headVersion,title:taskName(task).text}} scopeReceipts={scopeReceipts} submitScoped={submitScoped} checkScoped={checkScoped} taskUploads={taskUploads} onTaskStale={refresh}
     composerRuntime={runtime.thread.composer} attachmentOwner={attachmentOwner} annotationDraft={annotationDraft}
     bindAttachments={read=>{context.current=read;}} bindPreview={value=>{composer.current=value;}} bindFeedback={()=>{}} onAnswerTarget={()=>{}} interactionsVerified={false} splitPreview/>
@@ -2114,8 +2113,6 @@ function HomerApp() {
   useLayoutEffect(()=>{restoreAnchor();},[mobileUpdate]);
   function updateIntent(type:'update-open'|'update-dismiss'){window.ReactNativeWebView?.postMessage(JSON.stringify({type,nonce:window.__homerMobileNonce}));}
   const [error, setError] = useState("");
-  const [stopping, setStopping] = useState<string | null>(null);
-  useEffect(() => { if (stopping && state.activeMessageId !== stopping) setStopping(null); }, [state.activeMessageId, stopping]);
   const visibleRead=useRef<{timer?:ReturnType<typeof setTimeout>;controller?:AbortController;pending?:boolean;disposed?:boolean}>({});
   useEffect(()=>{
     if(!connected){clearTimeout(visibleRead.current.timer);visibleRead.current.timer=undefined;visibleRead.current.pending=false;visibleRead.current.controller?.abort();return;}
@@ -2241,14 +2238,9 @@ function HomerApp() {
     const cached=messageCache.current.get(message.id);if(cached?.source===message&&cached.key===key)return cached.value;
     const value=runtimeConversationMessage(message,notes,claimPosition,preview);
     messageCache.current.set(message.id,{source:message,key,value});return value;}),[state.messages,state.inactiveInteractions,claimPosition,receipt]);
-  const stopCurrent=async()=>{if(!state.activeMessageId)return;setStopping(state.activeMessageId);try{await post("/api/stop",{messageId:state.activeMessageId});}catch(e){setStopping(null);setError("停止未确认："+(e instanceof Error?e.message:"web_request_failed"));}};
   const runtime = useExternalStoreRuntime({ messages, convertMessage: useCallback((message: ThreadMessageLike) => message,[]), isRunning: state.isRunning, isSendDisabled: !canAcceptInput(connected,state.upgrade),
     adapters:{attachments:attachmentOwner},
-    onNew, onCancel: async () => {
-      setStopping(state.activeMessageId);
-      try { await post("/api/stop", { messageId: state.activeMessageId }); }
-      catch (error) { setStopping(null); setError("停止未确认：" + (error instanceof Error ? error.message : "web_request_failed")); }
-    },
+    onNew,
   });
   useLayoutEffect(()=>{let previous=runtime.thread.getState().messages;
     return runtime.thread.subscribe(()=>{const actual=runtime.thread.getState().messages;
@@ -2703,7 +2695,7 @@ function HomerApp() {
             if(previous?.input===result.input&&previous.state===result.state&&previous.code===result.code)return old;
             const next=new Map([...old].filter(([id,receipt])=>id===result.input.requestId||receipt.input.taskReference?.taskId!==result.input.taskReference?.taskId));
             next.set(result.input.requestId,result);return next;
-           })} key={desktopDraft?JSON.stringify([state.threadId,desktopDraft.generation]):state.threadId} answerTarget={answerTarget?.historyThreadId===state.threadId?answerTarget:undefined} onAnswerTarget={item=>setAnswerTarget(item?{...item,historyThreadId:state.threadId}:undefined)} interactionsVerified={connected&&!activePages.current.interactions.checking} attachmentOwner={attachmentOwner} composerRuntime={runtime.thread.composer} bindAttachments={read=>{attachmentContext.current=read;}} state={state} connected={connected} stopping={stopping} onSend={sendInput} onStop={()=>void stopCurrent()} editDraft={editDraft} onQueueBusy={setComposerBusy} queueContent={<HomerMessageQueue processing={processing?{docked:indicator.docked,anchor:indicator.setQueueAnchor}:undefined} state={state} connected={connected} operations={queueOperations} editorBusy={composerBusy||(!state.features?.queueDispatch&&activePages.current.queue.checking)}/>}/>}
+           })} key={desktopDraft?JSON.stringify([state.threadId,desktopDraft.generation]):state.threadId} answerTarget={answerTarget?.historyThreadId===state.threadId?answerTarget:undefined} onAnswerTarget={item=>setAnswerTarget(item?{...item,historyThreadId:state.threadId}:undefined)} interactionsVerified={connected&&!activePages.current.interactions.checking} attachmentOwner={attachmentOwner} composerRuntime={runtime.thread.composer} bindAttachments={read=>{attachmentContext.current=read;}} state={state} connected={connected} onSend={sendInput} editDraft={editDraft} onQueueBusy={setComposerBusy} queueContent={<HomerMessageQueue processing={processing?{docked:indicator.docked,anchor:indicator.setQueueAnchor}:undefined} state={state} connected={connected} operations={queueOperations} editorBusy={composerBusy||(!state.features?.queueDispatch&&activePages.current.queue.checking)}/>}/>}
           <HomerSelectionToolbar key={'quote-'+state.threadId} viewport={viewport} splitPreview={splitNativePreview} />
         </ThreadPrimitive.Root></ComposerInputFocusContext.Provider>
       </main><div className="status-aside-slot" ref={setStatusContainer}/></div></div></Panel>{canvasOpen&&<><Separator className="preview-separator"/><Panel id="preview" className="preview-side-panel" minSize={narrowPreview?'0px':'181px'}><CanvasPanel narrow={narrowPreview} annotationDraft={annotationDraft} key={state.threadId} threadId={state.threadId} tabs={previewTabs.tabs} activeId={previewTabs.activeId} taskContent={tab=>{

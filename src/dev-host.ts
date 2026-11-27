@@ -313,7 +313,6 @@ async function receive(raw: unknown) {
       else if(m.method==='queue.cancel')value=await bridge.queue!.cancel(m.input);
       else if(m.method==='queue.move')value=await bridge.queue!.move!(m.input);
       else if(m.method==='queue.interrupt')value=await bridge.queue!.interrupt(m.input.input,m.input.target);
-      else if (m.method === "stop") value = await bridge.stop(m.input.messageId);
       else if (m.method === "respond") value = await bridge.respond(m.input.id, m.input);
       else throw new Error("web_method_denied");
       await send({ kind: "web_result", id: m.id, value });

@@ -30,7 +30,14 @@ try{
   fixture.mode.hideOperations=false;await page.reload();await page.waitForFunction(()=>!sessionStorage.getItem('homer-queue-operation:synthetic-queue-browser'));
   check(action+' exact automatic receipt unlocks and preserves archive and draft',fixture.changes.length===1&&(await input().innerText())===original.text&&await page.evaluate(thread=>sessionStorage.getItem('homer-queue-editor:'+thread),threadId)===archive);
  }
- await scene();await input().fill('停止期间的普通稿');await page.getByRole('button',{name:'停止回复',exact:true}).click();await queueUntil(()=>fixture.app.inputs.byRequestIds(['A'])[0].state==='interrupted');check('stop retains ordinary draft',(await input().innerText())==='停止期间的普通稿');
+ await scene();
+ await input().fill('停止期间的普通稿');
+ check('active reply shows queued send without a stop action',
+  await page.getByRole('button',{name:'排队发送',exact:true}).isEnabled()&&
+  await page.getByRole('button',{name:'停止回复',exact:true}).count()===0);
+ await fixture.app.stopMain(fixture.app.conversationControlState().activeMessageId);
+ await queueUntil(()=>fixture.app.inputs.byRequestIds(['A'])[0].state==='interrupted');
+ check('stop retains ordinary draft',(await input().innerText())==='停止期间的普通稿');
  await scene({legacy:true});check('legacy queue retains cancel with no count or reorder slot',await row('B').getByRole('button',{name:/取消发送/}).count()===1&&await page.locator('.aui-queue-count,.queue-handle').count()===0);
  await scene();await page.emulateMedia({reducedMotion:'reduce'});await page.reload();await row('B').waitFor();check('reduced motion retains rows with no upper statuses',await page.evaluate(()=>matchMedia('(prefers-reduced-motion: reduce)').matches)&&await page.locator('.aui-queue-running,.queue-notice,.composer-run-line').count()===0);
  check('no browser JS or external network errors',results.errors.length===0);

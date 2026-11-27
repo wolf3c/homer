@@ -138,10 +138,6 @@ export function createWebChat(bridge:WebBridge){
     }
     return (path.endsWith('/edit')?await bridge.queue.edit({...change,input:conversationInput(input.input)}):await bridge.queue.cancel(change));
   }
-  if (path === "/api/stop") {
-    if (typeof input?.messageId !== "string" || !/^[\w:-]{1,100}$/.test(input.messageId)) throw new Error("invalid_message_id");
-    return (await bridge.stop(input.messageId));
-  }
   const interaction = path.match(/^\/api\/interactions\/([\w-]{1,100})$/);
   if (interaction) {
     if(input&&typeof input==='object'&&Object.hasOwn(input,'optionId')){

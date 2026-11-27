@@ -8,7 +8,7 @@ const state={threadId:'synthetic-desktop-access',messages:[],isRunning:false,act
 function fixture(){
  const calls:string[]=[];
  const touch=(method:string,value:any={})=>async()=>{calls.push(method);return value;};
- const bridge={submit:touch('submit'),stop:touch('stop'),respond:touch('respond'),
+ const bridge={submit:touch('submit'),respond:touch('respond'),
   history:{state:touch('history',state),page:touch('page'),process:touch('process'),resolve:touch('resolve'),receipts:touch('receipts'),queue:touch('queue',[]),interactions:touch('interactions',[])},
   media:{upload:touch('upload',{id:'synthetic-upload'}),read:touch('media',{filename:'synthetic.png',mime:'image/png',data:'eA=='})},
  };
@@ -37,7 +37,7 @@ test('desktop authentication denies every sensitive route before reads, bodies o
    ['GET','/api/history/state'],['GET','/api/history/events'],
    ['GET','/api/tasks'],['GET','/api/update/review'],['GET','/api/mobile/state'],
    ['GET','/api/media/synthetic/asset-11111111-1111-4111-8111-111111111111/1'],
-   ['POST','/api/uploads'],['POST','/api/messages'],['POST','/api/stop'],['POST','/api/interactions/synthetic'],
+   ['POST','/api/uploads'],['POST','/api/messages'],['POST','/api/messages/interrupt'],['POST','/api/interactions/synthetic'],
    ['POST','/api/update/approve'],['POST','/api/mobile/approve'],['POST','/api/media/synthetic/asset-11111111-1111-4111-8111-111111111111/1/reveal'],
   ]){
    for(const credential of [undefined,'',second,first+', '+first]){

@@ -115,10 +115,14 @@ test('Web stable host hands off immutable UI, retains accepted input/history/thr
     assert.equal((await state()).upgrade.uiVersion,streaming.upgrade.uiVersion,'reviewed UI waits while the main turn is running');
     assert.equal(lock(),pid);assert.equal((await state()).activeMessageId,receipt.replyId);
     for(let i=0;i<oldAssetPaths.length;i++)assert.deepEqual(Buffer.from(await(await fetch(url+oldAssetPaths[i])).arrayBuffer()),oldAssets[i]);
-    assert.equal((await post('/api/stop', { messageId: receipt.replyId })).status, 202);
+    const input={requestId:'synthetic-interrupt',text:'Synthetic follow-up'};
+    const target={messageId:receipt.replyId,generationId:streaming.generation.generationId};
+    const interruptResponse=await post('/api/messages/interrupt',{input,target});
+    assert.equal(interruptResponse.status,202);
+    const followupReceipt=await interruptResponse.json();
     await until(async () => {
       const s=await state(),nodes=s&&linkedProcesses(s);
-      return nodes?.length===1&&nodes[0].id===publicProcess.id&&nodes[0].state==='worked'&&nodes[0].status==='interrupted'&&s.messages.some(m=>m.id===publicProcess.messageId&&m.status==='interrupted')&&!s.isRunning&&s.activeMessageId===null;
+      return nodes?.length===1&&nodes[0].id===publicProcess.id&&nodes[0].state==='worked'&&nodes[0].status==='interrupted'&&s.messages.some(m=>m.id===publicProcess.messageId&&m.status==='interrupted')&&s.messages.some(m=>m.requestId===input.requestId&&m.role==='user'&&m.inputState==='completed')&&!s.isRunning&&s.activeMessageId===null;
     });
     await until(async()=>(await state())?.upgrade.uiVersion!==streaming.upgrade.uiVersion);
     const stoppedProcess=linkedProcesses(await state())[0];
@@ -128,10 +132,9 @@ test('Web stable host hands off immutable UI, retains accepted input/history/thr
     await until(async () => { const s = await state(); return s?.upgrade?.phase === 'running' && s.upgrade.version !== version; });
     assert.notEqual(lock(), pid); assert.throws(() => process.kill(pid, 0),{code:'ESRCH'});
     const after = await state(); assert.equal(after.threadId, first.threadId);
-    assert.deepEqual(after.messages.filter(m=>m.role==='user').map(m=>m.requestId),['synthetic-prime','synthetic-stream']);
-    for(const requestId of ['synthetic-prime','synthetic-stream']){
+    assert.deepEqual(after.messages.filter(m=>m.role==='user').map(m=>m.requestId),['synthetic-prime','synthetic-stream',input.requestId]);
+    for(const [requestId,original] of [['synthetic-prime',primeReceipt],['synthetic-stream',receipt],[input.requestId,followupReceipt]]){
       const users=after.messages.filter(m=>m.role==='user'&&m.requestId===requestId);assert.equal(users.length,1);
-      const original=requestId==='synthetic-prime'?primeReceipt:receipt;
       const nodes=processes(after).filter(node=>node.sourceKind==='user'&&node.replyMessageId===original.replyId);assert.equal(nodes.length,1);assert.deepEqual(nodes[0].sourceMessageIds,[original.queueMessageId]);
       const replies=after.messages.filter(m=>m.id===nodes[0].messageId);assert.equal(replies.length,1);assert.equal(replies[0].role,'assistant');assert.equal(replies[0].requestId,requestId);
     }
@@ -141,8 +144,8 @@ test('Web stable host hands off immutable UI, retains accepted input/history/thr
     const duplicate=await (await post('/api/messages', { requestId: 'synthetic-stream', text: '持续慢速合成回答' })).json();assert.equal(duplicate.fresh,false);assert.equal(duplicate.replyId,receipt.replyId);assert.equal(duplicate.queueMessageId,receipt.queueMessageId);assert.equal(duplicate.revision,persistedInput('synthetic-stream').revision);assert.equal(duplicate.queueState,'interrupted');
     assert.deepEqual(processes(await state()),processes(after));assert.deepEqual((await state()).messages,after.messages);
     assert.equal((await post('/api/messages', { requestId: 'synthetic-next', text: '合成继续' })).status, 202);
-    await until(async () => (await state())?.messages.at(-1)?.status === 'completed');
-    assert.equal((await state()).messages.filter(m => m.role === 'user').length, 3);
+    await until(async () => (await state())?.messages.some(m=>m.role==='user'&&m.requestId==='synthetic-next'&&m.inputState==='completed'));
+    assert.equal((await state()).messages.filter(m => m.role === 'user').length, 4);
     assert.equal((await state()).threadId, first.threadId);
     child.stdin.end(); await delay(300); assert.equal(exited, false, 'Web mode survives terminal EOF/page closure');
     writeFileSync(join(base,'verified-checks.json'),JSON.stringify({synthetic:true,reviewRequired:true,unreviewedRetainsOld:true,stagedEditsDoNotChangeLive:true,localCallerProtectionDeferred:true,staleApprovalStatus:409,reviewedUiWaitsForIdle:true,reviewedUiPreservesExecutor:true,threadPreserved:true}));

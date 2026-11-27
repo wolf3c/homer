@@ -13,7 +13,7 @@ export const WEB_CHAT_POST:Readonly<Record<string,{op:string;status:number}>>={
   '/api/uploads/discard':{op:'media.discard',status:200},'/api/messages':{op:'messages.submit',status:202},
   '/api/messages/feedback':{op:'messages.feedback',status:200},'/api/messages/interrupt':{op:'messages.interrupt',status:202},
   '/api/messages/edit':{op:'messages.edit',status:200},'/api/messages/cancel':{op:'messages.cancel',status:200},
-  '/api/messages/move':{op:'messages.move',status:200},'/api/stop':{op:'messages.stop',status:202},
+  '/api/messages/move':{op:'messages.move',status:200},
 };
 export type TaskArchiveRequest=import('./recursive-tasks.js').TaskMutation&{threadId:string;readEpoch:string};
 export type TaskArchiveResult={state:'archived';revision:number}|{state:'skipped';reason:string};
@@ -97,7 +97,6 @@ export type WebBridge = {
     move?(input:QueueMove):Promise<unknown>;
     interrupt(input:ConversationInput,target:{messageId:string;generationId:string}):Promise<unknown>;
   };
-  stop(messageId: string): Promise<unknown>;
   feedback?(messageId: string, value: 'up' | 'down' | null): Promise<unknown>;
   respond(id: string, input: Pick<ConversationInput,'requestId'|'text'|'questionAnswers'>|{requestId:string;optionId:string}): Promise<unknown>;
 };

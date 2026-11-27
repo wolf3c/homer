@@ -3,7 +3,7 @@ import http from 'node:http';
 import {readFile} from 'node:fs/promises';
 import path from 'node:path';
 export async function composerFixture({webDir,beforeDir,branding,resource,interaction,historyPage,historyBefore}) {
- const streams=new Set(),received={messages:[],uploads:[],stops:[],discards:[],denied:[]};
+ const streams=new Set(),received={messages:[],uploads:[],discards:[],denied:[]};
  let state,mode={},held=[],revision=0;
  const task={id:"synthetic-task",headVersion:1,revision:1,goal:"核对合成材料",notes:"",state:"open",historyState:"visible",workers:[],sourceRequestId:null};
  function snapshot(){return {...state,history:{protocol:3,readEpoch:"composer-synthetic-epoch",moreQueue:null,moreInteractions:null,page:{protocol:3,threadId:state.threadId,revision:++revision,messages:state.messages,units:state.messages.map(m=>m.id),before:historyBefore?.()??null,after:null,artifacts:state.artifacts??[]}}};}
@@ -37,7 +37,6 @@ export async function composerFixture({webDir,beforeDir,branding,resource,intera
     if(mode.sendUnknown)return json({error:'fixture_receipt_unknown'},503);
     accept(body);return json({ok:true});
    }
-   if(url.pathname==='/api/stop'){received.stops.push(body);if(mode.stopHold){held.push(res);return;}return json({error:'fixture_stop_unknown'},503);}
    if(url.pathname==='/api/uploads/discard'){received.discards.push(body);return json(mode.discardFail?{error:'synthetic_discard_unknown'}:{ok:true},mode.discardFail?503:200);}
   }
   if(url.pathname.startsWith('/api/')){received.denied.push(req.method+' '+url.pathname);return json({error:'fixture_route_not_allowed'},404);}
@@ -52,5 +51,5 @@ export async function composerFixture({webDir,beforeDir,branding,resource,intera
  });
  function accept(input){if(!state.acceptedRequestIds.includes(input.requestId))state.acceptedRequestIds.push(input.requestId);if(!state.messages.some(m=>m.requestId===input.requestId&&m.role==='user'))state.messages.push({id:'accepted-'+input.requestId,threadId:state.threadId,requestId:input.requestId,role:'user',text:input.text,taskReference:input.taskReference,scheduleReference:input.scheduleReference,quotes:input.quotes,quote:input.quote,status:'completed',createdAt:Date.now()});broadcast();}
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
- return {url:'http://127.0.0.1:'+server.address().port,received,reset,accept,configure(v){Object.assign(mode,v);},update(v){Object.assign(state,v);broadcast();},unavailable(){broadcast('unavailable');},releaseStops(){for(const r of held)r.end(JSON.stringify({ok:true}));held=[];},close:async()=>{for(const r of streams)r.end();for(const r of held)r.end();server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}};
+ return {url:'http://127.0.0.1:'+server.address().port,received,reset,accept,configure(v){Object.assign(mode,v);},update(v){Object.assign(state,v);broadcast();},unavailable(){broadcast('unavailable');},close:async()=>{for(const r of streams)r.end();for(const r of held)r.end();server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}};
 }

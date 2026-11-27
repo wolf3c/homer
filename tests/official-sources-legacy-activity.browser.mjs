@@ -80,7 +80,8 @@ try{
    fixture.update({messages:[initial[0],{...initial[1],sources:sources.filter(s=>s.id.startsWith('bad-'))},initial[2]]});await wait(()=>!document.querySelector('#message-legacy [data-slot=sources]'));
    checks.push('all unsafe source rows produce no empty entity');
    assert.deepEqual(p.errors,[]);assert.deepEqual(p.blocked,[]);assert.equal(p.requests.some(r=>/favicon|duckduckgo|reference/.test(r.path)),false);
-   assert.equal(fixture.received.messages.length,0);assert.equal(fixture.received.uploads.length,0);assert.equal(fixture.received.stops.length,0);
+   assert.equal(fixture.received.messages.length,0);assert.equal(fixture.received.uploads.length,0);
+   assert.equal(p.requests.some(request=>request.method==='POST'&&request.path==='/api/stop'),false);
    results.push({width,checks,metrics,focusStyle,passed:true});
   }finally{await p.close();}
  }

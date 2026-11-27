@@ -112,9 +112,8 @@ try{
    await page.command('Page.reload');await wait(()=>JSON.parse(sessionStorage.getItem('homer-unconfirmed:composer-review')??'[]').length===2);
    await check('disconnect/refresh preserves the newer draft',()=>document.querySelector('[contenteditable=true]').innerText==='后写草稿');
    assert.equal(fixture.received.messages.length,sentBefore+2,'unknown ACK must not auto replay');
-   await press(page,'.stop-button');await wait(()=>document.querySelector('.error-banner')?.textContent.includes('停止未确认')||[...document.querySelectorAll('[role=alert]')].some(e=>e.textContent.includes('停止未确认')));
-   assert.deepEqual(fixture.received.stops,[{messageId:'main-original'}]);
-   checks.push({width,label:'synthetic composition/ShiftEnter; running sends; unknown ACK reconnect/reload; original stop target',passed:true});
+   await check('active reply offers queued send only',()=>[...document.querySelectorAll('.composer-actions button')].map(button=>button.getAttribute('aria-label')).join() === '排队发送');
+   checks.push({width,label:'synthetic composition/ShiftEnter; running sends; unknown ACK reconnect/reload; queued send only',passed:true});
    await check('no horizontal overflow',()=>document.documentElement.scrollWidth<=innerWidth);
    await page.screenshot('component-contracts-'+width+'.png');assert.deepEqual(page.errors,[]);
   }catch(error){await page.screenshot('failure-'+phase+'-'+width+'.png');writeFileSync(join(destination,'failure-context.json'),JSON.stringify({width,phase,error:String(error),body:await page.evaluate(()=>document.body.innerText.slice(-3000)),errors:page.errors},null,2));throw error;}

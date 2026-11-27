@@ -38,8 +38,12 @@ for(const json of [true,false])test('real gateway: SSE sees mutations without st
   assert.equal((await post('/api/messages/cancel',{requestId:'synthetic-cancel',operationId:'synthetic-cancel-op',expectedRevision:0})).status,200);
   await until(()=>snapshots.length>beforeCancel&&!snapshots.at(-1).queue.some(item=>item.input.requestId==='synthetic-cancel')&&snapshots.at(-1).queue.some(item=>item.input.requestId==='synthetic-edit'&&item.input.text==='Synthetic corrected'&&item.state==='queued'));
   const cancelled=await(await post('/api/history/receipts',{requestIds:['synthetic-cancel']})).json();assert.deepEqual(cancelled.statuses.map(item=>[item.requestId,item.state]),[['synthetic-cancel','cancelled']]);
-  assert.equal((await post('/api/stop',{messageId:receipt.replyId})).status,202);
-  await until(()=>snapshots.at(-1)?.messages.some(item=>item.role==='user'&&item.requestId==='synthetic-edit'&&item.inputState==='completed'));
+  const active=snapshots.at(-1).generation;
+  assert.equal((await post('/api/stop',{messageId:receipt.replyId})).status,404);
+  const input={requestId:'synthetic-interrupt',text:'Synthetic follow-up'};
+  const target={messageId:active.messageId,generationId:active.generationId};
+  assert.equal((await post('/api/messages/interrupt',{input,target})).status,202);
+  await until(()=>snapshots.at(-1)?.messages.some(item=>item.role==='user'&&item.requestId===input.requestId&&item.inputState==='completed'));
   const settled=snapshots.at(-1);assert.equal(settled.queue.length,0);
   assert.equal(settled.messages.find(item=>item.role==='user'&&item.requestId==='synthetic-edit').text,'Synthetic corrected');
   assert.equal(settled.messages.find(item=>item.role==='user'&&item.requestId==='synthetic-hold').inputState,'interrupted');

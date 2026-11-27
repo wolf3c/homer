@@ -8,8 +8,7 @@ import type { WebBridge } from '../src/web-contract.js';
 test('HTML preview serves a constant sandboxed shell without loosening API origin rules or loosening the main page CSP', async () => {
   let calls = 0;
   const bridge: WebBridge = {
-    submit: async () => { calls++; }, stop: async () => { calls++; },
-    respond: async () => { calls++; },
+    submit: async () => { calls++; }, respond: async () => { calls++; },
   };
   const web = await createWebServer({ bridge, port: 0 });
   try {

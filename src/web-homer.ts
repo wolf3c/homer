@@ -627,7 +627,6 @@ export function homerWebBridge(app: Homer,{draftUpload=true}:{draftUpload?:boole
       return app.submitMessage(input);
     },
     queue:{edit:async input=>app.editQueued(input),cancel:async input=>app.cancelQueued(input),move:async input=>app.moveQueued(input),interrupt:async(input,target)=>app.submitMessage(input,undefined,target)},
-    stop: id => app.stopMain(id),
     feedback: async (id, value) => app.history.feedback(app.store.meta('mainThread')!, id, value),
     respond: async (id, input) => 'optionId' in input?app.submitBusinessOption(id,input):app.submitMessage({ ...input, interactionId: id }),
   };
