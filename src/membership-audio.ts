@@ -2,7 +2,7 @@ import {createHash,randomUUID} from 'node:crypto';
 import {closeSync,openSync,unlinkSync,writeFileSync} from 'node:fs';
 import {basename,join} from 'node:path';
 import type {DatabaseSync} from 'node:sqlite';
-import {audioModel,type createMembershipTools} from './membership-web-tools.js';
+import type {createMembershipTools} from './membership-web-tools.js';
 
 type Gateway=NonNullable<ReturnType<typeof createMembershipTools>>['audio'];
 type Speech=Extract<ReturnType<Gateway['prepare']>,{input:string}>;
@@ -41,12 +41,12 @@ export function readMembershipAudio(db:DatabaseSync,conversation:string,receipt:
 }
 
 export async function runMembershipAudio(db:DatabaseSync,gateway:Gateway,conversation:string,operationScope:string,cwd:string,args:Speech,
-  guard:()=>void,outputGuard:()=>void,approve:(receipt:string,signal:AbortSignal)=>Promise<boolean>){
+  guard:()=>void){
   guard();
   const receipt='audio-'+randomUUID();
   const payloadHash=createHash('sha256').update(JSON.stringify(args)).digest('hex');
   const claimed=db.prepare(`INSERT INTO operations(id,actorAgentId,scopeId,operationId,kind,payloadHash,state,detailsJson)
-    VALUES(?,'host',?,?, 'membership_audio',?,'accepted','{}')
+    VALUES(?,'host',?,?, 'membership_audio',?,'dispatching','{}')
     ON CONFLICT(actorAgentId,scopeId,operationId) DO NOTHING`).run(receipt,'membership_audio:'+conversation,operationScope,payloadHash);
   if(claimed.changes===0)throw Error('membership_audio_already_requested');
   const setState=(state:string)=>db.prepare('UPDATE operations SET state=? WHERE id=?').run(state,receipt);
@@ -55,24 +55,19 @@ export async function runMembershipAudio(db:DatabaseSync,gateway:Gateway,convers
   monitor.unref();
   try{
     try{
-      if(!await approve(receipt,live.signal))throw Error('membership_audio_user_declined');
-      outputGuard();
-    }catch(error){setState('failed');throw error;}
-    setState('dispatching');
-    try{
       const bytes=await gateway.speak(args,live.signal);
-      outputGuard();
+      guard();
       const filename=receipt+'.mp3',path=join(cwd,filename);
       const fd=openSync(path,'wx',0o600);
       try{try{writeFileSync(fd,bytes);}finally{closeSync(fd);}}
       catch(error){unlinkSync(path);throw error;}
-      const file:AudioFile={receipt,model:audioModel,state:'completed',path,filename,bytes:bytes.length,mime:'audio/mpeg',sha256:createHash('sha256').update(bytes).digest('hex')};
+      const file:AudioFile={receipt,model:gateway.model,state:'completed',path,filename,bytes:bytes.length,mime:'audio/mpeg',sha256:createHash('sha256').update(bytes).digest('hex')};
       db.prepare("UPDATE operations SET state='confirmed',responseJson=? WHERE id=?").run(JSON.stringify(file),receipt);
       return file;
     }catch(error){
       if(error instanceof Error&&confirmedRejection.has(error.message)){setState('failed');throw error;}
       setState('uncertain');
-      return {receipt,model:audioModel,state:'submission_unconfirmed',note:'生成结果未确认，可能已扣费。请提供核对编号，勿重新提交。'};
+      return {receipt,model:gateway.model,state:'submission_unconfirmed',note:'生成结果未确认，可能已扣费。请提供核对编号，勿重新提交。'};
     }
   }finally{clearInterval(monitor);}
 }

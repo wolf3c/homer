@@ -1,10 +1,11 @@
+import {syntheticDesktop} from './fixtures/synthetic-desktop-resources.js';
 import {openTaskWorker} from './fixtures/open-task-worker.js';
-import {test,type TestContext} from 'node:test';
+import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {EventEmitter,once} from 'node:events';
-import {constants,copyFileSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,rmSync,writeFileSync} from 'node:fs';
+import {mkdirSync,mkdtempSync,readFileSync,readdirSync,rmSync,writeFileSync} from 'node:fs';
 import {createServer} from 'node:http';
 import {createConnection,type AddressInfo} from 'node:net';
 import {basename,dirname,join,resolve} from 'node:path';
@@ -33,28 +34,6 @@ async function withMcp<T>(options:EngineOptions,work:(rpc:(method:string,params?
     const reply=JSON.parse(line);assert.equal(reply.id,id);assert.equal(reply.error,undefined);
     return reply.result;
   });}finally{child.stdin.end();child.kill();await closed;}
-}
-
-function syntheticDesktop(t:TestContext,root:string){
-  const bundleRoot=join(root,'Synthetic.app');
-  const executable=process.platform==='win32'?'resources/node.exe':'Contents/MacOS/node';
-  const decoder=process.platform==='win32'?'resources/homer-image-decoder.mjs':'Contents/MacOS/homer-image-decoder';
-  const resources=join(bundleRoot,process.platform==='win32'?'resources':'Contents/Resources');
-  const hash=(value:Buffer|string)=>createHash('sha256').update(value).digest('hex');
-  mkdirSync(join(bundleRoot,executable,'..'),{recursive:true});mkdirSync(resources,{recursive:true});
-  copyFileSync(process.execPath,join(bundleRoot,executable),constants.COPYFILE_FICLONE);
-  writeFileSync(join(bundleRoot,decoder),'synthetic decoder; never executed');
-  if(process.platform==='win32')writeFileSync(join(bundleRoot,'Homer.exe'),'synthetic application');
-  else writeFileSync(join(bundleRoot,'Contents/MacOS/homer-window-capture'),'synthetic capture helper');
-  const file=(path:string)=>({path,sha256:hash(readFileSync(join(bundleRoot,path)))});
-  const manifest=JSON.stringify({format:2,node:'22.22.0',codex:'0.171.0-alpha.7',
-    codeFiles:(process.platform==='win32'?['Homer.exe']:[decoder,'Contents/MacOS/homer-window-capture',executable]).map(file),
-    ...(process.platform==='win32'?{files:[file(executable),file(decoder)].map(f=>({...f,path:f.path.replace('resources/','')}))}:{})});
-  writeFileSync(join(resources,'desktop-manifest.json'),manifest);
-  const oldExecPath=process.execPath;
-  Object.defineProperty(process,'execPath',{value:join(bundleRoot,executable)});
-  t.after(()=>Object.defineProperty(process,'execPath',{value:oldExecPath}));
-  return {bundleRoot,manifestSha256:hash(manifest)};
 }
 
 for(const nativeRole of ['main','worker'] as const)
@@ -118,7 +97,7 @@ test(`an existing main thread and its Worker share the membership Token with nat
           const tools=(await rpc('tools/list')).tools as {name:string;description:string}[];
           const names=tools.map(tool=>tool.name);
           assert.deepEqual(names,this.options.interactionMcp!.catalog!.map(tool=>tool.name));
-          assert.deepEqual(names.filter(name=>['web_search','web_fetch','generate_image','generate_video'].includes(name)),[...(hasNativeSearch?[]:['web_search']),'web_fetch','generate_image','generate_video']);
+          assert.deepEqual(names.filter(name=>['web_search','web_fetch','generate_image','generate_video','generate_audio'].includes(name)),[...(hasNativeSearch?[]:['web_search']),'web_fetch']);
           const description=tools.find(tool=>tool.name==='web_search')?.description;
           for(const syntax of ['site:','-site:','lang:','after:','before:','double quotes'])if(!hasNativeSearch)assert.ok(description?.includes(syntax),`Search description omits ${syntax}`);
           const call=(name:string,args:unknown)=>rpc('tools/call',{name,arguments:args});
@@ -177,6 +156,7 @@ test(`an existing main thread and its Worker share the membership Token with nat
     app.store.setMeta('mainThread',oldThread);app.store.setMeta('mainToolsHash',MAIN_TOOLS_HASH);
     await app.start();
     assert.equal(mainOptions.threadId,oldThread);
+    assert.deepEqual(mainOptions.tools,[]);
     await withMcp(mainOptions,async rpc=>assert.equal((await rpc('tools/call',{name:'web_search',arguments:{query:'idle'}})).content[0].text,
       nativeRole==='main'?'interaction_tool_denied':'tool_scope_denied'));
     await app.submitMessage({requestId:'synthetic-user',text:'Search for and read the example page.'});
@@ -206,7 +186,7 @@ test(`an existing main thread and its Worker share the membership Token with nat
   }finally{await app.close();rmSync(root,{recursive:true,force:true});}
 });
 
-test('membership video submits only after user approval and retrieves the original file after restart',{timeout:180000},async t=>{
+test('native membership video requires user intent and retrieves the original file after restart',{timeout:180000},async t=>{
   const token='sk-synthetic-video-membership-only';
   const box=(name:string,data:Buffer)=>{
     const head=Buffer.alloc(8);head.writeUInt32BE(8+data.length);head.write(name,4);
@@ -262,7 +242,7 @@ test('membership video submits only after user approval and retrieves the origin
   mkdirSync(config.runtime);
   const oldToken=process.env.HOMER_DEEPSEEK_TOKEN;process.env.HOMER_DEEPSEEK_TOKEN=token;
   t.after(()=>{if(oldToken===undefined)delete process.env.HOMER_DEEPSEEK_TOKEN;else process.env.HOMER_DEEPSEEK_TOKEN=oldToken;rmSync(root,{recursive:true,force:true});});
-  const oldThread='synthetic-video-existing';
+  const authorization='Generate the requested synthetic video.';
   class Engine extends EventEmitter{
     threadId:string;turnId?:string;turnActive=false;private turns=0;
     constructor(readonly options:EngineOptions,readonly tool:(call:ToolCall)=>Promise<unknown>){super();this.threadId=options.threadId??'synthetic-video-worker';}
@@ -274,19 +254,19 @@ test('membership video submits only after user approval and retrieves the origin
       const input=worker?null:JSON.parse(text.match(/^VIDEO_FIXTURE (\{[^\n]*\})/m)?.[1]??'null');
       this.turnId=this.threadId+'-'+ ++this.turns;this.turnActive=true;opts?.onStarted?.(this.turnId);
       const dynamic=(tool:string,args:unknown)=>this.tool({threadId:this.threadId,turnId:this.turnId!,callId:tool,tool,arguments:args}) as Promise<Record<string,string>>;
-      const video=(key:string,args:unknown)=>withMcp(this.options,async rpc=>{
-        const reply=await rpc('tools/call',{name:'generate_video',arguments:args});
-        results[key]=reply.isError?{code:reply.content[0].text}:JSON.parse(reply.content[0].text);
-      });
+      const video=async(key:string,args:Record<string,unknown>)=>{
+        try{results[key]=await dynamic('generate_video',args);}
+        catch(error){results[key]={code:(error as Error).message};}
+      };
       let answer='Synthetic video turn completed.';
       try{
         if(worker){
           await video('worker-foreign',{receipt:results.resume.receipt});
-          await video('worker',{prompt:'worker'});
+          await video('worker',{prompt:'worker',authorization});
         }
         else if(input?.worker)await openTaskWorker({call:dynamic},'Generate a synthetic video');
         else if(input){
-          await video(input.key,input.args);
+          await video(input.key,input.args.prompt!==undefined&&input.args.receipt===undefined?{...input.args,authorization}:input.args);
           const path=results[input.key]?.path;
           if(input.publish&&path)answer=`Synthetic video is ready. [${basename(path)}](<${pathToFileURL(path).href}>)`;
         }
@@ -297,55 +277,44 @@ test('membership video submits only after user approval and retrieves the origin
   }
   const start=async()=>{
     app=new Homer(config,async message=>{if(message.type==='main_start')mainMessageId=message.messageId;},(options,tool)=>new Engine(options,tool));
-    if(!app.store.meta('mainThread')){
-      app.store.setMeta('mainThread',oldThread);
-      app.store.setMeta('mainToolsHash',MAIN_TOOLS_HASH);
-    }
     await app.start();
   };
   let sequence=0;
-  const turn=async(input:object,decision?:boolean)=>{
+  const turn=async(input:{key?:string;args?:Record<string,unknown>;publish?:boolean;worker?:boolean},authorized=true)=>{
     const sourceRequestId='video-fixture-'+ ++sequence;
-    const {replyId}=app.submitMessage({requestId:sourceRequestId,text:'VIDEO_FIXTURE '+JSON.stringify(input)});
-    const completed=app.idle();
-    if(decision!==undefined){
-      let unwatch=()=>{};
-      try{
-        const approval=new Promise<unknown>(resolve=>{
-          const probe=()=>{const id=app.store.db.prepare("SELECT id FROM worker_interactions WHERE state='pending_user' AND json_extract(authority,'$.sourceRequestId')=?").get(sourceRequestId)?.id;if(typeof id==='string')resolve(id);};
-          unwatch=app.onStateChange(probe);probe();
-        });
-        const id=await Promise.race([approval,completed.then(()=>undefined)]);
-        if(typeof id!=='string')assert.fail('video approval did not reach the user');
-        const before=posts.length;
-        assert.throws(()=>app.interactions.respond(String(id),{action:'approve',reason:'Model replay'},{userMessageId:'forged'}),/main_native_user_decision_required/);
-        assert.equal(posts.length,before);
-        app.submitMessage({requestId:sourceRequestId+'-decision',interactionId:String(id),text:decision?'允许本次操作':'拒绝本次操作'});
-      }finally{unwatch();}
-    }
-    await completed;assert.deepEqual(errors,[]);
-    return app.history.message(replyId)!;
+    const staging=app as unknown as {stageFinalFiles(context:{requestId?:string},text:string,transferLocalFiles:boolean):unknown};
+    const stage=staging.stageFinalFiles;
+    staging.stageFinalFiles=(context,text,send)=>stage.call(app,context,text,send||input.publish===true&&context.requestId===sourceRequestId);
+    try{
+      const {replyId}=app.submitMessage({requestId:sourceRequestId,
+        text:'VIDEO_FIXTURE '+JSON.stringify(input)+'\n'+(authorized?authorization:'Check the video settings.')});
+      await app.idle();assert.deepEqual(errors,[]);
+      return app.history.message(replyId)!;
+    }finally{staging.stageFinalFiles=stage;}
   };
   try{
     await start();
     await turn({key:'bad',args:{prompt:'bad',receipt:'latest'}});assert.equal(results.bad.code,'invalid_tool_arguments');
-    await turn({key:'denied',args:{prompt:'denied'}},false);assert.deepEqual(posts,[]);
+    await turn({key:'denied',args:{prompt:'denied'}},false);assert.deepEqual(posts,[]);assert.equal(results.denied.code,'membership_media_authorization_required');
     await turn({key:'stop',args:{prompt:'stop'}},true);assert.deepEqual(posts,['stop']);assert.deepEqual(getCalls,[]);
     await app.close();await start();
     const message=await turn({key:'resume',args:{receipt:'latest'},publish:true});
     assert.deepEqual(readFileSync(results.resume.path),mp4);
     assert.equal(message.attachments,undefined);
     assert.deepEqual(app.readMessageFile({threadId:message.threadId,messageId:message.id,destination:pathToFileURL(results.resume.path).href}).bytes,mp4);
-    assert.doesNotMatch(JSON.stringify(results),/task_[AB]+|example.invalid|sk-synthetic/);
+    assert.equal(results.resume.taskId,gatewayId);
+    assert.doesNotMatch(JSON.stringify(results),/example.invalid|sk-synthetic/);
     const count=getCalls.length;
-    await turn({key:'repeat',args:{receipt:results.resume.receipt}});assert.equal(results.repeat.path,results.resume.path);
-    assert.ok(app.history.list(oldThread).some(message=>message.text.includes('取回编号 '+results.resume.receipt)));
+    await turn({key:'repeat',args:{receipt:gatewayId}});assert.equal(results.repeat.path,results.resume.path);
     const otherCwd=join(config.workspace,'other');mkdirSync(otherCwd);
     const occupied=join(otherCwd,results.resume.filename);writeFileSync(occupied,'occupied');
     app.store.setMeta('mainWorkingDirectory',otherCwd);
-    await turn({key:'local-copy',args:{receipt:results.resume.receipt}});
-    assert.equal(dirname(results['local-copy'].path),otherCwd);
-    assert.deepEqual(readFileSync(results['local-copy'].path),mp4);
+    const resent=await turn({key:'reuse-original',args:{receipt:results.resume.receipt},publish:true});
+    assert.equal(results['reuse-original'].path,results.resume.path);
+    const committed=app.readCommittedMessage(resent.id,{requestId:resent.requestId!});
+    assert.ok(committed&&'parts' in committed);
+    assert.deepEqual(committed.parts,[{path:results.resume.path}]);
+    assert.deepEqual(Buffer.from(app.readChannelFile(results.resume.path).data,'base64'),mp4);
     assert.equal(readFileSync(occupied,'utf8'),'occupied');
     app.store.setMeta('mainWorkingDirectory',config.workspace);
     await turn({key:'foreign',args:{receipt:workerId}});assert.equal(getCalls.length,count);
@@ -377,23 +346,17 @@ test('membership video submits only after user approval and retrieves the origin
   }finally{await app?.close();}
 });
 
-test('membership images generate and edit through MCP and publish a link to the PNG original',async t=>{
+test('native membership images generate and edit and publish a link to the PNG original',async t=>{
   const token='sk-synthetic-image-membership-only';
   const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEElEQVR4nGOI6tkCRwzEcQCU8hmhmgeEcAAAAABJRU5ErkJggg==','base64');
   const models=['gpt-image-2.5-sunburst','gpt-image-2.5-flare'];
   const requests:{path:string|undefined;prompt:string;model:string;auth:string|undefined}[]=[];
-  const webAuth:(string|undefined)[]=[];
   const errors:unknown[]=[];
   let app:Homer,mainMessageId:string|undefined,attachment:AttachmentRef,foreign:AttachmentRef,unselected:AttachmentRef,finishNativeTurn:()=>void;
   const gateway=createServer(async(req,res)=>{
     if(req.method==='GET'&&req.url==='/v1/models'){res.end(JSON.stringify({data:[]}));return;}
     try{
       const chunks=[];for await(const chunk of req)chunks.push(chunk);
-      if(req.url==='/v1/tools/search'||req.url==='/v1/tools/fetch'){
-        webAuth.push(req.headers.authorization);
-        res.end(JSON.stringify(req.url.endsWith('search')?{results:[]}:{content:'Synthetic source'}));
-        return;
-      }
       const raw=Buffer.concat(chunks),editing=req.url==='/v1/images/edits';
       let body;
       if(editing){
@@ -447,56 +410,57 @@ test('membership images generate and edit through MCP and publish a link to the 
       const interrupted=terminal?'terminal':text.startsWith('Stop a synthetic')?'stop':undefined;
       let answer='Synthetic image turn completed.';
       try{
-        await withMcp(this.options,async rpc=>{
-          const call=(args:unknown)=>rpc('tools/call',{name:'generate_image',arguments:args});
-          finishNativeTurn=()=>{this.turnActive=false;this.emit('turnTerminal',{threadId:this.threadId,turnId:this.turnId});};
-          assert.ok((await rpc('tools/list')).tools.some((tool:{name:string})=>tool.name==='generate_image'));
-          if(interrupted){
-            assert.equal((await call({prompt:interrupted})).content[0].text,'membership_image_result_unconfirmed');
-            return;
+        const call=async(args:Record<string,unknown>):Promise<{isError:boolean;content:[{text:string}]}>=>{
+          const authorization=worker?'Generate and edit a synthetic image.':text.split('\n')[0];
+          try{
+            const value=await this.tool({threadId:this.threadId,turnId:this.turnId!,callId:JSON.stringify(args),tool:'generate_image',arguments:{...args,authorization}});
+            return {isError:false,content:[{text:JSON.stringify(value)}]};
+          }catch(error){return {isError:true,content:[{text:(error as Error).message}]};}
+        };
+        finishNativeTurn=()=>{this.turnActive=false;this.emit('turnTerminal',{threadId:this.threadId,turnId:this.turnId});};
+        assert.ok(this.options.tools.some(tool=>tool.name==='generate_image'));
+        assert.ok(!this.options.interactionMcp?.catalog?.some(tool=>tool.name==='generate_image'));
+        if(interrupted){
+          assert.equal((await call({prompt:interrupted})).content[0].text,'membership_image_result_unconfirmed');
+          return {status:'completed',text:answer};
+        }
+        const original=app.media.originalPath(attachment);
+        for(const ref of [foreign,unselected]){
+          const edit=await call({prompt:'unauthorized',image:app.media.originalPath(ref)});
+          assert.equal(edit.isError,true);
+          assert.equal(edit.content[0].text,'media_scope_denied');
+        }
+        assert.equal((await call({prompt:'unauthorized',image:attachment})).content[0].text,'invalid_tool_arguments');
+        if(!worker){
+          for(const [prompt,error] of [['lost','membership_image_result_unconfirmed'],['redirect','membership_image_result_unconfirmed'],['invalid response','membership_image_result_unconfirmed'],['denied','engine_quota_insufficient'],['limited','engine_rate_limited'],['rejected','membership_image_request_rejected']])
+            assert.equal((await call({prompt})).content[0].text,error);
+          for(const image of [undefined,original]){
+            const rejected=await call({prompt:'misdirected',...(image?{image}:{})});
+            assert.equal(rejected.content[0].text,'membership_image_request_rejected');
           }
-          const web=await rpc('tools/call',worker
-            ? {name:'web_fetch',arguments:{url:'https://example.invalid/image'}}
-            : {name:'web_search',arguments:{query:'Synthetic drawing reference'}});
-          assert.equal(web.isError,false);
-          const original=app.media.originalPath(attachment);
-          for(const ref of [foreign,unselected]){
-            const edit=await call({prompt:'unauthorized',image:app.media.originalPath(ref)});
-            assert.equal(edit.isError,true);
-            assert.equal(edit.content[0].text,'media_scope_denied');
-          }
-          assert.equal((await call({prompt:'unauthorized',image:attachment})).content[0].text,'invalid_tool_arguments');
-          if(!worker){
-            for(const [prompt,error] of [['lost','membership_image_result_unconfirmed'],['redirect','membership_image_result_unconfirmed'],['invalid response','membership_image_result_unconfirmed'],['denied','engine_quota_insufficient'],['limited','engine_rate_limited'],['rejected','membership_image_request_rejected']])
-              assert.equal((await call({prompt})).content[0].text,error);
-            for(const image of [undefined,original]){
-              const rejected=await call({prompt:'misdirected',...(image?{image}:{})});
-              assert.equal(rejected.content[0].text,'membership_image_request_rejected');
-            }
-            assert.equal((await call({prompt:'unexpected model',model:'gpt-image-2'})).content[0].text,'invalid_tool_arguments');
-          }
-          let generatedPath:string|undefined;
-          for(const editing of [false,true]){
-            const prompt=(worker?'worker':'main')+(editing?' edit':' generate');
-            const model=(worker!==editing)?models[1]:models[0];
-            const reply=await call({prompt,...(model===models[1]?{model}:{}),...(editing?{image:original}:{})});
-            assert.equal(reply.isError,false,reply.content[0].text);
-            const result=JSON.parse(reply.content[0].text);
-            assert.equal(result.model,model);assert.equal(result.mime,'image/png');assert.equal(result.sha256,createHash('sha256').update(png).digest('hex'));
-            assert.deepEqual(readFileSync(result.path),png);
-            assert.ok(result.path.startsWith(worker?join(config.workspace,'outputs')+'/':config.workspace+'/'));
-            generatedPath=result.path;
-          }
-          if(worker){
-            const dir=dirname(generatedPath!),before=readdirSync(dir);
-            assert.equal((await call({prompt:'worker terminal'})).content[0].text,'membership_image_result_unconfirmed');
-            assert.deepEqual(readdirSync(dir),before);
-          }else{
-            const dynamic=(tool:string,args:unknown)=>this.tool({threadId:this.threadId,turnId:this.turnId!,callId:tool,tool,arguments:args}) as Promise<Record<string,string>>;
-            answer=`Synthetic image is ready. [${basename(generatedPath!)}](<${pathToFileURL(generatedPath!).href}>)`;
-            await openTaskWorker({call:dynamic},"Generate and edit a synthetic image",'Generate and edit a synthetic image',{message:'Use '+original});
-          }
-        });
+          assert.equal((await call({prompt:'unexpected model',model:'gpt-image-2'})).content[0].text,'invalid_tool_arguments');
+        }
+        let generatedPath:string|undefined;
+        for(const editing of [false,true]){
+          const prompt=(worker?'worker':'main')+(editing?' edit':' generate');
+          const model=(worker!==editing)?models[1]:models[0];
+          const reply=await call({prompt,...(model===models[1]?{model}:{}),...(editing?{image:original}:{})});
+          assert.equal(reply.isError,false,reply.content[0].text);
+          const result=JSON.parse(reply.content[0].text);
+          assert.equal(result.model,model);assert.equal(result.mime,'image/png');assert.equal(result.sha256,createHash('sha256').update(png).digest('hex'));
+          assert.deepEqual(readFileSync(result.path),png);
+          assert.ok(result.path.startsWith(worker?join(config.workspace,'outputs')+'/':config.workspace+'/'));
+          generatedPath=result.path;
+        }
+        if(worker){
+          const dir=dirname(generatedPath!),before=readdirSync(dir);
+          assert.equal((await call({prompt:'worker terminal'})).content[0].text,'membership_image_result_unconfirmed');
+          assert.deepEqual(readdirSync(dir),before);
+        }else{
+          const dynamic=(tool:string,args:unknown)=>this.tool({threadId:this.threadId,turnId:this.turnId!,callId:tool,tool,arguments:args}) as Promise<Record<string,string>>;
+          answer=`Synthetic image is ready. [${basename(generatedPath!)}](<${pathToFileURL(generatedPath!).href}>)`;
+          await openTaskWorker({call:dynamic},"Generate and edit a synthetic image",'Generate and edit a synthetic image',{message:'Use '+original});
+        }
       }catch(error){errors.push(error);}
       return {status:'completed',text:answer,messages:[{itemId:'answer',phase:'final_answer',text:answer}]};
     }
@@ -528,15 +492,15 @@ test('membership images generate and edit through MCP and publish a link to the 
     assert.ok(requests.every(r=>r.auth==='Bearer '+token));
     assert.deepEqual(requests.filter(r=>r.prompt==='misdirected').map(r=>r.path),['/v1/images/generations','/v1/images/edits']);
     assert.ok(requests.filter(r=>r.prompt.endsWith(' edit')||r.prompt.endsWith(' generate')).every(r=>r.path==='/v1/images/'+(r.prompt.endsWith(' edit')?'edits':'generations')));
-    assert.deepEqual(webAuth,['Bearer '+token,'Bearer '+token]);
   }finally{await app.close();}
 });
 
-test('membership audio is gated by the Token catalog and approval, then delivers the original MP3',async t=>{
+test('native membership audio uses the original thread catalog and delivers the original MP3',async t=>{
   const token='sk-synthetic-audio-membership-only',mp3=Buffer.alloc(417);
   Buffer.from([0xff,0xfb,0x90,0x64]).copy(mp3);
   const posts:unknown[]=[],errors:unknown[]=[],results:Record<string,any>={};
   let visible=false,app:Homer|undefined,mainMessageId:string|undefined;
+  const authorization='Generate the requested synthetic audio.';
   const gateway=createServer(async(req,res)=>{
     try{
       assert.equal(req.headers.authorization,'Bearer '+token);
@@ -580,15 +544,14 @@ test('membership audio is gated by the Token catalog and approval, then delivers
       let answer='Audio turn finished.';
       try{
         if(data?.delegate){await openTaskWorker({call:dynamic},'Generate speech','Generate the requested speech');}
-        else if(data)await withMcp(this.options,async rpc=>{
-          const tools=(await rpc('tools/list')).tools as {name:string;description:string}[];
-          assert.equal(tools.some(tool=>tool.name==='generate_audio'),visible);
-          if(visible)assert.match(tools.find(tool=>tool.name==='generate_audio')!.description,/character \(expressive female\)/);
-          assert.equal(this.options.interactionMcp!.catalog!.some(tool=>tool.name==='generate_audio'),visible);
-          const speak=()=>rpc('tools/call',{name:'generate_audio',arguments:data.args});
-          const reply=await speak();
-          results[data.key]=reply.isError?{code:reply.content[0].text}:JSON.parse(reply.content[0].text);
-          if(data.repeat){const repeat=await speak();assert.equal(repeat.isError,true);}
+        else if(data){
+          const speech=this.options.tools.find(tool=>tool.name==='generate_audio');
+          if(speech)assert.match(speech.description,/character \(expressive female\)/);
+          assert.ok(!this.options.interactionMcp!.catalog!.some(tool=>tool.name==='generate_audio'));
+          const speak=()=>dynamic('generate_audio',data.args.receipt===undefined?{...data.args,authorization}:data.args);
+          try{results[data.key]=await speak();}
+          catch(error){results[data.key]={code:(error as Error).message};}
+          if(data.repeat)await assert.rejects(speak(),/membership_audio_already_requested/);
           const path=results[data.key].path;
           if(data.publish&&path){
             if(data.replaceBeforePublish){
@@ -597,7 +560,7 @@ test('membership audio is gated by the Token catalog and approval, then delivers
             }
             answer=`Speech is ready. [${basename(path)}](<${pathToFileURL(path).href}>)`;
           }
-        });
+        }
       }catch(error){errors.push(error);}
       finally{this.turnActive=false;}
       return {status:'completed',text:answer,messages:[{itemId:'answer',phase:'final_answer',text:answer}]};
@@ -605,34 +568,14 @@ test('membership audio is gated by the Token catalog and approval, then delivers
   }
   const start=async()=>{app=new Homer(config,async message=>{if(message.type==='main_start')mainMessageId=message.messageId;},(options,tool)=>new Engine(options,tool));await app.start();};
   let turnCount=0;
-  const turn=async(input:object,decision?:boolean)=>{
+  const turn=async(input:object,authorized=true)=>{
     const host=app!,sourceRequestId='audio-fixture-'+ ++turnCount;
     const transfer='publish' in input&&input.publish===true;
     const staging=host as unknown as {stageFinalFiles(context:{requestId?:string},text:string,transferLocalFiles:boolean):unknown};
     const stageFinalFiles=staging.stageFinalFiles;
-    // Keep native approval local while exercising the authorized transport of an audio result.
     staging.stageFinalFiles=(context,text,send)=>stageFinalFiles.call(host,context,text,send||transfer&&context.requestId===sourceRequestId);
-    const {replyId}=host.submitMessage({requestId:sourceRequestId,text:'AUDIO_FIXTURE '+JSON.stringify(input)});
+    const {replyId}=host.submitMessage({requestId:sourceRequestId,text:'AUDIO_FIXTURE '+JSON.stringify(input)+'\n'+(authorized?authorization:'Check the audio settings.')});
     const completed=host.idle();
-    if(decision!==undefined){
-      let unwatch=()=>{};
-      try{
-        const approval=new Promise<string>(resolve=>{
-          const probe=()=>{const id=host.store.db.prepare("SELECT id FROM worker_interactions WHERE state='pending_user' AND json_extract(authority,'$.sourceRequestId')=?").get(sourceRequestId)?.id;if(typeof id==='string')resolve(id);};
-          unwatch=host.onStateChange(probe);probe();
-        });
-        const id=await Promise.race([approval,completed.then(()=>undefined),delay(8000,undefined,{ref:false})]);
-        if(typeof id!=='string')assert.fail('audio approval did not reach the user');
-        if('key' in input&&input.key==='complete'){
-          const approval=host.interactions.inspect(id).details.approval as {details?:string};
-          assert.equal(approval.details,'朗读文本：\n 原文 😀 \n\n语气指令：\n慢一点');
-        }
-        const before=posts.length;
-        assert.throws(()=>host.interactions.respond(id,{action:'approve',reason:'Model replay'},{userMessageId:'forged'}),/main_native_user_decision_required/);
-        assert.equal(posts.length,before);
-        host.submitMessage({requestId:sourceRequestId+'-decision',interactionId:id,text:decision?'允许本次操作':'拒绝本次操作'});
-      }finally{unwatch();}
-    }
     try{await completed;assert.deepEqual(errors,[]);return host.history.message(replyId)!;}
     finally{staging.stageFinalFiles=stageFinalFiles;}
   };
@@ -641,6 +584,12 @@ test('membership audio is gated by the Token catalog and approval, then delivers
     await turn({key:'hidden',args:{input:'hidden'}});
     assert.ok(results.hidden.code);assert.deepEqual(posts,[]);
     await app!.close();visible=true;await start();
+    await turn({key:'still-hidden',args:{input:'hidden'}});
+    assert.equal(results['still-hidden'].code,'tool_scope_denied');assert.deepEqual(posts,[]);
+    await app!.close();
+    // Create a fresh conversation to adopt the now-available voice tool.
+    const voiceData=join(root,'voice-data');mkdirSync(voiceData);
+    config.runtime=voiceData;await start();
     await turn({key:'overlimit',args:{input:'😀'.repeat(1001)}});
     assert.equal(results.overlimit.code,'invalid_tool_arguments');
     await turn({key:'invalid',args:{input:'hello',voice:'custom-voice'}});
@@ -649,19 +598,19 @@ test('membership audio is gated by the Token catalog and approval, then delivers
     const firstMessage=await turn({key:'complete',args:{input:' 原文 😀 ',voice:'narrator',instructions:'慢一点'},repeat:true,publish:true},true);
     assert.deepEqual(posts,[{model:'homer-tts',input:' 原文 😀 ',voice:'narrator',instructions:'慢一点',response_format:'mp3'}]);
     assert.equal(results.complete.mime,'audio/mpeg');assert.deepEqual(readFileSync(results.complete.path),mp3);
-    assert.deepEqual(Buffer.from(app!.readAttachment({messageId:firstMessage.id,...firstMessage.attachments![0]!,preview:'voice'}).data,'base64'),mp3);
-    await app!.close();await start();
+    assert.equal(firstMessage.attachments,undefined);
+    assert.deepEqual(Buffer.from(app!.readChannelFile(results.complete.path).data,'base64'),mp3);
+    await app!.close();visible=false;await start();
     const message=await turn({key:'resend',args:{receipt:results.complete.receipt},publish:true});
     assert.deepEqual(results.resend,results.complete);
     assert.equal(posts.length,1);
     assert.notEqual(message.id,firstMessage.id);
-    const attachment=app!.readAttachment({messageId:message.id,...message.attachments![0]!,preview:'voice'});
-    assert.equal(attachment.mime,'audio/mpeg');assert.deepEqual(Buffer.from(attachment.data,'base64'),mp3);
+    assert.equal(message.attachments,undefined);
+    assert.deepEqual(app!.readMessageFile({threadId:message.threadId,messageId:message.id,destination:pathToFileURL(results.complete.path).href}).bytes,mp3);
     try{
       const changed=await turn({key:'replaced-before-publish',args:{receipt:results.complete.receipt},publish:true,replaceBeforePublish:true});
       assert.equal(changed.attachments,undefined);
-      assert.match(changed.text,/部分文件未能保存为可跨端打开的版本/);
-      assert.ok(app!.store.db.prepare("SELECT 1 FROM events WHERE type='final_attachment_unavailable' AND code='membership_audio_receipt_unavailable'").get());
+      assert.throws(()=>app!.readChannelFile(results.complete.path),/membership_audio_receipt_unavailable/);
     }finally{writeFileSync(results.complete.path,mp3);}
     await turn({key:'mixed',args:{receipt:results.complete.receipt,input:'new'}});
     assert.equal(results.mixed.code,'invalid_tool_arguments');
@@ -678,10 +627,10 @@ test('membership audio is gated by the Token catalog and approval, then delivers
     await turn({key:'stop',args:{input:'stop'}},true);
     assert.equal(results.stop?.path,undefined);
     assert.equal(app!.upgradeStatus().safe,true);
+    visible=true;await app!.close();await start();
     await turn({delegate:true},true);
     assert.deepEqual(readFileSync(results.worker.path),mp3);
     assert.deepEqual(posts.map(body=>(body as {input:string}).input),[' 原文 😀 ','421','lost','wrong format','stop','worker']);
-    assert.ok(app!.history.list(app!.store.meta('mainThread')!).some(message=>message.text.includes('核对编号 '+results.lost.receipt)));
   }finally{await app?.close();}
 });
 
@@ -710,11 +659,11 @@ test('membership reference uploads keep their original JPEG and PNG MIME and byt
     model:'synthetic',requiresOpenaiAuth:false,stopGraceMs:100,desktopModelSource:'website',dailyDeepSeek:true,
     desktopConnection:{main:settings,worker:settings},pauseOldDesktopWork:true,desktopResources:syntheticDesktop(t,root)})!;
   for(const [bytes,mime] of [[jpeg,'image/jpeg'],[png,'image/png']] as const){
-    await tools.image({prompt:'Synthetic edit',image:'/synthetic/workspace/ref'},path=>{
+    await tools.image({authorization:'Synthetic edit',prompt:'Synthetic edit',image:'/synthetic/workspace/ref'},path=>{
       assert.equal(path,'/synthetic/workspace/ref');
       return {bytes,mime};
     });
   }
-  await assert.rejects(tools.image({prompt:'Synthetic edit',image:'/unauthorized'},()=>{throw Error('media_scope_denied');}),/media_scope_denied/);
+  await assert.rejects(tools.image({authorization:'Synthetic edit',prompt:'Synthetic edit',image:'/unauthorized'},()=>{throw Error('media_scope_denied');}),/media_scope_denied/);
   assert.deepEqual(files,[{name:'reference.jpg',type:'image/jpeg',bytes:jpeg},{name:'reference.png',type:'image/png',bytes:png}]);
 });

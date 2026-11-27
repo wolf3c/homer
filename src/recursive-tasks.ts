@@ -159,6 +159,10 @@ export class RecursiveTasks{
   if(payload.runId!==run.id||payload.epoch!==message.senderEpoch||run.taskId!==message.taskId||run.version!==message.taskVersion||op.scopeId!==run.taskId||op.kind!=='worker_return'||op.actorAgentId!=='host'||op.state!=='confirmed'||JSON.parse(op.responseJson??'{}').messageId!==message.id)return;
   return run;
  }
+ workerReplyOrigin(messageId:string,taskId:string,version:number){
+  const message=this.one<AgentMessage>("SELECT * FROM agent_messages WHERE id=? AND taskId=? AND taskVersion=?",messageId,taskId,version);
+  return message&&this.verifiedWorkerReply(message);
+ }
  authorizeReceiptDelivery(actor:Actor,taskId:string){
   this.requireMain(actor);const message=this.activeEvent(actor);
   if(!message||message.taskId!==taskId||!message.senderRunId||!message.taskVersion)throw Error('task_authority_source_denied');

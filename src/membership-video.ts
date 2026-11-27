@@ -3,9 +3,8 @@ import {constants,fstatSync,linkSync,openSync,closeSync,readSync,realpathSync,un
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import type {DatabaseSync} from 'node:sqlite';
-import {type createMembershipTools,videoModel,videoTool} from './membership-web-tools.js';
+import type {createMembershipTools} from './membership-web-tools.js';
 import {detectMedia,MEDIA_POLICY} from './media-policy.js';
-import {validateToolArguments} from './recursive-tools.js';
 
 type Gateway=NonNullable<ReturnType<typeof createMembershipTools>>['video'];
 type FileReceipt={path:string;filename:string;bytes:number;sha256:string;mime:'video/mp4'};
@@ -90,21 +89,34 @@ function saveVideo(cwd:string,receipt:string,bytes:Buffer,expectedHash?:string):
   return file;
 }
 
-export async function runMembershipVideo(db:DatabaseSync,gateway:Gateway,scope:{conversation:string;worker?:string},cwd:string,args:unknown,
-  guard:()=>void,approve:(receipt:string,signal:AbortSignal)=>Promise<boolean>){
-  validateToolArguments(args,videoTool.inputSchema);
-  const {prompt:raw,receipt:requested}=args as {prompt?:string;receipt?:string};
-  if((raw===undefined)===(requested===undefined))throw Error('invalid_tool_arguments');
+function videoOwner(conversation:string,gateway:Gateway){
+  return hash(JSON.stringify([conversation,gateway.credential]));
+}
+function workerVideoScope(owner:string,worker:string){
+  return owner+':'+hash(worker);
+}
+
+export function verifiedWorkerVideo(db:DatabaseSync,gateway:Gateway,conversation:string,worker:string,path:string){
+  const row=db.prepare(`SELECT responseJson FROM operations WHERE actorAgentId='host' AND kind='membership_video'
+    AND scopeId=? AND state='confirmed' AND json_extract(responseJson,'$.path')=? ORDER BY rowid DESC LIMIT 1`)
+    .get(workerVideoScope(videoOwner(conversation,gateway),worker),path);
+  return typeof row?.responseJson==='string'&&!!readVerified(JSON.parse(row.responseJson) as FileReceipt);
+}
+
+export async function runMembershipVideo(db:DatabaseSync,gateway:Gateway,scope:{conversation:string;worker?:string},cwd:string,args:{prompt?:string;receipt?:string},
+  guard:()=>void,validateSaved:(path:string)=>void){
+  const {prompt:raw,receipt:requested}=args;
+  if((raw===undefined)===(requested===undefined)||requested!==undefined&&Object.keys(args as object).length!==1)throw Error('invalid_tool_arguments');
   const prompt=raw?.trim();
   if(raw!==undefined){if(!prompt)throw Error('invalid_tool_arguments');gateway.validatePrompt(prompt);}
-  if(requested!==undefined&&requested!=='latest'&&!receiptPattern.test(requested))throw Error('membership_video_receipt_denied');
-  const owner=hash(JSON.stringify([scope.conversation,gateway.credential]));
-  const scopeId=owner+':'+(scope.worker?hash(scope.worker):'main');
+  if(requested!==undefined&&requested!=='latest'&&!receiptPattern.test(requested)&&!/^task_[a-zA-Z0-9]{32}$/.test(requested))throw Error('membership_video_receipt_denied');
+  const owner=videoOwner(scope.conversation,gateway);
+  const scopeId=scope.worker?workerVideoScope(owner,scope.worker):owner+':main';
   // Main owns this chat's delegated work. Workers only receive their own grant.
   const visibleScope=scope.worker?scopeId:owner+':*';
   const row=(receipt:string)=>db.prepare(`SELECT id,state,json_extract(detailsJson,'$.gatewayTaskId') taskId,responseJson
     FROM operations WHERE actorAgentId='host' AND kind='membership_video' AND scopeId GLOB ?
-    AND (?='latest' OR id=?) ORDER BY rowid DESC LIMIT 1`).get(visibleScope,receipt,receipt) as ReceiptRow|undefined;
+    AND (?='latest' OR id=? OR json_extract(detailsJson,'$.gatewayTaskId')=?) ORDER BY rowid DESC LIMIT 1`).get(visibleScope,receipt,receipt,receipt) as ReceiptRow|undefined;
   const live=new AbortController();
   const monitor=setInterval(()=>{try{guard();}catch{live.abort();}},200);
   monitor.unref();
@@ -112,8 +124,6 @@ export async function runMembershipVideo(db:DatabaseSync,gateway:Gateway,scope:{
     guard();
     const receipt=requested??'video-'+randomUUID();
     if(prompt){
-      if(!await approve(receipt,live.signal))throw Error('membership_video_user_declined');
-      guard();
       db.prepare(`INSERT INTO operations(id,actorAgentId,scopeId,operationId,kind,payloadHash,state,detailsJson)
         VALUES(?,'host',?,?,'membership_video',?,'dispatching','{}')`).run(receipt,scopeId,receipt,hash(prompt));
       try{
@@ -131,7 +141,7 @@ export async function runMembershipVideo(db:DatabaseSync,gateway:Gateway,scope:{
     }
     const saved=row(receipt);
     if(!saved)throw Error('membership_video_receipt_denied');
-    const result={receipt:saved.id,model:videoModel};
+    const result={receipt:saved.id,model:gateway.model,...(saved.taskId?{taskId:saved.taskId}:{})};
     if(saved.state==='failed')return {...result,state:'failed',note:'本次生成未完成。'};
     if(!saved.taskId)return {...result,state:'submission_unconfirmed',note:'提交结果未确认，可能已扣费。请勿重新提交。'};
     const pending={...result,state:'pending',note:'可用原回执继续取回。请勿重新提交。'};
@@ -139,23 +149,28 @@ export async function runMembershipVideo(db:DatabaseSync,gateway:Gateway,scope:{
     const poll=AbortSignal.any([live.signal,AbortSignal.timeout(240_000)]);
     try{
       guard();
-      let bytes:Buffer|undefined=cached&&readVerified(cached);
-      if(cached&&bytes&&cached.path===join(cwd,cached.filename))return {...result,state:'completed',...cached};
-      if(!bytes){
-        for(;;){
-          guard();
-          const status=await gateway.status(saved.taskId,poll);
-          if(status==='completed')break;
-          if(status==='failed')return {...result,state:'failed',note:'网关报告生成失败或任务已无法查询。'};
-          if(!['queued','in_progress','pending'].includes(status))throw Error('membership_video_read_unavailable');
-          await delay(15_000,undefined,{signal:poll});
-        }
+      if(cached&&readVerified(cached)){
+        validateSaved(cached.path);
+        return {...result,state:'completed',...cached};
+      }
+      for(;;){
         guard();
-        bytes=await gateway.download(saved.taskId,live.signal);
+        const status=await gateway.status(saved.taskId,poll);
+        if(status==='completed')break;
+        if(status==='failed')return {...result,state:'failed',note:'网关报告生成失败或任务已无法查询。'};
+        if(!['queued','in_progress','pending'].includes(status))throw Error('membership_video_read_unavailable');
+        await delay(15_000,undefined,{signal:poll});
       }
       guard();
-      const previousFile=row(saved.id)?.responseJson;
-      const file=saveVideo(cwd,saved.id,bytes,previousFile?(JSON.parse(previousFile) as FileReceipt).sha256:undefined);
+      const bytes=await gateway.download(saved.taskId,live.signal);
+      guard();
+      const current=row(saved.id)?.responseJson;
+      const published=current?JSON.parse(current) as FileReceipt:undefined;
+      if(published&&readVerified(published)){
+        validateSaved(published.path);
+        return {...result,state:'completed',...published};
+      }
+      const file=saveVideo(cwd,saved.id,bytes,published?.sha256);
       db.prepare('UPDATE operations SET responseJson=? WHERE id=?').run(JSON.stringify(file),saved.id);
       return {...result,state:'completed',...file};
     }catch(error){

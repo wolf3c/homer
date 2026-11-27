@@ -1572,6 +1572,17 @@ env -i PATH="$PATH" HOMER_TEST_CODEX_BIN="$HOMER_TEST_CODEX_BIN" node --import t
 
 当前安装版、Windows／Linux、手机真机及第二阶段分块传输待验。
 
+## 会员媒体原生动态工具
+
+使用 Node 22.22.0 和固定 Codex `0.171.0-alpha.7`。测试创建合成 HOME、CODEX_HOME、工作区和会员凭据，模型响应与会员网关均由本地回环提供。
+
+```sh
+node --import ./tests/fixtures/synthetic-home.mjs --import tsx --test tests/membership-web-tools.test.ts
+HOMER_TEST_CODEX_BIN=/absolute/path/to/pinned/codex node --import tsx --test tests/membership-media.engine.test.ts
+```
+
+宿主回归包含旧线程媒体 MCP 退役、网页工具目录、语音别名门控、原文件哈希、状态错误及中断后不重复提交。固定引擎专项沿 Main／Worker 的生产回调分别走 GPT Code Mode 和 DeepSeek 函数，覆盖图片、语音、视频的目录与角色分派，原线程冷恢复，视频原任务 ID 只读取回，以及同一事项版本的 Worker 跨 run 复用原视频并写入合成渠道交付记录。宿主回归覆盖已确认的用户答复随 steer 和新 run 到达，两种固定引擎路径也核对 Main 内部回报和同事项延迟派工沿原用户来源调用。同一回环检查无授权、凭据失效、原件不可读时没有付费 POST，检查 JPEG／PNG 的 multipart 文件名、实际 MIME、原字节和输出格式。测试替身选择工具及参数，真实模型意图判断、线上网关、实际渠道和安装版待验。
+
 ## 2026-11-18 会员语音合成
 
 ```sh

@@ -29,11 +29,6 @@ export const RECURSIVE_TOOLS: Tool[] = [
 export const MAIN_DYNAMIC_TOOLS: Tool[] = [];
 export const MAIN_TOOLS_HASH = createHash('sha256').update(JSON.stringify(MAIN_DYNAMIC_TOOLS)).digest('hex');
 
-export function mainToolsForHash(hash: string | undefined): Tool[] {
-  if (hash !== MAIN_TOOLS_HASH) throw Error('main_tools_migration_required');
-  return MAIN_DYNAMIC_TOOLS;
-}
-
 export type RecursiveToolEffects = {
   rootWorkingDirectory?: () => string;
   readMessage?: (actor:Actor,messageId:string) => unknown;

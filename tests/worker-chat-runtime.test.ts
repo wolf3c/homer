@@ -776,6 +776,51 @@ test('a Worker question wakes Main and returns the persisted answer to that exac
   }finally{await f.close();}
 });
 
+for(const route of ['steer','followup'] as const)test('media authority resolves the confirmed user answer through '+route,async()=>{
+  const f=fixture();
+  const userAnswer='Yes, generate the requested video using membership credits.';
+  const modelNote='Synthetic Main note that cannot authorize generation.';
+  let questionId='',workerId='',delivery='';
+  try{
+    f.setScript(async(main,text)=>{
+      if(text==='Prepare media options.'){
+        workerId=(await openTaskWorker(main,'Prepare media options')).workerId;
+      }else if(text.includes('[用户答复原待答]')){
+        await callEngineMcp(main,'inspect_interaction',{interactionId:questionId});
+        const result=await callEngineMcp(main,'respond_interaction',{interactionId:questionId,action:'answer',answer:modelNote,reason:'User answered'});
+        delivery=result.delivery;
+      }else if(text.includes('interaction_required')){
+        await callEngineMcp(main,'inspect_interaction',{interactionId:questionId});
+        await callEngineMcp(main,'escalate_interaction',{interactionId:questionId,question:'Use membership credits?',reason:'Paid video needs user intent'});
+      }
+      return {status:'completed',text:'Synthetic response'};
+    });
+    await f.app.start();await f.app.message('Prepare media options.','media-initial');
+    await until(()=>!!f.engines.at(-1)?.finish);
+    const first=f.engines.at(-1)!;
+    let steered='';
+    first.steer=async(turnId,text)=>{steered=text;return {turnId};};
+    questionId=(await first.call('ask_main',{question:'May I use membership credits?'})).interactionId;
+    await until(()=>f.app.interactions.inspect(questionId).state==='pending_user');
+    if(route==='followup'){
+      first.finish!({status:'completed',text:'Waiting for your answer.'});
+      await f.app.idle();
+    }
+    await f.app.message(userAnswer,'media-answer',undefined,questionId);
+    await until(()=>!!f.app.interactions.inspect(questionId).deliveredAt);
+    const run=f.app.tasks.worker(workerId).run;
+    const provenance=f.app['workerMediaInput'](run);
+    assert.equal(provenance?.requestId,'media-answer');
+    assert.equal(provenance?.text,userAnswer);
+    assert.notEqual(provenance?.text,modelNote);
+    const receiver=f.engines.at(-1)!;
+    assert.equal(delivery,route==='steer'?'received':'queued');
+    assert.ok((route==='steer'?steered:receiver.input)?.includes(userAnswer));
+    receiver.finish!({status:'completed',text:'Answer received.'});
+    await f.app.idle();
+  }finally{await f.close();}
+});
+
 test('a committed staged attachment replays its native receipt after the source is revoked',async()=>{
   const f=fixture();let ref:{assetId:string;revision:number},taskId='',runId='';
   try{
