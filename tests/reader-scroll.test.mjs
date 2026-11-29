@@ -10,7 +10,6 @@ import {createRequire} from 'node:module';
 import ts from 'typescript';
 import {liveMainActivity,showMainProcessing} from '../ui/waiting-status.ts';
 import {projectProcessItems,toolActivityText,toolStatusText} from '../ui/process-presentation.ts';
-import {messageSourceParts} from '../src/message-quote.ts';
 import {activityOutcomes} from '../src/activity-facts.ts';
 const require=createRequire(resolve('package.json'));
 function load(path,bindings,name){
@@ -52,7 +51,7 @@ function fixture({deferPage=false,upstreamFirst=true,emptyInitial=false,gestureB
  const contexts=Object.fromEntries(stubNames.map(name=>[name,{Provider:name}]));
  if(emptyInitial){state={...state,messages:[]};history.reset('reader-epoch','reader');history.snapshot(state);view.scrollHeight=400;rows.length=0;}
  const empty=state;
- const projectProcessMessage=load(resolve('ui/process-message.tsx'),{projectProcessItems,toolActivityText,toolStatusText,activityOutcomes,messageSourceParts,recorded:value=>value?.state==='recorded'||value?.state==='truncated',valueNote:()=>''},'projectProcessMessage');
+ const projectProcessMessage=load(resolve('ui/process-message.tsx'),{projectProcessItems,toolActivityText,toolStatusText,activityOutcomes,recorded:value=>value?.state==='recorded'||value?.state==='truncated',valueNote:()=>''},'projectProcessMessage');
  const useMainProcessingIndicator=load(resolve('ui/main-processing-indicator.ts'),appHooks,'useMainProcessingIndicator');
  const app=load(process.env.HOMER_READER_SOURCE??resolve('ui/homer-app.tsx'),{
   ...appHooks,...metrics,...contexts,captureCommands:value=>{commands=value;},
@@ -64,7 +63,7 @@ function fixture({deferPage=false,upstreamFirst=true,emptyInitial=false,gestureB
    appHooks.useLayoutEffect(()=>instance._didMount(),[]);appHooks.useLayoutEffect(()=>instance._willUpdate());
    return mountedRange?{...instance,getVirtualItems:()=>Array.from({length:options.count},(_,index)=>({index,key:options.getItemKey(index),start:index*100,end:(index+1)*100,size:100})).filter(row=>row.index>=mountedRange[0]&&row.index<=mountedRange[1])}:instance;
   },
-  useBrowserPages:()=>({pages:[],error:''}),empty,mobileView:false,CONVERSATION_VIEW,liveMainActivity,processActivityText:()=>'',readerContentSignature:load(resolve('ui/homer-app.tsx'),{messageSourceParts,isVisibleConversationMessage:()=>true},'readerContentSignature'),projectProcessMessage,createHomerAttachmentAdapter:()=>({}),createAnnotationDraft:()=>({}),useMediaQuery:()=>false,matchMedia:()=>({matches:false}),useProcessDetails:messages=>({messages,load(){}}),ActiveReadPage:class{items=[];version={};snapshot(version,items,more){this.version=version;this.items=items;this.more=more;}invalidate(){}},HistoryWindow:class{constructor(){return history;}},useQueueOperations:()=>({}),useExternalStoreRuntime:value=>{nextRuntimeState=value;if(!deferRuntime)runtimeState=value;return runtime;},canAcceptInput:()=>true,isVisibleConversationMessage:()=>true,
+  useBrowserPages:()=>({pages:[],error:''}),empty,mobileView:false,CONVERSATION_VIEW,liveMainActivity,processActivityText:()=>'',readerContentSignature:load(resolve('ui/homer-app.tsx'),{isVisibleConversationMessage:()=>true},'readerContentSignature'),projectProcessMessage,createHomerAttachmentAdapter:()=>({}),createAnnotationDraft:()=>({}),useMediaQuery:()=>false,matchMedia:()=>({matches:false}),useProcessDetails:messages=>({messages,load(){}}),ActiveReadPage:class{items=[];version={};snapshot(version,items,more){this.version=version;this.items=items;this.more=more;}invalidate(){}},HistoryWindow:class{constructor(){return history;}},useQueueOperations:()=>({}),useExternalStoreRuntime:value=>{nextRuntimeState=value;if(!deferRuntime)runtimeState=value;return runtime;},canAcceptInput:()=>true,isVisibleConversationMessage:()=>true,
   VirtualMessage:'virtual-message',Fragment:'fragment',homerLogo64:'',homerLogo256:'',Group:'group',Panel:'panel',PanelRightIcon:'preview-icon',Clock3:'schedule-icon',ScheduledMessages:'scheduled-messages',ScheduleDetail:'schedule-detail',AssistantRuntimeProvider:'runtime',TaskStatusPopover:'tasks',WechatConnection:'wechat',DesktopSettings:'settings',ThreadPrimitive:{Root:'thread',Viewport:'viewport',Empty:'empty',Messages:'messages',MessageByIndex:'message-by-index',ScrollToBottom:'bottom'},MessageTimestamps:'timestamps',UserMessage:'user',AssistantMessage:'assistant',MainComposer:'composer',HomerMessageQueue:'queue',HomerSelectionToolbar:'selection',CanvasPanel:'canvas',InteractionCard:'interaction',
   ConnectionEvents:class{constructor(){stateEvents=this;}listeners=new Map();addEventListener(name,fn){this.listeners.set(name,fn);}close(){}},sessionStorage:{},localStorage:{length:0},storage:{read(){}},ResizeObserver,requestAnimationFrame:frame,cancelAnimationFrame:cancel,document:Object.assign(new EventTarget(),{getElementById:id=>rows.find(r=>r.id===id)}),Element:class Element{},window:{getSelection:()=>quoteSelection},
   locateSourceQuote:quoteRange,
@@ -252,9 +251,9 @@ test('layout compensation settles in both observer orders with bounded position 
 test('new formal answer items light the cue while commentary and tool progress do not',()=>{
  const f=fixture();f.gesture(1000);const base=f.state.messages.filter(m=>m.id!=='row-29'),m=f.state.messages.at(-1),process={sourceKind:'user',items:[],revision:1};
  f.snapshot({messages:[...base,{...m,text:'',process}]});assert.ok(!f.cue().includes('有新内容'));
- const answer={id:'answer-item',kind:'commentary',phase:'final_answer',text:'public answer',revision:1,turnId:'turn',itemId:'item'};
- f.snapshot({messages:[...base,{...m,text:'public answer',process:{...process,revision:2,items:[answer]}}]});assert.ok(f.cue().includes('有新内容'));f.latest();assert.ok(!f.cue().includes('有新内容'));
- f.snapshot({messages:[...base,{...m,text:'public answer',process:{...process,revision:3,items:[answer,{id:'commentary',kind:'commentary',phase:'commentary',text:'internal progress',revision:1},{id:'tool',kind:'tool',status:'running'}]}}]});assert.ok(!f.cue().includes('有新内容'));f.close();
+ const answer={id:'answer-item',text:'public answer',revision:1,completed:true,turnId:'turn',itemId:'item'};
+ f.snapshot({messages:[...base,{...m,text:'',finalAnswers:[answer],process:{...process,revision:2}}]});assert.ok(f.cue().includes('有新内容'));f.latest();assert.ok(!f.cue().includes('有新内容'));
+ f.snapshot({messages:[...base,{...m,text:'',finalAnswers:[answer],process:{...process,revision:3,items:[{id:'commentary',kind:'commentary',phase:'commentary',text:'internal progress',revision:1},{id:'tool',kind:'tool',status:'running'}]}}]});assert.ok(!f.cue().includes('有新内容'));f.close();
 });
 
 // Regressions: clearing only during latest leaves this visual cue latched.

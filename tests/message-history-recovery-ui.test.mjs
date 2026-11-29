@@ -21,7 +21,7 @@ test('historical receipt identities retain source order and separate similar lon
  assert.deepEqual(shown.filter(m=>m.requestId?.startsWith('legacy-')).map(m=>m.id),s.messages.filter(m=>m.requestId?.startsWith('legacy-')&&!cancelled.has(m.requestId)).map(m=>m.id));
  assert.deepEqual(shown.slice(-4).map(m=>m.id),['user-handoff-original','node-handoff-original','user-handoff-later','node-handoff-later']);
  for(const id of ['handoff-original','handoff-later'])assert.equal(shown.filter(m=>m.requestId===id&&m.role==='user').length,1);
- assert.equal(shown.at(-1).text,'合成核对已完成');assert.equal(project(s).queue.length,0);assert.equal(JSON.stringify(s),before);
+ assert.equal(shown.at(-1).text,'');assert.deepEqual(shown.at(-1).finalAnswers.map(({id,text})=>[id,text]),[[s.processNodes[1].final.id,'合成核对已完成']]);assert.equal(project(s).queue.length,0);assert.equal(JSON.stringify(s),before);
 });
 
 test('historical terminal receipts keep their replies while a newly accepted input stays in the FIFO queue',()=>{

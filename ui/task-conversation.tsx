@@ -136,6 +136,8 @@ export function TaskConversation({cache,threadId,readEpoch,revision,connected,ho
   const controller=new AbortController();request.current={controller,mode};failedRead.current=null;setReading(mode);setNotice('');
   const signal=controller.signal;
   const readPage=(query:HistoryPageRequest)=>read(query,signal);
+  const acceptedRevision=Math.max(cache.revision,...cache.pages.map(page=>page.revision));
+  const minimumRevision=()=>Math.max(acceptedRevision,latest.current.revision);
   void (async()=>{
    let pages:HistoryPage[], before=cache.before, continueBefore=cache.continueBefore;
    if(mode==='around'&&target){
@@ -147,7 +149,7 @@ export function TaskConversation({cache,threadId,readEpoch,revision,connected,ho
      seen.add(before);
      const page=await readPage({before});
      if(signal.aborted)return;
-     if(page.revision<latest.current.revision){
+     if(page.revision<minimumRevision()){
       if(cache.revision<latest.current.revision)return; // The newer snapshot will refresh the window.
       throw Error('history_revision_changed');
      }
@@ -176,8 +178,8 @@ export function TaskConversation({cache,threadId,readEpoch,revision,connected,ho
    }
    if(signal.aborted)return;
    const nextRevision=Math.max(...pages.map(page=>page.revision));
-   if(nextRevision<cache.revision||mode==='refresh'&&pages.some(page=>page.revision!==nextRevision)){
-    failedRevision.current=revision;failedRead.current={mode:'refresh'};
+   if(nextRevision<minimumRevision()||mode==='refresh'&&pages.some(page=>page.revision!==nextRevision)){
+    failedRevision.current=latest.current.revision;failedRead.current={mode,target};
     setNotice('暂时无法读取稳定的历史，请重试。');return;
    }
    if(mode!=='around'&&view.current){

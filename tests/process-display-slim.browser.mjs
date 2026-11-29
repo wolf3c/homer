@@ -21,14 +21,15 @@ const worker={id:'worker',taskId:'task',title:'合成 Worker',pendingUser:0,pend
 const task={id:'task',title:'合成精简事项',goal:'保留原文与审批',notes:'',headVersion:1,revision:1,state:'open',controlState:'normal',historyState:'visible',workers:[worker]};
 const noWorkers={...task,id:'no-workers',title:'没有 Worker 的长事项标题，验证省略时引用按钮仍保持独立位置和完整名称',workers:[]};
 const deepTask={...task,id:'deep',title:'未加载的已归档事项',historyState:'archived',creationOrder:24,workers:[]};
-const processNode={id:'process',messageId:'reply',threadId:'composer-review',seq:1,revision:1,sourceKind:'user',sourceMessageIds:[],turnIds:['turn'],state:'working',status:'running',items:[...['running','completed','failed','declined','interrupted','unknown','blocked'].map((status,i)=>({id:'tool-'+i,kind:'tool',seq:i+1,revision:1,status,label:'PRIVATE_TOOL',content:{input:{state:'recorded',value:'PRIVATE_INPUT'},output:{state:'recorded',value:'PRIVATE_OUTPUT'}}})),{id:'progress',kind:'commentary',seq:8,revision:1,phase:'commentary',text:'PRIVATE_PROGRESS'},{id:'final',kind:'commentary',seq:9,revision:1,phase:'final_answer',turnId:'turn',itemId:'final',text:'正式正文与事项标题保持。',completed:true},{id:'event',kind:'workerEvent',seq:10,revision:1,eventKey:'receipt',event:{eventKind:'reply_received',title:'合成精简事项',bodySource:'reply',body:'Worker 原始反馈预览'}}]};
-const message={id:'reply',threadId:'composer-review',role:'assistant',text:'正式正文与事项标题保持。',status:'running',createdAt:1700000000000,process:processNode,taskSources:[{key:'task',target:{taskId:'task',version:1},title:'合成精简事项'}]};
-const silent={...message,id:'silent',text:'',createdAt:1699900000000,taskSources:[],process:{...processNode,id:'silent',messageId:'silent',items:[
+const processNode={id:'process',messageId:'reply',threadId:'composer-review',seq:1,revision:1,sourceKind:'user',sourceMessageIds:[],turnIds:['turn'],state:'working',status:'running',items:[...['running','completed','failed','declined','interrupted','unknown','blocked'].map((status,i)=>({id:'tool-'+i,kind:'tool',seq:i+1,revision:1,status,label:'PRIVATE_TOOL',content:{input:{state:'recorded',value:'PRIVATE_INPUT'},output:{state:'recorded',value:'PRIVATE_OUTPUT'}}})),{id:'progress',kind:'commentary',seq:8,revision:1,phase:'commentary',text:'PRIVATE_PROGRESS'},{id:'event',kind:'workerEvent',seq:10,revision:1,eventKey:'receipt',event:{eventKind:'reply_received',title:'合成精简事项',bodySource:'reply',body:'Worker 原始反馈预览'}}]};
+const finalAnswer={id:'final',revision:1,turnId:'turn',itemId:'final',text:'正式正文与事项标题保持。',completed:true};
+const message={id:'reply',threadId:'composer-review',role:'assistant',text:'',finalAnswers:[finalAnswer],status:'running',createdAt:1700000000000,process:processNode,taskSources:[{key:'task',target:{taskId:'task',version:1},title:'合成精简事项'}]};
+const silent={...message,id:'silent',finalAnswers:undefined,createdAt:1699900000000,taskSources:[],process:{...processNode,id:'silent',messageId:'silent',items:[
  {id:'delegation',kind:'workerEvent',seq:1,revision:1,eventKey:'delegate',event:{eventKind:'delegated',title:'隐藏的交办标题',bodySource:'description',body:'隐藏的交办原文'}},
  {id:'legacy',kind:'worker',seq:2,revision:1,label:'旧后台工作记录'},
 ]}};
 const older={...silent,id:'older',status:'completed',createdAt:1699800000000,process:{...silent.process,id:'older',messageId:'older',state:'worked',status:'completed'}};
-const failed={...message,id:'failed',text:'',status:'completed',taskSources:[],taskSourceUnresolved:true,process:{...processNode,id:'failed',messageId:'failed',state:'worked',status:'completed',items:[
+const failed={...message,id:'failed',finalAnswers:undefined,status:'completed',taskSources:[],taskSourceUnresolved:true,process:{...processNode,id:'failed',messageId:'failed',state:'worked',status:'completed',items:[
  {id:'failure',kind:'workerEvent',seq:1,revision:1,eventKey:'failure',event:{eventKind:'start_failed',title:'核对合成附件',bodySource:'error',body:'认证失败，请检查模型连接。'}},
 ]}};
 const quoted={id:'quoted',threadId:message.threadId,role:'user',text:'核对旧记录的位置',status:'completed',createdAt:1700000003000,taskReference:{taskId:deepTask.id,version:1,title:deepTask.title},quotes:[{messageId:older.id,text:'旧版摘录'}]};
@@ -62,7 +63,7 @@ try{
   const focus=page.getByRole('button',{name:'拒绝本次操作',exact:true});
   await focus.focus();
   const finalText='正式正文与事项标题保持。已完成。';
-  state={...state,messages:[{...silent,status:'completed',process:{...silent.process,state:'worked',status:'completed',revision:2}},{...message,text:finalText,status:'completed',process:{...processNode,state:'worked',status:'completed',revision:2,items:processNode.items.map(item=>item.id==='final'?{...item,text:finalText}:item)}},failed,quoted]};
+  state={...state,messages:[{...silent,status:'completed',process:{...silent.process,state:'worked',status:'completed',revision:2}},{...message,finalAnswers:[{...finalAnswer,revision:2,text:finalText}],status:'completed',process:{...processNode,state:'worked',status:'completed',revision:2}},failed,quoted]};
   fixture.reset(state);
   await page.getByText(finalText,{exact:true}).waitFor();
   assert.deepEqual(await rowHeight(),{anchor:0,row:0});

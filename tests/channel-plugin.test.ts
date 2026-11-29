@@ -1,3 +1,4 @@
+import {sourceMessageText} from '../src/message-quote.js';
 import {openTaskWorker} from './fixtures/open-task-worker.js';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
@@ -226,7 +227,7 @@ test('a subscribed Worker final is caught up once with the current linked source
     assert.equal(f.app.readMessageFile({threadId:expected.threadId,messageId:expected.id,destination}).bytes.toString(),'# Changed after publication');
     assert.equal(f.app.readCommittedMessage(expected.id,{taskId,taskVersion:expected.taskVersion!+1}),undefined);
     assert.equal(f.app.readCommittedMessage(expected.id,{requestId:'other-input'}),undefined);
-    const visible=f.app.webHistoryPages().read(f.app.store.meta('mainThread')!).messages.map(message=>message.text);
+    const visible=f.app.webHistoryPages().read(f.app.store.meta('mainThread')!).messages.map(sourceMessageText);
     for(const final of finals)assert.equal(visible.filter(text=>text===final).length,1);
     const plainMessage=f.app.history.list(f.app.store.meta('mainThread')!).find(message=>message.text===plainFinal)!;
     // Seed the already-published bytes independently of native final normalization.

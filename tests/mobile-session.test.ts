@@ -260,3 +260,71 @@ test('paired mobile message operations reject oversized business JSON without cl
   const response=await c.call('messages.submit',{requestId:'next',text:'normal'});assert.equal(response.error,undefined);assert.equal(writes,1);
  }finally{c.host.close();devices.close();}
 });
+
+test('long Chinese segmented history fits the paired state and page budget while an oversized page gets a receipt', {timeout:10000},async()=>{
+ const {historyFixture}=await import('./web-history-loading-fixture.js');
+ const {WebHistoryPages}=await import('../src/web-history-pages.js');
+ const {homerWebBridge}=await import('../src/web-homer.js');
+ const {HistoryWindow}=await import('../ui/history-window.js');
+ const f=historyFixture(41),devices=new MobileDevices(':memory:'),thread='synthetic-history';
+ const part='段落正文。'.repeat(6500);
+ let writes=0,overBudget=false;
+ const reader=new WebHistoryPages(f.history,f.processes,f.inputs);
+ const bridge=homerWebBridge({...f,webReadEpoch:'mobile-history',webHistoryPages:()=>reader,
+  registerWebSurface(){},onStateChange(){return()=>{};},conversationControlState:()=>({isRunning:true,activeMessageId:'node-40'}),
+ } as unknown as import('../src/service.js').Homer);
+ const chat=createWebChat({...bridge,submit:async()=>{writes++;return {};}});
+ const handle=(op:string,input:unknown)=>overBudget&&op==='history.page'
+  ?Promise.resolve({text:'中'.repeat(Math.ceil(MOBILE_PACKET_BYTES/3))}):chat(op,input);
+ const c=connection(devices,[],handle),after=connection(devices,[],handle);
+ try{
+  for(let index=0;index<41;index++){
+   const key='publicMainNode:v1:node-'+index,node=JSON.parse(f.store.meta(key)!);
+   node.items=['one','two'].map((name,offset)=>({id:node.turnIds[0]+':'+name,turnId:node.turnIds[0],itemId:name,seq:offset+1,revision:1,
+    kind:'commentary',phase:'final_answer',completed:index<40||offset===0,text:name+index+' '+part}));
+   node.final={id:node.items[1].id,text:node.items[1].text};
+   if(index===40){node.state='working';node.status='running';delete node.final;}
+   f.store.setMeta(key,JSON.stringify(node));
+  }
+  const credential=await bind(devices,c);
+  const state=await bridge.history!.state();
+  const stateBytes=Buffer.byteLength(JSON.stringify({event:'state',value:state}));
+  assert.ok(stateBytes>7*1024*1024&&stateBytes<MOBILE_PACKET_BYTES, String(stateBytes));
+  await c.host.event('state',state);
+  const call={readEpoch:'mobile-history',request:{before:state.history!.page.before!,limit:40}};
+  const latest=await c.call('history.page',{readEpoch:'mobile-history',request:{limit:40}});
+  assert.equal(latest.error,undefined);
+  assert.deepEqual(latest.result.messages.at(-1).finalAnswers,state.messages.at(-1)!.finalAnswers);
+  overBudget=true;
+  assert.equal((await c.call('history.page',call)).error,'mobile_packet_size_limit');
+  assert.equal(c.closed(),false);
+  await assert.rejects(c.host.event('state',{text:'中'.repeat(Math.ceil(MOBILE_PACKET_BYTES/3))}),/mobile_packet_size_limit/);
+  c.host.close(); // The RTC host drops a peer when event delivery fails.
+  const active=f.processes.exact('node-40')!;
+  const turnId=active.turnIds[0]!;
+  const final='连接恢复后的定稿 '+part;
+  f.processes.agent(active.id,{turnId,itemId:'two',phase:'final_answer',text:final,completed:true});
+  f.processes.finish(active.id,'completed','turn:'+turnId+':terminal:completed');
+  overBudget=false;
+  assert.equal((await after.call('status',{credential})).result.status,'active');
+  const older=await after.call('history.page',call);
+  assert.equal(older.error,undefined);
+  assert.ok(older.result.messages.some((message:{id:string})=>message.id==='node-0'));
+  const desktop=await bridge.history!.state(),mobile=(await after.call('history.state')).result;
+  const desktopReader=new HistoryWindow(),mobileReader=new HistoryWindow();
+  desktopReader.snapshot(state);mobileReader.snapshot(state);
+  assert.equal(desktopReader.snapshot(desktop),true);
+  assert.equal(desktopReader.add(latest.result,'mobile-history','around'),false);
+  const exact=(await after.call('history.page',{readEpoch:'mobile-history',request:{around:active.id,limit:1}})).result;
+  assert.equal(mobileReader.updateExisting(exact,'mobile-history'),true);
+  assert.equal(mobileReader.snapshot(state),false);
+  assert.equal(mobileReader.snapshot(mobile),true);
+  const answers=desktopReader.messages.at(-1)!.finalAnswers;
+  assert.deepEqual(mobileReader.messages.at(-1)!.finalAnswers,answers);
+  assert.deepEqual(answers?.map(part=>[part.itemId,part.completed]),[['one',true],['two',true]]);
+  assert.equal(answers?.[1]?.text,final);
+  assert.equal((await after.call('messages.submit',{requestId:'after-reconnect',text:'合成补充'})).error,undefined);
+  assert.equal(writes,1);
+  console.log('syntheticMobileHistoryBytes='+JSON.stringify({state:stateBytes,page:Buffer.byteLength(JSON.stringify(latest))}));
+ }finally{for(const session of [c,after]){session.host.close();session.client.close();}devices.close();f.close();}
+});

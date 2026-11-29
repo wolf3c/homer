@@ -1,6 +1,7 @@
 import type {ConversationMessage} from './web-history.js';
-import type {ProcessNode} from './main-process.js';
+import type {ProcessItem,ProcessNode} from './main-process.js';
 import type {QueuedInput} from './recursive-main-inputs.js';
+import {hasMessageBody} from './message-quote.js';
 import type {ChannelMessageSource} from './channel-plugin.js';
 
 export type DisplayQueueInput=QueuedInput & {user:ConversationMessage;editable:boolean;statusText:string};
@@ -9,9 +10,30 @@ export type MessageReceipt =
  | {key:string;kind:'task';status:'已更新'|'调整已受理';title:string;targetId:string}
  | {key:string;kind:'schedule';status:'已创建'|'已更新';title:string;targetId:string}
  | {key:string;kind:'schedule';status:'创建失败'|'更新失败'|'结果待核对';title?:undefined;targetId?:undefined};
-export type DisplayMessage=ConversationMessage & {process?:ProcessNode;finalAnswers?:{id:string;text:string;completed:boolean}[];sourceLabel?:string;scheduledSource?:{title:string;scheduleId?:string};sourceMessageId?:string;source?:ConversationMessage;inputState?:string;taskSources?:TaskMessageSource[];receipts?:MessageReceipt[];createdTasks?:{taskId:string;title:string}[];taskEventTargets?:Record<string,TaskMessageSource['target']>;taskSourceUnresolved?:true;channelSource?:ChannelMessageSource;interaction?:{id:string;kind:"authorization"|"question";title:string;description?:string;scope?:string;answers:{question?:string;text:string}[];unavailable?:true}};
+type AnswerItem=Extract<ProcessItem,{kind:'commentary'}>;
+export type FinalAnswer={id:string;text:string;revision:number;completed:boolean;turnId?:string;itemId?:string};
 
-export type ConversationBoundary={visibleIds:ReadonlySet<string>;requestsWithNodes:ReadonlySet<string>;outcomes:ReadonlySet<string>;legacyReplies:ReadonlySet<string>;nodeRequests:ReadonlyMap<string,string>;continuedNodes:ReadonlySet<string>};
+const isFinalAnswer=(item:ProcessItem):item is AnswerItem=>item.kind==='commentary'&&item.phase==='final_answer';
+
+export function nativeAnswerItems(node:ProcessNode):AnswerItem[]{
+ return node.sourceKind==='user'?node.items.filter(isFinalAnswer):[];
+}
+
+export const isHostAnswer=(node:ProcessNode)=>node.final?.id===node.messageId;
+export const hidesReservedReply=(node:ProcessNode)=>node.replyPolicy==='explicitFinal'||!!node.final||node.sourceKind==='user'&&node.items.some(isFinalAnswer);
+
+export type DisplayMessage=ConversationMessage & {process?:ProcessNode;finalAnswers?:FinalAnswer[];sourceLabel?:string;scheduledSource?:{title:string;scheduleId?:string};sourceMessageId?:string;source?:ConversationMessage;inputState?:string;taskSources?:TaskMessageSource[];receipts?:MessageReceipt[];createdTasks?:{taskId:string;title:string}[];taskEventTargets?:Record<string,TaskMessageSource['target']>;taskSourceUnresolved?:true;channelSource?:ChannelMessageSource;interaction?:{id:string;kind:"authorization"|"question";title:string;description?:string;scope?:string;answers:{question?:string;text:string}[];unavailable?:true}};
+
+export type ConversationBoundary={visibleIds:ReadonlySet<string>;requestsWithNodes:ReadonlySet<string>;outcomes:ReadonlySet<string>;legacyReplies:ReadonlySet<string>;nodeRequests:ReadonlyMap<string,string>;continuedNodes:ReadonlySet<string>; transferredNodes?:ReadonlySet<string>};
+
+export function remainingMessageLinks(message:DisplayMessage,reply:ConversationMessage){
+ const publishedUrls=new Set(reply.sources?.map(link=>link.url));
+ return message.sources?.filter(link=>!publishedUrls.has(link.url));
+}
+
+export function isLinkTransferCandidate(message:DisplayMessage){
+ return message.process?.sourceKind==='user'&&message.revokedAt==null&&!!message.sources?.length&&!hasMessageBody(message);
+}
 
 // One non-persistent view of existing identities. History is already in SQLite
 // insertion order. Inbox sequence never orders the formal conversation.
@@ -25,9 +47,7 @@ export function projectConversation(history:readonly ConversationMessage[],nodes
  const requestFor=(node:ProcessNode)=>boundary?.nodeRequests.get(node.id)??node.sourceMessageIds.map(id=>byInbox.get(id)?.input.requestId).find(Boolean)??(node.replyMessageId?byId.get(node.replyMessageId)?.requestId??byReply.get(node.replyMessageId)?.input.requestId:undefined);
  const requestsWithNodes=new Set([...boundary?.requestsWithNodes??[],...nodes.filter(node=>byId.has(node.messageId)&&node.sourceKind==='user').map(requestFor)]);
  const managedReplies=new Set(nodes.filter(node=>byId.has(node.messageId)).flatMap(node=>node.replyMessageId?[node.replyMessageId]:[]));
- const fileReply=(node:ProcessNode)=>byId.get(node.replyMessageId??'')?.operationKey?.startsWith('request-final:')===true;
- const publicFinals=(node:ProcessNode)=>node.sourceKind==='user'&&!fileReply(node)?node.items.filter(item=>item.kind==='commentary'&&item.phase==='final_answer'):[];
- const finalReplies=new Set(nodes.filter(node=>node.replyPolicy==='explicitFinal'||node.final||publicFinals(node).length).map(node=>node.replyMessageId));
+ const finalReplies=new Set(nodes.filter(hidesReservedReply).map(node=>node.replyMessageId));
  const outcomes=new Set([...boundary?.outcomes??[],...history.filter(message=>message.id.startsWith('input-outcome:')).map(message=>message.requestId)]);
  const legacyReplies=new Set([...boundary?.legacyReplies??[],...history.filter(message=>message.role==='assistant'&&message.text&&!outcomes.has(message.requestId)&&!nodeByMessage.has(message.id)&&!managedReplies.has(message.id)&&!message.id.startsWith('input-outcome:')).map(message=>message.requestId)]);
 
@@ -51,13 +71,16 @@ export function projectConversation(history:readonly ConversationMessage[],nodes
    lastProcessSeq=Math.max(lastProcessSeq,node.seq);
    const requestId=requestFor(node)??null,source=users.get(requestId??''),continuation=!!source&&(boundary?boundary.continuedNodes.has(node.id):shownUsers.has(source.id));
    if(node.sourceKind==='user'&&source&&!continuation){messages.push({...source,createdAt:message.createdAt,inputState:byRequest.get(requestId!)?.state});shownUsers.add(source.id);}
-   const nativeFinal=node.sourceKind==='user'&&!fileReply(node)&&node.final&&node.final.id!==node.messageId?node.final:undefined;
-   const finals=publicFinals(node).flatMap(item=>item.kind==='commentary'?[{id:item.id,text:item.text,completed:item.completed??(node.state==='worked'&&item.id===nativeFinal?.id)}]:[]);
-   const hostFinal=node.final?.id===node.messageId?node.final:undefined;
-   const displayNode={...node,final:nativeFinal??hostFinal,...(fileReply(node)?{
-    items:node.items.filter(item=>item.kind!=='commentary'||item.phase!=='final_answer'),
-   }:{})};
-   messages.push({...message,requestId,text:finals.length?finals.map(item=>item.text).join('\n\n'):(hostFinal||node.sourceKind!=='user'&&!node.final?message.text:''),status:node.status==='unknown'?'interrupted':node.status==='failed'?'failed':node.status==='interrupted'?'interrupted':node.state==='working'?'running':'completed',process:displayNode,...(finals.length?{finalAnswers:finals}:{}),
+   const transferred=boundary?.transferredNodes?.has(node.id),hostFinal=isHostAnswer(node);
+   const nativeFinal=node.sourceKind==='user'&&!transferred&&!hostFinal?node.final:undefined;
+   const finals=transferred?[]:nativeAnswerItems(node).map(({id,text,revision,turnId,itemId,completed})=>({
+    id,text,revision,turnId,itemId,completed:completed??(node.state==='worked'&&id===nativeFinal?.id),
+   }));
+   const finalId=hostFinal?node.messageId:nativeFinal?.id;
+   const {deliveryFinal:_legacyPublication,...process}=node as ProcessNode&{deliveryFinal?:unknown};
+   const displayNode={...process,final:finalId?{id:finalId,text:''}:undefined,
+    items:node.items.filter(item=>!isFinalAnswer(item))};
+   messages.push({...message,requestId,text:!finals.length&&(hostFinal||node.sourceKind!=='user'&&!node.final)?message.text:'',status:node.status==='unknown'?'interrupted':node.status==='failed'?'failed':node.status==='interrupted'?'interrupted':node.state==='working'?'running':'completed',process:displayNode,...(finals.length?{finalAnswers:finals}:{}),
     ...(continuation&&source?{sourceMessageId:source.id}:{}),
     sourceLabel:node.sourceKind==='worker'?'处理协作结果':node.sourceKind==='scheduled'?'定时任务':!source?'处理来源未关联':continuation?'继续处理：'+(source!.text.slice(0,80)||'附件请求'):undefined,toolActivities:[]});continue;
   }

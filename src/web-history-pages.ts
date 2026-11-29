@@ -1,9 +1,9 @@
 import {DatabaseSync} from 'node:sqlite';
-import type {ConversationHistory} from './web-history.js';
+import type {ConversationHistory,ConversationMessage} from './web-history.js';
 import {mainInputProcessingSql,PROCESS_HEADER_BATCH_LIMIT,type MainProcessHistory,type ProcessNode} from './main-process.js';
 import type {MainInputs} from './recursive-main-inputs.js';
 import {isScheduleId,scheduleTitle} from './schedule-display.js';
-import {projectConversation,type DisplayMessage,type ConversationBoundary} from './conversation-projection.js';
+import {projectConversation,isLinkTransferCandidate,remainingMessageLinks,type DisplayMessage,type ConversationBoundary} from './conversation-projection.js';
 import type {ChannelPlugin} from './channel-plugin.js';
 export type HistoryPageRequest={limit?:number;before?:string;after?:string;around?:string;taskId?:string;range?:string};
 type Identity={id:string;threadId:string;messageId:string;replyId:string|null;requestId:string|null;sourceKind:string;position:number|null};
@@ -188,7 +188,7 @@ export class WebHistoryPages{
  }
  // Indexed identity relations let the original owner expose boundary facts.
  // A local page is never asked to infer that outside records do not exist.
- read(threadId:string,request:HistoryPageRequest={},details=false,bounds?:{lower?:number;upper?:number;forward?:boolean;refresh?:boolean}){
+ read(threadId:string,request:HistoryPageRequest={},details=false,bounds?:{lower?:number;upper?:number;forward?:boolean;refresh?:boolean;taskPublications?:Map<string,ConversationMessage>}){
   const limit=request.limit??40;
   if(!Number.isSafeInteger(limit)||limit<1||limit>(bounds?.refresh?240:80))throw Error('history_limit_invalid');
   if([request.before,request.after,request.around].filter(x=>x!==undefined).length>1)throw Error('history_direction_invalid');
@@ -241,17 +241,45 @@ export class WebHistoryPages{
   const replies=[...new Set(nodeRows.flatMap(node=>node.replyId?[node.replyId]:[]))];
   for(const reply of replies)related.add(reply);
   const history=this.history.byIds(threadId,[...related]),inbox=this.inputs.byRequestIds(requests);
-  const display=projectConversation(history,nodes,inbox,boundary);
+  // Resolve the committed owner before choosing any node's body. Revocation
+  // changes link visibility, but does not restore a transferred native body.
+  const transferredNodes=new Set<string>();
+  const publications=bounds?.taskPublications??new Map<string,ConversationMessage>();
+  const published=new Map(history.flatMap(reply=>reply.operationKey==='request-final:'+reply.id&&
+   reply.role==='assistant'&&reply.audience==='user'&&reply.status==='completed'?[[reply.operationKey,reply] as const]:[]));
+  if(published.size&&nodes.length){
+   const owners=new Map(nodes.map(node=>[node.id,node]));
+   const receipts=this.db.prepare(`
+    SELECT o.id,o.operationId,
+     json_extract(CASE WHEN json_valid(o.detailsJson) THEN o.detailsJson END,'$.requestId') requestId,
+     json_extract(CASE WHEN json_valid(o.detailsJson) THEN o.detailsJson END,'$.turnId') turnId,
+     json_extract(CASE WHEN json_valid(o.responseJson) THEN o.responseJson END,'$.messageId') replyId
+    FROM json_each(?) k CROSS JOIN operations o ON o.id=k.value
+    WHERE o.actorAgentId='host' AND o.scopeId='user-messages' AND o.kind='request_final' AND o.state='confirmed'
+   `).all(JSON.stringify([...published.keys()]));
+   for(const receipt of receipts){
+    const node=typeof receipt.operationId==='string'?owners.get(receipt.operationId):undefined;
+    const reply=typeof receipt.id==='string'?published.get(receipt.id):undefined;
+    if(node?.sourceKind!=='user'||!reply?.requestId||node.replyMessageId!==reply.id||
+       boundary.nodeRequests.get(node.id)!==reply.requestId||receipt.requestId!==reply.requestId||
+       receipt.replyId!==reply.id||typeof receipt.turnId!=='string'||!node.turnIds.includes(receipt.turnId))continue;
+    transferredNodes.add(node.id);
+    if(reply.revokedAt==null)publications.set(node.messageId,reply);
+   }
+  }
+  const display=projectConversation(history,nodes,inbox,{...boundary,transferredNodes});
+  if(!bounds?.taskPublications&&publications.size)display.messages=display.messages.map(message=>{
+   const reply=publications.get(message.id);
+   return reply&&isLinkTransferCandidate(message)?{...message,sources:remainingMessageLinks(message,reply)}:message;
+  });
   const sources=this.channels?.readMessageSources(inbox.filter(item=>item.source==='channel_plugin').map(item=>item.input.requestId),false);
   const scheduled=this.scheduleSources(threadId,nodes);
-  if(!details||sources?.size||scheduled.size)display.messages=display.messages.map(message=>{
+  if(sources?.size||scheduled.size)display.messages=display.messages.map(message=>{
    const scheduledSource=message.process?.sourceKind==='scheduled'&&message.process.sourceMessageIds.length===1
     ?scheduled.get(message.process.sourceMessageIds[0]!):undefined;
    if(scheduledSource)message={...message,scheduledSource};
    const channelSource=message.role==='user'&&message.requestId?sources?.get(message.requestId):undefined;
    if(channelSource)return {...message,channelSource};
-   if(!details&&message.process?.details==='unloaded'&&message.process.final)
-    return {...message,process:{...message.process,final:{id:message.process.final.id,text:''}}};
    return message;
   });
   const first=selected[0],last=selected.at(-1);

@@ -1,8 +1,9 @@
 import type {DatabaseSync} from 'node:sqlite';
-import type {DisplayMessage} from './conversation-projection.js';
+import {isLinkTransferCandidate,remainingMessageLinks,type DisplayMessage} from './conversation-projection.js';
 import {taskSourceRequestsSql} from './recursive-tasks.js';
 import {decodeConversationReferences,type ConversationMessage} from './web-history.js';
-import {messageFileDestination,messageLinks} from './message-links.js';
+import {hasMessageBody} from './message-quote.js';
+import {matchesMessageWebLink,messageFileDestination,messageLinks} from './message-links.js';
 import {referencesOf} from './preview-reference.js';
 import type {WebHistoryPages,HistoryPageRequest} from './web-history-pages.js';
 
@@ -14,7 +15,7 @@ type TaskSources={
  related:(messages:readonly DisplayMessage[])=>DisplayMessage[];
  message:(id:string)=>ConversationMessage|undefined;
 };
-function taskMessages(db:DatabaseSync,reader:WebHistoryPages,thread:string,taskId:string,messages:readonly DisplayMessage[],sources:TaskSources){
+function taskMessages(db:DatabaseSync,reader:WebHistoryPages,thread:string,taskId:string,messages:readonly DisplayMessage[],publications:ReadonlyMap<string,ConversationMessage>,sources:TaskSources){
  const readInputs=db.prepare(`SELECT c.requestId,c.replyId,u.id,u.quote FROM conversation_inputs c
   JOIN conversation_messages u ON u.threadId=c.threadId AND u.requestId=c.requestId AND u.role='user'
   AND u.audience='user' AND u.revokedAt IS NULL AND u.status!='cancelled'
@@ -47,7 +48,10 @@ function taskMessages(db:DatabaseSync,reader:WebHistoryPages,thread:string,taskI
    WHERE c.threadId=? AND c.requestId=? AND u.audience='user' AND u.revokedAt IS NULL AND u.status!='cancelled'`);
  const projectedSources=new Map<string,DisplayMessage|undefined>();
  function projectedSource(id:string){
-  if(!projectedSources.has(id))projectedSources.set(id,reader.read(thread,{around:id,limit:1}).messages.find(row=>row.id===id));
+  if(!projectedSources.has(id)){
+   try{projectedSources.set(id,reader.read(thread,{around:id,limit:1}).messages.find(row=>row.id===id));}
+   catch(error){if(!(error instanceof Error)||error.message!=='history_message_not_found')throw error;projectedSources.set(id,undefined);}
+  }
   return projectedSources.get(id);
  }
  function publicReferences(m:DisplayMessage){
@@ -62,11 +66,15 @@ function taskMessages(db:DatabaseSync,reader:WebHistoryPages,thread:string,taskI
    if(!original||original.threadId!==thread||original.revokedAt!=null||original.status==='cancelled')return false;
    if(source.kind==='attachment')return visible(original,thread)&&original.attachments?.some(asset=>asset.assetId===source.assetId&&asset.revision===source.revision);
    if(source.kind==='browser'&&visible(original,thread))return true;
+   if(source.kind==='web'){
+    // A saved reference still addresses the original row even after the
+    // page suppresses a duplicate from its link list.
+    return matchesMessageWebLink(original.text,source)&&(visible(original,thread)||!!projectedSource(original.id)?.process);
+   }
    const published=visible(original,thread)?[original.text]:
     projectedSource(original.id)?.finalAnswers?.filter(part=>part.completed).map(part=>part.text)??[];
    if(source.kind==='message-file')return published.some(text=>messageFileDestination(text,source.destination,reference.kind==='image'));
-   return published.some(text=>messageLinks(text).some(link=>link.url===source.url&&
-    (source.kind!=='web'||link.id===source.sourceId&&link.title===source.title)));
+   return published.some(text=>messageLinks(text).some(link=>link.url===source.url));
   });
   return {...message,...(allowed.length?{resourceReferences:allowed}:{})};
  }
@@ -78,12 +86,15 @@ function taskMessages(db:DatabaseSync,reader:WebHistoryPages,thread:string,taskI
    (v.sourceRequestId IS NULL OR EXISTS (SELECT 1 FROM conversation_inputs c WHERE c.requestId=v.sourceRequestId AND c.threadId=?))`);
  const provenance=new Map(sources.related(messages.filter(m=>m.role==='assistant'&&m.threadId===thread&&m.revokedAt==null&&
   m.process?.threadId===thread)).map(m=>[m.id,m]));
+ function linkedInput(input:typeof inputs[number]){
+  return referencesTask(input)||relatedAnswers.get(String(input.requestId))===input.id;
+ }
  return messages.flatMap(m=>{
   if(m.threadId!==thread||m.revokedAt!=null)return [];
   if(m.role==='user')return userMatches(m)?[publicReferences(m)]:[];
   const input=inputFor(m),node=m.process;
   const projected=provenance.get(m.id),checked=projected?.taskSources??[];
-  const linked=!!input&&(referencesTask(input)||relatedAnswers.get(String(input.requestId))===input.id||
+  const linked=!!input&&(linkedInput(input)||
    sourceRequests.has(input.requestId)&&checked.some(source=>source.origin.kind==='activity'&&source.target.taskId===taskId))&&
    (input.replyId===m.id||m.id==='input-outcome:'+input.replyId||
     node?.threadId===thread&&node.sourceKind==='user'&&node.replyMessageId===input.replyId);
@@ -95,14 +106,18 @@ function taskMessages(db:DatabaseSync,reader:WebHistoryPages,thread:string,taskI
   const includeAnswer=linked||delivered||confirmedWorker;
   const includePublicBody=includeAnswer&&visible(m,thread);
   const finals=includeAnswer&&node?.threadId===thread&&node.sourceKind==='user'?m.finalAnswers:undefined;
-  if(!includePublicBody&&!finals?.length&&!receipts?.length)return [];
+  const body=includePublicBody?m.text:'';
+  const transfer=includeAnswer&&isLinkTransferCandidate(m);
+  const reply=transfer?publications.get(m.id):undefined;
+  // A formal request reply is in this task only if its own input qualifies.
+  // An activity can qualify a process independently of its formal reply.
+  const links=transfer?(reply&&input&&linkedInput(input)?remainingMessageLinks(m,reply):m.sources):includePublicBody?m.sources:undefined;
+  if(!hasMessageBody({text:body,finalAnswers:finals})&&!(includePublicBody&&m.attachments?.length)&&!links?.length&&!receipts?.length)return [];
   const {process:_process,source,sourceLabel:_sourceLabel,sourceMessageId:_sourceMessageId,toolActivities:_activities,finalAnswers:_finalAnswers,...publicMessage}=m;
-  const body=finals?.length?finals.map(part=>part.text).join('\n\n'):includePublicBody?m.text:'';
-  if(!body.trim()&&!(includePublicBody&&m.attachments?.length)&&!receipts?.length)return [];
   const createdTasks=projected?.createdTasks?.filter(task=>task.taskId===taskId);
   return [publicReferences({...publicMessage,text:body,
    ...(receipts?.length?{receipts}:{}),...(createdTasks?.length?{createdTasks}:{}),
-   ...(!includePublicBody?{attachments:undefined,sources:undefined}:{}),
+   sources:links,...(!includePublicBody?{attachments:undefined}:{}),
    ...(finals?.length?{finalAnswers:finals}:{}),
    ...(source&&userMatches(source)?{source:publicReferences(source)}:{})})];
  });
@@ -129,12 +144,13 @@ export function readTaskConversation(db:DatabaseSync,reader:WebHistoryPages,thre
  let result:ReturnType<WebHistoryPages['read']>;
  let messages:DisplayMessage[]=[];
  for(let attempt=0;;attempt++){
-  result=reader.read(thread,{limit:fixed?120:Math.min(limit,40),around},false,{lower,upper,forward,refresh:!!fixed});
+  const taskPublications=new Map<string,ConversationMessage>();
+  result=reader.read(thread,{limit:fixed?120:Math.min(limit,40),around},false,{lower,upper,forward,refresh:!!fixed,taskPublications});
   const scan=result.scanned!;
   first=forward?(first??scan.first):(scan.first??first);
   last=forward?(scan.last??last):(last??scan.last);
   more=scan.more;
-  messages=taskMessages(db,reader,thread,taskId,result.messages,sources);
+  messages=taskMessages(db,reader,thread,taskId,result.messages,taskPublications,sources);
   if(around){
    if(messages.some(m=>m.id===around))break;
    if(!result.messages.some(m=>m.id===around&&m.revokedAt==null&&(visible(m,thread)||m.finalAnswers?.length)))throw Error('history_message_not_found');

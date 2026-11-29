@@ -3,6 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 import {isDraftImageReference,parseResourceReference,parseResourceReferences,referencesOf,resourceHasComment,type ResourceReference} from './preview-reference.js';
 import { messageQuoteText,previewQuoteText,sourceQuoteText } from './message-quote.js';
 import type { AttachmentRef,MediaView } from './media-store.js';
+import {hidesReservedReply,isHostAnswer,nativeAnswerItems} from './conversation-projection.js';
 import { messageLinks, type MessageSource } from './message-links.js';
 import {isScheduleId,scheduleMessageBody,type ScheduleReference} from './schedule-reference.js';
 export type MessageToolActivity = { id: string; label: string; status: 'running' | 'completed' | 'failed' | 'blocked' };
@@ -240,7 +241,7 @@ export class ConversationHistory {
   validateQuotes(threadId: string, input: ConversationInput) {
     const quotes=input.quotes??(input.quote?[input.quote]:[]);if(!quotes.length)return;
     const ids=[...new Set(quotes.map(quote=>quote.messageId))];
-    const rows=this.db.prepare(`SELECT id,text,operationKey FROM conversation_messages WHERE threadId=? AND revokedAt IS NULL AND id IN (${ids.map(()=>'?').join(',')})`).all(threadId,...ids);
+    const rows=this.db.prepare(`SELECT id,text,status,operationKey FROM conversation_messages WHERE threadId=? AND revokedAt IS NULL AND id IN (${ids.map(()=>'?').join(',')})`).all(threadId,...ids);
     const sources=new Map(rows.map(row=>[String(row.id),row]));
     // Reuse the current reader's identity index when present. Exact node IDs
     // are the fallback before a history reader is initialized (no N+1 reads).
@@ -248,8 +249,16 @@ export class ConversationHistory {
     const hasMeta=!!this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'").get();
     const nodes=hasMeta?this.db.prepare(indexed?`SELECT m.value FROM web_process_ids p JOIN meta m ON m.key='publicMainNode:v1:'||p.id WHERE p.threadId=? AND (p.messageId IN (${ids.map(()=>'?').join(',')}) OR p.replyId IN (${ids.map(()=>'?').join(',')}))`:
       `SELECT value FROM meta WHERE key GLOB 'publicMainNode:v1:*' AND json_extract(value,'$.threadId')=? AND (json_extract(value,'$.messageId') IN (${ids.map(()=>'?').join(',')}) OR json_extract(value,'$.replyMessageId') IN (${ids.map(()=>'?').join(',')}))`).all(threadId,...ids,...ids):[];
-    const processes=new Map<string,import('./main-process.js').ProcessNode>();
-    for(const row of nodes){const node=JSON.parse(String(row.value)) as import('./main-process.js').ProcessNode;processes.set(node.messageId,node);if(node.sourceKind==='user'&&node.replyMessageId)processes.set(node.replyMessageId,node);}
+    type ProcessNode=import('./main-process.js').ProcessNode;
+    const processes=new Map<string,ProcessNode>(),aliases=new Map<string,ProcessNode[]>();
+    for(const row of nodes){
+      const node=JSON.parse(String(row.value)) as ProcessNode;
+      processes.set(node.messageId,node);
+      if(node.replyMessageId){
+        const matches=aliases.get(node.replyMessageId)??[];
+        matches.push(node);aliases.set(node.replyMessageId,matches);
+      }
+    }
     const normalize=(text:string)=>text.replace(/\s+/gu,' ').trim();
     // Convert each unique item once in this validation batch, never once per
     // overlapping quote, and never cache provider text beside its persistent item.
@@ -257,13 +266,19 @@ export class ConversationHistory {
     for(const quote of quotes){
       const source=sources.get(quote.messageId);
       if(!source)throw Error('quote_source_mismatch');
-      const node=source.operationKey?undefined:processes.get(quote.messageId);let text:string,legacy:string|undefined;
-      if(node?.sourceKind==='user'&&!(node.messageId===quote.messageId&&node.final?.id===node.messageId&&!node.items.some(item=>item.kind==='commentary'&&item.phase==='final_answer'))){
-        const parts=node.items.filter((item):item is Extract<import('./main-process.js').ProcessItem,{kind:'commentary'}>=>item.kind==='commentary');
-        let selected=parts.filter(item=>item.phase==='final_answer');
+      const owners=aliases.get(quote.messageId);
+      // A reserved reply with no owning final may be the sole legacy body.
+      // Older drafts can also quote a hidden reserved ID through its native answer.
+      const hiddenAlias=owners&&(source.status==='running'||owners.some(hidesReservedReply));
+      const node=source.operationKey?undefined:processes.get(quote.messageId)??
+        (hiddenAlias?owners.findLast(owner=>nativeAnswerItems(owner).length>0)??owners.findLast(owner=>owner.sourceKind==='user'):undefined);
+      let text:string,legacy:string|undefined;
+      let selected=node?nativeAnswerItems(node):[];
+      if(node?.sourceKind==='user'&&!(node.messageId===quote.messageId&&isHostAnswer(node)&&!selected.length&&!quote.itemIds)){
         if(quote.itemIds){
           if(node.messageId!==quote.messageId)throw Error('quote_source_mismatch');
-          const ordered=quote.itemIds.every(id=>parts.some(item=>item.id===id&&item.phase==='final_answer'))?selected:parts;
+          const ordered=quote.itemIds.every(id=>selected.some(item=>item.id===id))?selected:
+            node.items.filter((item):item is Extract<import('./main-process.js').ProcessItem,{kind:'commentary'}>=>item.kind==='commentary');
           const positions=quote.itemIds.map(id=>ordered.findIndex(item=>item.id===id));
           if(positions.some((position,index)=>position<0||index>0&&position!==positions[index-1]!+1))throw Error('quote_source_mismatch');
           selected=positions.map(position=>ordered[position]!);

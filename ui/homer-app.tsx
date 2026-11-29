@@ -7,7 +7,6 @@ import {taskName} from '../src/task-presentation';
 import {useVirtualizer,defaultRangeExtractor} from '@tanstack/react-virtual';
 import {MOBILE_DOWNLOAD_LIMIT_NOTICE,mobileDownloadNotice,saveBlob} from './file-download';
 import {isViewportAtBottom,observeContentResize} from '@assistant-ui/store/client';
-import {messageSourceParts} from '../src/message-quote';
 import {remarkPreviewMath} from './preview-selection';
 import {captureSourceQuoteSelection,completeSourceQuote,locateSourceQuote,resolveSourceQuote,visibleQuoteLine,type SourceQuoteSelection} from './message-source-selection';
 import {Popover} from '@base-ui/react/popover';
@@ -396,7 +395,7 @@ function AssistantMessage() {
     {!!original?.source&&<details><summary>查看原请求</summary>{draftQuotes(original.source).map((quote,i)=><blockquote key={i}><QuoteSource quote={quote} index={i}/>{quote.annotation&&<p>{quote.annotation}</p>}</blockquote>)}<MediaAttachments messageId={original.source.id} media={original.source.media??[]} references={referencesOf(original.source)}/><p style={{whiteSpace:'pre-wrap'}}>{original.source.text}</p></details>}
     <ArtifactFiles files={messageFiles}/>
   </MessageBubble>;
-  return <><MessageDaySeparator messageId={String(metadata.messageId)}/><MessagePrimitive.Root id={prefix+String(metadata.messageId)} data-conversation-message={String(metadata.messageId)} data-message-source={original&&messageSourceParts(original)!==undefined?'model':'host'} data-aui-quote-selectable="false" tabIndex={-1} className="message assistant-message" aria-label="荷马的回复">
+  return <><MessageDaySeparator messageId={String(metadata.messageId)}/><MessagePrimitive.Root id={prefix+String(metadata.messageId)} data-conversation-message={String(metadata.messageId)} data-message-source={original?.finalAnswers?.some(part=>part.turnId&&part.itemId)?'model':'host'} data-aui-quote-selectable="false" tabIndex={-1} className="message assistant-message" aria-label="荷马的回复">
     {scheduled?<p className="message-schedule-title">{scheduleId&&openSchedule
       ?<button type="button" className="schedule-source" title={scheduleTitle} aria-haspopup="dialog" onClick={event=>openSchedule(scheduleId,event.currentTarget)}><Clock3 size={15} aria-hidden/><span>{scheduleTitle}</span></button>
       :<span className="schedule-source" title={scheduleTitle}><Clock3 size={15} aria-hidden/><span>{scheduleTitle}</span></span>}</p>:!!metadata.sourceLabel&&!internal&&<p className="message-source-label">{metadata.sourceMessageId?<a href={'#message-'+String(metadata.sourceMessageId)}>{String(metadata.sourceLabel)}</a>:String(metadata.sourceLabel)}</p>}
@@ -1606,8 +1605,8 @@ function InteractionCard({ item, threadId, messages, acceptedRequestIds, onError
 function readerContentSignature(message:WebState['messages'][number]){
   if(message.id.startsWith('input-outcome:')||message.process&&message.process.sourceKind!=='user'||!isVisibleConversationMessage(message))return '';
   let hash=2166136261,length=0;const add=(text:string)=>{length+=text.length;for(let i=0;i<text.length;i++)hash=Math.imul(hash^text.charCodeAt(i),16777619);hash=Math.imul(hash^0,16777619);};
-  const parts=message.role==='assistant'?messageSourceParts(message):undefined;
-  if(parts)for(const part of parts){if(part.text.trim()){add(part.id);add(part.text);}}else if(message.role==='user'||!message.process||message.process.final?.id===message.id)add(message.text);
+  const parts=message.finalAnswers;
+  if(parts)for(const part of parts){if(part.text.trim()){add(part.id);add(part.text);}}else add(message.text);
   for(const asset of message.media??[])add(asset.assetId+':'+asset.revision);
   return length?length+':'+(hash>>>0):'';
 }
@@ -2790,7 +2789,7 @@ function HomerApp() {
        let cache=taskViews.current.get(historyKey);
        if(!cache){cache={pages:[],before:null,revision:-1,details:false,task:tab.task};taskViews.current.set(historyKey,cache);}
        const original=(id:string,quote?:MessageQuote)=>{if(narrowPreview){canvasTrigger.current=null;closeCanvas();}locateMessage(id,quote);};
-       return <TaskConversation key={historyKey} cache={cache} readEpoch={state.history.readEpoch} threadId={state.threadId} revision={state.history.page.revision} connected={connected} hostStateFrame={hostStateFrame.current}
+       return <TaskConversation key={historyKey} cache={cache} readEpoch={state.history.readEpoch} threadId={state.threadId} revision={history.current.revision} connected={connected} hostStateFrame={hostStateFrame.current}
         onTask={task=>setPreviewTabs(old=>({...old,tabs:old.tabs.map(item=>item.id===tab.id&&'kind'in item&&item.kind==='task'&&(item.task.revision!==task.revision||item.title!==taskName(task).text)?{...item,task,title:taskName(task).text}:item)}))}
         onOriginal={original} render={(page,view,locate,task,refresh,onScroll,onRows)=><TaskReceiptNavigationContext.Provider value={canOpenTask?openTaskConversation:undefined}><TaskReader key={task.id} page={page} view={view} locate={locate}
          original={(id,source,onUnavailable)=>locateMessage(id,undefined,{generation:previewScope.current.generation,source,onUnavailable})} task={task} state={state}

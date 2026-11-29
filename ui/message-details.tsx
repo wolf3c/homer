@@ -6,7 +6,7 @@ import type { ConversationMessage } from '../src/web-history';
 import './message-details.css';
 import {MessageSquareReply} from 'lucide-react';
 import {useActionBarCopy} from '@assistant-ui/core/react';
-import {previewQuoteText,messageSourceParts,sourceQuote,sourceMessageText} from '../src/message-quote';
+import {hasMessageBody,previewQuoteText,sourceQuote,sourceMessageText} from '../src/message-quote';
 import {MessageActions} from './vendor/assistant-ui/message-actions';
 import {MessageTimestamp} from './message-timestamps';
 import {webSourceUrl} from '../src/preview-reference';
@@ -45,6 +45,7 @@ export function MessageBubble({side,messageId,fitTitle,children}:{
 const desktopActions='(hover:hover) and (pointer:fine) and (not (any-pointer:coarse))';
 
 export function MessageDetails({ message, runtime = false, children, afterBubble }: { message: import('../src/conversation-projection').DisplayMessage; runtime?: boolean; children?: ReactNode; afterBubble?: ReactNode }) {
+  const hasBody=hasMessageBody(message);
   const [notice, setNotice] = useState(''), [busy, setBusy] = useState(false);
   const copying = useRef(false), current=useRef(message.id);
   const rowRef=useRef<HTMLDivElement>(null);
@@ -57,7 +58,7 @@ export function MessageDetails({ message, runtime = false, children, afterBubble
     const body=bubble&&[...bubble.children].filter(child=>!child.matches('time, .message-attachments:empty'));
     const markdown=body?.length===1&&body[0].matches('[data-aui-quote-selectable]')&&body[0].querySelectorAll('.markdown');
     const paragraph=markdown&&markdown.length===1&&markdown[0].children.length===1&&markdown[0].firstElementChild;
-    if(!message.text||!paragraph||!paragraph.matches('p')){
+    if(!hasBody||!paragraph||!paragraph.matches('p')){
       row.removeAttribute('data-single-line');
       return;
     }
@@ -80,7 +81,7 @@ export function MessageDetails({ message, runtime = false, children, afterBubble
     desktop.addEventListener('change',measure);
     measure();
     return ()=>{observer.disconnect();desktop.removeEventListener('change',measure);};
-  },[children,message.text]);
+  },[children,message.text,message.finalAnswers]);
   async function copy(text:string) {
     if (copying.current) throw Error('copy_pending');
     const id=message.id;
@@ -100,11 +101,11 @@ export function MessageDetails({ message, runtime = false, children, afterBubble
   const sources = !!message.sources?.length && <MessageSources key={JSON.stringify([message.threadId,message.id])} sources={message.sources}/>;
   const actions = runtime
     ? hasRuntimeMessageActions(message,!!openOrigin)&&<RuntimeMessageActions message={message} write={copy} busy={busy} notice={notice} onNotice={setNotice} showTimestamp={!children}/>
-    : !!message.text&&<><MessageActions className="message-actions" aria-label="消息操作" copied={notice==='已复制'} copying={busy} onCopy={()=>void copy(message.text).catch(()=>{})}><MessageTimestamp messageId={message.id}/></MessageActions>{notice&&<p className={'message-action-notice'+(notice==='已复制'?' sr-only':'')} role="status">{notice}</p>}</>;
+    : hasBody&&<><MessageActions className="message-actions" aria-label="消息操作" copied={notice==='已复制'} copying={busy} onCopy={()=>void copy(sourceMessageText(message)).catch(()=>{})}><MessageTimestamp messageId={message.id}/></MessageActions>{notice&&<p className={'message-action-notice'+(notice==='已复制'?' sr-only':'')} role="status">{notice}</p>}</>;
   return children||afterBubble ? <><div ref={rowRef} className="message-bubble-row">{children}{afterBubble}{actions}</div>{sources}</> : <>{sources}{actions}</>;
 }
-export function hasRuntimeMessageActions(message:Pick<ConversationMessage,'text'>,hasOrigin=false){
-  return !!message.text||hasOrigin;
+export function hasRuntimeMessageActions(message:Pick<import('../src/conversation-projection').DisplayMessage,'text'|'finalAnswers'>,hasOrigin=false){
+  return hasMessageBody(message)||hasOrigin;
 }
 export function visibleMessageSources(sources:NonNullable<ConversationMessage['sources']> = []){
   return sources.filter(source=>webSourceUrl(source.url));
@@ -124,17 +125,18 @@ function RuntimeMessageActions({message,write,busy,notice,onNotice,showTimestamp
   const {copy,isCopied}=useActionBarCopy({copyToClipboard:()=>write(sourceMessageText(message))});
   function quote(){
     if(disabled)return;
-    const parts=messageSourceParts(message),selected=parts?sourceQuote(parts):{text:previewQuoteText(message.text)},text=selected.text.trim();
+    const parts=message.finalAnswers,selected=parts?sourceQuote(parts):{text:previewQuoteText(message.text)},text=selected.text.trim();
     if(!text){onNotice('本条消息没有可引用的正文。');return;}
     if(!canQuote())return;
-    appendQuote({messageId:message.id,text,...('itemIds' in selected&&selected.itemIds.length?{itemIds:selected.itemIds}:{})});
+    appendQuote({messageId:message.id,text,...('itemIds' in selected&&selected.itemIds.length&&parts?.every(part=>part.turnId&&part.itemId)?{itemIds:selected.itemIds}:{})});
     onNotice(!!parts&&'itemIds' in selected&&parts.length>selected.itemIds.length?'正文较长，已引用可核验的前段。':'');
     window.getSelection()?.removeAllRanges();focusInput();
   }
+  const hasBody=hasMessageBody(message);
   const feedback=notice||(!busy&&isCopied?'已复制':'');
   // Keep the writer synchronous in the user gesture and allow streaming copy.
-  return <><MessageActions className="message-actions" aria-label="消息操作" copied={!busy&&isCopied} copying={busy} onCopy={message.text?copy:undefined} onQuote={message.text?quote:undefined} quoteDisabled={disabled}>
+  return <><MessageActions className="message-actions" aria-label="消息操作" copied={!busy&&isCopied} copying={busy} onCopy={hasBody?copy:undefined} onQuote={hasBody?quote:undefined} quoteDisabled={disabled}>
     {openOrigin&&<button type="button" className="aui-message-action task-message-origin-action" aria-label={originLabel} title={originLabel}
       aria-busy={openOrigin.pendingId===message.id||undefined} onClick={()=>openOrigin.open(message.id)}><MessageSquareReply aria-hidden="true"/></button>}
-    {showTimestamp&&message.text&&<MessageTimestamp messageId={message.id}/>}</MessageActions>{feedback&&<p className={'message-action-notice'+(feedback==='已复制'?' sr-only':'')} role="status">{feedback}</p>}</>;
+    {showTimestamp&&hasBody&&<MessageTimestamp messageId={message.id}/>}</MessageActions>{feedback&&<p className={'message-action-notice'+(feedback==='已复制'?' sr-only':'')} role="status">{feedback}</p>}</>;
 }

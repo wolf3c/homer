@@ -136,3 +136,7 @@ export function messageLinks(markdown: string): MessageSource[] {
   });
   return links;
 }
+
+export function matchesMessageWebLink(markdown:string,source:{sourceId:string;url:string;title:string}){
+ return messageLinks(markdown).some(link=>link.id===source.sourceId&&link.url===source.url&&link.title===source.title);
+}

@@ -1,3 +1,4 @@
+import {sourceMessageText} from '../src/message-quote.js';
 import {readTestConversation} from './fixtures/read-test-conversation.js';
 // Synthetic peers exercise the actual Homer pump, durable state and sink; no real-model claim.
 import test from 'node:test';
@@ -33,7 +34,7 @@ for(const failed of [false,true])test('HMR-RECURSIVE host: same-thread followup 
   }finally{await f.close();}
 });
 test('HMR-QUEUE host: three durable inputs FIFO; edit/cancel CAS; exact-generation interrupt preserves earlier queue and Worker',async()=>{
-  const f=syntheticHost();try{await f.app.start();await f.app.message('synthetic:source','source');const assistant=readTestConversation(f.app).messages.find(m=>m.role==='assistant'&&m.text.includes('Synthetic reply'))!;
+  const f=syntheticHost();try{await f.app.start();await f.app.message('synthetic:source','source');const assistant=readTestConversation(f.app).messages.find(m=>m.role==='assistant'&&sourceMessageText(m).includes('Synthetic reply'))!;
     f.app.submitMessage({requestId:'stream',text:'synthetic:stream'});await until(()=>!!f.app.conversationControlState().generation);
     const quote={messageId:assistant.id,text:'Synthetic reply',annotation:'Synthetic annotation'};
     for(const id of ['one','two','three'])f.app.submitMessage({requestId:id,text:id,quotes:[quote]});

@@ -5,8 +5,9 @@ import {decodePreviewText,isPatchFile,markdownPreview,MAX_PATCH_BYTES,PATCH_PREF
 import {parsePreviewDiff,previewDiffExcerpt} from './preview-diff.js';
 import {isUtf8} from 'node:buffer';
 import {isDraftImageReference,resourceReferenceText,referencesOf,type ResourceReference} from './preview-reference.js';
-import {messageSourceParts,previewQuoteText} from './message-quote.js';
-import {decodeMessageLink,externalFileMessage,isMessageFileLink,messageAttachmentDestination,messageFileDestination,messageFileDestinations,messageFileLineSuffix,messageLinks,notificationPreviewText} from './message-links.js';
+import {nativeAnswerItems} from './conversation-projection.js';
+import {previewQuoteText} from './message-quote.js';
+import {decodeMessageLink,externalFileMessage,isMessageFileLink,matchesMessageWebLink,messageAttachmentDestination,messageFileDestination,messageFileDestinations,messageFileLineSuffix,messageLinks,notificationPreviewText} from './message-links.js';
 import {withInteractionResponses} from './web-homer.js';
 import {publicActivityName,type PublicActivity} from './activity-facts.js';
 import {WebHistoryPages} from './web-history-pages.js';
@@ -306,8 +307,17 @@ export class Homer {
   private browserUrl(value:unknown){const valueString=string(value,16000);let url:URL;try{url=new URL(valueString);}catch{throw Error('preview_url_invalid');}if(!['http:','https:'].includes(url.protocol)||url.username||url.password)throw Error('preview_url_invalid');return url.href;}
   private validateBrowserSource(threadId:string,source:import('./preview-reference.js').PreviewSource,includeData=true,desktopFile=false){
     if(source.kind==='web'){
-      const message=this.history.message(source.messageId),link=message?.threadId===threadId&&message.revokedAt==null?messageLinks(message.text).find(link=>link.id===source.sourceId):undefined;
-      if(!link||link.url!==source.url||link.title!==source.title)throw Error('preview_source_mismatch');return;
+      const message=this.history.message(source.messageId);
+      if(!message||message.threadId!==threadId||message.revokedAt!=null||message.status==='cancelled')throw Error('preview_source_mismatch');
+      if(!matchesMessageWebLink(message.text,source))throw Error('preview_source_mismatch');
+      if(message.audience==='internal'){
+        try{
+          const {messages}=this.webHistoryPages().read(threadId,{around:message.id,limit:1});
+          if(messages.some(row=>row.id===message.id&&row.process))return;
+        }catch(error){if(!(error instanceof Error)||error.message!=='history_message_not_found')throw error;}
+        throw Error('preview_source_mismatch');
+      }
+      return;
     }
     if(source.kind==='browser'){
       if(source.requestId){
@@ -2535,10 +2545,10 @@ export class Homer {
         WHERE id=? AND operationId=? AND actorAgentId='host' AND kind='request_final' AND state='confirmed'
         AND json_extract(responseJson,'$.messageId')=?`).get(reply.operationKey,node.id,reply.id);
       if(reply&&publication){
-        const originalFinal=this.processes.exact(node.id)?.items.some(item=>
-          item.kind==='commentary'&&item.phase==='final_answer'&&(matchPath
-            ?messageFileDestinations(item.text).some(link=>this.messageFilePath(link)===matchPath)
-            :messageFileDestination(item.text,destination,inlineImage)));
+        const originalNode=this.processes.exact(node.id);
+        const originalFinal=originalNode&&nativeAnswerItems(originalNode).some(item=>matchPath
+          ?messageFileDestinations(item.text).some(link=>this.messageFilePath(link)===matchPath)
+          :messageFileDestination(item.text,destination,inlineImage));
         if(!originalFinal||reply.threadId!==threadId||reply.revokedAt!=null||reply.audience!=='user'||reply.status!=='completed')throw Error('message_file_scope_denied');
         messageId=reply.id;
         original=reply;
@@ -2548,7 +2558,7 @@ export class Homer {
     // Native final answers live in the public projection of an internal
     // process row. Match each visible Markdown part on its own.
     if(inlineImage&&(message.role!=='assistant'||message.status!=='completed'))throw Error('message_file_scope_denied');
-    const parts=messageSourceParts(message);
+    const parts=message.finalAnswers;
     const bodies=parts?.map(part=>part.text)??(message.audience==='user'?[message.text]:[]);
     let raw:string|undefined;
     for(const body of bodies){

@@ -102,7 +102,7 @@ test('packaged desktop retains current history, uploads and the same thread acro
   assert.equal((await fetch(url+'/api/history/state',{headers:{Origin:'https://example.invalid'}})).status,403);
   const sent=await request(url,'/api/messages',{requestId:'synthetic-conversation',text:'synthetic retained request'});
   assert.equal(sent.status,202,await sent.text());
-  await stateWhen(url,s=>s.messages.some(m=>m.role==='assistant'&&m.requestId==='synthetic-conversation'&&m.status==='completed'&&m.text.includes('隔离测试答复')));
+  await stateWhen(url,s=>s.messages.some(m=>m.role==='assistant'&&m.requestId==='synthetic-conversation'&&m.status==='completed'&&m.finalAnswers?.some(part=>part.text.includes('隔离测试答复'))));
   const upload=await fetch(url+'/api/uploads',{method:'POST',headers:{Origin:url,'X-Homer-Desktop-Access':runtimeAccess.get(new URL(url).origin),'Content-Type':'application/octet-stream','X-Homer-Thread':s.threadId,'X-Homer-Request':'synthetic-draft','X-Homer-Upload':'synthetic-upload','X-Homer-Filename':encodeURIComponent('synthetic.txt')},body:Buffer.from('synthetic attachment')});
   assert.equal(upload.status,201,await upload.text());
   const second=launch(root);assert.equal((await second.exited).code,1);assert.ok(second.events.some(e=>e.code==='desktop_owner_conflict'));

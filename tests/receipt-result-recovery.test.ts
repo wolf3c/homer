@@ -169,7 +169,11 @@ test('final transaction failure rolls back publication and preserves the underly
  try{
   await f.app.start();
   const report=join(f.app.config.workspace,'report.md'),text='[Report]('+pathToFileURL(report).href+')';
-  f.setScript(async ()=>({status:'completed',text,messages:[{itemId:'report',phase:'final_answer',text}]}));
+  f.setScript(async engine=>{
+   const item={itemId:'report',phase:'final_answer' as const,text};
+   engine.emit('agentMessage',{threadId:engine.threadId,turnId:engine.turnId,...item,completed:true});
+   return {status:'completed',text,messages:[item]};
+  });
   writeFileSync(report,'# Original report');
   await f.app.message('Publish original report','original-request');
   const deliveries=()=>f.app.store.db.prepare("SELECT 1 FROM operations WHERE kind='request_final'").all();
@@ -185,8 +189,14 @@ test('final transaction failure rolls back publication and preserves the underly
   assert.equal(f.app.store.db.prepare("SELECT count(*) n FROM media_assets").get()?.n,0);
   assert.equal(readFileSync(report,'utf8'),'# Updated report');
   assert.equal(deliveries().length,1);
+  const body=()=>f.app.webHistoryPages().read(f.app.store.meta('mainThread')!).messages
+   .find(message=>message.requestId==='fault-request'&&message.process)?.finalAnswers;
+  const beforeRestart=body();
+  assert.deepEqual(beforeRestart?.map(part=>[part.itemId,part.text,part.completed]),[['report',text,true]]);
 
   await f.restart();
+  assert.deepEqual(body(),beforeRestart);
+  assert.equal(deliveries().length,1);
   await f.app.message('Authorize a new delivery','new-authorized-action');
   assert.equal(deliveries().length,2);
  }finally{await f.close();}

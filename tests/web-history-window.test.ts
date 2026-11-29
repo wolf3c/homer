@@ -100,3 +100,23 @@ test('an empty before page retires its cursor but later valid visibility can res
  cache.snapshot(state(10,2));assert.equal(cache.before,null);assert.deepEqual(cache.messages.map(message=>message.id),ids);
  cache.updateExisting({...page(0,2),before:'new-visible-before'},'epoch');assert.equal(cache.before,'new-visible-before');
 });
+
+test('a refreshed range fences older snapshots and pages within the same epoch',()=>{
+ const cache=new HistoryWindow();cache.snapshot(state(10,10));
+ assert.equal(cache.updateExisting(page(10,12),'epoch'),true);
+ assert.equal(cache.snapshot(state(10,11)),false);
+ assert.equal(cache.add(page(9,11),'epoch','before'),false);
+ assert.equal(cache.snapshot(state(10,12)),true);
+});
+
+test('a partial refresh cannot hide the need to refresh other older rows',()=>{
+ const cache=new HistoryWindow();cache.snapshot(state(10,10));
+ cache.add(rangePage(7,9,10),'epoch','before');
+ const refreshed={...page(9,12),messages:[{...page(9,12).messages[0]!,text:'refreshed'}]};
+ assert.equal(cache.updateExisting(refreshed,'epoch'),true);
+ assert.equal(cache.snapshot(state(10,11)),false);
+ assert.equal(cache.snapshot(state(10,12)),true);
+ assert.equal(cache.messages.find(message=>message.id==='u9')?.text,'refreshed');
+ assert.ok(cache.messages.some(message=>message.id==='u7'));
+ assert.equal(cache.stale,true);
+});

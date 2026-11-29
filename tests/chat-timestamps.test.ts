@@ -11,7 +11,7 @@ import * as AssistantUI from '@assistant-ui/react';
 import { useActionBarCopy } from '@assistant-ui/core/react';
 import { MessageCirclePlus } from 'lucide-react';
 import { referencesOf } from '../src/preview-reference.js';
-import { previewQuoteText,messageSourceParts,sourceQuote,sourceMessageText } from '../src/message-quote.js';
+import { previewQuoteText,hasMessageBody,sourceQuote,sourceMessageText } from '../src/message-quote.js';
 import { conversationTimestamps, isVisibleConversationMessage } from '../ui/chat-date.js';
 import { projectConversation } from '../src/conversation-projection.js';
 import { ConversationHistory } from '../src/web-history.js';
@@ -161,7 +161,7 @@ test('conversation delivery time: continuation and streamed items retain the fir
   assert.deepEqual(resumed.map(row => row.id), ['user', 'first', 'second']);
   assert.equal(initial[0]!.createdAt, 2000);
   assert.deepEqual(resumed[0], initial[0]);
-  assert.equal(resumed[1]!.text, '流式增长');
+  assert.equal(resumed[1]!.finalAnswers?.[0]?.text, '流式增长');
   assert.equal(resumed[2]!.sourceMessageId, user.id);
 });
 
@@ -201,10 +201,10 @@ Function('require', 'exports', ts.transpileModule(readFileSync(actionPath, 'utf8
 }).outputText)(require, actionExports);
 const detailsExports: any = {};
 const quotedActions:unknown[]=[];
-Function('require', 'exports', 'useContext', 'useLayoutEffect', 'useRef', 'useState', 'useAui', 'useAuiState', 'useActionBarCopy', 'PreviewActionsContext', 'TaskMessageOriginContext', 'useComposerInputFocus', 'previewQuoteText', 'messageSourceParts', 'sourceQuote', 'sourceMessageText', 'MessageActions', 'MessageTimestamp',
+Function('require', 'exports', 'useContext', 'useLayoutEffect', 'useRef', 'useState', 'useAui', 'useAuiState', 'useActionBarCopy', 'PreviewActionsContext', 'TaskMessageOriginContext', 'useComposerInputFocus', 'previewQuoteText', 'hasMessageBody', 'sourceQuote', 'sourceMessageText', 'MessageActions', 'MessageTimestamp',
   declarations('../ui/message-details.tsx', ['titleWidths', 'MessageBubble', 'MessageDetails', 'hasRuntimeMessageActions', 'RuntimeMessageActions']))(
   require, detailsExports, React.useContext, React.useLayoutEffect, React.useRef, React.useState, AssistantUI.useAui, useAuiState, useActionBarCopy,
-  React.createContext({ canQuote: () => true,appendQuote:(quote:unknown)=>quotedActions.push(quote) }), React.createContext(undefined), () => () => {}, previewQuoteText,messageSourceParts,sourceQuote,sourceMessageText, actionExports.MessageActions, timestampExports.MessageTimestamp);
+  React.createContext({ canQuote: () => true,appendQuote:(quote:unknown)=>quotedActions.push(quote) }), React.createContext(undefined), () => () => {}, previewQuoteText,hasMessageBody,sourceQuote,sourceMessageText, actionExports.MessageActions, timestampExports.MessageTimestamp);
 const processExports: any = {};
 Function('require', 'exports', 'useMemo', 'useAuiState', 'MessagePrimitive', 'HomerToolFallback', declarations('../ui/process-message.tsx', ['isAnswerPart', 'useProcessParts']))(
   require, processExports, React.useMemo, useAuiState, MessagePrimitive, () => null);
@@ -227,7 +227,7 @@ const files = [{ id: 'file', messageId: 'a' }];
 const artifacts = React.createContext({ files });
 const calls: any[] = [];
 const taskNavigation = React.createContext<((id:string)=>void)|undefined>(undefined);
-Function('require', 'exports', 'useAuiState', 'useContext','useState','useRef','useEffect','locateSourceQuote', 'draftQuotes', 'MessagePrimitive', 'Markdown', 'MediaAttachments', 'MessageBubble', 'MessageDetails', 'InactiveInteractionNotes', 'ArtifactsContext', 'confirmedTerminal', 'ProcessMessageContent', 'ReactMarkdown', 'remarkGfm', 'ArtifactFiles', 'MessageDaySeparator', 'MessageTimestamp', 'isVisibleConversationMessage', 'QuoteBlock', 'ReferenceCard', 'MessageCirclePlus', 'referencesOf', 'useProcessParts', 'messageSourceParts', 'QuoteNavigationContext', 'MessageIdPrefixContext', 'ScheduleNavigationContext', 'TaskPreviewNavigationContext', 'ListTodoIcon', 'Clock3', 'scheduleMessageBody', wrapperJs + '\nexports.UserMessage=UserMessage;exports.AssistantMessage=AssistantMessage;exports.continuesReplyTask=continuesReplyTask;exports.replyPosition=replyPosition;')(
+Function('require', 'exports', 'useAuiState', 'useContext','useState','useRef','useEffect','locateSourceQuote', 'draftQuotes', 'MessagePrimitive', 'Markdown', 'MediaAttachments', 'MessageBubble', 'MessageDetails', 'InactiveInteractionNotes', 'ArtifactsContext', 'confirmedTerminal', 'ProcessMessageContent', 'ReactMarkdown', 'remarkGfm', 'ArtifactFiles', 'MessageDaySeparator', 'MessageTimestamp', 'isVisibleConversationMessage', 'QuoteBlock', 'ReferenceCard', 'MessageCirclePlus', 'referencesOf', 'useProcessParts', 'QuoteNavigationContext', 'MessageIdPrefixContext', 'ScheduleNavigationContext', 'TaskPreviewNavigationContext', 'ListTodoIcon', 'Clock3', 'scheduleMessageBody', wrapperJs + '\nexports.UserMessage=UserMessage;exports.AssistantMessage=AssistantMessage;exports.continuesReplyTask=continuesReplyTask;exports.replyPosition=replyPosition;')(
   require, wrappers, useAuiState, React.useContext,React.useState,React.useRef,React.useEffect,locateSourceQuote, (v: any) => v.quotes ?? [], MessagePrimitive,
   () => h(MessagePrimitive.Parts, { children: ({ part }: any) => part.type === 'text' ? h('p', null, part.text) : null }),
   (props: any) => { calls.push(['media', props]); return props.media?.length ? h('figure', null, '附件') : null; },
@@ -239,7 +239,7 @@ Function('require', 'exports', 'useAuiState', 'useContext','useState','useRef','
   () => null, () => null,
   (props: any) => { calls.push(['files', props]); return h('aside', null, '成果'); },
   timestampExports.MessageDaySeparator, timestampExports.MessageTimestamp, isVisibleConversationMessage, quoteExports.QuoteBlock, referenceExports.ReferenceCard,
-  MessageCirclePlus, referencesOf, processExports.useProcessParts, messageSourceParts, React.createContext(() => {}), React.createContext("message-"), React.createContext(undefined), taskNavigation, require("lucide-react").ListTodoIcon, require("lucide-react").Clock3, scheduleMessageBody);
+  MessageCirclePlus, referencesOf, processExports.useProcessParts, React.createContext(() => {}), React.createContext("message-"), React.createContext(undefined), taskNavigation, require("lucide-react").ListTodoIcon, require("lucide-react").Clock3, scheduleMessageBody);
 
 
 function ConversationHarness({ source, openTask }: { source: any[]; openTask?: (id:string)=>void }) {

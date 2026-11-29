@@ -27,8 +27,8 @@ test('unknown phase, delta then full, late delta and persisted lifecycle retain 
  assert.deepEqual(f.node().items.map((i:any)=>i.itemId),['a'],'unknown phases remain stored, not public');
  f.agent('b','final_answer','partial',false);f.processes.finish('node','interrupted','native:terminal');
  const msg=projectConversation(f.history.list('thread'),f.processes.headers(['node']),[]).messages[0]!;
- assert.equal(msg.status,'interrupted');assert.deepEqual(msg.process!.items.map(i=>i.id),['turn:a','turn:b']);
- assert.equal((msg.process!.items.at(-1) as any).completed,false);
+ assert.equal(msg.status,'interrupted');assert.deepEqual(msg.process!.items,[]);assert.deepEqual(msg.finalAnswers?.map(i=>i.id),['turn:a','turn:b']);
+ assert.equal(msg.finalAnswers!.at(-1)?.completed,false);
  assert.deepEqual(new MainProcessHistory(f.db).headers(['node'])[0]!.items,f.node().items);
  }finally{f.db.close();}
 });
@@ -117,13 +117,16 @@ test('adapter keeps final answers in source order and excludes interleaved comme
  assert.equal(projected.presentation.entries['text:turn:a'].kind,'answer');assert.equal(projected.presentation.entries['text:turn:c'],undefined);
  const quote={messageId:'node',text:'A\n\nB',itemIds:['turn:a','turn:b']};
  f.history.validateQuotes('thread',{requestId:'cross',text:'ask',quote});
- const empty={...msg,text:'SUMMARY',process:{...f.node(),items:[],final:{id:'invented',text:'SUMMARY'}}};
- assert.deepEqual(module.exports.projectProcessMessage(empty).content,[]);
- assert.deepEqual(module.exports.projectProcessMessage({...empty,process:{...empty.process,final:undefined}}).content,[]);
- const host={...empty,text:'Host original',process:{...empty.process,final:{id:'node',text:'Host original'}}};
+ const row={...f.history.message('node')!,text:'SUMMARY'};
+ const empty={...f.node(),items:[],final:{id:'invented',text:'SUMMARY'}};
+ for(const final of [empty.final,undefined]){
+  const projected=projectConversation([row],[{...empty,final}],[]).messages[0]!;
+  assert.deepEqual(module.exports.projectProcessMessage(projected).content,[]);
+ }
+ const host=projectConversation([{...row,text:'Host original'}],[{...empty,final:{id:'node',text:'Host original'}}],[]).messages[0]!;
  assert.deepEqual(module.exports.projectProcessMessage(host).content,[{type:'text',id:'host:node',text:'Host original'}]);
- const {sourceMessageText,messageSourceParts}=await import('../src/message-quote.js');
- assert.equal(messageSourceParts(host),undefined);assert.equal(sourceMessageText(host),'Host original');
+ const {sourceMessageText}=await import('../src/message-quote.js');
+ assert.equal(host.finalAnswers,undefined);assert.equal(sourceMessageText(host),'Host original');
  const raw=JSON.parse(String(f.db.prepare('SELECT value FROM meta WHERE key=?').get('publicMainNode:v1:node')!.value));
  raw.items=[];raw.final={id:'node',text:'Host original'};
  f.db.prepare('UPDATE meta SET value=? WHERE key=?').run(JSON.stringify(raw),'publicMainNode:v1:node');
@@ -175,5 +178,19 @@ test('math selections and legacy no-item quotes verify against trusted determini
  f.history.validateQuotes('thread',{requestId:'indexed',text:'ask',quote:{messageId:'node',text:'$*x*$',itemIds:['turn:a']}});
  f.history.validateQuotes('thread',{requestId:'alias',text:'ask',quote:{messageId:'legacy-reply',text:'$x$'}});
  assert.throws(()=>f.history.validateQuotes('thread',{requestId:'alias',text:'ask',quote:{messageId:'legacy-reply',text:'SUMMARY ONLY'}}),/quote_source_mismatch/);
+ }finally{f.db.close();}
+});
+
+test('a visible legacy reply and saved historical commentary retain their original quote identities',()=>{
+ const f=fixture();try{
+  f.history.record('only-reply','thread','唯一旧答复');
+  const key='publicMainNode:v1:node',node=JSON.parse(String(f.db.prepare('SELECT value FROM meta WHERE key=?').get(key)!.value));
+  node.replyMessageId='only-reply';
+  f.db.prepare('UPDATE meta SET value=? WHERE key=?').run(JSON.stringify(node),key);
+  f.agent('old','commentary','已被旧草稿引用的过程');
+  f.agent('next','commentary','相邻的过程');
+  f.history.validateQuotes('thread',{requestId:'legacy-only',text:'ask',quote:{messageId:'only-reply',text:'唯一旧答复'}});
+  f.history.validateQuotes('thread',{requestId:'old-commentary',text:'ask',quote:{messageId:'node',text:'已被旧草稿引用的过程 相邻的过程',itemIds:['turn:old','turn:next']}});
+  assert.throws(()=>f.history.validateQuotes('thread',{requestId:'wrong-id',text:'ask',quote:{messageId:'only-reply',text:'已被旧草稿引用的过程',itemIds:['turn:old']}}),/quote_source_mismatch/);
  }finally{f.db.close();}
 });

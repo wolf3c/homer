@@ -32,23 +32,16 @@ export function activitySummaryText(markdown:string):string{
 }
 
 export type MessageSourcePart={id:string;text:string;revision:number};
-// The existing answer slot is a view of these items, never the node.final
-// summary. Standalone host/history messages continue to own their row text.
-export function messageSourceParts(message:{id:string;text:string;finalAnswers?:readonly {id:string;text:string}[];process?:{sourceKind:string;final?:{id:string};items:readonly import('./main-process.js').ProcessItem[]}}):MessageSourcePart[]|undefined{
- if(!message.process&&message.finalAnswers?.length)return message.finalAnswers.map(part=>({...part,revision:0}));
- if(message.process?.sourceKind!=='user')return;
- const parts=message.process.items.filter((item):item is Extract<import('./main-process.js').ProcessItem,{kind:'commentary'}>=>item.kind==='commentary'&&item.phase==='final_answer').map(item=>({id:item.id,text:item.text,revision:item.revision}));
- // The existing self-ID pointer positively identifies a host row. Absence of
- // native items alone cannot establish provenance for a historical summary.
- return !parts.length&&message.process.final?.id===message.id?undefined:parts;
+export function hasMessageBody(message:{text:string;finalAnswers?:readonly MessageSourcePart[]}):boolean{
+ return !!(message.finalAnswers?message.finalAnswers.some(part=>part.text.trim()):message.text.trim());
 }
 // Short-lived page-local caches can reuse an unchanged item revision. Never
 // persist the converted text or share an ID cache across thread/epoch scopes.
 export function sourceQuoteText(parts:readonly MessageSourcePart[]):string{
  return parts.map(part=>previewQuoteText(part.text)).join('\n\n');
 }
-export function sourceMessageText(message:Parameters<typeof messageSourceParts>[0]):string{
- const parts=messageSourceParts(message);return parts?parts.map(part=>part.text).join('\n\n'):message.text;
+export function sourceMessageText(message:{text:string;finalAnswers?:readonly MessageSourcePart[]}):string{
+ return message.finalAnswers?message.finalAnswers.map(part=>part.text).join('\n\n'):message.text;
 }
 
 // Bound the identity list to exactly the prefix offered by the whole-message

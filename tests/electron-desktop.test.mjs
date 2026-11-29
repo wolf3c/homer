@@ -60,7 +60,7 @@ test('actual Electron app renders and restarts its original synthetic conversati
   const thread=await page.evaluate(async()=>(await(await fetch('/api/history/state')).json()).threadId);assert.equal(thread,'synthetic-desktop-main');
   await page.locator('[contenteditable=true]').fill('synthetic Electron retained request');
   await page.locator('.send-button').click();
-  await stateWhen(page,state=>!state.isRunning&&state.messages.some(m=>m.role==='assistant'&&m.status==='completed'&&m.text.includes('隔离测试答复')));
+  await stateWhen(page,state=>!state.isRunning&&state.messages.some(m=>m.role==='assistant'&&m.status==='completed'&&m.finalAnswers?.some(part=>part.text.includes('隔离测试答复'))));
   for(const width of [390,1440]){
    await instance.evaluate(({BrowserWindow},width)=>BrowserWindow.getAllWindows()[0].setContentSize(width,780),width);
    await page.waitForTimeout(150);assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
@@ -100,7 +100,7 @@ test('actual Electron app recovers its isolated owner and attachment after a com
   await stateWhen(app.page,state=>state.upgrade.phase==='running');
   await app.page.locator('[contenteditable=true]').fill('synthetic crash retained request');
   await app.page.locator('.send-button').click();
-  await stateWhen(app.page,state=>!state.isRunning&&state.messages.some(m=>m.role==='assistant'&&m.status==='completed'&&m.text.includes('隔离测试答复')));
+  await stateWhen(app.page,state=>!state.isRunning&&state.messages.some(m=>m.role==='assistant'&&m.status==='completed'&&m.finalAnswers?.some(part=>part.text.includes('隔离测试答复'))));
   writeFileSync(join(root,'workspace/synthetic.md'),'Synthetic crash material');
   await app.page.locator('[contenteditable=true]').fill('dispatch-synthetic');
   await app.page.locator('.send-button').click();
@@ -253,7 +253,7 @@ test('daily desktop automatically receives website credentials, applies by norma
   await credits.getByText('2 积分',{exact:true}).waitFor();
   await app.page.getByRole('button',{name:'关闭设置',exact:true}).click();balance=700;
   await app.page.locator('[contenteditable=true]').fill('synthetic-wallet-refresh');await app.page.locator('.send-button').click();
-  await stateWhen(app.page,s=>!s.isRunning&&s.messages.some(m=>m.role==='assistant'&&m.status==='completed'&&m.text.includes('隔离测试答复'))&&s.messages.some(m=>m.text==='synthetic-wallet-refresh'));
+  await stateWhen(app.page,s=>!s.isRunning&&s.messages.some(m=>m.role==='assistant'&&m.status==='completed'&&m.finalAnswers?.some(part=>part.text.includes('隔离测试答复')))&&s.messages.some(m=>m.text==='synthetic-wallet-refresh'));
   await app.page.getByRole('button',{name:'设置',exact:true}).click();
   await credits.getByText('7 积分',{exact:true}).waitFor();
   for(const width of [390,1440]){

@@ -6,6 +6,7 @@ import {decodeConversationReferences} from './web-history.js';
 import {conversationUserText} from './user-intent.js';
 import type {DatabaseSync} from 'node:sqlite';
 import {activityOutcomes,publicActivityName} from './activity-facts.js';
+import {hasMessageBody} from './message-quote.js';
 import type {DisplayMessage,TaskMessageSource} from './conversation-projection.js';
 
 export function withCreatedTasks(db:DatabaseSync,messages:readonly DisplayMessage[],threadId:string):DisplayMessage[]{
@@ -75,7 +76,7 @@ export function withCreatedTasks(db:DatabaseSync,messages:readonly DisplayMessag
 
 function withFollowupTaskSources(db:DatabaseSync,messages:DisplayMessage[],threadId:string):DisplayMessage[]{
  const visible=messages.filter(message=>message.role==='assistant'&&message.threadId===threadId&&message.revokedAt==null&&message.requestId&&
-  (message.text.trim()||message.attachments?.length||message.finalAnswers?.some(answer=>answer.text.trim())));
+  (hasMessageBody(message)||message.attachments?.length));
  const candidates=visible.filter(message=>message.process?.sourceKind==='user'&&message.process.threadId===threadId&&message.process.messageId===message.id);
  const files=visible.filter(message=>!message.process&&message.audience==='user'&&message.status==='completed'&&
   message.operationKey==='request-final:'+message.id);
@@ -165,7 +166,7 @@ export function withTaskSources(db:DatabaseSync,messages:readonly DisplayMessage
   for(let at=0;at<keys.length;at+=200){const part=keys.slice(at,at+200);out.push(...db.prepare(sql.replace('$keys',part.map(()=>'?').join(','))).all(...part));}
   return out;
  };
- const eligible=messages.filter(m=>m.role==='assistant'&&m.threadId===threadId&&(m.text.trim()||m.attachments?.length||m.finalAnswers?.some(a=>a.text.trim())||m.process?.threadId===threadId&&(m.process.sourceKind==='worker'&&m.process.turnIds.length>0||
+ const eligible=messages.filter(m=>m.role==='assistant'&&m.threadId===threadId&&(hasMessageBody(m)||m.attachments?.length||m.process?.threadId===threadId&&(m.process.sourceKind==='worker'&&m.process.turnIds.length>0||
   m.process.items.some(item=>item.kind==='tool'&&item.activity?.action==='update_task'))));
  const formal=eligible.filter(m=>m.operationKey&&typeof m.taskId==='string'&&m.taskId&&typeof m.taskVersion==='number'&&Number.isSafeInteger(m.taskVersion)&&m.taskVersion>0);
  const main=db.prepare("SELECT value FROM meta WHERE key='mainAgentId'").get()?.value;

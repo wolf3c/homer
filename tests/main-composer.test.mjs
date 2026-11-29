@@ -6,7 +6,7 @@ import ts from 'typescript';
 import * as client from '../ui/conversation-client.ts';
 import {CONVERSATION_VIEW} from '../src/web-contract.ts';
 import {previewIntentTooLong} from '../src/user-intent.ts';
-import {messageQuoteText,previewQuoteText,messageSourceParts,sourceQuote,sourceMessageText} from '../src/message-quote.ts';
+import {messageQuoteText,previewQuoteText,hasMessageBody,sourceQuote,sourceMessageText} from '../src/message-quote.ts';
 import {createAnnotationDraft} from '../ui/annotation-draft.ts';
 import * as references from '../src/preview-reference.ts';
 import {annotationValidationReferences} from '../ui/annotation-draft.ts';
@@ -789,7 +789,7 @@ test('restored message quote appends while keeping the draft and annotation owne
    if(context===PreviewActionsContext)return f.preview();
    assert.equal(context,TaskMessageOriginContext);
    return undefined;
-  },PreviewActionsContext,TaskMessageOriginContext,useAuiState:fn=>fn({thread:{isDisabled:false}}),useComposerInputFocus:()=>()=>{},previewQuoteText,messageSourceParts,sourceQuote,sourceMessageText,window:{getSelection:()=>null},useActionBarCopy:()=>({copy(){},isCopied:false}),MessageActions:'actions',MessageTimestamp:'timestamp',
+  },PreviewActionsContext,TaskMessageOriginContext,useAuiState:fn=>fn({thread:{isDisabled:false}}),useComposerInputFocus:()=>()=>{},previewQuoteText,hasMessageBody,sourceQuote,sourceMessageText,window:{getSelection:()=>null},useActionBarCopy:()=>({copy(){},isCopied:false}),MessageActions:'actions',MessageTimestamp:'timestamp',
  });
  const tree=Actions({message:{id:'action-source',text:'**Visible** source'},write:async()=>{},busy:false,notice:'',onNotice(){}});
  const actions=nodes(tree).find(n=>n.type==='actions');

@@ -5,6 +5,7 @@ import {chromium} from 'playwright-core';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {createWebServer} from '../src/web-server.js';
+import {CONVERSATION_VIEW} from '../src/web-contract.js';
 const root=resolve('.codex/scratch/local-development-web-access-implementation');mkdirSync(root,{recursive:true});
 const d=mkdtempSync(join(root,'browser-'));
 const browser=await chromium.launchPersistentContext(join(d,'profile'),{headless:true,executablePath:'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',acceptDownloads:true});
@@ -17,7 +18,7 @@ let revision=0;
 const readState=async()=>{
  if(!ready)throw Error('service_not_ready');
  const threadId=missingThread?'':state.threadId;
- return {...state,threadId,conversationView:4,queue:[],acceptedRequestIds:[],artifacts:[],inactiveInteractions:[],
+ return {...state,threadId,conversationView:CONVERSATION_VIEW,queue:[],acceptedRequestIds:[],artifacts:[],inactiveInteractions:[],
   history:{protocol:3,readEpoch:'synthetic-browser-epoch',page:{protocol:3,threadId,revision:++revision,units:state.messages.map((message:any)=>message.id),before:null,after:null},moreQueue:null,moreInteractions:null}};
 };
 const bridge:any={state:readState,history:{state:readState},submit:async()=>{submissions++;return{};},stop:async()=>{},respond:async()=>{},artifact:async()=>({filename:'synthetic.md',content:'# synthetic'}),media:{read:async(input:any)=>{mediaReads++;return input.assetId===file.assetId?{filename:file.filename,mime:file.mime,data:Buffer.from('synthetic').toString('base64')}:{filename:asset.filename,mime:asset.mime,data:png};}}};

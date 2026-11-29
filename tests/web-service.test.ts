@@ -1,3 +1,4 @@
+import {sourceMessageText} from '../src/message-quote.js';
 import {openTaskWorker} from './fixtures/open-task-worker.js';
 import {readTestConversation} from './fixtures/read-test-conversation.js';
 import { test } from "node:test";
@@ -306,7 +307,7 @@ test("quote source ID and selected text reach the existing main thread", async (
   const f = fixture();
   try {
     await f.app.start(); await f.app.message("来源", "source-request");
-    const source = readTestConversation(f.app).messages.find(message => message.role === "assistant"&&message.text.includes('合成来源'))!;
+    const source = readTestConversation(f.app).messages.find(message => message.role === "assistant"&&sourceMessageText(message).includes('合成来源'))!;
     const quote = { messageId: source.id, text: "合成来源" };
     await f.app.message("请解释", "quote-request", quote);
     assert.ok(f.inputs.at(-1)?.includes(source.id)); assert.ok(f.inputs.at(-1)?.includes(JSON.stringify(quote.text)));
@@ -738,4 +739,31 @@ test('patch annotations bind the authorized bytes, verify both views, and surviv
   await Promise.all([server.close(),wire.close(),f.app.close()]);
   rmSync(f.base,{recursive:true,force:true});
  }
+});
+
+test('a saved Preview can reopen its original web link after a cross-page publication',async()=>{
+ const f=fixture(),threadId='synthetic-main',messageId='preview-process',replyId='preview-publication',requestId='preview-link-transfer',turnId='preview-turn';
+ try{
+  await f.app.start();
+  const db=f.app.store.db,url='https://example.test/shared';
+  f.app.history.record(messageId,threadId,'[Original title]('+url+') · [Unique](https://example.test/unique)','completed',null,'internal');
+  f.app.history.record(replyId,threadId,'[Published title]('+url+')','completed',requestId);
+  f.app.processes.start({id:messageId,threadId,messageId,replyMessageId:replyId,sourceKind:'user',sourceMessageIds:[]},turnId);
+  f.app.processes.finish(messageId,'completed','turn:'+turnId+':terminal:completed');
+  db.prepare("UPDATE conversation_messages SET operationKey=? WHERE id=?").run('request-final:'+replyId,replyId);
+  db.prepare(`INSERT INTO operations(id,actorAgentId,scopeId,operationId,kind,payloadHash,state,detailsJson,responseJson)
+   VALUES(?,'host','user-messages',?,'request_final','synthetic','confirmed',?,?)`).run(
+   'request-final:'+replyId,messageId,JSON.stringify({requestId,turnId}),JSON.stringify({messageId:replyId}));
+  const page=f.app.webHistoryPages().read(threadId,{around:messageId,limit:1});
+  assert.deepEqual(page.messages.find(row=>row.id===messageId)?.sources?.map(link=>link.id),['link-2']);
+  const calls:unknown[]=[];
+  f.app.bindBrowserPreview(async(_actor,_action,value)=>{calls.push(value);return {requested:true};});
+  const source={kind:'web' as const,messageId,sourceId:'link-1',url,title:'Original title'};
+  await f.app.openBrowserPreview({threadId,source});
+  assert.equal(calls.length,1);
+  await assert.rejects(f.app.openBrowserPreview({threadId,source:{...source,title:'Published title'}}),/preview_source_mismatch/);
+  assert.equal(f.app.history.revokeMessage(threadId,messageId),true);
+  await assert.rejects(f.app.openBrowserPreview({threadId,source}),/preview_source_mismatch/);
+  assert.equal(calls.length,1);
+ }finally{await f.app.close();}
 });

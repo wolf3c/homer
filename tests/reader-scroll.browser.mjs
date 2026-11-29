@@ -5,7 +5,6 @@ import {resolve} from 'node:path';
 const root=resolve('.'),destination=resolve(process.env.HOMER_BROWSER_EVIDENCE??'.codex/scratch/reader-scroll-browser');
 process.env.HOMER_SYNTHETIC_ROOT=destination+'/synthetic';process.env.HISTORY_FOLLOWUP_BUILD=resolve(process.env.HOMER_COMPONENT_BUILD??'.codex/scratch/reader-scroll-build');
 const {fixture}=await import(root+'/tests/web-history-followup-fixture.mjs');
-const {messageSourceParts}=await import(root+'/src/message-quote.ts');
 const updateSyntheticPublicText=(f,id,text)=>f.store.transaction(()=>{const key='publicMainNode:v1:'+id,node=JSON.parse(f.store.meta(key));node.revision++;node.final={id:'native-final-'+id,text};node.items=[{id:node.final.id,seq:1,revision:node.revision,kind:'commentary',phase:'final_answer',text,completed:true}];node.completedItemIds=[node.final.id];node.itemPhases={[node.final.id]:'final_answer'};f.store.setMeta(key,JSON.stringify(node));f.store.db.prepare('UPDATE conversation_messages SET text=? WHERE id=?').run(text,id);});
 const {chromium}=await import(process.env.HOMER_PLAYWRIGHT_MODULE??'playwright-core');
 await mkdir(destination,{recursive:true});let browser,f;const checks=[],errors=[],writes=[];
@@ -13,7 +12,7 @@ try{
  f=await fixture(30,'after');
  // Native user replies render final_answer items, not legacy node.final summaries.
  for(let n=0;n<30;n++)updateSyntheticPublicText(f,'node-'+n,'合成答复 '+n+'。'+'可见合成内容。'.repeat(25));
- const seeded=(await f.bridge.history.state()).messages.find(m=>m.id==='node-29');assert.ok(messageSourceParts(seeded).some(p=>p.text.includes('合成答复 29')));
+ const seeded=(await f.bridge.history.state()).messages.find(m=>m.id==='node-29');assert.ok(seeded.finalAnswers.some(p=>p.text.includes('合成答复 29')));
  const origin=new URL(f.server.url).origin;
  browser=await chromium.launch({channel:'chrome',headless:true});
  const context=await browser.newContext({viewport:{width:1000,height:800}}),page=await context.newPage();page.setDefaultTimeout(15000);page.on('pageerror',e=>errors.push(e.message));

@@ -35,9 +35,9 @@ export class HistoryWindow{
   const h=state.history;if(!h||h.protocol!==3)throw Error('history_protocol_required');
   if(this.epoch!==h.readEpoch||this.thread!==state.threadId)this.reset(h.readEpoch,state.threadId);
   if(h.page.revision<this.revision)return false;
-  if(this.pages.length&&h.page.revision>this.revision)this.stale=true;
   // A bounded snapshot never removes loaded rows, even outside the viewport.
   if(!this.pages.length&&this.recent&&this.recent.units.some(id=>!h.page.units.includes(id)))this.pages=[this.recent];
+  if(this.pages.length&&this.recent&&h.page.revision>this.recent.revision)this.stale=true;
   const p={...h.page,key:'recent',messages:this.reuse(state.messages),artifacts:state.artifacts,inactiveInteractions:state.inactiveInteractions};
   const fresh=new Map(p.messages.map(m=>[m.id,m]));
   for(const page of this.pages)page.messages=page.messages.map(m=>fresh.get(m.id)??m);
@@ -86,7 +86,9 @@ export class HistoryWindow{
    if(page.inactiveMore)p.inactiveMore=true;
    p.artifacts=[...(p.artifacts??[]).filter(a=>!page.units.includes(a.messageId)),...(page.artifacts??[])];
    p.inactiveInteractions=[...(p.inactiveInteractions??[]).filter(i=>!(page.inactiveInteractions??[]).some(n=>n.id===i.id)),...(page.inactiveInteractions??[])];
-  }return true;
+  }
+  this.revision=page.revision;
+  return true;
  }
  get artifacts(){return [...new Map([...this.pages,this.recent].flatMap(p=>p?.artifacts??[]).map(a=>[a.id,a])).values()];}
  get inactiveInteractions(){return [...new Map([...this.pages,this.recent].flatMap(p=>p?.inactiveInteractions??[]).map(i=>[i.id,i])).values()];}

@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {historyFixture,updateSyntheticPublicText} from './web-history-loading-fixture.js';
+import {sourceMessageText} from '../src/message-quote.js';
 import {projectConversation} from '../src/conversation-projection.js';
 import {WebHistoryPages} from '../src/web-history-pages.js';
 
@@ -33,7 +34,7 @@ test('A1-B-A2 crosses pages: user once, continuation and exact public finals sta
   const reader=new WebHistoryPages(f.history,f.processes,f.inputs);let before:string|undefined;const pages=[];
   do{const p=reader.read('synthetic-history',{limit:1,before},true);pages.unshift(p.messages);before=p.before??undefined;}while(before);
   assert.deepEqual(pages.flat(),oracle);assert.equal(pages.flat().filter(m=>m.id==='user-0').length,1);
-  assert.ok(pages.flat().every(m=>!('receipt' in m)));assert.equal(pages.flat().find(m=>m.id==='A2')!.text,'同文');assert.equal(pages.flat().find(m=>m.id==='A2')!.process!.final!.id,'A2-turn:final');assert.ok(!pages.flat().some(m=>m.id==='reply-0'));
+  assert.ok(pages.flat().every(m=>!('receipt' in m)));assert.equal(sourceMessageText(pages.flat().find(m=>m.id==='A2')!),'同文');assert.equal(pages.flat().find(m=>m.id==='A2')!.process!.final!.id,'A2-turn:final');assert.ok(!pages.flat().some(m=>m.id==='reply-0'));
   const around=reader.read('synthetic-history',{around:'A2',limit:1});assert.equal(around.messages[0]!.id,'A2');
   assert.throws(()=>reader.read('other-thread',{around:'A2'}),/history_message_not_found/);
  }finally{f.close();}
@@ -169,7 +170,7 @@ test('synthetic streaming updates the public final without replacing commentary'
   const current=f.processes.exact('node-0')!;assert.equal(current.items[0]!.id,'progress');
   assert.equal(current.items[1]!.kind,'commentary');assert.equal((current.items[1] as {phase:string}).phase,'final_answer');
   const state=projectConversation(f.history.list('synthetic-history'),f.processes.list('synthetic-history'),f.inputs.list());
-  assert.equal(state.messages.find(message=>message.id==='node-0')!.text,'显式正式答复');
+  assert.equal(sourceMessageText(state.messages.find(message=>message.id==='node-0')!),'显式正式答复');
  }finally{f.close();}
 });
 
@@ -390,7 +391,7 @@ test('task history advances sparse scans, replaces revoked rows, and distinguish
   await assert.rejects(bridgeFixtureOnce.history!.page({readEpoch:'synthetic-epoch',request:{taskId:foreign,before:recent.before!}}),/history_cursor_invalid/);
   await assert.rejects(page({around:'user-19'}),/history_message_outside_task/);
   const linked=await page({around:'node-1'});
-  assert.equal(linked.messages.find(message=>message.id==='node-1')?.text,'Public answer to the referenced input');
+  assert.equal(sourceMessageText(linked.messages.find(message=>message.id==='node-1')!),'Public answer to the referenced input');
   assert.equal(linked.messages.find(message=>message.id==='node-1')?.process,undefined);
   assert.ok(linked.scope?.range);
   assert.ok(f.history.revokeMessage(thread,'node-1'));
@@ -466,9 +467,12 @@ test('task ranges follow moved public finals and never derive resources for anot
   assert.ok(prior.messages.some(message=>message.id===visible.messageId));
   assert.ok(prior.messages.some(message=>message.id==='node-3'));
   assert.ok(prior.messages.every(message=>message.id!==hidden.messageId));
+  db.prepare(`INSERT INTO operations(id,actorAgentId,scopeId,operationId,kind,payloadHash,state,detailsJson,responseJson)
+   VALUES('request-final:reply-3','host','user-messages','node-3','request_final','synthetic','confirmed',?,?)`)
+   .run(JSON.stringify({requestId:'request-3',turnId:'turn-3'}),JSON.stringify({messageId:'reply-3'}));
   db.prepare("UPDATE conversation_messages SET operationKey='request-final:reply-3',text='Public answer part' WHERE id='reply-3'").run();
   const after=await read({range:prior.scope!.range});
-  assert.deepEqual(after.messages.filter(message=>message.text==='Public answer part').map(message=>message.id),['reply-3']);
+  assert.deepEqual(after.messages.filter(message=>sourceMessageText(message)==='Public answer part').map(message=>message.id),['reply-3']);
  }finally{f.close();}
 });
 
@@ -496,5 +500,61 @@ test('task references retain exact public sources and scoped submission rejects 
   const input={requestId:'scoped-submit',text:'合成补充',taskReference:reference};
   await assert.rejects(bridge.submit(input,{threadId:'foreign',readEpoch:'synthetic-epoch'}),/queue_thread_conflict/);
   await assert.rejects(bridge.submit(input,{threadId:thread,readEpoch:'old'}),/history_epoch_changed/);
+ }finally{f.close();}
+});
+
+test('cross-page request publication filters only matching URLs and preserves legacy link IDs in each scope',async()=>{
+ const f=historyFixture(4);try{
+  const thread='synthetic-history',db=f.store.db;
+  f.store.setMeta('mainAgentId','main:synthetic');
+  const taskId=f.tasks.createTask({agentId:'main:synthetic',threadId:thread,sourceRequestId:'request-1'},
+   {operationId:'link-transfer-task',goal:'Synthetic task',workingDirectory:process.cwd()}).taskId;
+  const setInput=db.prepare("UPDATE conversation_messages SET quote=? WHERE id='user-1'");
+  setInput.run(JSON.stringify({taskReference:{taskId,version:1,title:'Synthetic task'}}));
+  db.prepare("UPDATE conversation_messages SET text=?,audience='internal' WHERE id='node-1'").run(
+   '[Original title](https://EXAMPLE.test:443/shared) · [Unique](https://example.test/unique) · [Last](https://example.test/last)');
+  db.prepare("UPDATE conversation_messages SET text=?,operationKey='request-final:reply-1' WHERE id='reply-1'").run(
+   '[Published title](https://example.test/shared)');
+  db.prepare(`INSERT INTO operations(id,actorAgentId,scopeId,operationId,kind,payloadHash,state,detailsJson,responseJson)
+   VALUES('request-final:reply-1','host','user-messages','node-1','request_final','synthetic','confirmed',?,?)`)
+   .run(JSON.stringify({requestId:'request-1',turnId:'turn-1'}),JSON.stringify({messageId:'reply-1'}));
+  updateSyntheticPublicText(f,'node-1','Transferred native body');
+  db.prepare("UPDATE conversation_messages SET text=? WHERE id='node-1'").run(
+   '[Original title](https://EXAMPLE.test:443/shared) · [Unique](https://example.test/unique) · [Last](https://example.test/last)');
+  // A different node that shares the same reply ID keeps its own answer and links.
+  const node=f.processes.exact('node-1')!;
+  f.history.record('other-node',thread,'[Other original](https://example.test/shared)','completed',null,'internal');
+  f.store.setMeta('publicMainNode:v1:other-node',JSON.stringify({...node,id:'other-node',messageId:'other-node',turnIds:['other-turn'],items:[
+   {id:'other-turn:answer',turnId:'other-turn',itemId:'answer',kind:'commentary',phase:'final_answer',seq:1,revision:2,text:'Independent native body',completed:true},
+  ]}));
+  const reader=new WebHistoryPages(f.history,f.processes,f.inputs),bridge=bridgeFixture(f);
+  const main=()=>reader.read(thread,{around:'node-1',limit:1});
+  const ids=(messages:readonly {id:string;sources?:{id:string;title:string}[]}[],id:string)=>
+   messages.find(row=>row.id===id)?.sources?.map(link=>[link.id,link.title]);
+  const unique=[['link-2','Unique'],['link-3','Last']],all=[['link-1','Original title'],...unique];
+  assert.deepEqual(main().units,['node-1']);
+  assert.deepEqual(ids(main().messages,'node-1'),unique);
+  assert.equal(main().messages.find(row=>row.id==='node-1')?.finalAnswers,undefined);
+  const other=reader.read(thread,{around:'other-node',limit:1}).messages.find(row=>row.id==='other-node')!;
+  assert.deepEqual(ids([other],'other-node'),[['link-1','Other original']]);
+  assert.deepEqual(other.finalAnswers?.map(part=>[part.id,part.text,part.revision,part.completed]),[['other-turn:answer','Independent native body',2,true]]);
+  assert.equal(sourceMessageText(other),'Independent native body');
+  f.history.validateQuotes(thread,{requestId:'other-quote',text:'引用独立答复',quote:{messageId:other.id,itemIds:['other-turn:answer'],text:'Independent native body'}});
+  assert.deepEqual(ids(reader.read(thread,{around:'reply-1',limit:1}).messages,'reply-1'),[['link-1','Published title']]);
+  const taskPage=()=>bridge.history!.page({readEpoch:'synthetic-epoch',request:{taskId,around:'node-1',limit:1}});
+  assert.deepEqual(ids((await taskPage()).messages,'node-1'),unique);
+  const {readTaskConversation}=await import('../src/task-conversation.js');
+  setInput.run(null);
+  // The task provenance layer has verified this process activity. The
+  // neighboring formal reply has no separate ownership in this task.
+  const activity={key:'activity',target:{taskId,version:1},title:'Synthetic task',icon:'CornerDownRight',origin:{kind:'activity',processId:'node-1',itemId:'activity'},phaseLabel:'Completed',owner:'main'} as const;
+  const task=readTaskConversation(db,reader,thread,'synthetic-epoch',{taskId,around:'node-1',limit:1},{
+   responses:()=>[],related:rows=>rows.map(row=>({...row,taskSources:[activity]})),message:id=>f.history.message(id),
+  });
+  assert.deepEqual(ids(task.messages,'node-1'),all);
+  assert.equal(f.history.revokeMessage(thread,'reply-1'),true);
+  assert.deepEqual(ids(main().messages,'node-1'),all);
+  assert.equal(main().messages.find(row=>row.id==='node-1')?.finalAnswers,undefined);
+  assert.ok(main().revision>task.revision);
  }finally{f.close();}
 });

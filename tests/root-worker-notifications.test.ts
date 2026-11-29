@@ -1,3 +1,4 @@
+import {sourceMessageText} from '../src/message-quote.js';
 import {openTaskWorker} from './fixtures/open-task-worker.js';
 import {readTestConversation} from './fixtures/read-test-conversation.js';
 // Actual host queue and dynamic tools; no model, credentials or external channel.
@@ -33,7 +34,7 @@ for(const outcome of ['failed','succeeded'] as const)test('ordinary Worker '+out
  const f=notifications();try{
   await f.app.start();await f.app.message('synthetic:start','synthetic-source');await until(()=>!!f.worker(f.rootId)?.finish);
   const before=f.inputs.length;
-  const publicBefore=readTestConversation(f.app).messages.filter(message=>message.role==='assistant'&&message.text.trim()).map(message=>({id:message.id,text:message.text}));
+  const publicBefore=readTestConversation(f.app).messages.filter(message=>message.role==='assistant').map(message=>({id:message.id,text:sourceMessageText(message)})).filter(message=>message.text.trim());
   assert.equal(publicBefore.length,1);assert.equal(publicBefore[0]!.text,'Synthetic host reply');
   f.worker(f.rootId).finish!({status:outcome==='failed'?'failed':'completed',text:'Synthetic result',...(outcome==='failed'?{errorCode:'synthetic_failure'}:{})});
   await f.app.idle();assert.deepEqual(f.errors,[]);
@@ -41,7 +42,7 @@ for(const outcome of ['failed','succeeded'] as const)test('ordinary Worker '+out
   assert.equal(f.app.tasks.runs(f.rootId)[0]!.status,outcome);assert.equal(f.inputs.length,before+1);
   assert.equal(f.events.filter(message=>message.type==='coordination').length,0);
   assert.equal(f.app.store.db.prepare("SELECT count(*) n FROM operations WHERE kind='worker_final'").get()!.n,0);
-  assert.deepEqual(readTestConversation(f.app).messages.filter(message=>message.role==='assistant'&&message.text.trim()).map(message=>({id:message.id,text:message.text})),publicBefore,'ordinary internal completion adds no user-facing confirmation');
+  assert.deepEqual(readTestConversation(f.app).messages.filter(message=>message.role==='assistant').map(message=>({id:message.id,text:sourceMessageText(message)})).filter(message=>message.text.trim()),publicBefore,'ordinary internal completion adds no user-facing confirmation');
  }finally{await f.close();}
 });
 

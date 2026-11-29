@@ -10,6 +10,7 @@ import {WorkerInteractions} from '../src/worker-interactions.js';
 import {ConversationHistory} from '../src/web-history.js';
 import {MainInputs} from '../src/recursive-main-inputs.js';
 import {MainProcessHistory} from '../src/main-process.js';
+import {sourceMessageText} from '../src/message-quote.js';
 import {projectConversation} from '../src/conversation-projection.js';
 import {withTaskSources} from '../src/web-homer.js';
 import {unconfirmedInputs} from '../ui/conversation-client.js';
@@ -68,7 +69,7 @@ test('formal scan preserves explicit message text, final identity and A1 B A2 wi
  const state=f.state();assert.ok(state.orderWarning);assert.equal(state.messages[1]?.id,'A1');assert.equal(state.messages.filter(m=>m.role==='user'&&m.requestId==='A').length,1);assert.equal(state.messages.filter(m=>m.role==='user').length,2);
  assert.equal(state.messages.find(m=>m.id===sent.messageId)?.text,'Original explicit message');assert.match(state.messages.at(-1)!.sourceLabel!,/继续处理/);
  const node=f.processes.list('synthetic').find(node=>node.id==='A1')!;assert.equal(node.final?.text,'Final answer');assert.equal(node.items.length,2,'store retains all public items');assert.ok(node.items[0]?.kind==='commentary');assert.equal(node.items[0].phase,'final_answer');
- const rendered=state.messages.find(m=>m.id==='A1')!;assert.equal(rendered.text,'Earlier public answer\n\nFinal answer');assert.deepEqual(rendered.finalAnswers?.map(item=>item.id),['A1-turn:earlier','A1-turn:final']);assert.deepEqual(rendered.process!.items.map(item=>item.id),['A1-turn:earlier','A1-turn:final'],'source items survive projection; the adapter renders each once');
+ const rendered=state.messages.find(m=>m.id==='A1')!;assert.equal(rendered.text,'');assert.equal(sourceMessageText(rendered),'Earlier public answer\n\nFinal answer');assert.deepEqual(rendered.finalAnswers?.map(item=>item.id),['A1-turn:earlier','A1-turn:final']);assert.deepEqual(rendered.process!.items,[]);assert.equal(rendered.process!.final?.text,'');
  assert.ok(!state.messages.some(message=>message.id===a.replyId));assert.equal(f.history.message(a.replyId)?.text,'Earlier public answer\n\nFinal answer','aggregate receipt remains stored');
  }finally{f.close();}
 });
@@ -129,7 +130,7 @@ test('legacy host fallback stays readable without masquerading as native final; 
   f.processes.start({id:'native',threadId:'synthetic',sourceKind:'user',sourceMessageIds:[],messageId:'native'},'new-turn');f.history.record('native','synthetic','','running');
   f.processes.agent('native',{turnId:'new-turn',itemId:'unknown',phase:'future_phase',text:'EXPLICIT_UNKNOWN_PHASE',completed:true});
   f.processes.agent('native',{turnId:'new-turn',itemId:'final',phase:'final_answer',text:'同文',completed:true});f.processes.finish('native','completed','turn:new:terminal:completed');
-  f.history.record('publication-one','synthetic','同文');f.history.record('publication-two','synthetic','同文');const state=f.state();assert.equal(state.messages.filter(m=>m.text==='同文').length,3);assert.deepEqual(state.messages.find(m=>m.id==='native')?.process?.items.map(item=>item.id),['new-turn:final']);assert.ok(!JSON.stringify(state).includes('EXPLICIT_UNKNOWN_PHASE'));assert.ok(String(f.store.db.prepare('SELECT value FROM meta WHERE key=?').get('publicMainNode:v1:native')!.value).includes('EXPLICIT_UNKNOWN_PHASE'));
+  f.history.record('publication-one','synthetic','同文');f.history.record('publication-two','synthetic','同文');const state=f.state();assert.equal(state.messages.filter(m=>sourceMessageText(m)==='同文').length,3);assert.deepEqual(state.messages.find(m=>m.id==='native')?.finalAnswers?.map(item=>item.id),['new-turn:final']);assert.ok(!JSON.stringify(state).includes('EXPLICIT_UNKNOWN_PHASE'));assert.ok(String(f.store.db.prepare('SELECT value FROM meta WHERE key=?').get('publicMainNode:v1:native')!.value).includes('EXPLICIT_UNKNOWN_PHASE'));
  }finally{f.close();}
 });
 
@@ -139,11 +140,11 @@ test('explicit final streams in one body slot, completed text repairs delta and 
   const event={turnId:'stream-node-turn',itemId:'final',phase:'final_answer'};
   f.processes.agent('stream-node',{...event,delta:'旧草稿',completed:false});
   let message=f.state().messages.find(item=>item.id==='stream-node')!;
-  assert.equal(message.text,'旧草稿');assert.equal(message.status,'running');assert.equal(message.finalAnswers?.[0]?.completed,false);assert.deepEqual(message.process?.items.map(item=>item.id),['stream-node-turn:final']);
+  assert.equal(sourceMessageText(message),'旧草稿');assert.equal(message.status,'running');assert.equal(message.finalAnswers?.[0]?.completed,false);assert.deepEqual(message.finalAnswers?.map(item=>item.id),['stream-node-turn:final']);assert.deepEqual(message.process?.items,[]);
   f.processes.agent('stream-node',{...event,text:'完整校正文',completed:true});
-  message=f.state().messages.find(item=>item.id==='stream-node')!;assert.equal(message.text,'完整校正文');assert.equal(message.status,'running');
+  message=f.state().messages.find(item=>item.id==='stream-node')!;assert.equal(sourceMessageText(message),'完整校正文');assert.equal(message.status,'running');
   f.processes.agent('stream-node',{...event,text:'重复终态',completed:true});f.processes.agent('stream-node',{...event,phase:'partial_answer',text:'PRIVATE_PARTIAL',completed:true});
   f.processes.finish('stream-node','failed','failed-terminal');message=f.state().messages.find(item=>item.id==='stream-node')!;
-  assert.equal(message.status,'failed');assert.equal(message.text,'完整校正文');assert.equal(message.finalAnswers?.length,1);assert.ok(!JSON.stringify(f.state()).includes('PRIVATE_PARTIAL'));
+  assert.equal(message.status,'failed');assert.equal(sourceMessageText(message),'完整校正文');assert.equal(message.finalAnswers?.length,1);assert.ok(!JSON.stringify(f.state()).includes('PRIVATE_PARTIAL'));
  }finally{f.close();}
 });

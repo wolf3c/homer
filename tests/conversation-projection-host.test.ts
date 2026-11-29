@@ -31,7 +31,7 @@ for(const scenario of ['pre-call-failure','ack-db-failure','no-ack','after-ack-l
     if(scenario==='after-ack-lost'){assert.ok(observedAtomic);assert.equal(state.messages.filter(m=>m.role==='user').length,1);assert.equal(state.messages.find(m=>m.process)?.process?.status,'unknown');}
     else{assert.equal(f.app.processes.list(peer.threadId).length,0);assert.equal(state.queue[0]?.state,'uncertain');assert.ok(state.messages.some(m=>m.id.startsWith('input-outcome:')));}
     const revision=item.revision;f.app.inputs.reconcile();assert.equal(f.app.inputs.list()[0]!.revision,revision);
-   }else{assert.ok(observedAtomic);assert.equal(item.state,scenario==='completed'?'completed':'failed');assert.equal(state.queue.length,0);assert.equal(state.messages.find(m=>m.process)?.text,'合成最终答复');}
+   }else{assert.ok(observedAtomic);assert.equal(item.state,scenario==='completed'?'completed':'failed');assert.equal(state.queue.length,0);assert.equal(state.messages.find(m=>m.process)?.finalAnswers?.[0]?.text,'合成最终答复');}
   }finally{await f.close();}
  });
 }

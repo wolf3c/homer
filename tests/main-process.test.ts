@@ -124,7 +124,7 @@ test('real host callbacks bind user and private worker nodes to native terminal 
   assert.throws(()=>f.app.history.validateQuotes(peer.threadId,{requestId:'quoted-private',text:'quoted',quote:{messageId:user.messageId,text:'public progress'}}),/quote_source_mismatch/);
   await f.app['mainTurn']('PRIVATE_WORKER_BODY',{event:true,allowEmptyReply:true,inspected:new Set(),sourceMessageIds:['worker-message','worker-message-2']});
   const worker=f.app.processes.list(peer.threadId)[1]!;assert.equal(worker.sourceKind,'worker');assert.deepEqual(worker.sourceMessageIds,['worker-message','worker-message-2']);assert.equal(worker.state,'worked');assert.equal(worker.final,undefined);assert.notEqual(worker.id,user.id);assert.equal(modelInputs.length,2);
-  const state=readTestConversation(f.app);assert.equal(state.messages.find(m=>m.id===user.id)?.text,'public final');assert.equal(state.messages.find(m=>m.id===user.id)?.process?.items.filter(i=>i.kind==='commentary'&&i.phase==='final_answer').length,1);assert.ok(!JSON.stringify(state.messages).includes('PRIVATE_WORKER_BODY'));
+  const state=readTestConversation(f.app);assert.equal(state.messages.find(m=>m.id===user.id)?.finalAnswers?.[0]?.text,'public final');assert.equal(state.messages.find(m=>m.id===user.id)?.finalAnswers?.length,1);assert.ok(!JSON.stringify(state.messages).includes('PRIVATE_WORKER_BODY'));
  }finally{await f.close();}
 });
 

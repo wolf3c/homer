@@ -1,3 +1,4 @@
+import {sourceMessageText} from '../src/message-quote.js';
 import {openTaskWorker} from './fixtures/open-task-worker.js';
 import {readTestConversation} from './fixtures/read-test-conversation.js';
 // Real host, original replies and final answer projection; synthetic transport only.
@@ -42,10 +43,10 @@ for(const scenario of ['final','partial','failed','unknown','blocked','published
   main.close=async()=>{mainCloses++;return close();};main.interrupt=async()=>{mainInterrupts++;return interrupt();};
   await f.app.message('synthetic:user','coord-source');await until(()=>f.engines.some(engine=>engine.options.role==='worker'&&engine.finish));
   const worker=f.engines.find(engine=>engine.options.role==='worker')!,run=f.app.tasks.runs(taskId)[0]!,rounds=f.inputs.length;
-  const before=readTestConversation(f.app).messages.filter(message=>message.text.trim()).map(message=>({id:message.id,text:message.text}));
+  const before=readTestConversation(f.app).messages.map(message=>({id:message.id,text:sourceMessageText(message)})).filter(message=>message.text.trim());
   worker.emit('agentMessage',{threadId:worker.threadId,turnId:worker.turnId,itemId:'worker-progress',phase:'commentary',text:'普通中间处理',completed:true});
   await new Promise(resolve=>setTimeout(resolve,20));assert.equal(f.inputs.length,rounds,'ordinary Worker progress adds zero Main rounds');
-  assert.deepEqual(readTestConversation(f.app).messages.filter(message=>message.text.trim()).map(message=>({id:message.id,text:message.text})),before,'progress adds no user message');
+  assert.deepEqual(readTestConversation(f.app).messages.map(message=>({id:message.id,text:sourceMessageText(message)})).filter(message=>message.text.trim()),before,'progress adds no user message');
   assert.equal('workerProgress' in f.app,false);
   const path=join(f.app.config.workspace,'checked.md');writeFileSync(path,'# 已核对的材料');
   const raw=finalText+'\n[报告]('+path+')';
@@ -58,10 +59,10 @@ for(const scenario of ['final','partial','failed','unknown','blocked','published
   assert.ok(process);assert.ok(process.items.some(item=>item.kind==='tool'),'original inspection remains in process details');
   assert.equal(f.inputs.filter(text=>text.startsWith('[内部协作输入')).length,1,'notes and publishing add no self-confirmation round');
   const projected=readTestConversation(f.app),user=projected.messages.find(message=>message.process?.sourceKind==='user')!;
-  assert.equal(user.text,'已安排核对。');assert.ok(user.process?.items.some(item=>item.kind==='commentary'&&item.text==='正常起始反馈'));
-  const copies=projected.messages.filter(message=>message.text.includes(finalText));
+  assert.equal(sourceMessageText(user),'已安排核对。');assert.ok(user.process?.items.some(item=>item.kind==='commentary'&&item.text==='正常起始反馈'));
+  const copies=projected.messages.filter(message=>sourceMessageText(message).includes(finalText));
   assert.equal(copies.length,scenario==='no-phase-adapter'?0:scenario==='unlinked-same-text'?2:1);
-  assert.ok(copies.every(message=>!message.text.includes('收到成果并验收')));
+  assert.ok(copies.every(message=>!sourceMessageText(message).includes('收到成果并验收')));
   assert.equal(f.app.tasks.task(taskId).historyState,'visible');
   if(['published','published-final','published-extra'].includes(scenario)){
    assert.equal(mainCloses,0);assert.equal(mainInterrupts,0);

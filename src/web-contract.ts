@@ -1,6 +1,6 @@
 export type WebProcessNode=import('./main-process.js').ProcessNode&{activityLinks?:Record<string,import('./activity-facts.js').ActivityLink>};
 export const WEB_PROTOCOL = 2;
-export const CONVERSATION_VIEW = 4;
+export const CONVERSATION_VIEW = 5;
 // One mapping for the existing chat callers and the two transports.
 export const WEB_CHAT_POST:Readonly<Record<string,{op:string;status:number}>>={
   '/api/preview/open':{op:'preview.open',status:200},
