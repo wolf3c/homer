@@ -16,6 +16,10 @@
 
 浏览器专项沿用 `tests/mobile-app-chat.integration.mjs` 中的 `bundled chat pairs` 案例。使用现有 Yezi2 项目的本机回环 lab（`HOMER_YEZI2_ROOT`）、本机 Chrome 和独立 `HOMER_MOBILE_CHAT_FIXTURE`。在可写的隔离副本中运行 `node --import ./tests/fixtures/synthetic-home.mjs --import tsx --test --test-name-pattern="bundled chat pairs" tests/mobile-app-chat.integration.mjs`。此专项验证点击、桥消息及分段字节，系统选择器、Downloads 与真机分享按[保存方案](mobile-file-save-design.md#验收)独立验证。
 
+## 配对手机 HTML 预览
+
+在隔离目录运行 `node --import tsx --test tests/{paired-html-session,paired-file-transfer}.test.ts` 和 `node --test mobile/rebind.test.mjs`，覆盖连接失效、读取代次、相对资源及移动主帧边界。设置 `HOMER_YEZI2_ROOT` 为已有 Yezi2 工作区后，运行 `node scripts/test.mjs --mobile-html-handoff`，在本机 RTC 回环中保留连接、替换网关子宿主，验证旧代资源请求被拒绝。原生视图和系统交互结果以[真机记录](architecture/preview-architecture.md#配对手机多文件-html-预览)为准。
+
 ## Homer 工具升级
 
 固定 Codex `0.171.0-alpha.7` 配合本地回环 Responses。工具升级专项保留原线程的成功调用，分别在目录增删改、只改必填参数后，检查模型收到的第一份请求，再核对处理器实收参数。Code Mode 用一段脚本串联两个工具。同时覆盖随包 GPT 目录、DeepSeek 原生函数、写入授权及丢回执冷恢复。异步业务提问专项覆盖同轮送达、冷恢复、停止和未知回执。业务与原生问答各有一个实际等待超过十分钟的用例。

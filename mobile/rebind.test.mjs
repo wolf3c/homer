@@ -21,7 +21,7 @@ const mocks={
  };`,
  'expo-secure-store':`exports.getItemAsync=key=>key==='homer.mobile-appearance'?(globalThis.__rebindTest.readAppearance?.()??Promise.resolve(null)):key.startsWith('homer.mobile-update-dismissed.')?(globalThis.__rebindTest.readUpdate?.(key)??Promise.resolve(null)):key==='homer.mobile-cancel'?Promise.resolve(globalThis.__rebindTest.cancel??null):globalThis.__rebindTest.read();exports.setItemAsync=(key,value)=>key==='homer.mobile-appearance'?globalThis.__rebindTest.writeAppearance(value):key.startsWith('homer.mobile-update-dismissed.')?(globalThis.__rebindTest.writeUpdate?.(key,value)??Promise.resolve()):key==='homer.mobile-cancel'?(globalThis.__rebindTest.storeCancel?globalThis.__rebindTest.storeCancel(value):(globalThis.__rebindTest.cancel=value,Promise.resolve())):globalThis.__rebindTest.write(value);exports.deleteItemAsync=key=>key==='homer.mobile-cancel'?(globalThis.__rebindTest.removeCancel?globalThis.__rebindTest.removeCancel():(globalThis.__rebindTest.cancel=null,Promise.resolve())):globalThis.__rebindTest.remove();`,
  'expo-application':`Object.defineProperties(exports,{applicationId:{get:()=>globalThis.__rebindTest.applicationId??'com.homer.mobile.qa'},nativeApplicationVersion:{get:()=> '0.1.1'},nativeBuildVersion:{get:()=> '3'}});exports.getAppleStoreEnvironmentAsync=async()=>('storeEnvironment' in globalThis.__rebindTest?globalThis.__rebindTest.storeEnvironment:'production');`,
- 'expo':`exports.requireOptionalNativeModule=name=>name==='HomerFileSave'?(globalThis.__rebindTest.saveFile?{save:globalThis.__rebindTest.saveFile}:null):globalThis.__rebindTest.storefrontMissing?null:({current:()=>globalThis.__rebindTest.readStorefront?.()??Promise.resolve('storefront' in globalThis.__rebindTest?globalThis.__rebindTest.storefront:'CHN')});`,
+ 'expo':`exports.requireNativeView=()=>{const React=require('react');return React.forwardRef((props,ref)=>{React.useImperativeHandle(ref,()=>({complete:(...args)=>globalThis.__rebindTest.htmlResponses.push(args)}));return React.createElement('HtmlPreview',props);});};exports.requireOptionalNativeModule=name=>name==='HomerFileSave'?(globalThis.__rebindTest.saveFile?{save:globalThis.__rebindTest.saveFile}:null):name==='HomerHtmlPreview'?(globalThis.__rebindTest.htmlResponses?{}:null):globalThis.__rebindTest.storefrontMissing?null:({current:()=>globalThis.__rebindTest.readStorefront?.()??Promise.resolve('storefront' in globalThis.__rebindTest?globalThis.__rebindTest.storefront:'CHN')});`,
  'expo-device':`Object.defineProperties(exports,{deviceName:{get:()=>globalThis.__rebindDeviceName??null},supportedCpuArchitectures:{get:()=>globalThis.__rebindTest.abis??['arm64-v8a']}});`,
  'expo-crypto':`exports.randomUUID=()=>globalThis.__rebindTest.uuid();`,
  'expo-file-system':`exports.Paths={cache:'file:///cache'};exports.Directory=class{
@@ -596,4 +596,35 @@ test('native save accepts only the current local main frame and acknowledges bef
   if(tree)await act(async()=>tree.unmount());
   delete globalThis.__rebindTest;delete globalThis.IS_REACT_ACT_ENVIRONMENT;
  }
+});
+
+test('native HTML preview accepts only the trusted main frame and retires previous content when the device disconnects',async()=>{
+ globalThis.IS_REACT_ACT_ENVIRONMENT=true;
+ const ctx={platform:'android',injections:[],htmlResponses:[],uuid:()=>crypto.randomUUID(),read:async()=>JSON.stringify(old)};
+ globalThis.__rebindTest=ctx;
+ let tree;
+ try{
+  tree=await boot(ctx);
+  const preview=()=>tree.root.findAllByType('HtmlPreview');
+  const session=crypto.randomUUID(),nextSession=crypto.randomUUID();
+  const bridge=(item,isMainFrame=true,url='https://localhost/')=>web(tree).props.onMessage({nativeEvent:{
+   isMainFrame,url,data:JSON.stringify({...item,nonce:token(ctx)}),
+  }});
+  await act(async()=>bridge({type:'html-open',session,title:'HTML preview'},false));
+  assert.equal(preview().length,0);
+  await act(async()=>bridge({type:'html-open',session,title:'HTML preview'},true,'https://preview.invalid/'));
+  assert.equal(preview().length,0);
+  await act(async()=>bridge({type:'html-open',session,title:'HTML preview'}));
+  assert.equal(preview().length,1);
+  await act(async()=>preview()[0].props.onResource({nativeEvent:{id:1,resource:'styles/app.css'}}));
+  assert.match(ctx.injections.at(-1),/homer-html-read.*styles\/app\.css/);
+  await act(async()=>bridge({type:'html-open',session:nextSession,title:'New preview'}));
+  await act(async()=>bridge({type:'html-result',session,id:1,mime:'text/css',data:'YQ=='}));
+  assert.equal(ctx.htmlResponses.length,0);
+  await act(async()=>bridge({type:'html-result',session:nextSession,id:1,mime:'text/css',data:'YQ=='}));
+  assert.deepEqual(ctx.htmlResponses,[[1,'text/css','YQ==']]);
+  await act(async()=>send(tree,ctx,{type:'connection-status',code:'unavailable'}));
+  assert.equal(preview().length,0);
+  assert.match(ctx.injections.at(-1),/homer-html-closed/);
+ }finally{await act(async()=>tree?.unmount());delete globalThis.__rebindTest;}
 });

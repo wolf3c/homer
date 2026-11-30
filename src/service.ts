@@ -2490,16 +2490,25 @@ export class Homer {
     if(!original||!isAbsolute(original))throw Error('artifact_source_unavailable');
     return this.readLocalPreviewResource(original,resource,asset.mime??undefined);
   }
-  private readLocalPreviewResource(original:string,resource:string,mime?:string){
+  private isHtmlPreviewPath(original:string,mime?:string){
+    return !!mime?.startsWith('text/html')||/\.html?$/i.test(original);
+  }
+  private localPreviewResource(original:string,resource:string,mime?:string,paired=false){
     if(!resource||/^(?:[a-z][a-z\d+.-]*:|[\\/]|[?#])/i.test(resource))throw Error('media_request_invalid');
-    const html=mime?.startsWith('text/html')||/\.html?$/i.test(original);
+    const html=this.isHtmlPreviewPath(original,mime);
     if(!html&&mime!=='text/markdown'&&!/\.(?:md|markdown)$/i.test(original))throw Error('media_request_invalid');
     // Relative resources are live files within the existing authorized roots.
     const path=fileURLToPath(new URL(resource,pathToFileURL(original)));
     if(html&&!inside(dirname(original),path))throw Error('artifact_path_denied');
-    const stat=this.localAttachmentStat(path);
-    const file=this.readLocalAttachmentAt(stat);
+    return {stat:this.localAttachmentStat(path,paired),html};
+  }
+  private checkLocalPreviewResource(file:ReturnType<Homer['readLocalAttachmentAt']>,html:boolean){
     if(file.kind!=='image'&&!(html&&(/^(text\/(css|html)|application\/javascript)/.test(file.mime)||/\.(woff2?|ttf|otf)$/i.test(file.filename))))throw Error('media_preview_unavailable');
+  }
+  private readLocalPreviewResource(original:string,resource:string,mime?:string){
+    const {stat,html}=this.localPreviewResource(original,resource,mime);
+    const file=this.readLocalAttachmentAt(stat);
+    this.checkLocalPreviewResource(file,html);
     return {file,stat};
   }
   readAttachment(input:AttachmentRef&{messageId:string;preview?:'voice';resource?:string;includeOriginal?:boolean}):AttachmentBytes{
@@ -2607,7 +2616,7 @@ export class Homer {
   private pairedFile(value:unknown):{
     stat:ReturnType<Homer['localAttachmentStat']>;
     fixed?:ReturnType<MediaStore['asset']>;
-    image?:boolean;png?:boolean;sourceLine?:string;
+    image?:boolean;png?:boolean;htmlResource?:boolean;sourceLine?:string;
   }{
     const input=object(value),messageId=string(input.messageId,100);
     const resource=input.resource===undefined?undefined:string(input.resource,16000);
@@ -2620,6 +2629,13 @@ export class Homer {
       this.attachmentMessage(ref);
       const asset=this.media.asset(ref);
       const path=this.media.originalPath(ref);
+      if(resource!==undefined){
+        const original=attachmentSourcePath(this.store.db,asset);
+        if(original&&this.isHtmlPreviewPath(original,asset.mime??undefined)){
+          const parent=this.localAttachmentStat(original,true);
+          return {stat:this.localPreviewResource(parent.path,resource,asset.mime??undefined,true).stat,htmlResource:true};
+        }
+      }
       if(!asset.sourcePath){
         if(resource!==undefined)throw Error('media_request_invalid');
         return {stat:this.localAttachmentStat(path,false,true),fixed:asset};
@@ -2635,6 +2651,7 @@ export class Homer {
       const stat=this.localAttachmentStat(path,true);
       if(resource!==undefined){
         if(!source.root)throw Error('artifact_path_denied');
+        if(this.isHtmlPreviewPath(stat.path))return {stat:this.localPreviewResource(stat.path,resource,undefined,true).stat,htmlResource:true};
         return {stat:this.pairedMarkdownResource(stat.path,resource,source.root),image:true};
       }
       return {stat,image:inlineImage,png:this.nativeGeneratedImagePath(stat.path),
@@ -2648,11 +2665,15 @@ export class Homer {
     return stat;
   }
   readPairedFile(value:unknown):import('./web-contract.js').PairedFileBytes{
-    const source=this.pairedFile(value);
+    const {readEpoch,...selection}=object(value);
+    if(readEpoch!==undefined&&readEpoch!==this.webReadEpoch)throw Error('history_epoch_changed');
+    const source=this.pairedFile(selection);
+    if(source.htmlResource&&readEpoch===undefined)throw Error('history_epoch_changed');
     const {stat,fixed}=source;
     const limit=Math.floor((MOBILE_PACKET_BYTES-64*1024)/4)*3;
     if(fixed&&stat.expected.size!==fixed.size)throw Error('media_integrity_failed');
     const file=this.readLocalAttachmentAt(stat,false,false,limit);
+    if(source.htmlResource)this.checkLocalPreviewResource(file,true);
     if((source.image&&!inlineImageMimes.has(file.mime))||(source.png&&file.mime!=='image/png'))throw Error('file_preview_unsupported');
     const sha256=createHash('sha256').update(file.bytes).digest('hex');
     if(fixed&&fixed.hash!==sha256)throw Error('media_integrity_failed');

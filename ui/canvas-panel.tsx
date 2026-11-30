@@ -19,6 +19,9 @@ import {previewAnnotations,type PreviewSource} from '../src/preview-reference';
 import {imageNotes,type PreviewRequest,type WebPreviewSource} from './preview-reference';
 import {Component,lazy,Suspense,useContext,useEffect,useSyncExternalStore,useLayoutEffect,useMemo,useRef,useState,type RefObject,type ReactNode} from 'react';
 import {connectionFetch,mobileView} from './web-connection-client';
+import {mobileFetch} from './mobile-request.js';
+import {htmlPreviewKind} from './paired-html-session.js';
+import {PairedHtmlPreview} from './paired-html-preview.js';
 import {htmlPreviewShell} from '../src/html-preview';
 import ReactMarkdown,{defaultUrlTransform,type Components} from 'react-markdown';
 import {isMessageFileLink,messageFileLineSuffix} from '../src/message-links';
@@ -249,10 +252,10 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
   const body=useRef<HTMLDivElement>(null),webFrame=useRef<HTMLIFrameElement>(null);
   const bridge=useRef({onReference});bridge.current={onReference};
   const [readError,setReadError]=useState<FileReadFailure>(),[retry,setRetry]=useState(0),[notice,setNotice]=useState('');
-  const [file,setFile]=useState<{url:string;mime:string;text:string;decoded?:string;name:string;blob:Blob;sha256:string|null;identity?:string;sourceLines?:SourceLines}|null>(null),[loading,setLoading]=useState(false);
+  const [file,setFile]=useState<{url:string;mime:string;text:string;decoded?:string;name:string;blob:Blob;htmlConnection?:ReturnType<typeof mobileTransferConnection>;htmlReadEpoch?:string;sha256:string|null;identity?:string;sourceLines?:SourceLines}|null>(null),[loading,setLoading]=useState(false);
   const [sourceView,setSourceView]=useState<boolean>();
   const artifact=tabArtifact;
-  const {pairedFile,pairedTransfer}=useContext(BrowserPreviewContext);
+  const {pairedFile,pairedTransfer,pairedHtmlAvailable,pairedHtmlReadEpoch}=useContext(BrowserPreviewContext);
   const supportsSave=useSyncExternalStore(subscribePairedBridge,mobileFileSaveReady,()=>false);
   const desktopMore=!mobileView&&window.homerBrowserPreview?.more;
   const fixedAttachment=desktopMore&&file?.sha256&&artifact&&!artifact.resource;
@@ -272,8 +275,11 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
   }
   const pairedSelection=pairedFile?(local?{threadId,messageId:local.messageId,destination:local.destination,resource:local.resource}
     :artifact&&!artifact.resource?{messageId:artifact.messageId,assetId:artifact.assetId,revision:artifact.revision}:undefined):undefined;
-  function requestPaired(signal?:AbortSignal){
-    return connectionFetch('/api/preview/message-file',{signal,method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(pairedSelection)});
+  function requestPaired(signal?:AbortSignal,connection?:ReturnType<typeof mobileTransferConnection>,readEpoch?:string){
+    const request=new Request(new URL('/api/preview/message-file',window.location.href),{
+      signal,method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...pairedSelection,readEpoch}),
+    });
+    return mobileFetch(request,connection?.call);
   }
   async function loadLocalInfo(signal:AbortSignal){
     const response=await requestLocal('/info',signal);
@@ -321,7 +327,8 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
     void (async()=>{try{
       if(mobileView&&!pairedSelection&&artifact?.size!==undefined&&Math.ceil(artifact.size/3)*4>=MOBILE_PACKET_BYTES)
         throw new FileReadFailure(mobileTransferLimit,false);
-      const response=pairedSelection?await requestPaired(controller.signal):local?await requestLocal('',controller.signal):await connectionFetch(attachmentPath+(artifact?.resource?'/resource/'+encodeURIComponent(artifact.resource):''),{signal:controller.signal});
+      const connection=pairedSelection?mobileTransferConnection():undefined;
+      const response=pairedSelection?await requestPaired(controller.signal,connection,pairedHtmlReadEpoch):local?await requestLocal('',controller.signal):await connectionFetch(attachmentPath+(artifact?.resource?'/resource/'+encodeURIComponent(artifact.resource):''),{signal:controller.signal});
       if(!response.ok){
         const error=await fileResponseError(response);
         if(!pairedSelection&&local&&(error==='file_type_or_size_denied'||error==='file_preview_unsupported')){
@@ -353,7 +360,9 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
       const coordinate=(':'+response.headers.get('X-Homer-Source-Line')).match(messageFileLineSuffix);
       const start=Number(coordinate?.[1]),end=Number(coordinate?.[3]??coordinate?.[1]);
       const sourceLines=coordinate?.index===0&&start>0&&end>=start&&Number.isSafeInteger(start)&&Number.isSafeInteger(end)?{start,end}:undefined;
-      objectUrl=URL.createObjectURL(blob);setFile({url:objectUrl,mime,text,decoded,name,blob,sha256,identity,sourceLines});
+      if(mime==='text/html'&&connection&&!connection.current())
+        throw new FileReadFailure('连接已变化，请重新读取 HTML。',true);
+      objectUrl=URL.createObjectURL(blob);setFile({url:objectUrl,mime,text,decoded,name,blob,sha256,identity,sourceLines,htmlConnection:connection,htmlReadEpoch:pairedHtmlReadEpoch});
     }catch(error){if(!controller.signal.aborted&&readerCurrent())setReadError(error instanceof FileReadFailure?error:new FileReadFailure('成果读取失败，请重试。',true));}
     finally{if(!controller.signal.aborted&&readerCurrent())setLoading(false);}})();
     return()=>{
@@ -461,14 +470,19 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
   },[file,annotationFocus?.nonce,focusedText?.anchor?.representation]);
   const patchRaw=file&&<>{!supportsSave&&!localFile&&!downloadNotice&&!fixedAttachment&&<a href={file.url} download={file.name} onClick={event=>{event.preventDefault();void saveBlob(file.blob,file.name).then(()=>{if(readerCurrent())setNotice('');},()=>{if(readerCurrent())setNotice('下载未完成，请重新连接后重试。');});}}>下载原文件</a>}{file.decoded===undefined?<pre>{file.text}</pre>:<SourceCodePreview name={file.name} code={file.text} size={file.blob.size} representation="patch"/>}</>;
   const mediaKind=file?.mime.startsWith('audio/')?'audio':file?.mime.startsWith('video/')?'video':null;
-  const isText=file?.decoded!==undefined,isHtml=isText&&file?.mime==='text/html'&&!pairedSelection;
+  const isText=file?.decoded!==undefined;
+  const htmlKind=htmlPreviewKind(isText?file?.mime:undefined,mobileView&&!!window.ReactNativeWebView,!!pairedSelection);
+  const isHtml=htmlKind==='web';
+  const pairedHtml=htmlKind==='app'&&!local?.resource&&!artifact?.resource;
+  const pairedHtmlSource=local?{threadId,messageId:local.messageId,destination:local.destination}:artifact
+    ?{messageId:artifact.messageId,assetId:artifact.assetId,revision:artifact.revision}:undefined;
   const isMarkdown=isText&&!!file&&markdownPreview(file.name,file.mime);
   const sourceLines=isText&&!isPatch&&!annotationFocus?file?.sourceLines:undefined;
   const location=useMemo(()=>file&&sourceLines?fileLineRange(file.text,sourceLines):undefined,[file,sourceLines]);
   const sourceRange=location?.from===undefined?undefined:location;
   const hasMarkdownTarget=!!(isMarkdown&&file&&sourceRange&&/\S/.test(file.text.slice(sourceRange.from,sourceRange.to)));
   const markdownLinePlugin=useMemo(()=>hasMarkdownTarget&&sourceLines?rehypeSourceLines(sourceLines):undefined,[hasMarkdownTarget,sourceLines]);
-  const showSource=(isHtml||isMarkdown)&&(sourceView??(!!sourceLines&&(isHtml||!!sourceRange&&!hasMarkdownTarget)));
+  const showSource=(isHtml||pairedHtml||isMarkdown)&&(sourceView??(!!sourceLines&&(isHtml||!!sourceRange&&!hasMarkdownTarget)));
   const locationLabel=sourceLines&&(sourceLines.start===sourceLines.end?String(sourceLines.start):`${sourceLines.start}–${sourceLines.end}`);
   useLayoutEffect(()=>{
     const reader=body.current;
@@ -624,7 +638,7 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
     }}/>,actions)}
     {actions&&(locationLabel||isMarkdown||isHtml)&&createPortal(<div className="canvas-source-location">
       {locationLabel&&<span role="status">{sourceRange?`源文件第 ${locationLabel} 行`:`第 ${locationLabel} 行超出范围（共 ${location?.lineCount} 行）`}</span>}
-      {(isMarkdown||isHtml)&&<button type="button" onClick={()=>setSourceView(!showSource)}>{showSource?(isHtml?'查看预览':'查看排版'):'查看源码'}</button>}
+      {(isMarkdown||isHtml||pairedHtml&&showSource)&&<button type="button" onClick={()=>setSourceView(!showSource)}>{showSource?(isHtml||pairedHtml?'查看预览':'查看排版'):'查看源码'}</button>}
       {isHtml&&!!locationLabel&&source&&canOpenLinks&&<button type="button" onClick={()=>{
         const epoch=generation.current;
         openLink.current?.(source,undefined,async()=>readerCurrent()&&generation.current===epoch);
@@ -659,7 +673,12 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
       </div>
       {fileFallback&&notice&&<p className="canvas-note" role="status">{notice}</p>}
     </div>:file?<>
-      {showSource?rawText:isPatch?!diffFiles?<><p role="status" className="canvas-note">{patchFallback}</p>{patchRaw}</>:
+      {pairedHtml&&!showSource?<>{pairedSelection&&pairedHtmlSource&&file.htmlConnection&&file.htmlReadEpoch&&file.htmlReadEpoch===pairedHtmlReadEpoch&&pairedHtmlAvailable
+        ?<PairedHtmlPreview source={pairedHtmlSource} title={file.name} blob={file.blob} connection={file.htmlConnection} readEpoch={file.htmlReadEpoch} onReopen={()=>setRetry(value=>value+1)}/>
+        :pairedHtmlAvailable&&pairedHtmlReadEpoch&&file.htmlReadEpoch!==pairedHtmlReadEpoch
+          ?<button type="button" onClick={()=>setRetry(value=>value+1)}>重新读取 HTML</button>
+          :<p className="canvas-note">请在电脑端打开 HTML 预览。</p>}
+        <button type="button" onClick={()=>setSourceView(true)}>查看源码</button></>:showSource?rawText:isPatch?!diffFiles?<><p role="status" className="canvas-note">{patchFallback}</p>{patchRaw}</>:
       <PatchPreviewBoundary key={JSON.stringify([artifact?.id,file.sha256,retry])} fallback={<><p role="status" className="canvas-note">差异预览失败，显示原文。</p>{patchRaw}</>}>
         <details ref={patchDetails}><summary>原始补丁文本</summary>{patchRaw}</details>
         <Suspense fallback={<p role="status">加载差异预览…</p>}><LazyDiffViewer previewFiles={diffFiles} annotationFocus={focusedText?.anchor?.representation==='diff'&&annotationFocus?{file:focusedText.anchor.file,request:annotationFocus.nonce}:undefined} maxCollapsedLines={200}/></Suspense>

@@ -2,7 +2,7 @@ import {mobileChannel} from '../src/mobile-channel.js';
 import {openMobileSignal} from '../src/mobile-signaling.js';
 import {requestMobileRelay} from '../src/mobile-relay.js';
 import {WEB_PROTOCOL} from '../src/web-contract.js';
-declare global{interface Window{__homerMobileNonce?:string;__homerMobileUpdate?:{version:string;openError:boolean}|null;__homerMobileTiming?:boolean;ReactNativeWebView?:{postMessage:(message:string)=>void};}}
+declare global{interface Window{__homerHtmlPreview?:boolean;__homerMobileNonce?:string;__homerMobileUpdate?:{version:string;openError:boolean}|null;__homerMobileTiming?:boolean;ReactNativeWebView?:{postMessage:(message:string)=>void};}}
 
 type Binding={signalOrigin:string;routeId:string;invitation?:string;credential?:string;deviceName?:string};
 type Packet={id?:string;result?:any;error?:string;event?:string;value?:unknown};

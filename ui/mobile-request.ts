@@ -1,6 +1,6 @@
 import {webChatPost,webMediaRoute,webTaskListRoute} from '../src/web-contract.js';
 import {mobileCall} from './mobile-connection.js';
-export async function mobileFetch(request:Request):Promise<Response>{
+export async function mobileFetch(request:Request,call=mobileCall):Promise<Response>{
  const target=new URL(request.url),{pathname:path,search,searchParams}=target,post=request.method==='POST'?webChatPost(path):undefined,media=webMediaRoute(request.method,target);
  try{
   request.signal.throwIfAborted();
@@ -32,7 +32,7 @@ export async function mobileFetch(request:Request):Promise<Response>{
   let cancelled:()=>void=()=>{};
   const value=await new Promise<any>((resolve,reject)=>{
    cancelled=()=>reject(request.signal.reason);request.signal.addEventListener('abort',cancelled,{once:true});
-   void mobileCall(op,input).then(resolve,reject);
+   void call(op,input).then(resolve,reject);
   }).finally(()=>request.signal.removeEventListener('abort',cancelled));
   if(binary){const bytes=value.data?Uint8Array.from(atob(value.data),(c:string)=>c.charCodeAt(0)):new TextEncoder().encode(value.content??'');return new Response(bytes,{headers:{'Content-Type':value.mime??'text/markdown; charset=utf-8','Content-Disposition':"attachment; filename*=UTF-8''"+encodeURIComponent(value.filename??'preview'),'X-Homer-Artifact-Hash':value.sha256??'','X-Homer-Source-Line':value.sourceLine??'','X-Homer-File-Identity':value.identity??''}});}
   return Response.json(value??{},{status});

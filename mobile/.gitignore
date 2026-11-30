@@ -1,7 +1,7 @@
 .expo/
 node_modules/
 dist/
-android/
+/android/
 ios/
 !modules/*/ios/
 *.apk

@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash,randomUUID} from 'node:crypto';
-import {existsSync,mkdirSync,readdirSync,renameSync,writeFileSync} from 'node:fs';
+import {existsSync,linkSync,mkdirSync,readdirSync,renameSync,symlinkSync,writeFileSync} from 'node:fs';
 import {dirname,join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {PAIRED_CHUNK_BYTES} from '../src/paired-transfer-contract.js';
 import {fixture} from './fixtures/worker-chat-host.js';
+import {commitSyntheticMessage} from './fixtures/synthetic-message.js';
 
 const digest=(bytes:Buffer)=>createHash('sha256').update(bytes).digest('hex');
 
@@ -44,6 +45,76 @@ test('paired file reads require the visible source, preserve attachment identity
   assert.throws(()=>f.app.readAttachment(selector),/media_local_original_requires_desktop/);
   f.app.history.revokeMessage(threadId,'visible');
   assert.throws(()=>f.app.readPairedFile(source),/scope/);
+ }finally{await f.close();}
+});
+
+test('paired HTML resources reuse desktop type and directory checks under mobile file scope',async()=>{
+ const f=fixture();
+ try{
+  await f.app.start();
+  const {workspace}=f.app.config,threadId=f.app.store.meta('mainThread')!;
+  const readEpoch=f.app.webReadEpoch;
+  const directory=join(workspace,'html'),path=join(directory,'report.html');
+  const destination=pathToFileURL(path).href,source={threadId,messageId:'html-source',destination,readEpoch};
+  mkdirSync(join(directory,'styles'),{recursive:true});
+  writeFileSync(path,'<!doctype html><link rel="stylesheet" href="styles/report.css">');
+  f.app.history.record(source.messageId,threadId,`[Report](${destination})`);
+  const resources=[
+   ['styles/report.css','@import "../theme.css";','text/css'],
+   ['styles/../theme.css','body { color: green; }','text/css'],
+   ['script.js','document.title = "Synthetic";','application/javascript'],
+   ['font.woff2',Buffer.from([0x77,0x4f,0x46,0x32,0x00]),'application/octet-stream'],
+   ['pixel.png',Buffer.from([137,80,78,71,13,10,26,10]),'image/png'],
+  ] as const;
+  for(const [resource,bytes,mime] of resources){
+   writeFileSync(join(directory,resource),bytes);
+   const result=f.app.readPairedFile({...source,resource});
+   const desktop=f.app.readMessageFile({...source,resource});
+   assert.equal(result.mime,mime);
+   assert.equal(result.mime,desktop.mime);
+   assert.deepEqual(Buffer.from(result.data,'base64'),desktop.bytes);
+  }
+  assert.throws(()=>f.app.readPairedFile({...source,readEpoch:undefined,resource:'theme.css'}),/history_epoch_changed/);
+  assert.throws(()=>f.app.readPairedFile({...source,readEpoch:'stale'}),/history_epoch_changed/);
+  writeFileSync(join(workspace,'outside.css'),'outside');
+  writeFileSync(join(directory,'unsupported.json'),'{}');
+  writeFileSync(join(directory,'large.css'),Buffer.alloc(13*1024*1024,0x61));
+  linkSync(join(directory,'script.js'),join(directory,'hard.js'));
+  if(process.platform!=='win32'){
+   symlinkSync(join(workspace,'outside.css'),join(directory,'symbolic.css'));
+   assert.throws(()=>f.app.readPairedFile({...source,resource:'symbolic.css'}),/artifact_path_denied/);
+  }
+  f.app.config.nativeCodexHome=join(directory,'protected');
+  mkdirSync(f.app.config.nativeCodexHome);
+  writeFileSync(join(f.app.config.nativeCodexHome,'protected.css'),'protected');
+  for(const resource of ['../outside.css','%2e%2e/outside.css','protected/protected.css'])
+   assert.throws(()=>f.app.readPairedFile({...source,resource}),/artifact_path_denied/);
+  for(const resource of ['/theme.css','https://example.invalid/theme.css'])
+   assert.throws(()=>f.app.readPairedFile({...source,resource}),/media_request_invalid/);
+  assert.throws(()=>f.app.readPairedFile({...source,resource:'hard.js'}),/file_type_or_size_denied/);
+  assert.throws(()=>f.app.readPairedFile({...source,resource:'unsupported.json'}),/media_preview_unavailable/);
+  assert.throws(()=>f.app.readPairedFile({...source,resource:'large.css'}),/mobile_packet_size_limit/);
+
+  const requestId='paired-html', [ref]=f.app.selectLocalAttachments({threadId,requestId,paths:[path]});
+  f.app.submitMessage({requestId,text:'HTML attachment',attachments:[ref!]});
+  await f.app.idle();
+  const messageId=f.app.history.inputs(threadId,[requestId]).get(requestId)!.id;
+  const attachment={messageId,readEpoch,assetId:ref!.assetId,revision:ref!.revision,resource:'theme.css'};
+  assert.equal(Buffer.from(f.app.readPairedFile(attachment).data,'base64').toString(),'body { color: green; }');
+  assert.throws(()=>f.app.readPairedFile({...attachment,revision:attachment.revision+1}),/media_scope_denied/);
+  const fixedHtml='<!doctype html><title>Fixed version</title>';
+  const fixed=commitSyntheticMessage(f.app,threadId,'Fixed HTML',[{filename:'report.html',mime:'text/html',content:fixedHtml}]);
+  const fixedRef={messageId:fixed.messageId,readEpoch,...fixed.attachments[0]!};
+  assert.throws(()=>f.app.readPairedFile({...fixedRef,resource:'theme.css'}),/media_request_invalid/);
+  // Historical stages may carry a verified desktop original path separately from the stored bytes.
+  f.app.store.db.prepare("UPDATE operations SET detailsJson=json_set(detailsJson, '$.inputs', json(?)) WHERE id=?")
+   .run(JSON.stringify([{path}]),f.app.media.asset(fixedRef).originOperationKey);
+  assert.equal(Buffer.from(f.app.readPairedFile(fixedRef).data,'base64').toString(),fixedHtml);
+  assert.equal(Buffer.from(f.app.readPairedFile({...fixedRef,resource:'theme.css'}).data,'base64').toString(),'body { color: green; }');
+  f.app.history.revokeMessage(threadId,fixed.messageId);
+  assert.throws(()=>f.app.readPairedFile({...fixedRef,resource:'theme.css'}),/scope/);
+  f.app.history.revokeMessage(threadId,source.messageId);
+  assert.throws(()=>f.app.readPairedFile({...source,resource:'theme.css'}),/scope/);
  }finally{await f.close();}
 });
 

@@ -12,8 +12,10 @@ import chatHtml from './.generated/chat.mjs';
 import {WebView} from 'react-native-webview';
 import {navigation,pairingAddress,savedPairing,downloadMessage,shareCacheName,connectionScreen,LOCAL_ORIGIN,type Pairing,type ConnectionStatus} from './connection.mjs';
 import {pairedDownloads,type SaveResult} from './paired-file';
+import {MOBILE_PACKET_BYTES} from '../src/mobile-channel';
 import {MOBILE_SMALL_FILE_MESSAGE_BYTES,PAIRED_BRIDGE_PREFIX,PAIRED_CHUNK_BYTES} from '../src/paired-transfer-contract';
 import {localNetworkAccess} from './local-network.mjs';
+import {htmlPreviewView,type HtmlViewHandle} from './html-preview';
 
 const storageKey='homer.mobile-pairing';
 const cancelKey='homer.mobile-cancel';
@@ -57,6 +59,16 @@ function Client({initialPreference}:{initialPreference:Preference}){
  const theme=preference==='system'?(system==='dark'?'dark':'light'):preference;
  const colors=palettes[theme],styles=appearanceStyles[theme];
  const [appearanceApplied,setAppearanceApplied]=useState(false);
+ const HtmlView=htmlPreviewView();
+ const [html,setHtml]=useState<{session:string;title:string}>();
+ const [htmlError,setHtmlError]=useState(false);
+ const htmlView=useRef<HtmlViewHandle>(null),htmlOwner=useRef<string|undefined>(undefined);
+ function closeHtml(){
+  const session=htmlOwner.current;
+  if(!session)return;
+  htmlOwner.current=undefined;setHtml(undefined);
+  web.current?.injectJavaScript('window.dispatchEvent(new CustomEvent("homer-html-closed",{detail:'+JSON.stringify(session)+'}));true;');
+ }
  const documentId=useRef<string|undefined>(undefined),webUrl=useRef(source.baseUrl),appearanceSaving=useRef(false);
  const [uri]=useState(LOCAL_ORIGIN+'/'),[loading,setLoading]=useState(true),[webFailed,setWebFailed]=useState(false),[scanning,setScanning]=useState(false),[scanError,setScanError]=useState(false),[error,setError]=useState(''),[page,setPage]=useState(0);
  const [status,setStatus]=useState<ConnectionStatus>('restoring'),[wasConnected,setWasConnected]=useState(false),[canRestore,setCanRestore]=useState(false);
@@ -76,7 +88,7 @@ function Client({initialPreference}:{initialPreference:Preference}){
   // Android also reports completed in-page anchor jumps as load starts,
   // without a corresponding load end. Keep the current document and connection.
   if(Platform.OS==='android'&&loaded.current&&!loading&&url!==previous&&url.split('#')[0]===previous.split('#')[0])return;
-  downloads.cancel();loaded.current=false;documentId.current=randomUUID();setAppearanceApplied(false);setPickerBusy(false);setLoading(true);setWebFailed(false);
+  downloads.cancel();closeHtml();loaded.current=false;documentId.current=randomUUID();setAppearanceApplied(false);setPickerBusy(false);setLoading(true);setWebFailed(false);
  }
  function endWebLoad(url:string){
   webUrl.current=url;
@@ -98,7 +110,7 @@ function Client({initialPreference}:{initialPreference:Preference}){
    if(active.current)confirmAppearance(current=>({...current,receipt:{...result,failed:true}}));
   }finally{appearanceSaving.current=false;}
  }
- function syncUpdate(){if(loaded.current)web.current?.injectJavaScript('window.__homerMobileNonce='+JSON.stringify(nonce.current)+';window.__homerMobileUpdate='+JSON.stringify(snapshot.current)+';window.dispatchEvent(new Event("homer-mobile-update"));true;');}
+ function syncUpdate(){if(loaded.current)web.current?.injectJavaScript('window.__homerMobileNonce='+JSON.stringify(nonce.current)+';window.__homerHtmlPreview='+JSON.stringify(!!HtmlView)+';window.__homerMobileUpdate='+JSON.stringify(snapshot.current)+';window.dispatchEvent(new Event("homer-mobile-update"));true;');}
  function connect(){if(!loaded.current||!bindingReady.current)return;web.current?.injectJavaScript('window.__homerMobileNonce='+JSON.stringify(nonce.current)+';window.dispatchEvent(new CustomEvent("homer-mobile-connect",{detail:'+JSON.stringify(binding.current?.invitation?{...binding.current,deviceName:Device.deviceName}:binding.current??null)+'}));true;');syncUpdate();}
  async function dismissUpdate(){
   if(!updateVisible||!update)return;const dismissed=update;setUpdate(null);startupUpdate=Promise.resolve(null);
@@ -171,7 +183,8 @@ function Client({initialPreference}:{initialPreference:Preference}){
    return;
   }
   try{
-   if(data.length>12*1024*1024||navigation(url,LOCAL_ORIGIN)!=='internal')return;
+   const htmlResult=data.startsWith('{"type":"html-result",');
+   if(data.length>(htmlResult?MOBILE_PACKET_BYTES+1024:12*1024*1024)||navigation(url,LOCAL_ORIGIN)!=='internal'||htmlResult&&isMainFrame!==true)return;
    const item=JSON.parse(data);
    // The local module can become ready after WKWebView's load-end event.
    if(item.type==='ready'){connect();return;}
@@ -184,6 +197,17 @@ function Client({initialPreference}:{initialPreference:Preference}){
     return;
    }
    if(item.nonce!==nonce.current)return;
+   if(typeof item.type==='string'&&item.type.startsWith('html-')){
+    if(isMainFrame!==true||!loaded.current||!HtmlView||typeof item.session!=='string'||! /^[a-f0-9-]{36}$/.test(item.session))return;
+    if(item.type==='html-open'&&status==='active'&&typeof item.title==='string'){
+     closeHtml();htmlOwner.current=item.session;setHtmlError(false);setHtml({session:item.session,title:item.title.slice(0,255)});
+    }else if(item.session===htmlOwner.current){
+     if(item.type==='html-close')closeHtml();
+     else if(item.type==='html-result'&&Number.isSafeInteger(item.id))
+      await htmlView.current?.complete(item.id,typeof item.mime==='string'?item.mime:null,typeof item.data==='string'?item.data:null);
+    }
+    return;
+   }
    if(item.type==='elicitation-link'){
     const document=documentId.current,attempt=nonce.current;
     if(!loaded.current||!document||typeof item.ticket!=='string'||! /^[a-f0-9-]{36}$/.test(item.ticket))return;
@@ -226,7 +250,7 @@ function Client({initialPreference}:{initialPreference:Preference}){
    if(item.type==='connection-status'){
     const codes:ConnectionStatus[]=['scan','connecting','pending','active','denied','version','unavailable','invitation-expired','approval-timeout','pairing-busy'];
     if(!bindingReady.current||!codes.includes(item.code))return;
-    if(item.code!=='active')downloads.cancel();
+    if(item.code!=='active'){downloads.cancel();closeHtml();}
     if(cancelRequested.current)return;
     if(saving.current||saveFailed.current){statusDuringSave.current=item.code;return;}
     if(item.code==='active'&&(replacing.current||savedBinding.current!==binding.current)){statusDuringSave.current='active';void saveApproved();return;}
@@ -310,7 +334,7 @@ function Client({initialPreference}:{initialPreference:Preference}){
   }
   scanLock.current=false;setScanError(false);setScanning(true);
  };
- const failChatPage=()=>{downloads.cancel();loaded.current=false;setLoading(false);setWebFailed(true);setError('聊天页面加载失败，请重试。');};
+ const failChatPage=()=>{downloads.cancel();closeHtml();loaded.current=false;setLoading(false);setWebFailed(true);setError('聊天页面加载失败，请重试。');};
  const privacyLink=<Pressable accessibilityRole="link" onPress={openPrivacy} style={styles.privacyLink}><Text style={styles.privacyText}>隐私政策</Text></Pressable>;
  const screen=connectionScreen(status,wasConnected);
  const showWeb=screen==='chat'&&appearanceApplied&&!webFailed;
@@ -353,6 +377,16 @@ function Client({initialPreference}:{initialPreference:Preference}){
   {screen==='chat'&&!!chatNotice[status]&&<View style={styles.notice}><Text accessibilityRole="alert" style={styles.message}>{chatNotice[status]}</Text></View>}
   {!!error&&<View style={styles.notice}><Text accessibilityRole="alert" style={styles.message}>{error}</Text>{button('重试',()=>{loaded.current=false;documentId.current=undefined;setAppearanceApplied(false);setError('');setPage(value=>value+1);})}</View>}
   {(screen!=='chat'||webFailed)&&privacyLink}
+  {html&&HtmlView&&<Modal visible onRequestClose={closeHtml}>
+   <SafeAreaProvider><SafeAreaView style={styles.page}>
+    <View style={styles.toolbar}><Text numberOfLines={1} style={[styles.title,styles.web]}>{html.title}</Text>{button('返回',closeHtml)}</View>
+    {htmlError?<Text accessibilityRole="alert" style={styles.description}>无法打开 HTML 预览，请返回后重试或在电脑端查看。</Text>:
+     <HtmlView key={html.session} ref={htmlView} style={styles.web} onError={()=>{if(htmlOwner.current===html.session)setHtmlError(true);}}
+       onResource={({nativeEvent})=>{if(htmlOwner.current===html.session&&loaded.current)
+        web.current?.injectJavaScript('window.dispatchEvent(new CustomEvent("homer-html-read",{detail:'+JSON.stringify({...nativeEvent,session:html.session})+'}));true;');
+       }}/>}
+   </SafeAreaView></SafeAreaProvider>
+  </Modal>}
   <Modal visible={scanning} animationType="slide" onRequestClose={()=>{if(uri)setScanning(false);}}>
    <SafeAreaProvider>
    <SafeAreaView style={styles.page}>
