@@ -1088,7 +1088,10 @@ function finishQuit(){
   try{
    if(quitAction==='disconnect'){disconnectHomerConnection(dailyTokenFile,accountBoundary());connection=readHomerConnection(dailyTokenFile,accountBoundary());}
    if(switchSource){if(!switchSource.validCaller())throw Error('desktop_account_forbidden');saveDesktopModelSource(desktopProfile,switchSource.source,switchSource.chatgpt);}
-   if(quitAction&&!updateStopping)app.relaunch();
+   if(quitAction&&!updateStopping){
+    if(process.platform==='darwin'&&quitAction==='restart')app.relaunch({execPath:'/usr/bin/open',args:['-n','-a',bundle,'--args',...process.argv.slice(1)]});
+    else app.relaunch();
+   }
   }catch(error){if(updateStopping)updateFailed('update_service_stopped');quitPending=false;quitAction=undefined;switchSource=undefined;connectionError=accountCode(error);accountChanged();void showError('本机账号或来源设置未能保存，原设置已保留。请核对后重试。');return;}
   if(windowsUpdater&&updateStopping){
    if(windowsInstall)return;
