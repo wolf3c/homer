@@ -92,7 +92,7 @@ function TaskSection({archived,activeTaskId,connected,read,tasks,tail,running,on
  </section>;
 }
 
-function TaskList({activeTaskId,connected,refreshKey,running,onReference,onOpen,location,onLocated,archiveScope}:ListProps&{archiveScope?:{threadId:string;readEpoch:string}}){
+function TaskList({activeTaskId,connected,refreshKey,running,onReference,onOpen,location,onLocated,archiveScope,recentEpoch,overviewRevision}:ListProps&{archiveScope?:{threadId:string;readEpoch:string};recentEpoch?:string;overviewRevision?:number}){
  const [archived,setArchived]=useState(false);
  const list=useRef<HTMLDivElement>(null);
  const beforeArchive=useRef<ReturnType<typeof readAnchor>>(null);
@@ -108,6 +108,7 @@ function TaskList({activeTaskId,connected,refreshKey,running,onReference,onOpen,
  const [archiveNotice,setArchiveNotice]=useState('');
  const [archiveRefresh,setArchiveRefresh]=useState(0);
  const [archiveRevisions,setArchiveRevisions]=useState<ReadonlyMap<string,number>>(()=>new Map());
+ const latestOverviewRevision=useRef(0);
  const listRefreshKey=useMemo(()=>({refreshKey,archiveRefresh}),[refreshKey,archiveRefresh]);
 
  function isVisible(tail:HTMLElement|null){
@@ -145,7 +146,8 @@ function TaskList({activeTaskId,connected,refreshKey,running,onReference,onOpen,
   const focus=document.activeElement;
   const archiveFocused=focus instanceof HTMLElement&&archiveGroup.current?.contains(focus)&&isVisible(focus);
   return !target&&!archiveFocused&&!(archived&&isVisible(archiveToggle.current))&&isVisible(currentTail.current);
- },captureAnchor);
+ },captureAnchor,recentEpoch,overviewRevision);
+ latestOverviewRevision.current=Math.max(overviewRevision??0,current.data?.revision??0);
  const history=useTaskStatusData(true,archived,connected,listRefreshKey,()=>!target&&isVisible(archiveTail.current),captureAnchor);
  const wakeCurrent=current.wake,wakeHistory=history.wake;
  const currentReady=!!(current.data||current.failure);
@@ -175,18 +177,26 @@ function TaskList({activeTaskId,connected,refreshKey,running,onReference,onOpen,
   void(async()=>{
    try{
     const taskId=location.taskId;
-    const {historyState,creationOrder}=await read<TaskDetail>('/api/tasks/'+encodeURIComponent(taskId)+'/summary');
-    if(!historyState||!creationOrder||!Number.isSafeInteger(creationOrder+1))throw Error('task_location_unavailable');
-    const data=await read<TaskOverview>('/api/tasks/list/'+historyState+'/before/'+(creationOrder+1));
-    if(signal.aborted||!data.tasks.some(task=>task.id===taskId))throw Error('task_location_unavailable');
+    let data:TaskOverview;
+    if(recentEpoch){
+     data=await read<TaskOverview>('/api/tasks/list/around/'+encodeURIComponent(taskId));
+     if(data.readEpoch!==recentEpoch||!Number.isSafeInteger(data.revision)||data.revision!<latestOverviewRevision.current)
+      throw Error('task_location_unavailable');
+    }else{
+     const {historyState,creationOrder}=await read<TaskDetail>('/api/tasks/'+encodeURIComponent(taskId)+'/summary');
+     if(!historyState||!creationOrder||!Number.isSafeInteger(creationOrder+1))throw Error('task_location_unavailable');
+     data=await read<TaskOverview>('/api/tasks/list/'+historyState+'/before/'+(creationOrder+1));
+    }
+    const view=data.tasks.find(task=>task.id===taskId)?.historyState;
+    if(signal.aborted||!view)throw Error('task_location_unavailable');
     if(!target)locationAnchor.current=readAnchor(archived);
     locateFocus.current=taskId;
-    setTarget({view:historyState,data});
+    setTarget({view,data});
    }catch{if(!signal.aborted||signal.reason==='task_location_timeout')setLocationError(true);}
    finally{clearTimeout(timeout);if(!signal.aborted||signal.reason==='task_location_timeout')onLocated?.();}
   })();
   return()=>{clearTimeout(timeout);controller.abort();};
- },[connected,currentReady,location]);
+ },[connected,currentReady,location,recentEpoch]);
 
  useLayoutEffect(()=>{
   if(locateFocus.current&&focusTask(locateFocus.current))locateFocus.current=undefined;
@@ -212,10 +222,10 @@ function TaskList({activeTaskId,connected,refreshKey,running,onReference,onOpen,
 
  useLayoutEffect(()=>{
   const saved=anchor.current;anchor.current=null;
-  if(saved&&list.current?.scrollTop===saved.scrollTop)restoreAnchor(saved);
+  if(saved&&list.current?.scrollTop===saved.scrollTop)restoreAnchor(saved,!!recentEpoch);
   wakeCurrent();
   wakeHistory();
- },[current.data,history.data,current.reading,history.reading,archived,wakeCurrent,wakeHistory]);
+ },[current.data,history.data,current.reading,history.reading,archived,wakeCurrent,wakeHistory,recentEpoch]);
 
  useLayoutEffect(()=>{
   if(!archived&&beforeArchive.current){
@@ -307,7 +317,9 @@ export function TaskStatusPopover({state,activeTaskId,connected,refreshKey,aside
  const running=useMemo(()=>state.runningTaskIds&&new Set(state.runningTaskIds),[state.runningTaskIds]);
  const count=connected?running?.size:undefined;
  const title=count===undefined?(running?'工作状态，运行数量待核实':'工作状态'):count?'工作状态，'+count+' 项事项运行中':'工作状态，无运行中事项';
- const content=<TaskList activeTaskId={activeTaskId} key={state.threadId+':'+(state.history?.readEpoch??'legacy')} connected={connected} refreshKey={state.taskOverviewRevision??refreshKey}
+ const recentEpoch=state.features?.taskRecentOrder===1?state.history?.readEpoch:undefined;
+ const content=<TaskList activeTaskId={activeTaskId} key={state.threadId+':'+(state.history?.readEpoch??'legacy')+':'+(recentEpoch?'recent':'created')}
+  connected={connected} refreshKey={state.taskOverviewRevision??refreshKey} recentEpoch={recentEpoch} overviewRevision={state.taskOverviewRevision}
   archiveScope={state.features?.taskArchive&&state.history&&state.threadId?{threadId:state.threadId,readEpoch:state.history.readEpoch}:undefined}
   running={running} onOpen={onOpen&&((task,trigger)=>{if(!wide)setPopupOpen(false);onOpen(task,wide?trigger:document.getElementById('task-status-trigger')??trigger);})} location={scopedLocation} onLocated={onLocated} onReference={onReference&&((ref)=>{
    if(onReference(ref)&&!wide){focusComposer.current=true;setPopupOpen(false);}

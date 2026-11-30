@@ -584,7 +584,7 @@ export function homerWebBridge(app: Homer,{draftUpload=true}:{draftUpload?:boole
           if(receipt)activity.finalText=app.liveReceiptText(receipt);
         }
         return {...current,threadId,messages:recent.messages,queue:queue.items,artifacts,inactiveInteractions,work:[],interactions,elicitationInteractions,elicitationReceipt,conversationView:CONVERSATION_VIEW,acceptedRequestIds:[],processNodes:[],taskOverviewRevision:pageReader().taskOverviewRevision,
-        queueDispatch:app.inputs.dispatchSummary(),runningTaskIds:app.runningTaskIds?.(),features:{draftUpload,taskOverview:true,taskConversation:1,taskArchive:1,taskReference:1,scheduleReference:1,workerEventCards:1,queueDispatch:1,queueSources:1,nativeQuestionAnswers:1,previewReferences:1,previewReferenceCollections:2},upgrade:{phase:'running'},
+        queueDispatch:app.inputs.dispatchSummary(),runningTaskIds:app.runningTaskIds?.(),features:{draftUpload,taskOverview:true,taskRecentOrder:1,taskConversation:1,taskArchive:1,taskReference:1,scheduleReference:1,workerEventCards:1,queueDispatch:1,queueSources:1,nativeQuestionAnswers:1,previewReferences:1,previewReferenceCollections:2},upgrade:{phase:'running'},
         history:{protocol:3,readEpoch:app.webReadEpoch,page:pageInfo,moreQueue:queue.after,moreInteractions:pending.after}};
         };
         return app.receptionTimings?app.receptionTimings.measure('state_history',build):build();
@@ -598,7 +598,8 @@ export function homerWebBridge(app: Homer,{draftUpload=true}:{draftUpload?:boole
     taskOverview:{
       ...(app.archiveTaskFromWeb?{archive:async input=>app.archiveTaskFromWeb(input)}:{}),
       list:async page=>{
-        const overview=readTaskOverview(app.store.db,page);
+        const scope=page?.recent||page?.around?{readEpoch:app.webReadEpoch,revision:pageReader().taskOverviewRevision}:undefined;
+        const overview=readTaskOverview(app.store.db,page,undefined,scope);
         for(const task of overview.tasks){
           if(task.historyState==='visible'&&task.workers.some(worker=>app.isWorkerExecuting?.(worker.run)===true))task.hasExecutingWorker=true;
         }

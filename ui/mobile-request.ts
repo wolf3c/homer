@@ -1,4 +1,4 @@
-import {webChatPost,webMediaRoute} from '../src/web-contract.js';
+import {webChatPost,webMediaRoute,webTaskListRoute} from '../src/web-contract.js';
 import {mobileCall} from './mobile-connection.js';
 export async function mobileFetch(request:Request):Promise<Response>{
  const target=new URL(request.url),{pathname:path,search,searchParams}=target,post=request.method==='POST'?webChatPost(path):undefined,media=webMediaRoute(request.method,target);
@@ -12,9 +12,10 @@ export async function mobileFetch(request:Request):Promise<Response>{
    op='media.upload';status=201;input={threadId:request.headers.get('x-homer-thread'),requestId:request.headers.get('x-homer-request'),uploadId:request.headers.get('x-homer-upload'),filename:decodeURIComponent(request.headers.get('x-homer-filename')??''),data};
   }else if(request.method==='GET'){
    let match:RegExpMatchArray|null;
+   const list=webTaskListRoute(path);
    if(path==='/api/history/state')op='history.state';
    else if(path==='/api/tasks')op='tasks.list';
-   else if((match=path.match(/^\/api\/tasks\/list\/(visible|archived)(?:\/before\/([1-9]\d{0,15}))?$/))){op='tasks.list';input={view:match[1],...(match[2]?{before:Number(match[2])}:{})};}
+   else if(list){op='tasks.list';input=list;}
    else if((match=path.match(/^\/api\/tasks\/([\w:-]+)\/execution\/([\w:-]+)(?:\/(before|calls)\/([A-Za-z0-9_-]+))?$/))){op=match[3]==='calls'?'tasks.call':'tasks.execution';input={taskId:match[1],runId:match[2],...(match[3]==='calls'?{callKey:match[4]}:{before:match[4]})};}
    else if((match=path.match(/^\/api\/tasks\/([\w:-]+)\/workers\/([\w:-]+)(?:\/(?:after\/(\d+)|messages\/([\w:-]+)\/(\d+)))?$/))){op='tasks.detail';input={id:match[1],workerId:match[2],...(match[3]!==undefined?{after:Number(match[3])}:{}),...(match[4]!==undefined?{messageId:match[4],offset:Number(match[5])}:{})};}
    else if((match=path.match(/^\/api\/tasks\/([\w:-]+)(?:\/(summary|progress|origin)(?:\/([\w:-]+))?)?$/))){op='tasks.'+(match[2]??'detail');input={id:match[1],messageId:match[3]};}

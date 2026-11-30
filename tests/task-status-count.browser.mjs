@@ -20,12 +20,12 @@ const archived=task('archived',{title:'去年报价',creationOrder:70,state:'pau
 const olderTitle='需要完整阅读的已归档事项标题'.repeat(4);
 let snapshot={tasks:[ordinary,mixed,stopping],nextCursor:50},fail=false;
 const paths=[],archivePath='/api/tasks/list/archived';
-let historyMode='normal',releaseArchive,liveTasks,failedPath,beforeLiveRead;
+let historyMode='normal',releaseArchive,liveTasks,failedPath,beforeLiveRead,recentTasks,recentRevision=1;
 
 try{
  const {chromium}=await import(process.env.HOMER_PLAYWRIGHT_MODULE??'playwright-core');
  const entry=`import React,{useState} from 'react';import {createRoot} from 'react-dom/client';import {MessageCircle,Settings,PanelRight} from 'lucide-react';import {TaskStatusPopover} from './ui/task-status';import './ui/homer-styles.css';
- function Fixture(){const [connection,setConnection]=useState(true),[state,setState]=useState({threadId:'synthetic',interactions:[]}),[aside,setAside]=useState(null),[pinned,setPinned]=useState(true);window.statusFixture={update:(connected=true,taskOverviewRevision)=>{setConnection(connected);setState(s=>({...s,taskOverviewRevision}));}};return <div className="conversation-workspace" style={{height:"100dvh"}}><div className="conversation conversation-panel"><header className="conversation-header"><span>荷马</span><div className="header-actions"><button aria-label="聊天"><MessageCircle/></button><button aria-label="设置"><Settings/></button><TaskStatusPopover wide={innerWidth>=700} pinned={pinned} onPinnedChange={setPinned} previewModal={false} state={state} refreshKey={state} connected={connection} asideContainer={aside} onBeforeLayoutChange={()=>{}}/><button aria-label="侧栏"><PanelRight/></button></div></header><main style={{padding:24,color:'#67645f'}}>合成任务验证 · 实际产品组件与读取逻辑</main></div><div className="status-aside-slot" ref={setAside}/></div>};createRoot(document.getElementById('root')).render(<Fixture/>);`;
+ function Fixture(){const [connection,setConnection]=useState(true),[state,setState]=useState({threadId:'synthetic',interactions:[]}),[aside,setAside]=useState(null),[pinned,setPinned]=useState(true),[location,setLocation]=useState();window.statusFixture={revision:state.taskOverviewRevision,update:(connected=true,taskOverviewRevision,recent)=>{setConnection(connected);setState(s=>({...s,taskOverviewRevision,...(recent===undefined?{}:{features:recent?{taskRecentOrder:1}:{},history:{readEpoch:'epoch-fixture'}})}));},locate:taskId=>setLocation({taskId,threadId:'synthetic',readEpoch:'epoch-fixture'})};return <div className="conversation-workspace" style={{height:"100dvh"}}><div className="conversation conversation-panel"><header className="conversation-header"><span>荷马</span><div className="header-actions"><button aria-label="聊天"><MessageCircle/></button><button aria-label="设置"><Settings/></button><TaskStatusPopover wide={innerWidth>=700} pinned={pinned} onPinnedChange={setPinned} previewModal={false} state={state} location={location} onLocated={()=>setLocation(undefined)} refreshKey={state} connected={connection} asideContainer={aside} onBeforeLayoutChange={()=>{}}/><button aria-label="侧栏"><PanelRight/></button></div></header><main style={{padding:24,color:'#67645f'}}>合成任务验证 · 实际产品组件与读取逻辑</main></div><div className="status-aside-slot" ref={setAside}/></div>};createRoot(document.getElementById('root')).render(<Fixture/>);`;
  await build({stdin:{contents:entry,resolveDir:process.cwd(),sourcefile:'task-count-fixture.tsx',loader:'tsx'},bundle:true,outfile:join(scratch,'app.js'),platform:'browser',format:'esm',jsx:'automatic',logLevel:'silent'});
  const assets=new Map([['/',Buffer.from('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><link rel="stylesheet" href="/app.css"><div id="root"></div><script type="module" src="/app.js"></script>')],['/app.js',await readFile(join(scratch,'app.js'))],['/app.css',await readFile(join(scratch,'app.css'))]]);
  server=createServer((req,res)=>{res.setHeader('Content-Type',req.url==='/'?'text/html; charset=utf-8':req.url==='/app.css'?'text/css':'text/javascript');if(assets.has(req.url))res.end(assets.get(req.url));else{res.statusCode=404;res.end();}});
@@ -36,6 +36,22 @@ try{
   const url=new URL(route.request().url()),path=url.pathname;
   if(url.origin!==origin||route.request().method()!=='GET'){errors.push('unexpected_request');return route.abort();}
   if(!path.startsWith('/api/'))return route.continue();paths.push(path);
+  if(recentTasks){
+   const match=path.match(/^\/api\/tasks\/list\/visible\/recent(?:\/before\/(\d+)-(\d+))?$/);
+   if(path.startsWith('/api/tasks/list/around/')){
+    const id=path.slice('/api/tasks/list/around/'.length),item=recentTasks.find(t=>t.id===id);
+    const revision=recentRevision;
+    await beforeLiveRead?.(path);
+    return route.fulfill({json:{tasks:item?[item]:[],revision,readEpoch:'epoch-fixture'}});
+   }
+   if(match){
+    await beforeLiveRead?.(path);
+    if(match[1]&&Number(match[1])!==recentRevision)return route.fulfill({status:409,json:{error:'task_overview_cursor_stale'}});
+    const start=Number(match[2]??0),end=start+20;
+    return route.fulfill({json:{tasks:recentTasks.slice(start,end),revision:recentRevision,readEpoch:'epoch-fixture',
+     nextRecentCursor:recentTasks.length>end?recentRevision+'-'+end:undefined}});
+   }
+  }
   if(liveTasks){
    const match=path.match(/^\/api\/tasks(?:\/list\/(visible|archived)(?:\/before\/(\d+))?)?$/);
    if(!match){errors.push('unexpected_read '+path);return route.abort();}
@@ -301,6 +317,55 @@ try{
  liveTasks[0].title='重连后核对的事项';
  await revision(1);
  await current.getByText('重连后核对的事项',{exact:true}).waitFor();
+ // Enable the new contract on the same component after exercising the old host paths.
+ liveTasks=Array.from({length:220},(_,i)=>task('recent-'+i,{creationOrder:220-i,workers:[]}));
+ recentTasks=[...liveTasks];
+ const startRecent=paths.length;
+ await page.evaluate(()=>window.statusFixture.update(true,1,true));
+ const recentHead='/api/tasks/list/visible/recent';
+ await current.locator('[data-todo-id="recent-19"]').waitFor();
+ ok(paths.slice(startRecent).includes(recentHead),'host capability selects the recent list path');
+ for(let i=40;i<=200;i+=20){await bottom();await rows.nth(i-1).waitFor();}
+ await scrollList.evaluate(el=>{const row=el.querySelector('[data-todo-id="recent-10"]');el.scrollTop+=row.getBoundingClientRect().top-el.getBoundingClientRect().top+1;});
+ const movedAnchorOffset=await offset('recent-10');
+ assert.ok(movedAnchorOffset<=0&&movedAnchorOffset>=-2,'the moved item is the first partly visible row');
+ recentTasks.unshift(recentTasks.splice(10,1)[0]);
+ recentRevision=2;
+ let invalidateRefresh=true;
+ beforeLiveRead=path=>{
+  if(path===recentHead+'/before/2-40'&&invalidateRefresh){
+   invalidateRefresh=false;
+   recentRevision=3;
+   recentTasks.unshift(recentTasks.pop());
+  }
+ };
+ const invalidatedAt=paths.length;
+ await revision(2);
+ await page.waitForFunction(()=>document.querySelector('[data-todo-id]')?.dataset.todoId==='recent-219');
+ ok(paths.slice(invalidatedAt).filter(path=>path===recentHead).length===2&&await rows.count()===200,'deep refresh restarts automatically after a stale cursor without another state frame');
+ assert.deepEqual(await rows.evaluateAll(nodes=>nodes.map(row=>row.dataset.todoId)),recentTasks.slice(0,200).map(t=>t.id));
+ const afterMove=await offset('recent-10');
+ ok(Math.abs(afterMove-movedAnchorOffset)<=1,'refresh retains the anchor after it moves to the head ('+movedAnchorOffset+' to '+afterMove+' px)');
+ beforeLiveRead=undefined;
+ await page.evaluate(()=>window.statusFixture.locate('recent-210'));
+ const back=panel.getByRole('button',{name:'返回事项列表'});
+ await back.waitFor();
+ ok(await panel.locator('[data-todo-id="recent-210"]').count()===1&&paths.at(-1)==='/api/tasks/list/around/recent-210','deep reference uses one ID read');
+ await back.click();
+ let releaseLocation,enterLocation;
+ const locationEntered=new Promise(resolve=>{enterLocation=resolve;});
+ beforeLiveRead=path=>path==='/api/tasks/list/around/recent-211'?new Promise(resolve=>{releaseLocation=resolve;enterLocation();}):undefined;
+ const locationRead=page.waitForRequest(r=>new URL(r.url()).pathname==='/api/tasks/list/around/recent-211');
+ await page.evaluate(()=>window.statusFixture.locate('recent-211'));
+ await locationRead;
+ await locationEntered;
+ recentRevision=4;
+ await revision(4);
+ await page.waitForFunction(()=>window.statusFixture.revision===4);
+ releaseLocation();
+ await panel.getByText('暂时无法定位所引用的事项。').waitFor();
+ ok(await back.count()===0,'a known newer revision blocks a delayed location response in the same epoch');
+ beforeLiveRead=undefined;
  ok(errors.length===0,'no page errors or business writes');
 }catch(error){errors.push(String(error.stack??error));process.exitCode=1;}
 finally{await writeFile(join(destination,'browser-results.json'),JSON.stringify({synthetic:true,checks,errors,performance:performanceEvidence,realBrowserVerified:checks.length>0&&errors.length===0},null,2));await browser?.close();await new Promise(done=>server?server.close(done):done());await rm(scratch,{recursive:true,force:true});}

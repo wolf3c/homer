@@ -6,10 +6,10 @@ type ReadMode='refresh'|'append';
 
 export function useTaskStatusData(
  archived:boolean, enabled:boolean, connected:boolean, refreshKey:unknown,
- canAppend:()=>boolean, beforeCommit:()=>void,
+ canAppend:()=>boolean, beforeCommit:()=>void, readEpoch?:string, knownRevision?:number,
 ){
- const options=useRef({canAppend,beforeCommit});
- options.current={canAppend,beforeCommit};
+ const options=useRef({canAppend,beforeCommit,knownRevision});
+ options.current={canAppend,beforeCommit,knownRevision};
  const [data,setData]=useState<TaskOverview|null>(null);
  const [failure,setFailure]=useState<ReadMode|null>(null);
  const [reading,setReading]=useState<ReadMode|null>(null);
@@ -23,7 +23,7 @@ export function useTaskStatusData(
  const wake=useCallback(function wake(){
   const current=life.current;
   if(!current.active||document.hidden||current.controller||current.failure==='refresh')return;
-  const tailVisible=!current.failure&&current.data?.nextCursor!==undefined&&(current.retryAppend||options.current.canAppend());
+  const tailVisible=!current.failure&&!!current.data&&(current.data.nextRecentCursor??current.data.nextCursor)!==undefined&&(current.retryAppend||options.current.canAppend());
   const mode:ReadMode=current.dirty&&!(current.preferAppend&&tailVisible)?'refresh':'append';
   if(mode==='append'&&!tailVisible){clearTimeout(current.timer);return;}
   clearTimeout(current.timer);
@@ -38,54 +38,82 @@ export function useTaskStatusData(
    const controller=new AbortController();
    current.controller=controller;
    setReading(mode);
-   async function read(before?:number):Promise<TaskOverview>{
-    const path=!archived&&before===undefined?'/api/tasks'
-     : `/api/tasks/list/${archived?'archived':'visible'}${before===undefined?'':'/before/'+before}`;
+   let invalidated=false;
+   async function read(before?:number|string):Promise<TaskOverview>{
+    const path=readEpoch?'/api/tasks/list/visible/recent'+(before===undefined?'':'/before/'+before)
+     :!archived&&before===undefined?'/api/tasks'
+      : `/api/tasks/list/${archived?'archived':'visible'}${before===undefined?'':'/before/'+before}`;
     const timeout=setTimeout(()=>controller.abort('task_status_timeout'),15000);
     try{
      const response=await connectionFetch(path,{signal:controller.signal});
-     if(!response.ok)throw Error('task_status_read_failed');
+     if(!response.ok){
+      if(readEpoch&&response.status===409){
+       const error=(await response.json().catch(()=>null))?.error;
+       invalidated=error==='task_overview_cursor_stale'||error==='history_epoch_changed';
+      }
+      throw Error('task_status_read_failed');
+     }
      const page:TaskOverview=await response.json();
      if(!Array.isArray(page.tasks)||page.nextCursor!==undefined&&
         (!Number.isSafeInteger(page.nextCursor)||page.nextCursor<1||
-         (before!==undefined&&page.nextCursor>=before)))throw Error('task_status_invalid_page');
+         (typeof before==='number'&&page.nextCursor>=before)))throw Error('task_status_invalid_page');
+     if(readEpoch&&(page.nextCursor!==undefined||typeof page.readEpoch!=='string'||!Number.isSafeInteger(page.revision)||
+        page.nextRecentCursor!==undefined&&(!/^[A-Za-z0-9_-]{1,256}$/.test(page.nextRecentCursor)||page.nextRecentCursor===before)))throw Error('task_status_invalid_page');
      controller.signal.throwIfAborted();
      return page;
     }finally{clearTimeout(timeout);}
    }
    try{
     const tasks=new Map(mode==='append'?previous!.tasks.map(task=>[task.id,task]):[]);
-    const oldTail=mode==='refresh'?previous?.tasks.at(-1)?.creationOrder:undefined;
-    let page=await read(mode==='append'?previous!.nextCursor:undefined);
+    const oldTail=mode==='refresh'&&!readEpoch?previous?.tasks.at(-1)?.creationOrder:undefined;
+    const oldCount=mode==='refresh'&&readEpoch?previous?.tasks.length:undefined;
+    let page=await read(mode==='append'?previous!.nextRecentCursor??previous!.nextCursor:undefined);
+    const revision=mode==='append'?previous?.revision:page.revision;
     for(;;){
+     if(readEpoch&&(page.readEpoch!==readEpoch||page.revision!==revision||page.revision!<Math.max(options.current.knownRevision??0,previous?.revision??0))){
+      invalidated=true;
+      throw Error('task_overview_cursor_stale');
+     }
      for(const task of page.tasks)tasks.set(task.id,task);
-     if(oldTail===undefined||page.nextCursor===undefined||page.nextCursor<=oldTail)break;
-     page=await read(page.nextCursor);
+     if(readEpoch){
+      if(!page.nextRecentCursor||oldCount===undefined||tasks.size>=oldCount)break;
+      page=await read(page.nextRecentCursor);
+     }else{
+      if(oldTail===undefined||page.nextCursor===undefined||page.nextCursor<=oldTail)break;
+      page=await read(page.nextCursor);
+     }
     }
     if(current.controller!==controller)return;
     options.current.beforeCommit();
-    current.data={tasks:[...tasks.values()],nextCursor:page.nextCursor};
+    current.data={...page,tasks:[...tasks.values()]};
     setData(current.data);
     if(mode==='refresh'){
      current.preferAppend=true;
      setStale(false);
-     if(current.failure==='append'&&page.nextCursor===undefined){current.failure=null;setFailure(null);}
+     if(current.failure==='append'&&(page.nextRecentCursor??page.nextCursor)===undefined){current.failure=null;setFailure(null);}
     }
    }catch{
     if(current.controller!==controller)return;
-    current.failure=mode;
-    setFailure(mode);
-    if(mode==='refresh')setStale(true);
+    if(invalidated){
+     current.failure=null;
+     current.dirty=true;
+     setFailure(null);
+    }else{
+     current.failure=mode;
+     setFailure(mode);
+     if(mode==='refresh')setStale(true);
+    }
    }finally{
     if(current.controller===controller){
      current.controller=null;
      if(mode==='refresh')current.lastRefresh=Date.now();
      setReading(null);
+     if(invalidated)wake();
      // The component checks the tail again after the new rows are laid out.
     }
    }
   },wait);
- },[archived]);
+ },[archived,readEpoch]);
 
  useLayoutEffect(()=>{
   const current=life.current;

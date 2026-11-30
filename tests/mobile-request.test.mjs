@@ -85,3 +85,17 @@ test('schedule center uses the same authenticated read operation over device tra
  }
  assert.deepEqual(f.calls,[{op:'schedules.read',input:list},{op:'schedules.read',input:detail}]);
 });
+
+test('recent list and ID location use the same paired read operation as legacy pages',async()=>{
+ const f=fixture();
+ for(const path of ['visible/recent','visible/recent/before/dGVzdA','around/task-id']){
+  assert.equal((await f.fetch(new Request('https://localhost/api/tasks/list/'+path))).status,200);
+ }
+ assert.deepEqual(f.calls,[
+  {op:'tasks.list',input:{recent:true}},{op:'tasks.list',input:{recent:true,cursor:'dGVzdA'}},{op:'tasks.list',input:{around:'task-id'}},
+ ]);
+ const stale=fixture(()=>{throw Error('task_overview_cursor_stale');});
+ const response=await stale.fetch(new Request('https://localhost/api/tasks/list/visible/recent/before/dGVzdA'));
+ assert.equal(response.status,409);
+ assert.deepEqual(await response.json(),{error:'task_overview_cursor_stale'});
+});

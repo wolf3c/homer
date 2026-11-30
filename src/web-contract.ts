@@ -22,6 +22,14 @@ export function webChatPost(path:string):{op:string;status:number;id?:string}|un
   const match=path.match(/^\/api\/interactions\/([\w-]{1,100})$/);
   return match?{op:'interactions.respond',status:202,id:match[1]}:undefined;
 }
+export function webTaskListRoute(path:string):import('./task-overview.js').OverviewPage|undefined{
+  const recent=path.match(/^\/api\/tasks\/list\/visible\/recent(?:\/before\/([A-Za-z0-9_-]{1,256}))?$/);
+  if(recent)return {recent:true,...(recent[1]?{cursor:recent[1]}:{})};
+  const around=path.match(/^\/api\/tasks\/list\/around\/([\w:-]{1,100})$/);
+  if(around)return {around:around[1]!};
+  const page=path.match(/^\/api\/tasks\/list\/(visible|archived)(?:\/before\/([1-9]\d{0,15}))?$/);
+  if(page)return {view:page[1]==='archived'?'archived':'visible',...(page[2]?{before:Number(page[2])}:{})};
+}
 export function webMediaRoute(method:string|undefined,target:URL){
   const match=target.pathname.match(/^\/api\/media\/([\w:-]{1,100})\/(asset-[a-f0-9-]{36})\/([1-9]\d{0,7})(?:\/(origin|reveal)|\/resource\/([^/]+))?$/);
   if(!match||match[5]&&method!=='GET'||target.search&&(method!=='GET'||target.search!=='?preview=voice'||match[4]||match[5]))return;
@@ -64,7 +72,7 @@ export type WebState = {
   // Current host observation only; never reconstruct it from legacy message text.
   modelFailure?:{messageId:string;code:'engine_quota_insufficient'|'engine_rate_limited'|'engine_authentication_failed'|'engine_account_status_unconfirmed'|'engine_model_unavailable'|'main_turn_failed';source?:'codex'|'website'};
   processNodes?: import('./main-process.js').ProcessNode[];
-  features?:{draftUpload?:boolean;taskOverview?:boolean;taskConversation?:1;taskArchive?:1;taskReference?:1;scheduleReference?:1;workerExecution?:1;workerEventCards?:1;queueDispatch?:1;queueSources?:1;nativeQuestionAnswers?:1;previewReferences?:1;previewReferenceCollections?:1|2};
+  features?:{draftUpload?:boolean;taskOverview?:boolean;taskRecentOrder?:1;taskConversation?:1;taskArchive?:1;taskReference?:1;scheduleReference?:1;workerExecution?:1;workerEventCards?:1;queueDispatch?:1;queueSources?:1;nativeQuestionAnswers?:1;previewReferences?:1;previewReferenceCollections?:1|2};
   runningTaskIds?:string[];
   threadId: string; messages: import('./conversation-projection.js').DisplayMessage[]; isRunning: boolean; activeMessageId: string | null;
   queue?: (QueuedInput & Partial<import('./conversation-projection.js').DisplayQueueInput>)[];generation?:MainGeneration|null;

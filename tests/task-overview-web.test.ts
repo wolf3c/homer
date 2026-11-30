@@ -31,3 +31,21 @@ test('task overview routes require loopback Host/Origin, offer GET only and neve
   assert.equal(summaries,1);assert.equal(origins,1);
  }finally{await server.close();}
 });
+
+test('recent and around task routes use the existing read boundary and preserve stale-cursor errors',async()=>{
+ const seen:unknown[]=[];
+ const denied=async()=>{throw Error('forbidden_call');};
+ const bridge:WebBridge={submit:denied,respond:denied,taskOverview:{
+  detail:denied,list:async page=>{seen.push(page);if(page?.cursor)throw Error('task_overview_cursor_stale');return {tasks:[]};},
+ }};
+ const server=await createWebServer({bridge,port:0});
+ try{
+  const list=server.url+'/api/tasks/list/';
+  for(const path of ['visible/recent','around/task-id'])assert.equal((await fetch(list+path)).status,200);
+  const stale=await fetch(list+'visible/recent/before/dGVzdA');
+  assert.equal(stale.status,409);
+  assert.deepEqual(await stale.json(),{error:'task_overview_cursor_stale'});
+  assert.equal((await fetch(list+'around/task-id',{headers:{Origin:'https://untrusted.example'}})).status,403);
+  assert.deepEqual(seen,[{recent:true},{around:'task-id'},{recent:true,cursor:'dGVzdA'}]);
+ }finally{await server.close();}
+});

@@ -173,3 +173,38 @@ test('the list omits display-only flags while detail retains uncertain operation
   assert.equal(recovery!.receipts[0]?.messageId,reply.messageId);
  }finally{f.close();}
 });
+
+test('recent pages rank all historical starts, fence changed cursors and locate the current group by ID',async()=>{
+ const f=overviewFixture();try{
+  const {db}=f.store,reader=new WebHistoryPages(f.history,new MainProcessHistory(db),f.inputs);
+  const {homerWebBridge}=await import('../src/web-homer.js');
+  const app={store:f.store,webReadEpoch:'epoch:recent',webHistoryPages:()=>reader,registerWebSurface(){}};
+  const list=homerWebBridge(app as unknown as import('../src/service.js').Homer).taskOverview!.list;
+  db.prepare('UPDATE tasks SET createdAt=1 WHERE id=?').run(f.taskId);
+  const worker=f.open('first'),run=f.tasks.claim(worker.runId)!;
+  f.tasks.failRun(run.id,run.epoch,'engine_spawn_failed');
+  db.prepare('UPDATE runs SET startedAt=100 WHERE id=?').run(run.id);
+  const retry=f.tasks.workerMessage(f.actor,{operationId:'projection:retry',workerId:worker.workerId,text:'Retry'});
+  assert.equal(f.tasks.run(retry.runId!).startedAt,null);
+  const ids=Array.from({length:24},(_,i)=>f.tasks.createTask(f.actor,{operationId:'recent:'+i,goal:'Recent '+i}).taskId);
+  db.prepare('UPDATE tasks SET createdAt=100 WHERE id<>?').run(f.taskId);
+  const first=await list({recent:true});
+  assert.deepEqual(first.tasks.map(t=>t.id),ids.slice(4).reverse());
+  assert.ok(first.nextRecentCursor);
+  app.webReadEpoch='epoch:reconnected';
+  await assert.rejects(list({recent:true,cursor:first.nextRecentCursor}),{message:'history_epoch_changed'});
+  app.webReadEpoch='epoch:recent';
+  const next=await list({recent:true,cursor:first.nextRecentCursor});
+  assert.deepEqual(next.tasks.map(t=>t.id),[...ids.slice(0,4).reverse(),f.taskId]);
+  assert.equal(next.revision,first.revision);
+  assert.equal((await list({around:f.taskId})).tasks[0]?.id,f.taskId);
+  db.prepare('UPDATE runs SET startedAt=101 WHERE id=?').run(retry.runId!);
+  await assert.rejects(list({recent:true,cursor:first.nextRecentCursor}),{message:'task_overview_cursor_stale'});
+  assert.equal((await list({recent:true})).tasks[0]?.id,f.taskId);
+  db.prepare("UPDATE tasks SET historyState='archived' WHERE id IN (?,?)").run(f.taskId,ids[0]!);
+  assert.deepEqual((await list({view:'archived'})).tasks.map(t=>t.id),[ids[0],f.taskId]);
+  const located=await list({around:f.taskId});
+  assert.deepEqual(located.tasks.map(t=>t.historyState),['archived']);
+  assert.equal(located.readEpoch,'epoch:recent');
+ }finally{f.close();}
+});

@@ -40,7 +40,15 @@ export function createWebChat(bridge:WebBridge){
     return owner.archive(input);
    }
    if(op==='tasks.list'){
-    if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).some(k=>!['view','before'].includes(k))||input.view!==undefined&&!['visible','archived'].includes(input.view)||input.before!==undefined&&(!Number.isSafeInteger(input.before)||input.before<1))throw Error('task_overview_invalid');
+    if(!input||typeof input!=='object'||Array.isArray(input))throw Error('task_overview_invalid');
+    const keys=Object.keys(input);
+    const valid=input.around!==undefined?id(input.around)&&keys.length===1
+     :input.recent===true?keys.every(key=>key==='recent'||key==='cursor')&&
+       (input.cursor===undefined||typeof input.cursor==='string'&&/^[A-Za-z0-9_-]{1,256}$/.test(input.cursor))
+     :keys.every(key=>key==='view'||key==='before')&&
+       (input.view===undefined||['visible','archived'].includes(input.view))&&
+       (input.before===undefined||Number.isSafeInteger(input.before)&&input.before>=1);
+    if(!valid)throw Error('task_overview_invalid');
     return boundedRead(()=>owner.list(input));
    }
    if(op==='tasks.execution'||op==='tasks.call'){
