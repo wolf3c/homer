@@ -20,6 +20,7 @@ async function hostFixture(t,turn){
   onLocalDescription(fn){this.description=fn;} onLocalCandidate(fn){this.candidate=fn;} onStateChange(fn){this.change=fn;}
   onGatheringStateChange(fn){this.gathering=fn;}
   onIceStateChange(fn){this.ice=fn;}
+  iceState(){return this.iceStatus??'new';}
   getSelectedCandidatePair(){return {local:{type:'relay',address:'192.0.2.9',port:25001},remote:{type:'srflx',address:'198.51.100.7',port:54321}};}
   setRemoteDescription(){} addRemoteCandidate(){}
   close(){this.closed=true;}
@@ -28,7 +29,7 @@ async function hostFixture(t,turn){
   }
  }
  const rtcStub={PeerConnection:Peer,cleanup(){}};
- const signalStub=async(_address,_role,handle,closed)=>{const link={closed:false,call:async()=>({}),close(){this.closed=true;},emit:event=>handle(event),drop(){this.closed=true;closed();}};links.push(link);return link;};
+ const signalStub=async(_address,_role,handle,closed)=>{const link={closed:false,call:async()=>({}),close(){this.closed=true;},emit:event=>handle(event),drop(cause='transport'){this.closed=true;closed(cause);}};links.push(link);return link;};
  const source=(await build({entryPoints:['src/mobile-rtc.ts'],bundle:true,write:false,format:'cjs',platform:'node',logLevel:'silent',plugins:[{name:'transport-fixture',setup(b){
   b.onResolve({filter:/^node-datachannel$/},()=>({path:'rtc',namespace:'fake'}));
   b.onResolve({filter:/^node:fs$/},()=>({path:'fs',namespace:'fake'}));
@@ -122,7 +123,7 @@ async function phoneFixture(t){
  const source=(await build({stdin:{contents:'export * from "./ui/mobile-connection.ts";export {ConnectionEvents} from "./ui/web-connection-client.ts";',resolveDir:process.cwd()},bundle:true,write:false,format:'cjs',platform:'browser',logLevel:'silent',plugins:[{name:'local-signal',setup(b){
   b.onResolve({filter:/mobile-signaling\.js$/},()=>({path:'signal',namespace:'fake'}));b.onLoad({filter:/.*/,namespace:'fake'},()=>({contents:'export const openMobileSignal=signalStub'}));
  }}]})).outputFiles[0].text;
- const signalStub=async(_address,_role,handle,closed)=>{const link={closed:false,connects:0,call:async op=>{if(op==='connect')link.connects++;},close(){this.closed=true;},emit:event=>handle(event),drop(){closed();}};links.push(link);return link;};
+ const signalStub=async(_address,_role,handle,closed)=>{const link={closed:false,connects:0,call:async op=>{if(op==='connect')link.connects++;},close(){this.closed=true;},emit:event=>handle(event),drop(cause='transport'){this.closed=true;closed(cause);}};links.push(link);return link;};
  class Peer{constructor(){peers.push(this);}close(){this.closed=true;}}
  const window=new EventTarget(),document=new EventTarget(),module={exports:{}};document.querySelector=()=>({getAttribute:()=>'true'});
  window.ReactNativeWebView={postMessage:value=>messages.push(JSON.parse(value))};
@@ -155,4 +156,85 @@ test('phone handshake loss and session expiry both reuse the existing reconnect 
  const f=await phoneFixture(t);t.mock.timers.enable({apis:['setTimeout']});f.connect();await flush();
  await f.links[0].emit({type:'closed',sessionId:'expired'});assert.equal(f.peers[0].closed,true);t.mock.timers.tick(3000);await flush();assert.equal(f.peers.length,2);
  f.links[1].drop();t.mock.timers.tick(3000);await flush();assert.equal(f.peers.length,3);assert.deepEqual(f.calls,[]);
+});
+test('host lets connected ICE finish opening its data channel after signaling is lost',async t=>{
+ const f=await hostFixture(t,{get:async()=>[],networkChanged(){}});
+ const link=f.links[0];
+ await link.emit({type:'session',sessionId:'ready'});
+ await link.emit({type:'session',sessionId:'still-checking'});
+ f.peers[0].iceStatus='connected';
+ await link.emit({type:'closed',sessionId:'ready',reason:'peer_disconnected'});
+ assert.equal(f.peers[0].closed,false);
+ link.call=async()=>{throw Error('mobile_signal_session_closed');};
+ f.peers[0].candidate('candidate:secret 1 udp 1 192.0.2.9 25001 typ relay','0');
+ await flush();assert.equal(f.peers[0].closed,false);
+ link.drop();
+ assert.equal(f.peers[0].closed,false);
+ assert.equal(f.peers[1].closed,true);
+ f.peers[0].channel.open();
+ assert.equal(f.host.connected,true);
+});
+test('host keeps its original deadline and honors explicit close before the channel opens',async t=>{
+ t.mock.timers.enable({apis:['Date','setTimeout'],now:100000});
+ const f=await hostFixture(t,{get:async()=>[],networkChanged(){}});
+ const link=f.links[0];
+ await link.emit({type:'session',sessionId:'times-out'});
+ await link.emit({type:'session',sessionId:'explicit'});
+ for(const peer of f.peers)peer.iceStatus='completed';
+ await link.emit({type:'closed',sessionId:'times-out',reason:'expired'});
+ await link.emit({type:'closed',sessionId:'explicit',reason:'closed'});
+ assert.equal(f.peers[1].closed,true);
+ t.mock.timers.tick(29999);assert.equal(f.peers[0].closed,false);
+ t.mock.timers.tick(1);assert.equal(f.peers[0].closed,true);
+});
+test('callbacks from a disconnected peer cannot act on its replacement',async t=>{
+ const f=await hostFixture(t,{get:async()=>[],networkChanged(){}});
+ const link=f.links[0],event={type:'session',sessionId:'reused'};
+ await link.emit(event);
+ const oldPeer=f.peers[0];
+ let rejectSend;
+ link.call=()=>new Promise((resolve,reject)=>{rejectSend=reject;});
+ oldPeer.candidate('candidate:synthetic 1 udp 1 192.0.2.9 25001 typ relay','0');
+ f.host.disconnect();
+ await link.emit(event);
+ const replacement=f.peers[1];
+ rejectSend(Error('mobile_signal_unavailable'));
+ await flush();
+ assert.equal(replacement.closed,false);
+ oldPeer.channel.open();
+ oldPeer.channel.closedCallback();
+ oldPeer.change('closed');
+ assert.equal(replacement.closed,false);
+ assert.equal(f.host.connected,false);
+ replacement.channel.open();
+ assert.equal(f.host.connected,true);
+});
+test('phone can reach pairing approval after its signaling socket drops with connected ICE',async t=>{
+ const f=await phoneFixture(t);t.mock.timers.enable({apis:['setTimeout']});
+ f.connect();await flush();f.peers[0].iceConnectionState='connected';
+ f.links[0].drop();assert.equal(f.peers[0].closed,undefined);
+ f.open();await flush();
+ assert.ok(f.devices.state().pending);
+ assert.equal(f.api.mobileConnected(),false);
+ f.devices.approve(f.devices.state().pending.id,'合成手机');
+ t.mock.timers.tick(1500);await flush();
+ assert.equal(f.api.mobileConnected(),true);
+});
+test('phone still retries when signaling rejects a session with connected ICE',async t=>{
+ const f=await phoneFixture(t);t.mock.timers.enable({apis:['setTimeout']});
+ f.connect();await flush();f.peers[0].iceConnectionState='connected';
+ f.links[0].drop('protocol');
+ assert.equal(f.peers[0].closed,true);
+ t.mock.timers.tick(3000);await flush();assert.equal(f.peers.length,2);
+ f.peers[1].iceConnectionState='connected';
+ await f.links[1].emit({type:'closed',sessionId:'explicit',reason:'closed'});
+ assert.equal(f.peers[1].closed,true);
+});
+test('phone retries at the original deadline if data never opens after signaling loss',async t=>{
+ const f=await phoneFixture(t);t.mock.timers.enable({apis:['setTimeout']});
+ f.connect();await flush();f.peers[0].iceConnectionState='connected';
+ await f.links[0].emit({type:'closed',sessionId:'expired',reason:'peer_disconnected'});
+ t.mock.timers.tick(29999);assert.equal(f.peers[0].closed,undefined);
+ t.mock.timers.tick(1);assert.equal(f.peers[0].closed,true);
+ t.mock.timers.tick(3000);await flush();assert.equal(f.peers.length,2);
 });

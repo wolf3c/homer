@@ -1,4 +1,5 @@
 export type MobileRelay = {urls:string;username:string;credential:string};
+export type MeteredMobileRelay = MobileRelay & {expiresAt:number};
 const encoder=new TextEncoder();
 const base64url=/^[A-Za-z0-9_-]+$/;
 const dnsLabel='[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?';
@@ -9,6 +10,17 @@ export function mobileRelayConfig(urls:unknown,username:unknown,credential:unkno
     typeof username!=='string'||!/^\d{1,16}:[0-9a-f]{32}$/.test(username)||
     typeof credential!=='string'||!/^[A-Za-z0-9+/]{27}=$/.test(credential))return;
  return {urls,username,credential};
+}
+
+export function meteredMobileRelayConfig(value:unknown):MeteredMobileRelay|undefined{
+ if(!value||typeof value!=='object')return;
+ const {urls,username,credential,expiresAt}=value as Partial<MeteredMobileRelay>;
+ const now=Math.floor(Date.now()/1000);
+ if(urls!=='turns:global.relay.metered.ca:443?transport=tcp'||typeof expiresAt!=='number'||
+    !Number.isSafeInteger(expiresAt)||expiresAt<=now||expiresAt>now+3600||
+    typeof username!=='string'||!/^[\x21-\x7e]{1,128}$/.test(username)||
+    typeof credential!=='string'||!/^[\x21-\x7e]{1,128}$/.test(credential))return;
+ return {urls,username,credential,expiresAt};
 }
 
 // Yezi2 only forwards these envelopes. The pairing proof and the grant are bound
@@ -41,6 +53,7 @@ export async function requestMobileRelay(route:string,credential:string|undefine
    if(grant.length<39||grant.length>1024||!base64url.test(grant))return;
    try{
     const config=JSON.parse(new TextDecoder().decode(await open(key,grant,context('grant',route,session,proof))));
+    if(config&&typeof config==='object'&&'expiresAt' in config)return meteredMobileRelayConfig(config);
     return mobileRelayConfig(config?.urls,config?.username,config?.credential);
    }catch{return;}
   }};

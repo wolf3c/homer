@@ -144,6 +144,33 @@ test('desktop keeps UDP and makes an optional validated TLS 443 relay available 
  });
 });
 
+test('an independent short-lived Metered lease preserves UDP credentials and refreshes without sharing them',async t=>{
+ const mobileTurn={urls:'turns:global.relay.metered.ca:443?transport=tcp',username:'SyntheticMeteredUser',credential:'SyntheticMeteredPassword',expiresAt:400};
+ const {turn,calls}=fakeIssuer(t,()=>Response.json({...payload(),mobileTurn}));
+ assert.equal((await turn.get())[0]?.username,payload().iceServers[0]!.username);
+ assert.deepEqual(turn.mobileRelay,mobileTurn);
+ t.mock.timers.tick(240000);await flush();
+ assert.equal(calls.length,2,'refresh begins before the Metered credential expires');
+ t.mock.timers.tick(61000);
+ assert.equal(turn.mobileRelay,undefined,'an expired independent credential is never sent');
+ assert.equal((await turn.get())[0]?.relayType,'TurnUdp');
+});
+
+test('a warm relay lease reuses its scheduled refresh during repeated connects',async t=>{
+ const mobileTurn={urls:'turns:global.relay.metered.ca:443?transport=tcp',username:'SyntheticMeteredUser',credential:'SyntheticMeteredPassword',expiresAt:400};
+ const {turn,calls}=fakeIssuer(t,()=>Response.json({...payload(),mobileTurn}));
+ const timers=t.mock.method(globalThis,'setTimeout');
+ const first=await turn.get();
+ const scheduled=timers.mock.callCount();
+ t.mock.timers.tick(10000);
+ turn.networkChanged();
+ assert.ok((await Promise.all(Array.from({length:8},()=>turn.get()))).every(value=>value===first));
+ assert.equal(timers.mock.callCount(),scheduled);
+ assert.equal(calls.length,1);
+ t.mock.timers.tick(230000);await flush();
+ assert.equal(calls.length,2);
+});
+
 test('invalid optional mobile endpoints leave the existing UDP configuration usable',async t=>{
  for(const mobileTurnUrl of ['turn:relay.example.test:443?transport=tcp','turns:192.0.2.10:443?transport=tcp','turns:relay.example.test:5349?transport=tcp','turns:relay.example.test:443?transport=tcp&x=1']){
   await t.test(mobileTurnUrl,async t=>{

@@ -18,7 +18,9 @@ test('mobile discovers public candidates through the relay endpoint without rece
 test('mobile serializes fixed ICE fields even when WebKit toJSON omits usernameFragment',async()=>{
  const source=(await buildAsync({entryPoints:['ui/mobile-connection.ts'],bundle:true,write:false,format:'cjs',platform:'browser',logLevel:'silent',plugins:[{name:'candidate-transport',setup(build){
   build.onResolve({filter:/mobile-signaling\.js$/},()=>({path:'signal',namespace:'fake'}));
+  build.onResolve({filter:/mobile-relay\.js$/},()=>({path:'relay',namespace:'fake'}));
   build.onLoad({filter:/signal/,namespace:'fake'},()=>({contents:'export async function openMobileSignal(_base,_role,onEvent){return {call:async(op,input)=>{if(op==="connect")await onEvent({type:"session",sessionId:"s".repeat(22)});else sent.push(JSON.parse(JSON.stringify(input)));},close(){}}}'}));
+  build.onLoad({filter:/relay/,namespace:'fake'},()=>({contents:'export async function requestMobileRelay(){return undefined}'}));
  }}]})).outputFiles[0].text;
  const window=new EventTarget(),document=new EventTarget(),module={exports:{}},sent=[];let peer;
  class Peer{constructor(){peer=this;}close(){}}

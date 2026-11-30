@@ -48,3 +48,16 @@ test('only holders of the invitation or current device credential can open a ses
 });
 
 const deviceRequest=(credential:string)=>requestMobileRelay(route,credential);
+
+test('a verified session can decrypt a Metered grant with its own expiry and credential format',async()=>{
+ const token=randomBytes(32).toString('base64url');
+ const request=await requestMobileRelay(route,token);assert.ok(request);
+ const now=Math.floor(Date.now()/1000);
+ const metered={urls:'turns:global.relay.metered.ca:443?transport=tcp',username:'SyntheticMeteredUser',credential:'SyntheticMeteredPassword',expiresAt:now+600};
+ const grant=await answerMobileRelay(route,request.proof,session,()=>[hash(token)],metered);assert.ok(grant);
+ assert.deepEqual(await request.open(session,grant),metered);
+ for(const bad of [{...metered,expiresAt:now},{...metered,urls:'turns:another.example:443?transport=tcp'}]){
+  const invalid=await answerMobileRelay(route,request.proof,session,()=>[hash(token)],bad);assert.ok(invalid);
+  assert.equal(await request.open(session,invalid),undefined);
+ }
+});

@@ -57,3 +57,18 @@ test('closing the owner aborts a signaling handshake without waiting for its tim
  try{controller.abort();assert.equal(TestSocket.current.readyState,3);await assert.rejects(connecting,/mobile_signal_unavailable/);}
  finally{TestSocket.current.close();TestSocket.current.dispatchEvent(new Event('error'));TestSocket.autoOpen=true;globalThis.WebSocket=original;}
 });
+
+test('signaling distinguishes network loss, protocol failure and local close',async()=>{
+ const original=globalThis.WebSocket;globalThis.WebSocket=TestSocket as unknown as typeof WebSocket;
+ const causes:string[]=[];
+ try{
+  for(const action of ['transport','protocol','local']){
+   const link=await openMobileSignal('ws://127.0.0.1/homer/rtc','mobile',()=>{},cause=>causes.push(cause));
+   if(action==='transport')TestSocket.current.close();
+   else if(action==='protocol')TestSocket.current.event({type:'invalid'});
+   else link.close();
+   assert.equal(link.closed,true);
+  }
+  assert.deepEqual(causes,['transport','protocol','local']);
+ }finally{globalThis.WebSocket=original;}
+});

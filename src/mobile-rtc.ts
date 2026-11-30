@@ -30,11 +30,13 @@ export function startMobileRtc({signalOrigin,route,devices,call,turn,iceServers=
  if(iceServers.some(value=>!/^stun:[a-z0-9.-]+(?::[0-9]{1,5})?$/i.test(value)))throw Error('mobile_stun_invalid');
  const mobileRelaySupported=rtc.getLibraryVersion?.()==='0.24.6+homer-ice-role';
  const address=signalOrigin.replace(/^http/,'ws')+'/homer/rtc',abort=new AbortController();
- type Peer={peer:PeerConnection;channel:DataChannel;session?:ReturnType<typeof openMobileSession>;timer:ReturnType<typeof setTimeout>};
- const peers=new Map<string,Peer>();let generation=0,closed=false,link:Awaited<ReturnType<typeof openMobileSignal>>|undefined,retry:ReturnType<typeof setTimeout>|undefined;
- const remove=(id:string)=>{const current=peers.get(id);if(!current)return;peers.delete(id);clearTimeout(current.timer);current.session?.close();current.channel.close();current.peer.close();};
+ type Signal=Awaited<ReturnType<typeof openMobileSignal>>;
+ type Peer={peer:PeerConnection;client:Signal;channel:DataChannel;session?:ReturnType<typeof openMobileSession>;timer:ReturnType<typeof setTimeout>};
+ const peers=new Map<string,Peer>();let generation=0,closed=false,link:Signal|undefined,retry:ReturnType<typeof setTimeout>|undefined;
+ const hasIcePath=(peer:PeerConnection)=>{const state=peer.iceState();return state==='connected'||state==='completed';};
+ const remove=(id:string,owner?:PeerConnection)=>{const current=peers.get(id);if(!current||(owner&&current.peer!==owner))return;peers.delete(id);clearTimeout(current.timer);current.session?.close();current.channel.close();current.peer.close();};
  function schedule(){if(closed||retry)return;retry=setTimeout(()=>{retry=undefined;void register().catch(schedule);},5000);retry.unref?.();}
- async function handle(client:Awaited<ReturnType<typeof openMobileSignal>>,event:MobileSignalEvent){
+ async function handle(client:Signal,event:MobileSignalEvent){
   if(closed)return;
   const id=event.sessionId;
   if(event.type==='session'){
@@ -51,40 +53,56 @@ export function startMobileRtc({signalOrigin,route,devices,call,turn,iceServers=
     :undefined;
    if(closed||client.closed||observed!==generation)return;
    const peer=new rtc.PeerConnection('homer-mobile',{iceServers:[...iceServers,...relay]});
-   const send=(value:unknown)=>void client.call('send',value).catch(()=>{diagnostic('signaling','send-failed');if(!peers.get(id)?.session)remove(id);});
+   const closePeer=()=>remove(id,peer);
+   const send=(value:unknown,trickle=false)=>void client.call('send',value).catch(()=>{
+    const current=peers.get(id);
+    if(current?.peer!==peer)return;
+    diagnostic('signaling','send-failed');
+    if(!current.session&&!(trickle&&hasIcePath(peer)))closePeer();
+   });
    peer.onLocalDescription((sdp,type)=>{diagnostic('local-description',['offer','answer','pranswer'].includes(type)?type:'unknown');send({sessionId:id,description:{type,sdp},...(grant&&type==='offer'?{relay:grant}:{})});});
-   peer.onLocalCandidate((candidate,sdpMid)=>{diagnostic('local-candidate',candidateType(/\btyp (host|srflx|prflx|relay)\b/.exec(candidate)?.[1]));send({sessionId:id,candidate:{candidate:candidate.replace(/^a=/,''),sdpMid,sdpMLineIndex:0,usernameFragment:null}});});
+   peer.onLocalCandidate((candidate,sdpMid)=>{diagnostic('local-candidate',candidateType(/\btyp (host|srflx|prflx|relay)\b/.exec(candidate)?.[1]));send({sessionId:id,candidate:{candidate:candidate.replace(/^a=/,''),sdpMid,sdpMLineIndex:0,usernameFragment:null}},true);});
    peer.onGatheringStateChange(state=>diagnostic('gathering',['new','gathering','in-progress','complete'].includes(state)?state:'unknown'));
    peer.onIceStateChange(state=>diagnostic('ice',['new','checking','connected','completed','disconnected','failed','closed'].includes(state)?state:'unknown'));
-   peer.onStateChange(state=>{diagnostic('peer',['new','connecting','connected','disconnected','failed','closed'].includes(state)?state:'unknown');if(['closed','failed','disconnected'].includes(state))remove(id);});
-   const channel=peer.createDataChannel('homer'),timer=setTimeout(()=>{diagnostic('peer','deadline');remove(id);},Math.max(1,30000-(Date.now()-started)));timer.unref?.();
-   const current:Peer={peer,channel,timer};peers.set(id,current);
-   channel.onClosed(()=>{diagnostic('channel','closed');remove(id);});channel.onError(()=>{diagnostic('channel','error');remove(id);});
+   peer.onStateChange(state=>{diagnostic('peer',['new','connecting','connected','disconnected','failed','closed'].includes(state)?state:'unknown');if(state==='closed'||state==='failed'||state==='disconnected')closePeer();});
+   const channel=peer.createDataChannel('homer'),timer=setTimeout(()=>{diagnostic('peer','deadline');closePeer();},Math.max(1,30000-(Date.now()-started)));timer.unref?.();
+   const current:Peer={peer,client,channel,timer};peers.set(id,current);
+   channel.onClosed(()=>{diagnostic('channel','closed');closePeer();});channel.onError(()=>{diagnostic('channel','error');closePeer();});
    channel.onOpen(()=>{
-    if(closed||!peers.has(id)){channel.close();return;}
+    if(closed||peers.get(id)!==current){channel.close();return;}
     clearTimeout(current.timer);
     diagnostic('channel','open');
     try{const pair=peer.getSelectedCandidatePair();diagnostic('selected-pair',candidateType(pair?.local.type)+'/'+candidateType(pair?.remote.type));}catch{diagnostic('selected-pair','unavailable');}
     current.session=openMobileSession({devices,call,port:{
      // false means SCTP queued the bytes; mobileChannel already waits on bufferedAmount.
      send:value=>{channel.sendMessageBinary(value);},
-     buffered:()=>channel.bufferedAmount(),closed:()=>!channel.isOpen(),close:()=>remove(id),
-     receive:fn=>channel.onMessage(value=>{if(typeof value==='string')remove(id);else fn(new Uint8Array(value));})
+     buffered:()=>channel.bufferedAmount(),closed:()=>!channel.isOpen(),close:closePeer,
+     receive:fn=>channel.onMessage(value=>{if(typeof value==='string')closePeer();else fn(new Uint8Array(value));})
     }});
-    current.timer=setTimeout(()=>{if(!current.session?.authorized)remove(id);},5*60*1000);current.timer.unref?.();
+    current.timer=setTimeout(()=>{if(!current.session?.authorized)closePeer();},5*60*1000);current.timer.unref?.();
    });
   }else if(event.type==='closed'){
    diagnostic('signaling','session-closed');
-   // Yezi2 expires negotiation state; an established data channel survives it.
-   if(!peers.get(id)?.session)remove(id);
+   const reason=event.reason==='expired'||event.reason==='peer_disconnected'||event.reason==='closed'?event.reason:'unknown';
+   diagnostic('signal-close-reason',reason);
+   const transient=reason==='expired'||reason==='peer_disconnected';
+   const current=peers.get(id);
+   // Once ICE has a path, DTLS/SCTP can finish within the existing deadline.
+   if(current?.client===client&&!current.session&&!(transient&&hasIcePath(current.peer)))remove(id,current.peer);
   }else{
-   const current=peers.get(id);if(!current)return;
+   const current=peers.get(id);if(current?.client!==client)return;
    try{if(event.description){diagnostic('remote-description',['offer','answer','pranswer'].includes(event.description.type)?event.description.type:'unknown');current.peer.setRemoteDescription(event.description.sdp,event.description.type);}else if(event.candidate?.candidate){diagnostic('remote-candidate',candidateType(/\btyp (host|srflx|prflx|relay)\b/.exec(event.candidate.candidate)?.[1]));current.peer.addRemoteCandidate(event.candidate.candidate,event.candidate.sdpMid??'0');}}catch{diagnostic('signaling','remote-signal-failed');remove(id);}
   }
  }
  async function register(){
   diagnostic('signaling','connecting');
-  const current:Awaited<ReturnType<typeof openMobileSignal>>=await openMobileSignal(address,'host',event=>handle(current,event),()=>{diagnostic('signaling','closed');for(const [id,peer] of peers)if(!peer.session)remove(id);schedule();},abort.signal).catch(error=>{diagnostic('signaling','connect-failed');throw error;});
+  let current:Signal|undefined;
+  current=await openMobileSignal(address,'host',event=>current&&handle(current,event),cause=>{
+   diagnostic('signaling','closed');
+   diagnostic('signal-socket-close',cause);
+   for(const [id,peer] of peers)if(peer.client===current&&!peer.session&&!(cause==='transport'&&hasIcePath(peer.peer)))remove(id);
+   schedule();
+  },abort.signal).catch(error=>{diagnostic('signaling','connect-failed');throw error;});
   if(closed){current.close();return;}
   link=current;
   try{const challenge=await current.call('challenge',{routeId:route.routeId});await current.call('register',route.prove(challenge));diagnostic('signaling','registered');turn?.networkChanged();}
@@ -94,7 +112,7 @@ export function startMobileRtc({signalOrigin,route,devices,call,turn,iceServers=
  return {ready,routeId:route.routeId,
   get connected(){return [...peers.values()].some(peer=>peer.session?.authorized);},
   disconnect(){generation++;for(const id of peers.keys())remove(id);},
-  async event(name:string,value:unknown){await Promise.all([...peers].map(async([id,peer])=>{try{await peer.session?.event(name,value);}catch{remove(id);}}));},
+  async event(name:string,value:unknown){await Promise.all([...peers].map(async([id,peer])=>{try{await peer.session?.event(name,value);}catch{remove(id,peer.peer);}}));},
   close(){if(closed)return;closed=true;abort.abort();link?.close();if(retry)clearTimeout(retry);for(const id of peers.keys())remove(id);rtc.cleanup();}
  };
 }

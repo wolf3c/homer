@@ -1,7 +1,7 @@
 import {isIPv4} from 'node:net';
 import type {IceServer} from 'node-datachannel';
 import {validateHomerOrigins} from './homer-account.js';
-import {mobileRelayConfig,type MobileRelay} from './mobile-relay.js';
+import {meteredMobileRelayConfig,mobileRelayConfig,type MeteredMobileRelay,type MobileRelay} from './mobile-relay.js';
 
 export type MobileTurnStatus='account_required'|'configuration_required'|'network_restricted'|undefined;
 
@@ -11,7 +11,7 @@ export function createMobileTurn({gatewayOrigin,token,allowSyntheticLoopback=fal
  if(!/^[\x21-\x7e]{1,4096}$/.test(token))throw Error('mobile_turn_account_invalid');
  const stamp=()=>({wall:Date.now(),mono:performance.now()});
  const age=(at:ReturnType<typeof stamp>)=>Math.max(0,Date.now()-at.wall,performance.now()-at.mono);
- let cache:{servers:IceServer[];mobileRelay?:MobileRelay;at:ReturnType<typeof stamp>;refresh:number}|undefined;
+ let cache:{servers:IceServer[];mobileRelay?:MobileRelay;metered?:MeteredMobileRelay;meteredRemaining:number;at:ReturnType<typeof stamp>;refresh:number}|undefined;
  let flight:Promise<void>|undefined,abort:AbortController|undefined,timer:ReturnType<typeof setTimeout>|undefined;
  let status:MobileTurnStatus;
  let stopped=false,paused:''|'auth'|'ip'='',retryAt=stamp(),retryDelay=0,failures=0;
@@ -21,8 +21,8 @@ export function createMobileTurn({gatewayOrigin,token,allowSyntheticLoopback=fal
  function request():Promise<void>{
   if(stopped||paused)return Promise.resolve();
   if(flight)return flight;
-  if(wait()>0){schedule(wait());return Promise.resolve();}
-  if(cache&&age(cache.at)<cache.refresh){schedule(cache.refresh-age(cache.at));return Promise.resolve();}
+  const scheduledIn=wait()||(cache?cache.refresh-age(cache.at):0);
+  if(scheduledIn>0){if(!timer)schedule(scheduledIn);return Promise.resolve();}
   if(timer)clearTimeout(timer);timer=undefined;
   const operation=new AbortController(),at=stamp();abort=operation;
   const deadline=setTimeout(()=>operation.abort(),5000);deadline.unref?.();
@@ -45,7 +45,10 @@ export function createMobileTurn({gatewayOrigin,token,allowSyntheticLoopback=fal
     const match=typeof server?.urls?.[0]==='string'?/^turn:([0-9.]+):([0-9]{1,5})\?transport=udp$/.exec(server.urls[0]):null;
     const hostname=match?.[1]??'',port=Number(match?.[2]);
     if(data.ttlSeconds!==3600||!Number.isSafeInteger(data.expiresAt)||data.expiresAt<=0||data.iceServers.length!==1||server.urls.length!==1||!match||!isIPv4(hostname)||port<1||port>65535||typeof server.username!=='string'||!new RegExp('^'+data.expiresAt+':[0-9a-f]{32}$').test(server.username)||typeof server.credential!=='string'||!/^[A-Za-z0-9+/]{27}=$/.test(server.credential))throw Error('mobile_turn_response_invalid');
-    cache={servers:[{hostname,port,username:server.username,password:server.credential,relayType:'TurnUdp'}],mobileRelay:mobileRelayConfig(data.mobileTurnUrl,server.username,server.credential),at,refresh:2640000+Math.floor(Math.random()*60000)};
+    const metered=meteredMobileRelayConfig(data.mobileTurn);
+    const meteredRemaining=metered?metered.expiresAt*1000-Date.now():Infinity;
+    const refresh=Math.min(2640000+Math.floor(Math.random()*60000),Math.max(60000,meteredRemaining-60000));
+    cache={servers:[{hostname,port,username:server.username,password:server.credential,relayType:'TurnUdp'}],mobileRelay:mobileRelayConfig(data.mobileTurnUrl,server.username,server.credential),metered,meteredRemaining,at,refresh};
     status=undefined;failures=0;retryDelay=0;
    }catch{
     if(stopped)return;
@@ -59,7 +62,7 @@ export function createMobileTurn({gatewayOrigin,token,allowSyntheticLoopback=fal
  }
  return {
   get status(){return status;},
-  get mobileRelay(){return valid()?.mobileRelay;},
+  get mobileRelay(){const current=valid();return current?.metered&&age(current.at)<current.meteredRemaining?current.metered:current?.mobileRelay;},
   async get():Promise<IceServer[]>{if(stopped)return [];const pending=request(),existing=valid();if(existing)return existing.servers;await pending;return stopped?[]:valid()?.servers??[];},
   // Reuse signaling reconnect as the existing network-recovery trigger.
   networkChanged(){if(stopped||paused==='auth')return;if(paused==='ip')paused='';void request();},

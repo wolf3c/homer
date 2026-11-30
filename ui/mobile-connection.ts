@@ -43,6 +43,7 @@ function start(){
  const current=binding,nonce=window.__homerMobileNonce;if(!current){notice('scan',nonce);return;}
  const update=(code:string)=>notice(code,nonce);
  const abort=new AbortController(),pc=new RTCPeerConnection({iceServers:[{urls:['stun:120.27.120.125:3478','stun:stun.l.google.com:19302']}]});
+ const hasIcePath=()=>{const state=pc.iceConnectionState;return state==='connected'||state==='completed';};
  const started=performance.now();
  let relayAvailable=false;
  let ended=false,sessionId:string|undefined,sequence=0,link:Awaited<ReturnType<typeof openMobileSignal>>|undefined,channel:ReturnType<typeof mobileChannel>|undefined,poll:ReturnType<typeof setTimeout>|undefined;
@@ -95,14 +96,17 @@ function start(){
   });void authorize().catch(authorizationFailed);};
  };
  pc.onconnectionstatechange=()=>{if(['failed','disconnected','closed'].includes(pc.connectionState))finish();};
- pc.onicecandidate=({candidate})=>{if(candidate&&sessionId)void link?.call('send',{sessionId,candidate:{candidate:candidate.candidate,sdpMid:candidate.sdpMid??null,sdpMLineIndex:candidate.sdpMLineIndex??null,usernameFragment:candidate.usernameFragment??null}}).catch(()=>{if(!connected)finish();});};
+ pc.onicecandidate=({candidate})=>{if(candidate&&sessionId)void link?.call('send',{sessionId,candidate:{candidate:candidate.candidate,sdpMid:candidate.sdpMid??null,sdpMLineIndex:candidate.sdpMLineIndex??null,usernameFragment:candidate.usernameFragment??null}}).catch(()=>{if(!channel&&!hasIcePath())finish();});};
  update('connecting');
  void (async()=>{
   const relay=await requestMobileRelay(current.routeId,current.credential??current.invitation);
   if(ended)return;
   link=await openMobileSignal(current.signalOrigin.replace(/^http/,'ws')+'/homer/rtc','mobile',async event=>{
    if(ended)return;sessionId=event.sessionId;
-   if(event.type==='closed'){if(!channel)finish();return;}
+   if(event.type==='closed'){
+    if(!channel&&!((event.reason==='expired'||event.reason==='peer_disconnected')&&hasIcePath()))finish();
+    return;
+   }
    if(event.description){
     if(event.description.type==='offer'&&typeof event.relay==='string'){
      const config=await relay?.open(event.sessionId,event.relay);
@@ -119,7 +123,7 @@ function start(){
     await pc.setRemoteDescription(event.description);await pc.setLocalDescription(await pc.createAnswer());await link!.call('send',{sessionId,description:pc.localDescription!.toJSON()});
    }
    else if(event.candidate)await pc.addIceCandidate(event.candidate);
-  },()=>{if(!channel)finish();},abort.signal);
+  },cause=>{if(!channel&&!(cause==='transport'&&hasIcePath()))finish();},abort.signal);
   if(ended){link.close();return;}
   const target={routeId:current.routeId};
   if(relay){
