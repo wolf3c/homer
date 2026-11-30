@@ -58,6 +58,7 @@ for(const blockedUdp of [true,false])test(blockedUdp
   await page.addInitScript(()=>{
    window.__homerMobileNonce='synthetic'; window.__qaMessages=[];
    window.ReactNativeWebView={postMessage:value=>{
+    if(value.startsWith('homer-paired-file:'))return;
     const message=JSON.parse(value);window.__qaMessages.push(message);
     if(message.type==='appearance-ready')window.dispatchEvent(new CustomEvent('homer-mobile-appearance',{detail:{document:'synthetic-document',appearance:{preference:'system',theme:'light'}}}));
    }};

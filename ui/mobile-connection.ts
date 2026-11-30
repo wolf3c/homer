@@ -28,6 +28,16 @@ export function markMobileRecovery(stage:typeof recoveryStages[number]){
  if(stage!=='send-ready'||performance.getEntriesByName('homer-mobile:state-applied').length)performance.mark(name);
 }
 export async function mobileCall(op:string,input:unknown={}){if(!connected||!request)throw Error('mobile_not_connected');return request(op,input);}
+export function mobileTransferConnection(){
+ const send=request;
+ const current=()=>!!send&&connected&&request===send;
+ return {current,async call(op:string,input:unknown){
+  if(!send||!current())throw Error('mobile_not_connected');
+  const result=await send(op,input);
+  if(!current())throw Error('mobile_file_transfer_lost');
+  return result;
+ }};
+}
 function start(){
  dispose?.();if(retry)clearTimeout(retry);retry=undefined;connected=false;request=undefined;cancelPairing=undefined;changed();
  const current=binding,nonce=window.__homerMobileNonce;if(!current){notice('scan',nonce);return;}

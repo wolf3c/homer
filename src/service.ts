@@ -1,3 +1,6 @@
+import {PairedTransfers,openPairedFile,checkPairedFile,readPairedChunk,writePairedChunk,PAIRED_CHUNK_BYTES,type PairedTransferOwner} from './paired-transfer.js';
+import {PAIRED_UPLOAD_BYTES} from './paired-transfer-contract.js';
+import {MOBILE_PACKET_BYTES} from './mobile-channel.js';
 import {isExecutionGuardStop} from './execution-limits.js';
 import {businessOptions} from './question-schema.js';
 import {quoteContent} from './message-quote.js';
@@ -29,7 +32,7 @@ import {verifiedWorkerVideo} from './membership-video.js';
 import {verifyMembershipAudioAttachment} from './membership-audio.js';
 import {callMembershipMedia,mediaToolsHash,membershipMediaTool,membershipMediaTools,savedMediaTools} from './membership-media.js';
 import {nativeImageOutputReport} from './native-generated-files.js';
-import {detectMedia,MEDIA_POLICY} from './media-policy.js';
+import {detectMedia,mediaLimit,MEDIA_POLICY,type MediaKind} from './media-policy.js';
 import { RecursiveTasks, recursiveHash, type Actor, type TaskRun } from "./recursive-tasks.js";
 import type { AttachmentBytes, TaskArchiveRequest } from "./web-contract.js";
 import { RecursiveTools, RECURSIVE_TOOLS, MAIN_DYNAMIC_TOOLS, MAIN_TOOLS_HASH, validateRecursiveToolArguments, validateToolArguments, toolOperationId } from "./recursive-tools.js";
@@ -40,7 +43,7 @@ import {ScheduleTools,type ScheduleSource} from './schedule-tools.js';
 import {HostToolCalls} from './host-tool-calls.js';
 import { join,isAbsolute,dirname,basename,normalize,relative,sep } from "node:path";
 import { fileURLToPath,pathToFileURL } from "node:url";
-import { accessSync,constants,realpathSync,existsSync,statSync,lstatSync,openSync,fstatSync,closeSync,readSync } from "node:fs";
+import { accessSync,constants,realpathSync,existsSync,statSync,lstatSync,closeSync,readSync,fsyncSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { Store, type Run } from "./store.js";
 import { Files, canonicalDir } from "./files.js";
@@ -543,14 +546,12 @@ export class Homer {
   private readLocalAttachment(target:string,messageLink=false,inlineImage=false,desktopFile=false){
     return this.readLocalAttachmentAt(this.localAttachmentStat(target,messageLink,desktopFile),messageLink,inlineImage);
   }
-  private readLocalAttachmentAt({path,expected}:ReturnType<Homer['localAttachmentStat']>,messageLink=false,inlineImage=false){
-    if(expected.size>MEDIA_POLICY.fileBytes)throw Error('file_type_or_size_denied');
+  private readLocalAttachmentAt({path,expected}:ReturnType<Homer['localAttachmentStat']>,messageLink=false,inlineImage=false,limit=MEDIA_POLICY.fileBytes){
+    if(expected.size>limit)throw Error(limit===MEDIA_POLICY.fileBytes?'file_type_or_size_denied':'mobile_packet_size_limit');
     if(messageLink&&/\.zip$/i.test(path))throw Error('file_preview_unsupported');
-    const fd=openSync(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+    const file=openPairedFile(path,expected,limit,limit===MEDIA_POLICY.fileBytes?'file_type_or_size_denied':'mobile_packet_size_limit');
+    const {fd,before}=file;
     try{
-      const before=fstatSync(fd);
-      if(before.dev!==expected.dev||before.ino!==expected.ino||realpathSync.native(path)!==path)throw Error('artifact_path_denied');
-      if(!before.isFile()||before.nlink!==1||before.size>MEDIA_POLICY.fileBytes)throw Error('file_type_or_size_denied');
       // Recognized archives and binaries cannot use a Preview renderer. Keep
       // normal sniffing and UTF-8 validation for files that may be text.
       const prefix=Buffer.allocUnsafe(messageLink?Math.min(512,before.size):0);
@@ -569,8 +570,7 @@ export class Homer {
         offset+=size;
       }
       if(readSync(fd,Buffer.allocUnsafe(1),0,1,null))throw Error('artifact_changed');
-      const after=fstatSync(fd),current=lstatSync(path,{throwIfNoEntry:false});
-      if(current?.dev!==before.dev||current.ino!==before.ino||after.size!==before.size||after.mtimeMs!==before.mtimeMs||after.ctimeMs!==before.ctimeMs)throw Error('artifact_changed');
+      checkPairedFile(file);
       const detected=detectMedia(bytes),filename=basename(path);
       const mime=detected==='application/octet-stream'&&isUtf8(bytes)&&(!messageLink||!bytes.includes(0))
         ? /\.html?$/i.test(filename)?'text/html; charset=utf-8':/\.css$/i.test(filename)?'text/css':/\.[cm]?js$/i.test(filename)?'application/javascript':/\.md$/i.test(filename)||messageLink&&/\.markdown$/i.test(filename)?'text/markdown':/\.(txt|csv|json)$/i.test(filename)||messageLink?'text/plain':detected
@@ -2400,7 +2400,7 @@ export class Homer {
     verifyMembershipAudioAttachment(this.store.db,this.store.meta('mainThread')!,path,file);
     return {filename:file.filename,mime:file.mime,data:file.bytes.toString('base64')};
   }
-  readCommittedMessage(messageId: string, scope: {requestId: string} | {taskId: string; taskVersion: number}) {
+  readCommittedMessage(messageId: string, scope: {requestId: string} | {taskId: string; taskVersion: number}, localBody=false) {
     if (this.closing || this.closed || this.store.db.isTransaction) return;
     const message = this.history.message(messageId);
     if (!message || message.threadId !== this.store.meta('mainThread') || message.audience !== 'user' ||
@@ -2433,6 +2433,7 @@ export class Homer {
           }catch{return;}
         }else if(operation.kind!=='worker_final')return;
       }
+      if(localBody)return {messageId,requestId,taskId,taskVersion,status,text:message.text,attachments:message.attachments};
       // Pending outbox parts are rendered again after restart. Preserve the policy at publication.
       const parts=details.parts as ({path:string}|AttachmentRef)[]|undefined;
       const hasAttachments=!!message.attachments?.length||!!parts?.length;
@@ -2529,11 +2530,12 @@ export class Homer {
     if(!valid(line)||!valid(column)||!valid(end)||end!==undefined&&Number(end)<Number(line))return;
     return end!==undefined?`${Number(line)}-${Number(end)}`:column!==undefined?`${Number(line)}:${Number(column)}`:String(Number(line));
   }
-  private resolveMessageFile(value:unknown,inlineImage=false,matchPath?:string){
+  private resolveMessageFile(value:unknown,inlineImage=false,matchPath?:string,paired=false){
     const input=object(value),threadId=string(input.threadId,100),destination=string(input.destination,16000);
     let messageId=string(input.messageId,100);
     if(this.closing||threadId!==this.store.meta('mainThread'))throw Error('message_file_scope_denied');
     const ref=!inlineImage&&!matchPath&&messageAttachmentDestination(destination);
+    if(paired&&ref)throw Error('message_file_scope_denied');
     if(ref&&ref.messageId===messageId){
       this.attachmentMessage(ref);
       const path=attachmentSourcePath(this.store.db,this.media.asset(ref),true);
@@ -2561,6 +2563,7 @@ export class Homer {
         const originalFinal=originalNode&&nativeAnswerItems(originalNode).some(item=>matchPath
           ?messageFileDestinations(item.text).some(link=>this.messageFilePath(link)===matchPath)
           :messageFileDestination(item.text,destination,inlineImage));
+        if(paired&&!this.readCommittedMessage(reply.id,{requestId:node.id},true))throw Error('message_file_scope_denied');
         if(!originalFinal||reply.threadId!==threadId||reply.revokedAt!=null||reply.audience!=='user'||reply.status!=='completed')throw Error('message_file_scope_denied');
         messageId=reply.id;
         original=reply;
@@ -2570,8 +2573,11 @@ export class Homer {
     // Native final answers live in the public projection of an internal
     // process row. Match each visible Markdown part on its own.
     if(inlineImage&&(message.role!=='assistant'||message.status!=='completed'))throw Error('message_file_scope_denied');
-    const parts=message.finalAnswers;
-    const bodies=parts?.map(part=>part.text)??(message.audience==='user'?[message.text]:[]);
+    if(paired&&original.operationKey&&original.role==='assistant'&&
+      !this.readCommittedMessage(original.id,original.requestId?{requestId:original.requestId}:{taskId:original.taskId!,taskVersion:original.taskVersion!},true))
+      throw Error('message_file_scope_denied');
+    const parts=paired?message.finalAnswers?.filter(part=>part.completed):message.finalAnswers;
+    const bodies=parts?.map(part=>part.text)??(message.audience==='user'&&(!paired||message.role==='user'||message.status==='completed')?[message.text]:[]);
     let raw:string|undefined;
     for(const body of bodies){
       raw=matchPath?messageFileDestinations(body).find(link=>this.messageFilePath(link)===matchPath):messageFileDestination(body,destination,inlineImage);
@@ -2584,13 +2590,181 @@ export class Homer {
     const target=this.messageFileTarget(raw);
     const path=target?.path;
     if(!path)throw Error('message_file_path_unsupported');
-    if(inlineImage){
-      const root=original.taskId&&original.taskVersion
-        ?this.tasks.version(original.taskId,original.taskVersion).workingDirectory??this.config.workspace
-        :this.config.workspace;
-      if(!inside(root,path)&&!this.nativeGeneratedImagePath(path))throw Error('artifact_path_denied');
+    let root:string|undefined;
+    if(inlineImage||paired){
+      const event=paired&&message.process?.sourceEventId
+        ?this.store.db.prepare('SELECT taskId,taskVersion FROM agent_messages WHERE id=?').get(message.process.sourceEventId)
+        :undefined;
+      const taskId=original.taskId??(typeof event?.taskId==='string'?event.taskId:null);
+      const version=original.taskVersion??(typeof event?.taskVersion==='number'?event.taskVersion:null);
+      if(paired&&!taskId&&message.process&&message.process.sourceKind!=='user')throw Error('artifact_path_denied');
+      if(paired&&taskId&&!version)throw Error('artifact_path_denied');
+      root=taskId&&version?this.tasks.version(taskId,version).workingDirectory??(paired?undefined:this.config.workspace):this.config.workspace;
+      if((!root||!inside(root,path))&&!this.nativeGeneratedImagePath(path))throw Error('artifact_path_denied');
     }
-    return {path,target,threadId,destination:raw,messageId};
+    return {path,target,threadId,destination:raw,messageId,root};
+  }
+  private pairedFile(value:unknown):{
+    stat:ReturnType<Homer['localAttachmentStat']>;
+    fixed?:ReturnType<MediaStore['asset']>;
+    image?:boolean;png?:boolean;sourceLine?:string;
+  }{
+    const input=object(value),messageId=string(input.messageId,100);
+    const resource=input.resource===undefined?undefined:string(input.resource,16000);
+    const inlineImage=input.inlineImage===true;
+    if(input.assetId!==undefined){
+      if(Object.keys(input).some(key=>!['messageId','assetId','revision'].includes(key)&&key!=='resource')||
+        typeof input.assetId!=='string'||!/^asset-[a-f0-9-]{36}$/.test(input.assetId)||
+        typeof input.revision!=='number'||!Number.isSafeInteger(input.revision)||input.revision<1)throw Error('media_request_invalid');
+      const ref={messageId,assetId:input.assetId,revision:input.revision};
+      this.attachmentMessage(ref);
+      const asset=this.media.asset(ref);
+      const path=this.media.originalPath(ref);
+      if(!asset.sourcePath){
+        if(resource!==undefined)throw Error('media_request_invalid');
+        return {stat:this.localAttachmentStat(path,false,true),fixed:asset};
+      }
+      if(!resource)return {stat:this.localAttachmentStat(path,true)};
+      // Explicit desktop selection authorizes the registered file within its directory.
+      return {stat:this.pairedMarkdownResource(this.localAttachmentStat(path,true).path,resource,dirname(path)),image:true};
+    }
+    if(Object.keys(input).some(key=>!['threadId','messageId','destination','resource','inlineImage'].includes(key))||
+      input.inlineImage!==undefined&&(!inlineImage||resource!==undefined))throw Error('media_request_invalid');
+    const source=this.resolveMessageFile(input,inlineImage,undefined,true);
+    return this.withMessageFilePath(source.path!, (path,suffix)=>{
+      const stat=this.localAttachmentStat(path,true);
+      if(resource!==undefined){
+        if(!source.root)throw Error('artifact_path_denied');
+        return {stat:this.pairedMarkdownResource(stat.path,resource,source.root),image:true};
+      }
+      return {stat,image:inlineImage,png:this.nativeGeneratedImagePath(stat.path),
+        sourceLine:inlineImage?undefined:this.messageFileSourceLine(suffix??(process.platform==='win32'?source.target?.suffix:undefined))};
+    });
+  }
+  private pairedMarkdownResource(original:string,resource:string,root:string){
+    if(!/\.(?:md|markdown)$/i.test(original)||/^(?:[a-z][a-z\d+.-]*:|[\\/]|[?#])/i.test(resource))throw Error('media_request_invalid');
+    const stat=this.localAttachmentStat(fileURLToPath(new URL(resource,pathToFileURL(original))),true);
+    if(!inside(root,stat.path)&&!inside(root,stat.path.replace(/^\/private(?=\/(?:tmp|var|etc)\/)/,'')))throw Error('artifact_path_denied');
+    return stat;
+  }
+  readPairedFile(value:unknown):import('./web-contract.js').PairedFileBytes{
+    const source=this.pairedFile(value);
+    const {stat,fixed}=source;
+    const limit=Math.floor((MOBILE_PACKET_BYTES-64*1024)/4)*3;
+    if(fixed&&stat.expected.size!==fixed.size)throw Error('media_integrity_failed');
+    const file=this.readLocalAttachmentAt(stat,false,false,limit);
+    if((source.image&&!inlineImageMimes.has(file.mime))||(source.png&&file.mime!=='image/png'))throw Error('file_preview_unsupported');
+    const sha256=createHash('sha256').update(file.bytes).digest('hex');
+    if(fixed&&fixed.hash!==sha256)throw Error('media_integrity_failed');
+    return {filename:fixed?.filename??file.filename,mime:fixed?.mime??file.mime,data:file.bytes.toString('base64'),sha256,
+      identity:fixed?'fixed':'current',sourceLine:source.sourceLine};
+  }
+  private pairedTransfers=new PairedTransfers();
+  closePairedTransfers(owner:PairedTransferOwner){this.pairedTransfers.close(owner);}
+  pairedTransfer(owner:PairedTransferOwner,value:unknown){
+    const input=object(value),action=input.action;
+    const keys=(allowed:string[])=>{
+      if(Object.keys(input).some(key=>!['action',...allowed].includes(key)))throw Error('media_request_invalid');
+    };
+    if(this.closing)throw Error('application_closing');
+    if(action==='receipt'){
+      keys(['threadId','requestId','uploadId']);
+      const scope=this.localDraftScope(input),uploadId=string(input.uploadId,100);
+      if(!/^[\w:-]{1,100}$/.test(uploadId))throw Error('web_upload_invalid');
+      return this.media.pairedUploadReceipt({...scope,uploadId})??{state:'unconfirmed'};
+    }
+    const id=string(input.id,36);
+    if(!/^[a-f0-9-]{36}$/.test(id))throw Error('media_request_invalid');
+    if(action==='close'){
+      keys(['id']);this.pairedTransfers.close(owner,id);return;
+    }
+    if(action==='download'){
+      keys(['id','source','expectedHash']);
+      if(input.expectedHash!==undefined&&(typeof input.expectedHash!=='string'||! /^[a-f0-9]{64}$/.test(input.expectedHash)))throw Error('media_request_invalid');
+      const selection=object(input.source);
+      if(selection.resource!==undefined||selection.inlineImage!==undefined)throw Error('media_request_invalid');
+      const {stat,fixed,png}=this.pairedFile(selection);
+        const filename=fixed?.filename??basename(stat.path);
+      if(!filename||filename==='.'||filename==='..'||/[\x00-\x1f/\\]/.test(filename))throw Error('media_request_invalid');
+      const total=fixed?.size??stat.expected.size;
+      if(fixed&&!fixed.hash)throw Error('media_integrity_failed');
+      if(stat.expected.size!==total)throw Error('media_integrity_failed');
+      const transfer=this.pairedTransfers.start(owner,id,()=>{
+        const file=openPairedFile(stat.path,stat.expected,fixed&&!fixed.originOperationKey?mediaLimit(fixed.kind):MEDIA_POLICY.fileBytes);
+        try{
+          const sample=readPairedChunk(file.fd,0,Math.min(512,file.before.size));
+          const mime=fixed?.mime??detectMedia(sample);
+          if(png&&mime!=='image/png')throw Error('file_preview_unsupported');
+          checkPairedFile(file);
+          return {kind:'download',source:selection,file,mime,size:file.before.size,fixedHash:fixed?.hash??undefined,
+            expectedHash:input.expectedHash as string|undefined,close:()=>closeSync(file.fd)};
+        }catch(error){closeSync(file.fd);throw error;}
+      });
+      return {id,filename,size:transfer.size,mime:transfer.mime};
+    }
+    if(action==='upload'){
+      keys(['id','threadId','requestId','uploadId','filename','size']);
+      const scope=this.localDraftScope(input),uploadId=string(input.uploadId,100),filename=string(input.filename,255),size=input.size;
+      if(!/^[\w:-]{1,100}$/.test(uploadId)||!filename.trim()||filename==='.'||filename==='..'||/[\x00-\x1f/\\]/.test(filename)||
+        typeof size!=='number'||!Number.isSafeInteger(size)||size<=0||size>PAIRED_UPLOAD_BYTES)throw Error('web_upload_invalid');
+      this.media.assertWebDraft(scope);
+      if(this.media.pairedUploadReceipt({...scope,uploadId}))throw Error('web_upload_conflict');
+      this.pairedTransfers.start(owner,id,()=>{
+        const {fd,path}=this.media.pairedUploadFile();
+        return {kind:'upload',...scope,uploadId,filename,size,fd,path,close:()=>{
+          try{closeSync(fd);}finally{this.media.removePairedPath(path);}
+        }};
+      });
+      return {id};
+    }
+    const transfer=this.pairedTransfers.get(owner,id);
+    try{
+      if(action!=='chunk'&&action!=='finish')throw Error('media_request_invalid');
+      keys(action==='chunk'?['id','offset','data']:['id']);
+      const remaining=transfer.size-transfer.offset;
+      if(action==='chunk'&&(input.offset!==transfer.offset||remaining<=0)||action==='finish'&&remaining!==0)throw Error('mobile_file_offset');
+      if(transfer.kind==='download'){
+        if(input.data!==undefined)throw Error('media_request_invalid');
+        const {stat,fixed}=this.pairedFile(transfer.source);
+        if(stat.path!==transfer.file.path||(fixed?.hash??undefined)!==transfer.fixedHash||fixed&&fixed.size!==transfer.size)throw Error('artifact_changed');
+        checkPairedFile(transfer.file,stat.expected);
+        if(action==='chunk'){
+          const offset=transfer.offset,bytes=readPairedChunk(transfer.file.fd,offset,Math.min(PAIRED_CHUNK_BYTES,remaining));
+          checkPairedFile(transfer.file);
+          transfer.hash.update(bytes);transfer.offset+=bytes.length;
+          return {offset,data:bytes.toString('base64')};
+        }
+        const sha256=transfer.hash.digest('hex');
+        if(transfer.fixedHash&&transfer.fixedHash!==sha256)throw Error('media_integrity_failed');
+        if(transfer.expectedHash&&transfer.expectedHash!==sha256)throw Error('artifact_changed');
+        this.pairedTransfers.close(owner,id);return {sha256};
+      }
+      this.media.assertWebDraft(transfer);
+      if(action==='chunk'){
+        const data=input.data,length=Math.min(PAIRED_CHUNK_BYTES,remaining);
+        if(typeof data!=='string'||data.length!==Math.ceil(length/3)*4)throw Error('web_upload_invalid');
+        const bytes=Buffer.from(data,'base64');
+        if(bytes.length!==length||bytes.toString('base64')!==data)throw Error('web_upload_invalid');
+        if(this.media.diskUsage()+bytes.length>MEDIA_POLICY.diskBytes)throw Error('media_disk_quota');
+        writePairedChunk(transfer.fd,bytes,transfer.offset);
+        transfer.hash.update(bytes);transfer.offset+=bytes.length;return {offset:transfer.offset};
+      }
+      const sample=readPairedChunk(transfer.fd,0,Math.min(512,transfer.size)),detected=detectMedia(sample);
+      const mime=detected==='application/octet-stream'&&/\.html?$/i.test(transfer.filename)?'text/html; charset=utf-8':detected;
+      const kind:MediaKind=mime.startsWith('image/')?'image':mime.startsWith('audio/')?'voice':mime==='video/mp4'?'video':'file';
+      if(transfer.size>mediaLimit(kind))throw Error('media_size_limit');
+      const hash=transfer.hash.digest('hex');
+      fsyncSync(transfer.fd);
+      const ref=this.store.transaction(()=>{
+        const ref=this.media.webIntent({...transfer,hash,kind});
+        if(this.media.asset(ref).state!=='received')throw Error('web_upload_conflict');
+        this.store.db.prepare("UPDATE media_assets SET error='media_web_transfer_pending' WHERE id=?").run(ref.assetId);
+        return ref;
+      });
+      try{return this.store.transaction(()=>this.media.publishPairedUpload(ref,{path:transfer.path,mime,size:transfer.size,hash}));}
+      catch(error){this.media.abortPairedUpload(ref);throw error;}
+      finally{this.pairedTransfers.close(owner,id);}
+    }catch(error){this.pairedTransfers.close(owner,id);throw error;}
   }
   readPreviewOriginal(value:unknown):import('./web-contract.js').MessageFileBytes{
     const input=object(value),path=string(input.path,4096);
@@ -3880,7 +4054,7 @@ export class Homer {
     await channelsStopped;
     if(this.closed){if(options.requireAllOwnersConfirmed&&!this.desktopCloseConfirmed)throw Error('desktop_owner_stop_unconfirmed');return;}
     this.hookEvents.close();
-    this.uploadAbort.abort();await Promise.allSettled([...this.uploads]);
+    this.pairedTransfers.closeAll();this.uploadAbort.abort();await Promise.allSettled([...this.uploads]);
     // Pending native account operations must settle before their serial queue
     // can close. Closing the owned transport rejects their waits without replay.
     const control=this.nativeControl,starting=this.nativeStarting;

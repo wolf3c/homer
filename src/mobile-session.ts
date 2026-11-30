@@ -1,12 +1,19 @@
+import {randomUUID} from 'node:crypto';
+import type {PairedTransferOwner} from './paired-transfer.js';
 import type {MobileDevices} from './mobile-devices.js';
 import {mobileChannel,type MobileChannelPort} from './mobile-channel.js';
 import {WEB_PROTOCOL} from './web-contract.js';
 
+export type MobileSessionScope=PairedTransferOwner&{signal:AbortSignal};
+export type MobileSessionCall=(op:string,input:unknown,scope:MobileSessionScope)=>Promise<unknown>;
+
 // Credentials and approval stay with the existing device owner, never signaling.
-export function openMobileSession({devices,port,call}:{devices:MobileDevices;port:MobileChannelPort;call:(op:string,input:unknown)=>Promise<unknown>}){
+export function openMobileSession({devices,port,call}:{devices:MobileDevices;port:MobileChannelPort;call:MobileSessionCall}){
  let credential:string|undefined,deviceId:string|undefined,closed=false,inFlight=0;
+ const connectionId=randomUUID(),abort=new AbortController();
+ let boundDevice:string|undefined;
  const code=(error:unknown)=>error instanceof Error&&/^[a-z][a-z0-9_]{1,70}$/.test(error.message)?error.message:'mobile_request_failed';
- const close=()=>{if(closed)return;closed=true;unsubscribe();credential=undefined;channel.close();};
+ const close=()=>{if(closed)return;closed=true;unsubscribe();credential=undefined;abort.abort();channel.close();};
  const channel=mobileChannel(port,value=>{
   if(closed)return;
   if(!value||typeof value!=='object'||Array.isArray(value)){close();return;}
@@ -37,13 +44,15 @@ export function openMobileSession({devices,port,call}:{devices:MobileDevices;por
     }else{
      deviceId=devices.authorize(credential);
      if(!deviceId)throw Error('mobile_device_denied');
-     result=await call(op,input);
+     result=await call(op,input,{deviceId,connectionId,signal:abort.signal});
     }
+    if(boundDevice&&boundDevice!==deviceId){close();return;}
+    if(deviceId)boundDevice=deviceId;
     if(!closed)await channel.send({id,result:result??{}});
    }catch(error){if(!closed)await channel.send({id,error:code(error)});}
    finally{inFlight--;}
   })().catch(close);
  });
- const unsubscribe=devices.onRevoke(id=>{if(id===deviceId)close();});
+ const unsubscribe=devices.onRevoke(id=>{if(id===(boundDevice??deviceId))close();});
  return {close,get authorized(){return !closed&&!!devices.authorize(credential);},async event(event:string,value:unknown){if(!closed&&devices.authorize(credential))await channel.send({event,value});}};
 }

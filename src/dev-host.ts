@@ -301,6 +301,11 @@ async function receive(raw: unknown) {
         const {filename,mime,bytes,sourceLine,sha256}=await bridge.readMessageFile!(m.input);
         value={filename,mime,data:bytes.toString('base64'),sourceLine,sha256};
       }
+      else if(m.method==='media.transfer')value=await bridge.pairedTransfer!(m.input.owner,m.input.input);
+      else if(m.method==='media.transferClose')await bridge.closePairedTransfers!(m.input);
+      else if(m.method==='media.file')value=await bridge.readPairedFile!(m.input);
+      else if(desktop&&m.method==='media.selectLocal')value=await bridge.media!.selectLocal!(m.input);
+      else if(desktop&&m.method==='media.useLocalAnnotationImage')value=await bridge.media!.useLocalAnnotationImage!(m.input);
       else if(m.method === 'media.read')value=await bridge.media!.read(m.input);
       else if(m.method === 'media.origin'&&bridge.media?.origin)value=await bridge.media.origin(m.input);
       else if(m.method === 'media.reveal'&&bridge.media?.reveal)value=await bridge.media.reveal(m.input);

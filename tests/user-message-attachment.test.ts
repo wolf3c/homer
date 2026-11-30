@@ -50,6 +50,7 @@ test('a native final retains its current file link without creating an attachmen
     assert.match(await f.app.message(input.text,input.requestId),/^重复请求的历史回执/);
     assert.equal(turns,1);
     assert.equal(f.app.readMessageFile(selector).bytes.toString(),'current bytes');
+    assert.equal(Buffer.from(f.app.readPairedFile(selector).data,'base64').toString(),'current bytes');
     unlinkSync(path);
     assert.throws(()=>f.app.readMessageFile(selector),/artifact_missing/);
     f.app.history.revokeMessage(threadId,replyId);

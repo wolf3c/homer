@@ -22,6 +22,10 @@ export function createWebChat(bridge:WebBridge){
    if(!['image/png','image/jpeg','image/gif','image/webp'].includes(preview.mime))throw Error('media_preview_unavailable');
    return preview;
   }
+  if(op==='media.file'){
+   if(!bridge.readPairedFile)throw Error('media_unavailable');
+   return boundedRead(async()=>bridge.readPairedFile!(input));
+  }
   if(op==='media.read'||op==='media.origin'){
    const read=op==='media.read';
    if(!id(input?.messageId)||typeof input.assetId!=='string'||!/^asset-[a-f0-9-]{36}$/.test(input.assetId)||!Number.isSafeInteger(input.revision)||input.revision<1||input.revision>99999999||Object.keys(input).some(key=>!['messageId','assetId','revision'].includes(key)&&!(read&&(key==='preview'&&input.preview==='voice'||key==='resource'&&typeof input.resource==='string'&&!!input.resource&&!input.preview))))throw Error('media_request_invalid');

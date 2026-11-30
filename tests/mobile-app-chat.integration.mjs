@@ -1,6 +1,7 @@
 // Real browser bundled UI + Homer owners + actual Yezi2 signaling. Synthetic data only.
 import {test} from 'node:test';import assert from 'node:assert/strict';
 import {pathToFileURL} from 'node:url';import {join,resolve} from 'node:path';
+import {createHash} from 'node:crypto';
 import {mkdirSync,writeFileSync} from 'node:fs';
 import {build} from 'vite';
 import {createServer} from 'node:http';
@@ -11,13 +12,20 @@ import {homerWebBridge} from '../src/web-homer.ts';
 import {mobileBrowserFixture} from './fixtures/mobile-browser.ts';
 const root=process.env.HOMER_YEZI2_ROOT;if(!root)throw Error('HOMER_YEZI2_ROOT_required');
 const {startHomerRtcLab}=await import(pathToFileURL(resolve(root,'scripts/homer-rtc-lab.mjs')));
-test('bundled chat pairs, approves, sends, reconnects with one credential and revokes over RTC',{timeout:60000},async()=>{
+test('bundled chat pairs, approves, sends, reconnects with one credential and revokes over RTC',{timeout:60000},async t=>{
  const base=process.env.HOMER_MOBILE_CHAT_FIXTURE??'.codex/scratch/mobile-webrtc/app-chat';mkdirSync(base,{recursive:true});
  const {html}=await buildMobileUi(base+'/ui');
  const lab=await startHomerRtcLab(),signalOrigin=new URL(lab.url).origin.replace(/^ws/,'http');
  let host,browser,page,pageServer;const errors=[];
+ let holdUpload=false,releaseUpload,recordCommit;
+ const committed=new Promise(resolve=>{recordCommit=resolve;});
  try{
-  host=await mobileBrowserFixture({signalOrigin,uiDirectory:base+'/ui',base});await host.ready;
+  host=await mobileBrowserFixture({signalOrigin,uiDirectory:base+'/ui',base,afterTransfer:result=>{
+   if(holdUpload&&typeof result?.assetId==='string'){
+    holdUpload=false;
+    return new Promise(resolve=>{releaseUpload=resolve;recordCommit(result);});
+   }
+  }});await host.ready;
   const local=async(path,input)=>{const response=await fetch(host.url+'/api/mobile/'+path,input===undefined?undefined:{method:'POST',headers:{Origin:host.url,'Content-Type':'application/json'},body:JSON.stringify(input)});assert.equal(response.status,200);return response.json();};
   const invitation=await local('invite',{}),url=new URL(invitation.url);
   assert.match(url.pathname,/^\/homer\/mobile\/[a-f0-9]{64}$/);
@@ -27,6 +35,13 @@ test('bundled chat pairs, approves, sends, reconnects with one credential and re
   page.on('pageerror',error=>errors.push(error.message));
   pageServer=createServer((request,response)=>{response.writeHead(request.url==='/'?200:404,{'Content-Type':'text/html'});response.end(request.url==='/'?html:'');});pageServer.listen(0,'127.0.0.1');await once(pageServer,'listening');
   await page.addInitScript(()=>{window.__homerMobileNonce='synthetic';window.__qaMessages=[];window.ReactNativeWebView={postMessage:value=>{
+    if(value.startsWith('homer-paired-file:')){
+     const {action,id,nonce,filename,offset,size,data}=JSON.parse(value.slice('homer-paired-file:'.length));
+     window.__qaSegments??=[];
+     window.__qaSegments.push({action,filename,offset,size,data});
+     setTimeout(()=>window.dispatchEvent(new CustomEvent('homer-paired-file',{detail:{action,id,nonce,document:'synthetic-document',ok:true}})),action==='write'?12:0);
+     return;
+    }
     const message=JSON.parse(value);window.__qaMessages.push(message);
     if(message.type==='appearance-ready')window.dispatchEvent(new CustomEvent('homer-mobile-appearance',{detail:{document:'synthetic-document',appearance:{preference:'system',theme:'light'}}}));
    }};});
@@ -81,18 +96,68 @@ test('bundled chat pairs, approves, sends, reconnects with one credential and re
   assert.equal(host.turns.length,3);
   const imageOwner=host.history.list('synthetic-mobile-main').filter(value=>value.role==='user').at(-1),imageRef=imageOwner.attachments[0];
   const imageUrl='/api/media/'+imageOwner.id+'/'+imageRef.assetId+'/'+imageRef.revision;
-  const desktopPath=pathToFileURL(join(host.app.config.workspace,'desktop-only.png')).href;
+  mkdirSync(host.app.config.workspace,{recursive:true});
+  const imagePath=join(host.app.config.workspace,'desktop-only.png');
+  writeFileSync(imagePath,imageUpload.buffer);
+  const desktopPath=pathToFileURL(imagePath).href;
   host.history.record('inline-images-mobile','synthetic-mobile-main',`![历史固定图](${imageUrl})\n\n![桌面原图](${desktopPath})`);
   await page.reload();await page.getByRole('textbox').first().waitFor();
   await page.evaluate(binding=>window.dispatchEvent(new CustomEvent('homer-mobile-connect',{detail:binding})),{signalOrigin,routeId:binding.routeId,credential});
   await page.locator('img[alt="历史固定图"]').scrollIntoViewIfNeeded();
   await page.waitForFunction(()=>document.querySelector('img[alt="历史固定图"]')?.naturalWidth===4);
-  await page.getByText('桌面原图 · 图片无法在手机上显示，请在电脑端查看',{exact:true}).waitFor();
+  await page.locator('img[alt="桌面原图"]').scrollIntoViewIfNeeded();
+  await page.waitForFunction(()=>document.querySelector('img[alt="桌面原图"]')?.naturalWidth===4);
+
+  const large=Buffer.alloc(13*1024*1024+17,0x63),largeName='合成大文件.bin',largePath=join(host.app.config.workspace,largeName);
+  const sha256=createHash('sha256').update(large).digest('hex');
+  writeFileSync(largePath,large);
+  host.history.record('large-file-mobile','synthetic-mobile-main',`[打开合成大文件](${pathToFileURL(largePath).href})`);
+  host.publish();
+  await page.getByRole('link',{name:'打开合成大文件',exact:true}).click();
+  const preview=page.getByRole('dialog',{name:'预览：'+largeName});
+  const begin=performance.now();
+  await preview.getByRole('button',{name:'保存或分享',exact:true}).click();
+  await page.waitForFunction(()=>window.__qaSegments?.some(part=>part.action==='write'));
+  const pushed=performance.now(),during='分段传输期间收到主端消息';
+  host.history.record('while-downloading','synthetic-mobile-main',during);host.publish();
+  await page.waitForFunction(text=>document.body.textContent.includes(text),during);
+  const stateDelay=performance.now()-pushed;
+  assert.equal(await page.evaluate(()=>window.__qaSegments.some(part=>part.action==='share')),false);
+  await page.waitForFunction(()=>window.__qaSegments?.some(part=>part.action==='share'));
+  t.diagnostic(`Loopback transfer with 12 ms synthetic native write delay: ${Math.round(performance.now()-begin)} ms; concurrent state visible in ${Math.round(stateDelay)} ms`);
+  const segments=await page.evaluate(()=>window.__qaSegments.filter(part=>part.action==='open'||part.action==='write'));
+  assert.equal(segments[0].filename,largeName);
+  assert.equal(segments[0].size,large.length);
+  const hash=createHash('sha256');let received=0;
+  for(const part of segments.slice(1)){
+   assert.equal(part.offset,received);
+   const bytes=Buffer.from(part.data,'base64');assert.ok(bytes.length<=65536);
+   hash.update(bytes);received+=bytes.length;
+  }
+  assert.equal(received,large.length);
+  assert.equal(hash.digest('hex'),sha256);
+  await preview.getByRole('button',{name:'收起预览',exact:true}).click();
+  holdUpload=true;
+  await file.setInputFiles({name:largeName,mimeType:'application/octet-stream',buffer:large});
+  let commitTimer;
+  const committedAsset=await Promise.race([committed,new Promise((_,reject)=>{commitTimer=setTimeout(()=>reject(Error('paired upload did not commit')),15000);})])
+    .finally(()=>clearTimeout(commitTimer));
+  assert.equal(committedAsset.sha256,sha256);
+  await page.reload();
+  releaseUpload();
+  await page.evaluate(binding=>window.dispatchEvent(new CustomEvent('homer-mobile-connect',{detail:binding})),{signalOrigin,routeId:binding.routeId,credential});
+  await page.waitForFunction(()=>document.querySelector('.context-attachment-copy')?.textContent.includes('已准备'));
+  await page.getByRole('button',{name:'发送消息',exact:true}).click();
+  await page.getByText('合成主端回复',{exact:true}).nth(3).waitFor();
+  const uploaded=host.history.list('synthetic-mobile-main').filter(value=>value.role==='user').at(-1);
+  const finalRef=uploaded.attachments[0];
+  const finalBytes=Buffer.from(host.app.readAttachment({messageId:uploaded.id,...finalRef}).data,'base64');
+  assert.equal(createHash('sha256').update(finalBytes).digest('hex'),sha256);
 
   await local('update',{id:state.pending.id,enabled:false});
   await page.waitForFunction(()=>window.__qaMessages.some(value=>value.type==='connection-status'&&value.code==='unavailable'));
   assert.deepEqual(errors,[]);
- }catch(error){if(page)console.log(JSON.stringify({phase:'failure',messages:await page.evaluate(()=>window.__qaMessages.map(value=>value.type==='credential'?{type:value.type}:{type:value.type,code:value.code})),errors}));throw error;}finally{await browser?.close();pageServer?.closeAllConnections();if(pageServer)await new Promise(resolve=>pageServer.close(resolve));await host?.close();await lab.close();}
+ }catch(error){if(page)console.log(JSON.stringify({phase:'failure',messages:await page.evaluate(()=>window.__qaMessages.map(value=>value.type==='credential'?{type:value.type}:{type:value.type,code:value.code})),errors}));throw error;}finally{releaseUpload?.();await browser?.close();pageServer?.closeAllConnections();if(pageServer)await new Promise(resolve=>pageServer.close(resolve));await host?.close();await lab.close();}
 });
 
 // Exercise real desktop controls as well as the original mobile chat transport.
@@ -115,6 +180,7 @@ test('desktop device controls isolate two RTC bindings through rename, disable, 
    const qr=desktop.getByRole('img',{name:'用 Homer App 扫描此二维码连接主端',exact:true});await qr.waitFor();assert.equal(await qr.evaluate(img=>img.complete&&img.naturalWidth>0),true);
    const phone=await browser.newPage({viewport:{width:393,height:852}});phone.on('pageerror',e=>errors.push(e.message));
    await phone.addInitScript(()=>{window.__homerMobileNonce='synthetic';window.__qa=[];window.ReactNativeWebView={postMessage:value=>{
+    if(value.startsWith('homer-paired-file:'))return;
     const message=JSON.parse(value);window.__qa.push(message);
     if(message.type==='appearance-ready')window.dispatchEvent(new CustomEvent('homer-mobile-appearance',{detail:{document:'synthetic-document',appearance:{preference:'system',theme:'light'}}}));
    }};});

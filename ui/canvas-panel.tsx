@@ -2,6 +2,8 @@ import {canDecodePreviewText,decodePreviewText,isPatchFile,markdownPreview,MAX_P
 import {parsePreviewDiff} from '../src/preview-diff';
 import type {BrowserCaptureRegion,MessageFileInfo} from '../src/browser-preview';
 import {LazyMarkdownImage} from './lazy-media';
+import {sharePairedFile} from './mobile-file-transfer';
+import {BrowserPreviewContext} from './browser-preview';
 import {MOBILE_DOWNLOAD_LIMIT_NOTICE,mobileDownloadNotice,saveBlob} from './file-download';
 import {MOBILE_PACKET_BYTES} from '../src/mobile-channel';
 import {useAnnotationDraft,type AnnotationDraft} from './annotation-draft';
@@ -13,7 +15,7 @@ import {createPortal} from 'react-dom';
 import type {Annotation} from './vendor/agentation-3.1.2/index.mjs';
 import {previewAnnotations,type PreviewSource} from '../src/preview-reference';
 import {imageNotes,type PreviewRequest,type WebPreviewSource} from './preview-reference';
-import {Component,lazy,Suspense,useEffect,useLayoutEffect,useMemo,useRef,useState,type RefObject,type ReactNode} from 'react';
+import {Component,lazy,Suspense,useContext,useEffect,useLayoutEffect,useMemo,useRef,useState,type RefObject,type ReactNode} from 'react';
 import {connectionFetch,mobileView} from './web-connection-client';
 import {htmlPreviewShell} from '../src/html-preview';
 import ReactMarkdown,{defaultUrlTransform,type Components} from 'react-markdown';
@@ -245,9 +247,10 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
   const body=useRef<HTMLDivElement>(null),webFrame=useRef<HTMLIFrameElement>(null);
   const bridge=useRef({onReference});bridge.current={onReference};
   const [readError,setReadError]=useState<FileReadFailure>(),[retry,setRetry]=useState(0),[notice,setNotice]=useState('');
-  const [file,setFile]=useState<{url:string;mime:string;text:string;decoded?:string;name:string;blob:Blob;sha256:string|null;sourceLines?:SourceLines}|null>(null),[loading,setLoading]=useState(false);
+  const [file,setFile]=useState<{url:string;mime:string;text:string;decoded?:string;name:string;blob:Blob;sha256:string|null;identity?:string;sourceLines?:SourceLines}|null>(null),[loading,setLoading]=useState(false);
   const [sourceView,setSourceView]=useState<boolean>();
   const artifact=tabArtifact;
+  const {pairedFile,pairedTransfer}=useContext(BrowserPreviewContext);
   const desktopMore=!mobileView&&window.homerBrowserPreview?.more;
   const fixedAttachment=desktopMore&&file?.sha256&&artifact&&!artifact.resource;
   const localFile=!!local||!!artifact?.resource;
@@ -255,11 +258,19 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
   const [localInfo,setLocalInfo]=useState<LocalFileInfo>();
   const [acting,setActing]=useState(false);
   const actionPending=useRef(false);
-  const downloadNotice=mobileDownloadNotice(file?.blob.size);
-  const mobileTransferLimit='此交付版本超过手机传输上限，请在电脑端下载。';
+  const canTransfer=pairedTransfer&&!local?.resource&&!artifact?.resource&&!!(local||artifact);
+  const transferAbort=useRef<AbortController|null>(null);
+  useEffect(()=>()=>transferAbort.current?.abort(),[canTransfer,local?.id,local?.reload,artifact?.id]);
+  const downloadNotice=canTransfer?'':mobileDownloadNotice(file?.blob.size);
+  const mobileTransferLimit=canTransfer?'文件超过手机即时预览上限。':'此交付版本超过手机传输上限，请在电脑端下载。';
   function requestLocal(action:''|'/info',signal?:AbortSignal){
     return connectionFetch('/api/preview/message-file'+action,{signal,method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({threadId,messageId:local!.messageId,destination:local!.destination,resource:local!.resource})});
+  }
+  const pairedSelection=pairedFile?(local?{threadId,messageId:local.messageId,destination:local.destination,resource:local.resource}
+    :artifact&&!artifact.resource?{messageId:artifact.messageId,assetId:artifact.assetId,revision:artifact.revision}:undefined):undefined;
+  function requestPaired(signal?:AbortSignal){
+    return connectionFetch('/api/preview/message-file',{signal,method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(pairedSelection)});
   }
   async function loadLocalInfo(signal:AbortSignal){
     const response=await requestLocal('/info',signal);
@@ -285,7 +296,12 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
     ...(local&&!local.resource?{img:({src,alt})=>src&&!/^(?:[a-z][a-z\d+.-]*:|[\\/]|[?#])/i.test(src)
       ?<LazyMarkdownImage src="/api/preview/message-file" alt={alt} body={JSON.stringify({threadId,messageId:local.messageId,destination:local.destination,resource:src})}/>
       :<LazyMarkdownImage src={src} alt={alt}/>} : {}),
-    ...(attachmentPath?{img:({src,alt})=><LazyMarkdownImage src={src&&!/^(?:[a-z][a-z\d+.-]*:|[\\/]|[?#])/i.test(src)?attachmentPath+'/resource/'+encodeURIComponent(src):src} alt={alt}/>} : {}),
+    ...(attachmentPath?{img:({src,alt})=>{
+      const relative=src&&!/^(?:[a-z][a-z\d+.-]*:|[\\/]|[?#])/i.test(src);
+      if(relative&&file?.identity==='current'&&pairedSelection)
+        return <LazyMarkdownImage src="/api/preview/message-file" alt={alt} body={JSON.stringify({...pairedSelection,resource:src})}/>;
+      return <LazyMarkdownImage src={relative?attachmentPath+'/resource/'+encodeURIComponent(src):src} alt={alt}/>;
+    }} : {}),
     ...(source&&canOpenLinks?{a:({href,children,node})=>{
       const raw=node?.properties.href;
       if(href?.startsWith('#'))return <a href={href}>{children}</a>;
@@ -299,23 +315,24 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
     if(!artifact&&!local||webSource){setLoading(false);return;}
     const controller=new AbortController();let objectUrl='';setLoading(true);
     void (async()=>{try{
-      if(mobileView&&artifact?.size!==undefined&&Math.ceil(artifact.size/3)*4>=MOBILE_PACKET_BYTES)
+      if(mobileView&&!pairedSelection&&artifact?.size!==undefined&&Math.ceil(artifact.size/3)*4>=MOBILE_PACKET_BYTES)
         throw new FileReadFailure(mobileTransferLimit,false);
-      const response=local?await requestLocal('',controller.signal):await connectionFetch(attachmentPath+(artifact?.resource?'/resource/'+encodeURIComponent(artifact.resource):''),{signal:controller.signal});
+      const response=pairedSelection?await requestPaired(controller.signal):local?await requestLocal('',controller.signal):await connectionFetch(attachmentPath+(artifact?.resource?'/resource/'+encodeURIComponent(artifact.resource):''),{signal:controller.signal});
       if(!response.ok){
         const error=await fileResponseError(response);
-        if(local&&(error==='file_type_or_size_denied'||error==='file_preview_unsupported')){
+        if(!pairedSelection&&local&&(error==='file_type_or_size_denied'||error==='file_preview_unsupported')){
           const info=await loadLocalInfo(controller.signal);
           if(info.kind==='local'){
             if(!controller.signal.aborted&&readerCurrent())setLocalInfo(info);
             return;
           }
         }
-        if(mobileView&&error==='mobile_packet_size_limit')throw new FileReadFailure(mobileTransferLimit,false);
+        if(mobileView&&error==='mobile_packet_size_limit')throw new FileReadFailure(mobileTransferLimit,false,'mobile_packet_size_limit');
         throw readFailure(error,local?'本地文件读取失败，请重试。':'成果读取失败（'+response.status+'），请重新连接后重试。');
       }
       let sha256=response.headers.get('X-Homer-Artifact-Hash');
-      if(tabArtifact&&!tabArtifact.resource&&sha256!==tabArtifact.sha256)throw new FileReadFailure('此文件的交付版本不可用，请重新打开。',false);
+      const identity=response.headers.get('X-Homer-File-Identity')??undefined;
+      if(tabArtifact&&!tabArtifact.resource&&identity!=='current'&&sha256!==tabArtifact.sha256)throw new FileReadFailure('此文件的交付版本不可用，请重新打开。',false);
       if(artifact?.resource)sha256=null;
       const blob=await response.blob(),mime=(response.headers.get('Content-Type')??blob.type).split(';')[0]!.trim().toLowerCase();
       let name=local?.title??artifact!.title;try{const encoded=response.headers.get('Content-Disposition')?.match(/filename\*=UTF-8''([^;]+)/i)?.[1];if(encoded)name=decodeURIComponent(encoded);}catch{}
@@ -332,7 +349,7 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
       const coordinate=(':'+response.headers.get('X-Homer-Source-Line')).match(messageFileLineSuffix);
       const start=Number(coordinate?.[1]),end=Number(coordinate?.[3]??coordinate?.[1]);
       const sourceLines=coordinate?.index===0&&start>0&&end>=start&&Number.isSafeInteger(start)&&Number.isSafeInteger(end)?{start,end}:undefined;
-      objectUrl=URL.createObjectURL(blob);setFile({url:objectUrl,mime,text,decoded,name,blob,sha256,sourceLines});
+      objectUrl=URL.createObjectURL(blob);setFile({url:objectUrl,mime,text,decoded,name,blob,sha256,identity,sourceLines});
     }catch(error){if(!controller.signal.aborted&&readerCurrent())setReadError(error instanceof FileReadFailure?error:new FileReadFailure('成果读取失败，请重试。',true));}
     finally{if(!controller.signal.aborted&&readerCurrent())setLoading(false);}})();
     return()=>{
@@ -343,7 +360,7 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
       if(media){media.pause();media.removeAttribute('src');media.load();}
       if(objectUrl)URL.revokeObjectURL(objectUrl);
     };
-  },[tabArtifact?.id,tabArtifact?.sourceView,local?.id,local?.reload,webSource?.url,retry,threadId]);
+  },[tabArtifact?.id,tabArtifact?.sourceView,local?.id,local?.reload,webSource?.url,retry,threadId,pairedFile]);
   const noteKey=source?referenceKey({kind:'image',source}):'';
   const htmlKey=source?referenceKey({kind:'web',source}):'';
   const textReference=referencesOf(draft).find(r=>r.kind==='text'&&source&&referenceKey(r)===referenceKey({kind:'text',source}));
@@ -440,7 +457,7 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
   },[file,annotationFocus?.nonce,focusedText?.anchor?.representation]);
   const patchRaw=file&&<>{!localFile&&!downloadNotice&&!fixedAttachment&&<a href={file.url} download={file.name} onClick={event=>{event.preventDefault();void saveBlob(file.blob,file.name).then(()=>{if(readerCurrent())setNotice('');},()=>{if(readerCurrent())setNotice('下载未完成，请重新连接后重试。');});}}>下载原文件</a>}{file.decoded===undefined?<pre>{file.text}</pre>:<SourceCodePreview name={file.name} code={file.text} size={file.blob.size} representation="patch"/>}</>;
   const mediaKind=file?.mime.startsWith('audio/')?'audio':file?.mime.startsWith('video/')?'video':null;
-  const isText=file?.decoded!==undefined,isHtml=isText&&file?.mime==='text/html';
+  const isText=file?.decoded!==undefined,isHtml=isText&&file?.mime==='text/html'&&!pairedSelection;
   const isMarkdown=isText&&!!file&&markdownPreview(file.name,file.mime);
   const sourceLines=isText&&!isPatch&&!annotationFocus?file?.sourceLines:undefined;
   const location=useMemo(()=>file&&sourceLines?fileLineRange(file.text,sourceLines):undefined,[file,sourceLines]);
@@ -497,6 +514,28 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
         localInfo?.filename??file!.name,platform,fileFallback||readError?!!localInfo?.reveal:undefined);
     if(readError)moreItems=moreItems.filter(item=>item.input.action==='reveal');
   }
+  async function savePaired(){
+    if(transferAbort.current){transferAbort.current.abort();return;}
+    if(!pairedSelection||!readerCurrent()||actionPending.current)return;
+    const controller=new AbortController();transferAbort.current=controller;
+    actionPending.current=true;setActing(true);setNotice('正在接收文件…');
+    try{
+      await sharePairedFile(pairedSelection,file?.sha256||undefined,controller.signal);
+      if(readerCurrent()&&!controller.signal.aborted)setNotice('已请求系统分享。');
+    }catch(error){
+      if(readerCurrent()){
+        const code=error instanceof Error?error.message:undefined;
+        if(controller.signal.aborted)setNotice('已取消文件接收。');
+        else if(code==='artifact_changed'||code&&unavailableFileCodes.has(code))invalidateFile(readFailure(code,'文件不可用，请重新打开。'));
+        else setNotice('文件接收未完成，请重新连接后重试。');
+      }
+    }finally{
+      transferAbort.current=null;actionPending.current=false;
+      if(readerCurrent())setActing(false);
+    }
+  }
+  const pairedSave=canTransfer&&(file||readError?.code==='mobile_packet_size_limit')
+    ?<button type="button" onClick={event=>{if(event.isTrusted)void savePaired();}}>{acting?'取消接收':'保存或分享'}</button>:null;
   async function runFallback(item?:PreviewMoreItem){
     if(actionPending.current||!readerCurrent())return;
     actionPending.current=true;setActing(true);setNotice('');
@@ -511,6 +550,20 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
           else if(code&&(unavailableFileCodes.has(code)||code==='artifact_missing'))invalidateFile(readFailure(code,message));
           else setNotice(message);
         });
+      }else if(pairedSelection&&file){
+        const response=await requestPaired();
+        if(!current())return;
+        if(!response.ok){
+          const code=await fileResponseError(response);
+          if(current())invalidateFile(readFailure(code,'文件暂不可用，请重新打开。'));
+          return;
+        }
+        if(response.headers.get('X-Homer-Artifact-Hash')!==file.sha256){
+          invalidateFile(new FileReadFailure('文件内容已变化，请重新打开。',true));
+          return;
+        }
+        await saveBlob(await response.blob(),file.name,current);
+        if(current())setNotice('已请求系统分享。');
       }else if(fixedSource){
         const path='/api/media/'+[fixedSource.messageId,fixedSource.assetId,fixedSource.revision].map(encodeURIComponent).join('/');
         const response=await connectionFetch(path);
@@ -545,7 +598,9 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
     (local&&!artifact&&!moreItems.length&&(localInfo||!desktopMore)?'请在电脑的文件管理器中查看此文件。':'');
   const onImageError=()=>{if(readerCurrent())setMediaError('此图片无法在当前预览中显示。');};
   return <CanvasSplitDocument>
-    {actions&&file&&!fileFallback&&!localFile&&!downloadNotice&&!fixedAttachment&&createPortal(<FileDownload data={file.url} mimeType={file.mime} filename={file.name} onClick={event=>{
+    {actions&&pairedSave&&!fileFallback&&!readError&&createPortal(pairedSave,actions)}
+    {actions&&!canTransfer&&pairedSelection&&file&&!fileFallback&&!downloadNotice&&createPortal(<button type="button" disabled={acting} onClick={event=>{if(event.isTrusted)void runFallback();}}>保存或分享</button>,actions)}
+    {actions&&!pairedSelection&&file&&!fileFallback&&!localFile&&!downloadNotice&&!fixedAttachment&&createPortal(<FileDownload data={file.url} mimeType={file.mime} filename={file.name} onClick={event=>{
       event.preventDefault();
       void saveBlob(file.blob,file.name).then(()=>{if(readerCurrent())setNotice('');},error=>{
         if(readerCurrent())setNotice(error instanceof Error&&error.message==='mobile_file_size_limit'
@@ -579,10 +634,11 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
       {fallbackSize!==undefined&&<p className="canvas-note">{artifact&&!artifact.resource?'交付附件':local?'本地文件':'文件'} · {fallbackSize<1048576?<FileSize bytes={fallbackSize}/>:((fallbackSize/1048576).toFixed(1)+' MiB')}</p>}
       {readError?<p role="alert">{readError.message}</p>:<>{fallbackHint&&<p role={mediaError?'alert':undefined}>{fallbackHint}</p>}{downloadNotice&&<p>{downloadNotice}</p>}</>}
       <div className="canvas-file-actions">
+        {pairedSave}
         {readError?.retryable&&<button type="button" onClick={event=>{if(local&&!event.isTrusted)return;setRetry(value=>value+1);}}>重试读取</button>}
         {moreItems.length?moreItems.map(item=><button type="button" key={item.input.action} aria-disabled={acting||undefined} onClick={event=>{if(event.isTrusted)void runFallback(item);}}>
             {item.input.action==='reveal'&&'file'in item.input?'在文件夹中显示':item.input.action==='download'?'下载文件':item.label}
-          </button>):!readError&&fixedSource&&!downloadNotice&&<button type="button" aria-disabled={acting||undefined} onClick={event=>{if(event.isTrusted)void runFallback();}}>{mobileShare?'保存或分享':'下载文件'}</button>}
+          </button>):!canTransfer&&!readError&&(fixedSource||pairedSelection&&file)&&!downloadNotice&&<button type="button" aria-disabled={acting||undefined} onClick={event=>{if(event.isTrusted)void runFallback();}}>{mobileShare?'保存或分享':'下载文件'}</button>}
       </div>
       {fileFallback&&notice&&<p className="canvas-note" role="status">{notice}</p>}
     </div>:file?<>

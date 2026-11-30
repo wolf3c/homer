@@ -72,7 +72,7 @@ export type WebState = {
   // Current host observation only; never reconstruct it from legacy message text.
   modelFailure?:{messageId:string;code:'engine_quota_insufficient'|'engine_rate_limited'|'engine_authentication_failed'|'engine_account_status_unconfirmed'|'engine_model_unavailable'|'main_turn_failed';source?:'codex'|'website'};
   processNodes?: import('./main-process.js').ProcessNode[];
-  features?:{draftUpload?:boolean;taskOverview?:boolean;taskRecentOrder?:1;taskConversation?:1;taskArchive?:1;taskReference?:1;scheduleReference?:1;workerExecution?:1;workerEventCards?:1;queueDispatch?:1;queueSources?:1;nativeQuestionAnswers?:1;previewReferences?:1;previewReferenceCollections?:1|2};
+  features?:{pairedFile?:1;pairedTransfer?:1;draftUpload?:boolean;taskOverview?:boolean;taskRecentOrder?:1;taskConversation?:1;taskArchive?:1;taskReference?:1;scheduleReference?:1;workerExecution?:1;workerEventCards?:1;queueDispatch?:1;queueSources?:1;nativeQuestionAnswers?:1;previewReferences?:1;previewReferenceCollections?:1|2};
   runningTaskIds?:string[];
   threadId: string; messages: import('./conversation-projection.js').DisplayMessage[]; isRunning: boolean; activeMessageId: string | null;
   queue?: (QueuedInput & Partial<import('./conversation-projection.js').DisplayQueueInput>)[];generation?:MainGeneration|null;
@@ -81,10 +81,14 @@ export type WebState = {
   upgrade: { reviewRequired?: boolean; phase: string; version?: string; uiVersion?: string; accepting?: boolean; code?: string };
 };
 export type MessageFileBytes={filename:string;mime:string;bytes:Buffer;sourceLine?:string;sha256?:string};
+export type PairedFileBytes=AttachmentBytes&{identity:'fixed'|'current';sourceLine?:string};
 export type AttachmentBytes={filename:string;mime:string;data:string;sha256?:string;hasOriginal?:boolean};
 export type WebBridge = {
   openPreview?(input:unknown):Promise<unknown>;
   readPreviewOriginal?(input:unknown):MessageFileBytes|Promise<MessageFileBytes>;
+  pairedTransfer?(owner:import('./paired-transfer.js').PairedTransferOwner,input:unknown):unknown|Promise<unknown>;
+  closePairedTransfers?(owner:import('./paired-transfer.js').PairedTransferOwner):void|Promise<void>;
+  readPairedFile?(input:unknown):PairedFileBytes|Promise<PairedFileBytes>;
   readMessageFile?(input:unknown):MessageFileBytes|Promise<MessageFileBytes>;
   messageFileInfo?(input:unknown,operation:import('./browser-preview.js').MessageFileOperation):Promise<unknown>;
   schedules?(input:import('./schedule-display.js').ScheduleReadRequest):Promise<import('./schedule-display.js').ScheduleReadResult>;

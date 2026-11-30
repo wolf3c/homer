@@ -12,7 +12,8 @@ import {withDom,React,descendants} from './helpers/process-dom.mjs';
 // this does not verify browser layout or actual image decoding.
 const source=readFileSync(new URL('../ui/homer-app.tsx',import.meta.url),'utf8');
 const result=buildSync({stdin:{contents:[
- 'import {useState,useCallback,useEffect} from "react";',
+ 'import {useState,useCallback,useContext,useEffect} from "react";',
+ 'import {BrowserPreviewContext} from "./browser-preview";',
  'import {ReferenceCard} from "./reference-card";',
  'import {LazyMedia} from "./lazy-media";',
  'import {ImageRoot,ImageZoom,ImagePreview} from "./vendor/assistant-ui/image";',
@@ -20,10 +21,17 @@ const result=buildSync({stdin:{contents:[
  'import {mobileDownloadNotice,MOBILE_DOWNLOAD_LIMIT_NOTICE,saveBlob} from "./file-download";',
  'import {connectionFetch as fetch} from "./web-connection-client";',
  source.slice(source.indexOf('function ResourceDownload('),source.indexOf('function MediaAttachments(')),
- 'export {MediaAttachment};',
+ 'export {MediaAttachment,BrowserPreviewContext};',
 ].join('\n'),loader:'tsx',resolveDir:fileURLToPath(new URL('../ui/',import.meta.url))},bundle:true,write:false,format:'cjs',platform:'node',jsx:'automatic',external:['react','react/jsx-runtime','react-dom'],loader:{'.css':'empty'}});
-const module={exports:{}};Function('require','module','exports',result.outputFiles[0].text)(createRequire(import.meta.url),module,module.exports);
-const {MediaAttachment}=module.exports;
+function loadAttachment(mobile=false){
+ const module={exports:{}};
+ const previousDocument=globalThis.document;
+ if(mobile)globalThis.document={querySelector:()=>({getAttribute:()=> 'true'})};
+ try{Function('require','module','exports',result.outputFiles[0].text)(createRequire(import.meta.url),module,module.exports);}
+ finally{if(previousDocument===undefined)delete globalThis.document;else globalThis.document=previousDocument;}
+ return module.exports;
+}
+const {MediaAttachment}=loadAttachment();
 const image={assetId:'synthetic-image',revision:1,state:'ready',kind:'image',filename:'image.png',mime:'image/png',size:94720,error:null};
 const slot=(dom,name)=>dom.find(n=>n.getAttribute?.('data-slot')===name);
 const evidence=[];
@@ -43,7 +51,7 @@ async function fixture(run,{failFetch=false,fetcher,cachedDecodeError=false}={})
   const render=asset=>dom.render(React.createElement(MediaAttachment,{asset,messageId:'synthetic-message',index:0}));
   const near=async value=>act(async()=>{for(const o of observers)if(o.node)o.callback([{isIntersecting:value}]);});
   const event=async(type,node=dom.find(n=>n.tagName==='IMG'))=>act(async()=>{assert.ok(node,'expected image node');if(type==='load')node.naturalWidth=4;for(const listener of node.listeners[type]??[])listener.handler({type,target:node,bubbles:false,preventDefault(){},stopPropagation(){}});});
-  await run({...dom,render,near,event,requests:()=>requests});
+  await run({...dom,render,renderElement:dom.render,near,event,requests:()=>requests});
  });}finally{globalThis.fetch=old.fetch;globalThis.location=old.location;globalThis.IntersectionObserver=old.observer;}
 }
 
@@ -131,4 +139,24 @@ test('playing voice retains its preview outside the viewport and paused voice ca
 });
 test('an open image zoom retains its source outside the viewport',async()=>{
  await fixture(async dom=>{await dom.render(image);await dom.near(true);await dom.event('load');await dom.click(dom.find(n=>n.getAttribute?.('aria-label')==='放大图片'));const zoom=descendants(dom.doc.body).find(n=>n.getAttribute?.('data-slot')==='image-zoom-content');assert.ok(zoom);await dom.near(false);assert.ok(descendants(dom.doc.body).find(n=>n.getAttribute?.('data-slot')==='image-zoom-content')===zoom);});
+});
+
+
+test('mobile file cards direct large paired attachments to Preview and retain the legacy and small-file actions',async()=>{
+ const {MediaAttachment:MobileAttachment,BrowserPreviewContext}=loadAttachment(true);
+ const file={...image,kind:'file',mime:'application/octet-stream',filename:'synthetic-large.bin',size:13*1024*1024};
+ const sizeNotice='文件超过手机保存上限（8 MiB）';
+ await fixture(async dom=>{
+  dom.doc.defaultView.ReactNativeWebView={};
+  const render=(asset,pairedTransfer)=>dom.renderElement(React.createElement(BrowserPreviewContext.Provider,
+   {value:{pairedFile:true,pairedTransfer,openHtmlAttachment(){}}},
+   React.createElement(MobileAttachment,{asset,messageId:'synthetic-message',index:0})));
+  await render(file,true);
+  assert.ok(dom.container.textContent.includes('在预览中打开'));
+  assert.ok(!dom.container.textContent.includes(sizeNotice),'paired Preview can save this attachment in segments');
+  await render(file,false);
+  assert.ok(dom.container.textContent.includes(sizeNotice),'legacy native bridge retains its whole-file limit');
+  await render({...file,size:1024},true);
+  assert.ok(slot(dom,'file-download'),'the existing small-file download is still available');
+ });
 });

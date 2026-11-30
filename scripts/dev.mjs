@@ -24,7 +24,7 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
   let recoveryCode;
   let journal, unlockGateway, uiCurrent, observedHash, rejectedUiHash;
   const uiBuilds = new Map(), ingressSending = new Set(), ingressWaiters = new Map(), ownedBuilds = new Set();
-  const webRequests = new Map();
+  const webRequests = new Map(), transferHosts = new WeakMap();
   desktop?.bindBrowserReply?.(value=>{if(child?.connected&&!stopped)send(value);});
   const queue = [], inFlight = new Set();
   let doneResolve;
@@ -47,7 +47,7 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
     child.send(message, error => { if (error) void notice("dev_ipc_send_failed；已提交请求执行结果不确定，不自动重放。"); });
     return true;
   };
-  const isWebMutation=item=>!item.method.startsWith("history.")&&!["schedules.read","channel-state","taskOverview.progress", "taskOverview.list","taskOverview.detail", "taskOverview.summary", "taskOverview.origin","media.origin","media.read","media.preview","preview.messageFile","preview.messageFileInfo"].includes(item.method);
+  const isWebMutation=item=>item.commit||!item.method.startsWith("history.")&&!["schedules.read","channel-state","taskOverview.progress", "taskOverview.list","taskOverview.detail", "taskOverview.summary", "taskOverview.origin","media.origin","media.read","media.file","media.transfer","media.transferClose","media.preview","preview.messageFile","preview.messageFileInfo"].includes(item.method);
   const hasWebMutation=()=>[...webRequests.values()].some(isWebMutation);
   const expireWebRequest=(id,error)=>{
     const request=webRequests.get(id);
@@ -60,7 +60,7 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
   const prepareWhenDrained=()=>{
     if(drainingReads&&phase==='preparing'&&!webRequests.size){drainingReads=false;send(updateStopWork?{kind:'prepare',stopWork:true}:{kind:'prepare'});}
   };
-  const invokeWeb = async (method, request = {}) => {
+  const invokeWeb = async (method, request = {}, pinnedChild) => {
     if(method.startsWith('history.')&&webHistoryProtocol!==3)throw Error('history_protocol_required');
     // Only unsent reads may wait across a handoff. Mutations retain their exact
     // live context and fail visibly instead of running later in a new version.
@@ -70,18 +70,34 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
     }
     return new Promise((accept, reject) => {
     const management=desktop&&phase==='management'&&managementAllowed(method,request);
-    if ((!management&&phase !== "running") || !child?.connected || stopped) return reject(new Error("service_upgrading"));
+    const cleanup=pinnedChild===child&&(method==='media.transferClose'||method==='media.transfer'&&request.input?.action==='close');
+    if(pinnedChild&&pinnedChild!==child)return reject(Error('service_generation_changed'));
+    if ((!management&&!cleanup&&phase !== "running") || !child?.connected || stopped) return reject(new Error("service_upgrading"));
     const id = randomUUID();
     // QR poll allows 35s protocol wait plus dedicated Keychain write/read and
     // old-reference cleanup. This is a bounded management call, not main work.
     if(method==='media.upload'&&(!request||typeof request.data!=='string'||request.data.length>Math.ceil(8*1024*1024/3)*4))return reject(new Error('web_upload_size_limit'));
     const timeout = setTimeout(() => expireWebRequest(id,"web_receipt_unconfirmed"), method==='media.upload'?180000:5000);
-    webRequests.set(id, { accept, reject, timeout, method });
+    webRequests.set(id, { accept, reject, timeout, method,commit:method==='media.transfer'&&request.input?.action==='finish' });
     if (!send({ kind: "web", id, method, input: request })) {
       clearTimeout(timeout); webRequests.delete(id); reject(new Error("web_receipt_unconfirmed"));prepareWhenDrained();
     }
     });
   };
+  async function pairedTransfer(owner,input){
+    if(input?.action==='receipt')return invokeWeb('media.transfer',{owner,input});
+    const begins=input?.action==='download'||input?.action==='upload';
+    if(begins&&phase==='running'&&child?.connected)transferHosts.set(owner,child);
+    const source=transferHosts.get(owner);
+    if(!source)throw Error('mobile_file_transfer_lost');
+    return invokeWeb('media.transfer',{owner,input},source);
+  }
+  function closePairedTransfers(owner){
+    const source=transferHosts.get(owner);
+    if(!source)return;
+    transferHosts.delete(owner);
+    return invokeWeb('media.transferClose',owner,source);
+  }
   desktop?.bindAccount?.((action,input)=>new Promise((accept,reject)=>{
     if(!['state','connect','cancel','models','usage','apply-models','member-models','apply-member-model','channel-state','channel-manage'].includes(action)||!['running','management'].includes(phase)||!child?.connected||stopped)return reject(Error('desktop_account_unavailable'));
     const id=randomUUID(),timeout=setTimeout(()=>expireWebRequest(id,'desktop_account_unconfirmed'),15000);
@@ -144,7 +160,7 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
         const owner=child,value=await invokeWeb('history.state');if(owner!==child)throw Error('service_generation_changed');cachedHistoryState=value;
       }
       if(!cachedHistoryState)throw Error('service_not_ready');
-      return {...cachedHistoryState,upgrade:{reviewRequired:!!review,phase,...(phase==='recovery_required'&&recoveryCode?{code:recoveryCode}:desktop&&desktopChatError?{code:desktopChatError}:{}),version:current?.version,uiVersion:uiCurrent?.uiHash,accepting:!!journal&&!stopped&&(!desktop||phase==='running')}};
+      return {...cachedHistoryState,features:{...cachedHistoryState.features,pairedFile:phase==='running'?cachedHistoryState.features?.pairedFile:undefined,pairedTransfer:phase==='running'?cachedHistoryState.features?.pairedTransfer:undefined},upgrade:{reviewRequired:!!review,phase,...(phase==='recovery_required'&&recoveryCode?{code:recoveryCode}:desktop&&desktopChatError?{code:desktopChatError}:{}),version:current?.version,uiVersion:uiCurrent?.uiHash,accepting:!!journal&&!stopped&&(!desktop||phase==='running')}};
     };
     web = await createServer({ port: webPort,
       ...(desktop?{desktopAccessToken}:{}),
@@ -155,7 +171,7 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
         approvedSourceHash=hash;review=undefined;publish();return {approved:true};
       }}}:{}),
       getAssets: version => ({ uiDirectory: version ? uiBuilds.has(version) ? join(uiBuilds.get(version).directory, "dist/web") : undefined : join(uiCurrent.directory, "dist/web"), logoPath: join(current.directory, "assets/branding/odysseus-20261030/homer-odysseus-256.png") }),
-      bridge: {schedules:input=>invokeWeb('schedules.read',input),...(desktop?{
+      bridge: {pairedTransfer,closePairedTransfers,readPairedFile:input=>invokeWeb('media.file',input),schedules:input=>invokeWeb('schedules.read',input),...(desktop?{
         openPreview:input=>invokeWeb('preview.open',input),
         messageFileInfo:(source,operation)=>invokeWeb(operation==='open'?'preview.openMessageFile':operation?'preview.revealMessageFile':'preview.messageFileInfo',source),
         readMessageFile:async input=>{
@@ -165,7 +181,7 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
       }:{}),history:{state:historyState,page:input=>invokeWeb('history.page',input),process:input=>invokeWeb('history.process',input),resolve:input=>invokeWeb('history.resolve',input),queue:(after,readEpoch)=>invokeWeb('history.queue',{after,readEpoch}),dispatchQueue:input=>invokeWeb('history.dispatchQueue',input),interactions:(after,readEpoch,id)=>invokeWeb('history.interactions',{after,readEpoch,id}),receipts:async input=>{
         const value=await invokeWeb('history.receipts',input),transport=journal?.receipts(input.requestIds)??[];
         return {...value,statuses:value.statuses.map(item=>value.acceptedRequestIds.includes(item.requestId)?item:transport.find(row=>row.requestId===item.requestId)??item)};
-      }},taskOverview:{archive:input=>invokeWeb("taskOverview.archive",input),progress:id=>invokeWeb("taskOverview.progress",{id}),summary:id=>invokeWeb("taskOverview.summary",{id}),origin:(id,messageId)=>invokeWeb("taskOverview.origin",{id,messageId}),list:page=>invokeWeb("taskOverview.list",page),detail:(id,query)=>invokeWeb("taskOverview.detail",{id,...query})},media:{read:input=>invokeWeb('media.read',input),origin:input=>invokeWeb('media.origin',input),reveal:input=>invokeWeb('media.reveal',input),upload:input=>invokeWeb('media.upload',input),previewDraft:input=>invokeWeb('media.preview',input),discard:input=>invokeWeb('media.discard',input)}, submit: async (input,scope) => {
+      }},taskOverview:{archive:input=>invokeWeb("taskOverview.archive",input),progress:id=>invokeWeb("taskOverview.progress",{id}),summary:id=>invokeWeb("taskOverview.summary",{id}),origin:(id,messageId)=>invokeWeb("taskOverview.origin",{id,messageId}),list:page=>invokeWeb("taskOverview.list",page),detail:(id,query)=>invokeWeb("taskOverview.detail",{id,...query})},media:{read:input=>invokeWeb('media.read',input),origin:input=>invokeWeb('media.origin',input),reveal:input=>invokeWeb('media.reveal',input),upload:input=>invokeWeb('media.upload',input),previewDraft:input=>invokeWeb('media.preview',input),discard:input=>invokeWeb('media.discard',input),...(desktop?{selectLocal:input=>invokeWeb('media.selectLocal',input),useLocalAnnotationImage:input=>invokeWeb('media.useLocalAnnotationImage',input)}:{})}, submit: async (input,scope) => {
         if(scope){
           if(phase!=='running')throw Error('service_not_ready');
           const owner=child;

@@ -20,7 +20,21 @@ export async function createMobileGateway(options:Parameters<typeof createWebSer
   if(state.upgrade.phase!=='running'||state.upgrade.accepting===false)throw Error('service_upgrading');
   return webOptions.bridge.submit(input,scope);
  }});
- const rtc=startMobileRtc({signalOrigin,route,devices,call:chat,turn});
+ const transferSessions=new WeakMap<AbortSignal,import('./paired-transfer.js').PairedTransferOwner>();
+ const rtc=startMobileRtc({signalOrigin,route,devices,turn,call:async(op,input,scope)=>{
+  if(op!=='media.transfer')return chat(op,input);
+  const {pairedTransfer,closePairedTransfers}=webOptions.bridge;
+  if(!pairedTransfer||!closePairedTransfers)throw Error('media_unavailable');
+  const {deviceId,connectionId,signal}=scope;
+  signal.throwIfAborted();
+  let owner=transferSessions.get(signal);
+  if(!owner){
+   const original={deviceId,connectionId};
+   signal.addEventListener('abort',()=>{void Promise.resolve().then(()=>closePairedTransfers(original)).catch(()=>{});},{once:true});
+   transferSessions.set(signal,original);owner=original;
+  }
+  return pairedTransfer(owner,input);
+ }});
  void turn?.get();
  const publication=new StatePublication(()=>chat('history.state'),value=>{void rtc.event('state',value);},()=>{void rtc.event('unavailable',{});},()=>rtc.connected);
  const unsubscribe=webOptions.bridge.onStateChange?.(()=>publication.invalidate());

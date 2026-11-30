@@ -2,6 +2,14 @@
 
 默认回归验证 Homer 自身的对话、调度、审批、成果交付、持久化、权限和适配契约。真实依赖集成与开发发布验收单独选择；测试位置、已有工具或环境变量不能代替明确选择。
 
+## 配对文件通道验收
+
+使用项目 Node 22.22.0 和隔离配置。`tests/paired-file-transfer.test.ts`、`tests/mobile-paired-file.test.mjs`、`tests/mobile-session.test.ts` 与 `tests/mobile-request.test.mjs` 覆盖可见来源、固定修订、路径边界、撤权、连接归属、分段读写、完成回包丢失及启动对账。`tests/desktop-gateway-access.test.mjs` 核对网关鉴权与适配，`tests/dev-gateway.test.mjs` 用隔离进程核对稳定网关交接。配置 `HOMER_YEZI2_ROOT` 和 `HOMER_MOBILE_CHAT_FIXTURE` 后，以 `bundled chat pairs` 定向运行 `tests/mobile-app-chat.integration.mjs`，核对真实 RTC 回环上的双向 13 MiB SHA-256、并行状态更新、重连和撤权。
+
+签名组合包已用正常 Homer 账号完成 Mac 重启，并与 iPhone 真机双向校验 13 MiB。设备会话的 `relay/prflx` 确认了中继选路，日志未记录中继传输类型。早期 iPhone Build 13 曾在阻断公网 UDP 后经 Metered TCP 443 完成配对和聊天。本次组合的 Chrome 专项在出站 UDP 受限时选中 `relay/tls`，覆盖新配对、聊天和重连。
+
+旧版 Pixel QA 经系统分享目标手动保存到「下载」，从系统选择器选回同一文件，下载和回传 Mac 的 13 MiB SHA-256 均与源文件一致。停用设备后新文件读取被拒绝，重新启用后冷启动沿原绑定恢复聊天和文件预览。新版 Pixel、签名手机版在限网下的大文件、活跃传输中断及完整实机性能仍待验证。单次隔离 RTC 回环只记录本次耗时和一条并行状态更新时间，实机聊天 p95 和双端峰值内存仍待测。上传分段的磁盘配额检查会同步扫描媒体目录，大目录的延迟尚未实测。Windows 原生真机验收已豁免。连接能力协商期间旧 8 MiB 提示闪现另列待办。
+
 ## Homer 工具升级
 
 固定 Codex `0.171.0-alpha.7` 配合本地回环 Responses。工具升级专项保留原线程的成功调用，分别在目录增删改、只改必填参数后，检查模型收到的第一份请求，再核对处理器实收参数。Code Mode 用一段脚本串联两个工具。同时覆盖随包 GPT 目录、DeepSeek 原生函数、写入授权及丢回执冷恢复。异步业务提问专项覆盖同轮送达、冷恢复、停止和未知回执。业务与原生问答各有一个实际等待超过十分钟的用例。

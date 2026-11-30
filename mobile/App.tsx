@@ -13,6 +13,8 @@ import {File,Paths} from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
 import {WebView} from 'react-native-webview';
 import {navigation,pairingAddress,savedPairing,downloadMessage,shareCacheName,connectionScreen,LOCAL_ORIGIN,type Pairing,type ConnectionStatus} from './connection.mjs';
+import {pairedDownloads} from './paired-file';
+import {PAIRED_BRIDGE_PREFIX,PAIRED_CHUNK_BYTES} from '../src/paired-transfer-contract';
 import {localNetworkAccess} from './local-network.mjs';
 
 const storageKey='homer.mobile-pairing';
@@ -57,6 +59,7 @@ function Client({initialPreference}:{initialPreference:Preference}){
  const theme=preference==='system'?(system==='dark'?'dark':'light'):preference;
  const colors=palettes[theme],styles=appearanceStyles[theme];
  const [appearanceApplied,setAppearanceApplied]=useState(false);
+ const [downloads]=useState(pairedDownloads);
  const documentId=useRef<string|undefined>(undefined),webUrl=useRef(source.baseUrl),appearanceSaving=useRef(false);
  const [uri]=useState(LOCAL_ORIGIN+'/'),[loading,setLoading]=useState(true),[webFailed,setWebFailed]=useState(false),[scanning,setScanning]=useState(false),[scanError,setScanError]=useState(false),[error,setError]=useState(''),[page,setPage]=useState(0);
  const [status,setStatus]=useState<ConnectionStatus>('restoring'),[wasConnected,setWasConnected]=useState(false),[canRestore,setCanRestore]=useState(false);
@@ -74,7 +77,7 @@ function Client({initialPreference}:{initialPreference:Preference}){
   // Android also reports completed in-page anchor jumps as load starts,
   // without a corresponding load end. Keep the current document and connection.
   if(Platform.OS==='android'&&loaded.current&&!loading&&url!==previous&&url.split('#')[0]===previous.split('#')[0])return;
-  loaded.current=false;documentId.current=randomUUID();setAppearanceApplied(false);setPickerBusy(false);setLoading(true);setWebFailed(false);
+  downloads.cancel();loaded.current=false;documentId.current=randomUUID();setAppearanceApplied(false);setPickerBusy(false);setLoading(true);setWebFailed(false);
  }
  function endWebLoad(url:string){
   webUrl.current=url;
@@ -147,7 +150,23 @@ function Client({initialPreference}:{initialPreference:Preference}){
   catch{if(active.current)Alert.alert('无法打开设置','请在系统设置中找到 Homer，检查相机权限。');}
  }
  const confirmedLink=useRef<{ticket:string;digest:string;document:string;expires:number}|undefined>(undefined);
- async function message(data:string,url:string){
+ async function message(data:string,url:string,isMainFrame?:boolean){
+  if(data.startsWith(PAIRED_BRIDGE_PREFIX)){
+   if(isMainFrame!==true||data.length>Math.ceil(PAIRED_CHUNK_BYTES/3)*4+1024||
+     navigation(url,LOCAL_ORIGIN)!=='internal'||!loaded.current||!documentId.current)return;
+   const document=documentId.current,attempt=nonce.current;
+   const current=()=>active.current&&loaded.current&&documentId.current===document&&nonce.current===attempt;
+   try{
+    const item=JSON.parse(data.slice(PAIRED_BRIDGE_PREFIX.length));
+    if(item.nonce!==attempt||item.action!=='hello'&&item.document!==document)return;
+    const ack=(ok:boolean)=>{if(current())web.current?.injectJavaScript(
+     'window.dispatchEvent(new CustomEvent("homer-paired-file",{detail:'+JSON.stringify({action:item.action,id:item.id,document,nonce:attempt,ok})+'}));true;'
+    );};
+    if(item.action==='hello')ack(true);
+    else await downloads.handle(item,current,ack);
+   }catch{if(current())Alert.alert('文件未能打开','请重新连接主端后重试。');}
+   return;
+  }
   try{
    if(data.length>12*1024*1024||navigation(url,LOCAL_ORIGIN)!=='internal')return;
    const item=JSON.parse(data);
@@ -204,6 +223,7 @@ function Client({initialPreference}:{initialPreference:Preference}){
    if(item.type==='connection-status'){
     const codes:ConnectionStatus[]=['scan','connecting','pending','active','denied','version','unavailable','invitation-expired','approval-timeout','pairing-busy'];
     if(!bindingReady.current||!codes.includes(item.code))return;
+    if(item.code!=='active')downloads.cancel();
     if(cancelRequested.current)return;
     if(saving.current||saveFailed.current){statusDuringSave.current=item.code;return;}
     if(item.code==='active'&&(replacing.current||savedBinding.current!==binding.current)){statusDuringSave.current='active';void saveApproved();return;}
@@ -222,6 +242,7 @@ function Client({initialPreference}:{initialPreference:Preference}){
  }
  useEffect(()=>{
   active.current=true;
+  try{downloads.cleanCache();}catch{/* Stale cache must not block startup. */}
   startupUpdate??=checkForUpdate();void startupUpdate.then(value=>{if(active.current)setUpdate(value);});
   void (async()=>{
    if(!await localNetworkAccess(Platform,PermissionsAndroid)&&active.current)Alert.alert('需要本地网络权限','连接同一 Wi-Fi 下的电脑需要此权限。你可以在系统设置中允许 Homer 访问本地网络。',[{text:'稍后'},{text:'打开设置',onPress:()=>void Linking.openSettings()}]);
@@ -233,13 +254,13 @@ function Client({initialPreference}:{initialPreference:Preference}){
     `window.dispatchEvent(new CustomEvent('homer-mobile-app-state',{detail:${JSON.stringify(state)}}));true;`
    );
   });
-  return()=>{active.current=false;if(cancelTimer.current)clearTimeout(cancelTimer.current);subscription.remove();};
+  return()=>{active.current=false;downloads.cancel();if(cancelTimer.current)clearTimeout(cancelTimer.current);subscription.remove();};
  },[]);
  async function scanned(data:string){
   if(scanLock.current)return;scanLock.current=true;
   let address:Pairing;
   try{address=pairingAddress(data);}catch{setScanError(true);return;}
-  binding.current=address;replacing.current=!!savedBinding.current;saveFailed.current=false;cancelRequested.current=false;initialSave.current=undefined;setCanRestore(replacing.current);nonce.current=randomUUID();
+  binding.current=address;replacing.current=!!savedBinding.current;saveFailed.current=false;cancelRequested.current=false;initialSave.current=undefined;setCanRestore(replacing.current);nonce.current=randomUUID();downloads.cancel();
   setError('');setWasConnected(false);setStatus('connecting');setScanning(false);if(webFailed)setPage(value=>value+1);else connect();
  }
  async function share(data:string,url:string){
@@ -270,7 +291,7 @@ function Client({initialPreference}:{initialPreference:Preference}){
   }
   scanLock.current=false;setScanError(false);setScanning(true);
  };
- const failChatPage=()=>{loaded.current=false;setLoading(false);setWebFailed(true);setError('聊天页面加载失败，请重试。');};
+ const failChatPage=()=>{downloads.cancel();loaded.current=false;setLoading(false);setWebFailed(true);setError('聊天页面加载失败，请重试。');};
  const privacyLink=<Pressable accessibilityRole="link" onPress={openPrivacy} style={styles.privacyLink}><Text style={styles.privacyText}>隐私政策</Text></Pressable>;
  const screen=connectionScreen(status,wasConnected);
  const showWeb=screen==='chat'&&appearanceApplied&&!webFailed;
@@ -283,7 +304,7 @@ function Client({initialPreference}:{initialPreference:Preference}){
    <View style={[styles.web,screen!=='chat'&&styles.hiddenWeb]} pointerEvents={showWeb?'auto':'none'} accessibilityElementsHidden={!showWeb} importantForAccessibility={showWeb?'auto':'no-hide-descendants'}>
    <WebView<object> key={page} ref={web} source={source} style={[styles.web,!showWeb&&styles.transparent]} originWhitelist={['*']} incognito={false} cacheEnabled={false} thirdPartyCookiesEnabled={false} sharedCookiesEnabled={false} setSupportMultipleWindows={false}
     onShouldStartLoadWithRequest={request=>{const route=navigation(request.url,LOCAL_ORIGIN,request.isTopFrame!==false);if(route==='external')void Linking.openURL(request.url).catch(()=>setError('无法打开外部链接。'));return route==='internal';}}
-    onMessage={({nativeEvent})=>void message(nativeEvent.data,nativeEvent.url)}
+    onMessage={({nativeEvent})=>void message(nativeEvent.data,nativeEvent.url,(nativeEvent as {isMainFrame?:boolean}).isMainFrame)}
     onOpenWindow={({nativeEvent})=>{const route=navigation(nativeEvent.targetUrl,LOCAL_ORIGIN);if(route==='external')void Linking.openURL(nativeEvent.targetUrl).catch(()=>setError('无法打开外部链接。'));else if(route==='internal')web.current?.injectJavaScript('location.assign('+JSON.stringify(nativeEvent.targetUrl)+');true;');}}
     onLoadStart={({nativeEvent})=>beginWebLoad(nativeEvent.url,nativeEvent.loading)} onLoadEnd={({nativeEvent})=>endWebLoad(nativeEvent.url)}
     onError={failChatPage} onContentProcessDidTerminate={failChatPage} onRenderProcessGone={failChatPage}

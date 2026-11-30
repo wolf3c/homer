@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import {checkPairedFile,openPairedFile,readPairedChunk,PAIRED_CHUNK_BYTES} from './paired-transfer.js';
 import { createHash,randomUUID } from 'node:crypto';
 import { mkdirSync,writeFileSync,renameSync,readFileSync,unlinkSync,lstatSync,realpathSync,readdirSync,openSync,closeSync,fstatSync,constants } from 'node:fs';
 import { basename,join,resolve } from 'node:path';
@@ -26,7 +27,7 @@ export class MediaStore{
    UPDATE media_assets SET state='ready',error=NULL,lease=NULL
       WHERE error='media_derivative_missing' AND hash IS NOT NULL AND mime IS NOT NULL;
    UPDATE media_assets SET state='failed',error='media_prepare_interrupted',lease=NULL
-      WHERE state IN ('received','downloading','retryable_failed');`);
+      WHERE state IN ('received','downloading','retryable_failed') AND error IS NOT 'media_web_transfer_pending';`);
    if(!assets.some(column=>column.name==='sourcePath'))db.exec('ALTER TABLE media_assets ADD COLUMN sourcePath TEXT');
    db.exec('RELEASE media_schema_initialize');
   }catch(error){
@@ -34,7 +35,13 @@ export class MediaStore{
    db.exec('RELEASE media_schema_initialize');
    throw error;
   }
-  if(directory){mkdirSync(directory,{recursive:true,mode:0o700});if(lstatSync(directory).isSymbolicLink()||realpathSync(directory)!==resolve(directory))throw Error('media_directory_denied');}
+  if(directory){
+   mkdirSync(directory,{recursive:true,mode:0o700});
+   if(lstatSync(directory).isSymbolicLink()||realpathSync(directory)!==resolve(directory))throw Error('media_directory_denied');
+   for(const name of readdirSync(directory))if(/^paired-[a-f0-9-]{36}\.part$/.test(name))this.removePairedPath(join(directory,name));
+   for(const row of db.prepare("SELECT id,revision FROM media_assets WHERE state='received' AND error='media_web_transfer_pending'").all())
+    this.abortPairedUpload({assetId:String(row.id),revision:Number(row.revision)});
+  }
  }
  intent(requestId:string,bindingId:string,kind:MediaKind,filename='附件',required=true,id='asset-'+randomUUID()):AttachmentRef{
   const now=Date.now();
@@ -48,11 +55,63 @@ export class MediaStore{
    if(['threadId','requestId','filename','hash'].some(k=>prior[k]!==input[k as keyof typeof input]))throw Error('web_upload_conflict');
    const ref={assetId:String(prior.assetId),revision:1};this.validate(input.requestId,[ref]);return ref;
   }
-  if(this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='conversation_inputs'").get()&&this.db.prepare('SELECT 1 FROM conversation_inputs WHERE requestId=?').get(input.requestId))throw Error('web_upload_request_closed');
-  if(this.db.prepare('SELECT 1 FROM media_assets WHERE requestId=? AND bindingId!=? LIMIT 1').get(input.requestId,'web:'+input.threadId))throw Error('media_scope_denied');
+  this.assertWebDraft(input);
   const ref=this.intent(input.requestId,'web:'+input.threadId,input.kind,input.filename);
   this.db.prepare('INSERT INTO media_web_uploads VALUES(?,?,?,?,?,?)').run(input.uploadId,input.threadId,input.requestId,input.filename,input.hash,ref.assetId);
   return ref;
+ }
+ assertWebDraft(input:{threadId:string;requestId:string}){
+  if(this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='conversation_inputs'").get()&&this.db.prepare('SELECT 1 FROM conversation_inputs WHERE requestId=?').get(input.requestId))throw Error('web_upload_request_closed');
+  if(this.db.prepare('SELECT 1 FROM media_assets WHERE requestId=? AND bindingId!=? LIMIT 1').get(input.requestId,'web:'+input.threadId))throw Error('media_scope_denied');
+ }
+ pairedUploadFile(){
+  if(!this.directory)throw Error('media_storage_unavailable');
+  const path=join(this.directory,'paired-'+randomUUID()+'.part');
+  return {path,fd:openSync(path,'wx+',0o600)};
+ }
+ removePairedPath(path:string){
+  try{unlinkSync(path);}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
+ }
+ pairedUploadReceipt(input:{threadId:string;requestId:string;uploadId:string}){
+  const row=this.db.prepare('SELECT * FROM media_web_uploads WHERE uploadId=?').get(input.uploadId);
+  if(!row)return;
+  if(row.threadId!==input.threadId||row.requestId!==input.requestId)throw Error('web_upload_conflict');
+  const ref={assetId:String(row.assetId),revision:1},asset=this.asset(ref);
+  if(asset.state!=='ready'||asset.sourcePath||asset.hash!==row.hash)return;
+  const path=this.path(ref.assetId),expected=lstatSync(path,{throwIfNoEntry:false});
+  if(!expected||expected.size!==asset.size)return;
+  const file=openPairedFile(path,expected,MEDIA_POLICY.audiovisualBytes);
+  try{
+   const hash=createHash('sha256');
+   for(let offset=0;offset<asset.size;offset+=PAIRED_CHUNK_BYTES)
+    hash.update(readPairedChunk(file.fd,offset,Math.min(PAIRED_CHUNK_BYTES,asset.size-offset)));
+   checkPairedFile(file);
+   if(hash.digest('hex')!==asset.hash)throw Error('media_integrity_failed');
+   return this.view(ref);
+  }finally{closeSync(file.fd);}
+ }
+ abortPairedUpload(ref:AttachmentRef){
+  const row=this.asset(ref);
+  if(row.state!=='received'||row.error!=='media_web_transfer_pending')return;
+  this.removePairedPath(this.path(ref.assetId));
+  this.db.exec('SAVEPOINT media_paired_recovery');
+  try{
+   this.db.prepare('DELETE FROM media_web_uploads WHERE assetId=?').run(ref.assetId);
+   this.db.prepare('DELETE FROM media_assets WHERE id=?').run(ref.assetId);
+   this.db.exec('RELEASE media_paired_recovery');
+  }catch(error){this.db.exec('ROLLBACK TO media_paired_recovery; RELEASE media_paired_recovery');throw error;}
+ }
+ publishPairedUpload(ref:AttachmentRef,input:{path:string;mime:string;size:number;hash:string}){
+  const row=this.asset(ref);
+  if(row.state!=='received'||row.error!=='media_web_transfer_pending')throw Error('media_not_ready');
+  if(this.diskUsage()>MEDIA_POLICY.diskBytes)throw Error('media_disk_quota');
+  const messageSize=Number(this.db.prepare("SELECT COALESCE(SUM(size),0) AS n FROM media_assets WHERE requestId=? AND state='ready'").get(row.requestId)!.n);
+  if(messageSize+input.size>MEDIA_POLICY.messageBytes)throw Error('media_message_size_limit');
+  const path=this.path(ref.assetId);
+  renameSync(input.path,path);
+  this.db.prepare("UPDATE media_assets SET state='ready',mime=?,size=?,hash=?,error=NULL WHERE id=? AND revision=?")
+   .run(input.mime,input.size,input.hash,row.id,ref.revision);
+  return this.view(ref);
  }
  discardWeb(input:{threadId:string;requestId:string;assetId:string;revision:number}){
   const asset=this.asset(input);

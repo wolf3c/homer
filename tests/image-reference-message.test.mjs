@@ -7,7 +7,9 @@ import React from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 const source=readFileSync(new URL('../ui/homer-app.tsx',import.meta.url),'utf8');
 const built=buildSync({stdin:{contents:[
- 'import {useState,useCallback} from "react";',
+ 'import {useState,useCallback,useContext} from "react";',
+ 'import {BrowserPreviewContext} from "./browser-preview";',
+ 'import {mobileDownloadNotice,MOBILE_DOWNLOAD_LIMIT_NOTICE,saveBlob} from "./file-download";',
  'import {ReferenceCard} from "./reference-card";',
  'import {LazyMedia} from "./lazy-media";',
  'import {ImageRoot,ImageZoom,ImagePreview} from "./vendor/assistant-ui/image";',

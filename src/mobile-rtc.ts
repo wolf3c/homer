@@ -24,7 +24,7 @@ function diagnostic(stage:string,value:string){
 }
 
 // The stable gateway owns all Node RTC peers; signaling never sees device secrets.
-export function startMobileRtc({signalOrigin,route,devices,call,turn,iceServers=['stun:stun.l.google.com:19302']}:{signalOrigin:string;route:ReturnType<typeof mobileRoute>;devices:MobileDevices;call:(op:string,input:unknown)=>Promise<unknown>;iceServers?:string[];turn?:Pick<ReturnType<typeof createMobileTurn>,'get'|'networkChanged'|'mobileRelay'>}){
+export function startMobileRtc({signalOrigin,route,devices,call,turn,iceServers=['stun:stun.l.google.com:19302']}:{signalOrigin:string;route:ReturnType<typeof mobileRoute>;devices:MobileDevices;call:import('./mobile-session.js').MobileSessionCall;iceServers?:string[];turn?:Pick<ReturnType<typeof createMobileTurn>,'get'|'networkChanged'|'mobileRelay'>}){
  const origin=new URL(signalOrigin);
  if(origin.origin!==signalOrigin||origin.username||origin.password||!(origin.protocol==='https:'||origin.protocol==='http:'&&origin.hostname==='127.0.0.1'))throw Error('mobile_signal_origin_invalid');
  if(iceServers.some(value=>!/^stun:[a-z0-9.-]+(?::[0-9]{1,5})?$/i.test(value)))throw Error('mobile_stun_invalid');

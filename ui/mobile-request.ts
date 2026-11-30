@@ -6,6 +6,7 @@ export async function mobileFetch(request:Request):Promise<Response>{
   request.signal.throwIfAborted();
   let op:string,input:unknown={},status=200,binary=false;
   if(post){op=post.op;status=post.status;binary=op==='media.preview';const value=await request.json();input=post.id?{id:post.id,input:value}:value;}
+  else if(request.method==='POST'&&path==='/api/preview/message-file'){op='media.file';input=await request.json();binary=true;}
   else if(request.method==='POST'&&path==='/api/uploads'){
    const blob=await request.blob();if(blob.size>8*1024*1024)throw Error('web_upload_size_limit');
    const data=await new Promise<string>((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(String(reader.result).split(',')[1]!);reader.onerror=()=>reject(Error('web_upload_invalid'));reader.readAsDataURL(blob);});
@@ -33,7 +34,7 @@ export async function mobileFetch(request:Request):Promise<Response>{
    cancelled=()=>reject(request.signal.reason);request.signal.addEventListener('abort',cancelled,{once:true});
    void mobileCall(op,input).then(resolve,reject);
   }).finally(()=>request.signal.removeEventListener('abort',cancelled));
-  if(binary){const bytes=value.data?Uint8Array.from(atob(value.data),(c:string)=>c.charCodeAt(0)):new TextEncoder().encode(value.content??'');return new Response(bytes,{headers:{'Content-Type':value.mime??'text/markdown; charset=utf-8','Content-Disposition':"attachment; filename*=UTF-8''"+encodeURIComponent(value.filename??'preview'),'X-Homer-Artifact-Hash':value.sha256??''}});}
+  if(binary){const bytes=value.data?Uint8Array.from(atob(value.data),(c:string)=>c.charCodeAt(0)):new TextEncoder().encode(value.content??'');return new Response(bytes,{headers:{'Content-Type':value.mime??'text/markdown; charset=utf-8','Content-Disposition':"attachment; filename*=UTF-8''"+encodeURIComponent(value.filename??'preview'),'X-Homer-Artifact-Hash':value.sha256??'','X-Homer-Source-Line':value.sourceLine??'','X-Homer-File-Identity':value.identity??''}});}
   return Response.json(value??{},{status});
  }catch(error){if(request.signal.aborted)throw request.signal.reason;return Response.json({error:error instanceof Error?error.message:'mobile_request_failed'},{status:409});}
 }

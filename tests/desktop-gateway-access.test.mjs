@@ -30,6 +30,7 @@ test('desktop gateway authenticates Preview and privately supplies a fresh key o
    if(m.method==='preview.messageFileInfo'||m.method==='preview.revealMessageFile')value={method:m.method,source:m.input};
    if(m.method==='preview.open')value={id:'synthetic-page',loading:true};
    if(m.method==='schedules.read')value={input:m.input,credentialPassedToHost};
+   if(m.method==='media.selectLocal'||m.method==='media.useLocalAnnotationImage')value={method:m.method,input:m.input};
    process.send({kind:'web_result',id:m.id,value});
   }
   if(m.kind==='desktop_account')process.send({kind:'web_result',id:m.id,value:{account:'none',connected:false,phase:m.method}});
@@ -62,6 +63,11 @@ test('desktop gateway authenticates Preview and privately supplies a fresh key o
    for(const operation of ['info','reveal']){
     const result=await post('/api/preview/message-file/'+operation);
     assert.equal(result.status,200);assert.deepEqual(await result.json(),{source:{},method:operation==='reveal'?'preview.revealMessageFile':'preview.messageFileInfo'});
+   }
+   for(const [path,method] of [['/api/uploads/local','media.selectLocal'],['/api/uploads/local-image','media.useLocalAnnotationImage']]){
+    const result=await post(path);
+    assert.equal(result.status,201);
+    assert.deepEqual(await result.json(),{method,input:{}});
    }
    const page=await post('/api/preview/open');
    assert.equal(page.status,200);assert.deepEqual(await page.json(),{id:'synthetic-page',loading:true});

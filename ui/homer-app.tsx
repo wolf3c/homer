@@ -5,6 +5,8 @@ import {TaskConversation,type TaskConversationWindow} from './task-conversation'
 import type {OverviewTask,TaskDetail} from '../src/task-overview';
 import {taskName} from '../src/task-presentation';
 import {useVirtualizer,defaultRangeExtractor} from '@tanstack/react-virtual';
+import {pairedBridgeReady,pairedUploadReceipt,probePairedBridge,subscribePairedBridge} from './mobile-file-transfer';
+import {PAIRED_UPLOAD_BYTES} from '../src/paired-transfer-contract';
 import {MOBILE_DOWNLOAD_LIMIT_NOTICE,mobileDownloadNotice,saveBlob} from './file-download';
 import {isViewportAtBottom,observeContentResize} from '@assistant-ui/store/client';
 import {remarkPreviewMath} from './preview-selection';
@@ -41,7 +43,7 @@ import{BrowserPreviewContext,openBrowserPreview,openPreviewLink,useBrowserPages}
 import type{BrowserPage}from'../src/browser-preview';
 import {flushSync} from "react-dom";
 import { createRoot } from "react-dom/client";
-import { Fragment,createContext,useContext,useCallback,useLayoutEffect, useEffect, useRef, useState,useMemo, type FormEvent, type ReactNode } from "react";
+import { Fragment,createContext,useContext,useCallback,useLayoutEffect, useEffect, useRef, useState,useSyncExternalStore,useMemo, type FormEvent, type ReactNode } from "react";
 import {
   AssistantRuntimeProvider, ComposerPrimitive, MessagePrimitive,
   ThreadPrimitive, useAui, useAuiState, useExternalStoreRuntime, type AppendMessage,
@@ -147,6 +149,7 @@ const MessageMarkdownLink:NonNullable<Components['a']>=({children,href,node})=>{
   return <a href={href} target="_blank" rel="noreferrer noopener" onClick={event=>{if(href&&!event.metaKey&&!event.ctrlKey&&!event.shiftKey&&browser.openLink(href,event.currentTarget))event.preventDefault();}}>{children}</a>;
 };
 const MessageMarkdownImage:NonNullable<Components['img']>=({src,alt,node})=>{
+  const {pairedFile}=useContext(BrowserPreviewContext);
   const message=useAuiState(s=>s.message.metadata.custom.original) as WebState['messages'][number]|undefined;
   const destination=node?.properties.homerImageDestination;
   if(typeof destination!=='string'){
@@ -155,7 +158,7 @@ const MessageMarkdownImage:NonNullable<Components['img']>=({src,alt,node})=>{
   }
   if(message?.status==='running')return <span>{alt}</span>;
   if(message?.status==='completed'){
-    if(!mobileView&&window.homerBrowserPreview)return <LazyMarkdownImage src="/api/preview/message-file" alt={alt}
+    if(pairedFile||!mobileView&&window.homerBrowserPreview)return <LazyMarkdownImage src="/api/preview/message-file" alt={alt}
       body={JSON.stringify({threadId:message.threadId,messageId:message.id,destination,inlineImage:true})}/>;
   }
   return <span role="status">{alt?alt+' · ':''}{mobileView?'图片无法在手机上显示，请在电脑端查看':'图片不可用'}</span>;
@@ -163,10 +166,10 @@ const MessageMarkdownImage:NonNullable<Components['img']>=({src,alt,node})=>{
 function Markdown() {
   return <MarkdownTextPrimitive className="markdown" remarkPlugins={[remarkGfm,remarkMath,remarkPreviewMath]} rehypePlugins={[rehypeKatex]} urlTransform={messageUrlTransform} components={{img:MessageMarkdownImage,CodeHeader,SyntaxHighlighter:Highlight,a:MessageMarkdownLink}} />;
 }
-function ResourceDownload({path,filename,mimeType,size}:{path:string;filename:string;mimeType:string;size?:number}){
+function ResourceDownload({path,filename,mimeType,size,downloadInPreview}:{path:string;filename:string;mimeType:string;size?:number;downloadInPreview?:boolean}){
  const [error,setError]=useState('');
  const unavailable=mobileDownloadNotice(size);
- if(unavailable)return <span role="status">{unavailable}</span>;
+ if(unavailable)return downloadInPreview?null:<span role="status">{unavailable}</span>;
  async function download(){try{const response=await fetch(path);if(!response.ok)throw Error();await saveBlob(await response.blob(),filename);setError('');
  }catch(error){setError(error instanceof Error&&error.message==='mobile_file_size_limit'?MOBILE_DOWNLOAD_LIMIT_NOTICE:'下载未完成，请重新连接后重试。');}}
  return <><FileDownload data={new URL(path,location.href).href} sourceType="url" filename={filename} mimeType={mimeType} onClick={event=>{event.preventDefault();void download();}}/>{error&&<span role="status">{error}</span>}</>;
@@ -175,8 +178,8 @@ function MediaAttachment({asset,messageId,index,ratio='4:3'}:{asset:MediaView;me
  const labels:Record<string,string>={received:'等待下载',downloading:'准备中',retryable_failed:'等待重试',failed:'准备失败',expired:'已过期',deleted:'已清理',revoked:'已撤回'};
  const path='/api/media/'+messageId+'/'+asset.assetId+'/'+asset.revision;
  const previewPath=path;
- const openHtml=useContext(BrowserPreviewContext).openHtmlAttachment;
- const canOpenHtml=!!openHtml&&!!window.homerBrowserPreview&&asset.state==='ready'&&(asset.mime?.startsWith('text/html')||/\.html?$/i.test(asset.filename));
+ const {openHtmlAttachment:openHtml,pairedFile,pairedTransfer}=useContext(BrowserPreviewContext);
+ const canOpenHtml=!!openHtml&&asset.state==='ready'&&(pairedFile||!!window.homerBrowserPreview&&(asset.mime?.startsWith('text/html')||/\.html?$/i.test(asset.filename)));
  const localUnavailable=asset.local&&!window.homerDesktopFiles;
  const previewable=!localUnavailable&&asset.state==='ready'&&(asset.kind==='image'||asset.kind==='video'||asset.kind==='voice');
  const image=previewable&&asset.kind==='image';
@@ -189,8 +192,8 @@ function MediaAttachment({asset,messageId,index,ratio='4:3'}:{asset:MediaView;me
   {asset.kind==='voice'&&imageFailed&&<span role="status">当前设备无法播放此音频</span>}
   {(!image||imageFailed)&&<figcaption><FileRoot className="homer-media-file"><FileIconDisplay mimeType={asset.mime??undefined}/><FileName title={asset.filename}>{asset.filename}</FileName>{asset.size>0&&<FileSize bytes={asset.size}/>}
    {canOpenHtml&&<button type="button" onClick={event=>openHtml(messageId,asset,event.currentTarget)}>在预览中打开</button>}
-   {localUnavailable&&<span>在 Homer 桌面打开原件</span>}
-   {!localUnavailable&&asset.state==='ready'&&<ResourceDownload key={path} path={path} filename={asset.filename} size={asset.size} mimeType={asset.mime??'application/octet-stream'}/>}</FileRoot>
+   {localUnavailable&&!pairedFile&&<span>在 Homer 桌面打开原件</span>}
+   {!localUnavailable&&asset.state==='ready'&&<ResourceDownload key={path} path={path} filename={asset.filename} size={asset.size} mimeType={asset.mime??'application/octet-stream'} downloadInPreview={pairedTransfer&&canOpenHtml}/>}</FileRoot>
    {asset.state!=='ready'&&<span role="status"> · {labels[asset.state]??'暂不可用'}{asset.error?'（'+asset.error+'）':''}</span>}</figcaption>}
  </ReferenceCard>;
 }
@@ -845,7 +848,44 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
     for(const attachment of draftAttachments){const asset=attachmentAsset(attachment);if(asset)contextOrder.current.rename(contextKey('attachment',attachment.id),contextKey('attachment',asset.assetId));}
     for(const attachment of draftAttachments)contextOrder.current.record(contextKey('attachment',attachmentAsset(attachment)?.assetId??attachment.id));
   },[draftAttachments,restoring,uploading]);
-  useEffect(()=>{if(state.threadId&&restored.current&&!restoring&&!screenshotRef.current?.committing){if(answerEditing)storage.write('homer-interaction:'+state.threadId+':'+answerEditing.item.id+':draft',text);else if(!storage.write(key,{text,quotes,scheduleContext,taskReference,resourceReference,resourceReferences,htmlMetadata:resourceState.htmlMetadata,imageAssets:resourceState.imageAssets,preparingImages:resourceState.preparingImages,requestId:draftRequest.current,attachments,contextOrder:contextOrder.current.snapshot(),unconfirmedUploads:uploading||retryAttachments.length>0}))setDraftNotice('草稿保存失败，已保存批注仅本次页面保留。');}},[state.threadId,key,text,quotes,scheduleContext,taskReference,resourceState,draftAttachments,uploading,restoring,answerEditing]);
+  type UploadDraft={requestId:string;pendingUploadIds?:string[];attachments?:MediaView[]};
+  function pendingUploadIds(draft:UploadDraft|undefined){
+    return draft?.requestId===draftRequest.current&&Array.isArray(draft.pendingUploadIds)
+      ?draft.pendingUploadIds.filter(id=>typeof id==='string'&&/^[a-f0-9-]{36}$/.test(id)):[];
+  }
+  useEffect(()=>{
+    if(!state.threadId||!restored.current||restoring||screenshotRef.current?.committing)return;
+    if(answerEditing){storage.write('homer-interaction:'+state.threadId+':'+answerEditing.item.id+':draft',text);return;}
+    const pendingIds=pendingUploadIds(storage.read<UploadDraft>(key)).filter(id=>
+      !draftAttachments.some(attachment=>attachment.homer.uploadId===id&&attachmentAsset(attachment)));
+    if(!storage.write(key,{text,quotes,scheduleContext,taskReference,resourceReference,resourceReferences,htmlMetadata:resourceState.htmlMetadata,
+      imageAssets:resourceState.imageAssets,preparingImages:resourceState.preparingImages,requestId:draftRequest.current,attachments,
+      contextOrder:contextOrder.current.snapshot(),unconfirmedUploads:uploading||retryAttachments.length>0,
+      ...(pendingIds.length?{pendingUploadIds:pendingIds}:{})}))setDraftNotice('草稿保存失败，已保存批注仅本次页面保留。');
+  },[state.threadId,key,text,quotes,scheduleContext,taskReference,resourceState,draftAttachments,uploading,restoring,answerEditing]);
+  useEffect(()=>{
+    if(!mobileView||!connected||state.features?.pairedTransfer!==1||restoring||uploading||answerEditing)return;
+    const draft=storage.read<UploadDraft>(key),requestId=draftRequest.current;
+    const ids=pendingUploadIds(draft).filter(id=>!draftAttachments.some(attachment=>attachment.homer.uploadId===id));
+    if(!ids.length)return;
+    let active=true;
+    const current=()=>active&&scopeCurrent()&&draftRequest.current===requestId&&!uploadingRef.current;
+    void (async()=>{
+      for(const uploadId of ids){
+        const asset=await pairedUploadReceipt({threadId:state.threadId,requestId,uploadId});
+        const stored=storage.read<UploadDraft>(key);
+        if(!current()||!stored||!pendingUploadIds(stored).includes(uploadId))return;
+        const next=stored.attachments??[];
+        if(asset&&!next.some(item=>item.assetId===asset.assetId&&item.revision===asset.revision)){
+          next.push(asset);
+          storage.write(key,{...stored,attachments:next,pendingUploadIds:pendingUploadIds(stored).filter(id=>id!==uploadId)});
+          await aui.composer().addAttachment(attachmentOwner.restore(asset));
+        }else storage.write(key,{...stored,pendingUploadIds:pendingUploadIds(stored).filter(id=>id!==uploadId)});
+        if(current())setDraftNotice(asset?'已恢复电脑主端确认的附件。':'上次上传未确认，请重新选择文件。');
+      }
+    })().catch(()=>{if(current())setDraftNotice('上次上传结果暂不可查，连接恢复后将核对原请求。');});
+    return()=>{active=false;};
+  },[state.threadId,state.features?.pairedTransfer,key,connected,restoring,uploading,answerEditing]);
   useEffect(()=>{
     if(!desktopDraft?.key||!restored.current||restoring||answerEditing||!needsBodySave(text))return;
     const timer=bodyTimer.current=setTimeout(()=>{
@@ -973,7 +1013,15 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
       removal.current=null;taskUploads.notify();
     }
   }
-  bindAttachments(()=>({threadId:state.threadId,requestId:draftRequest.current,
+  const pairedUpload=mobileView&&state.features?.pairedTransfer===1&&pairedBridgeReady();
+  const attachmentBytes=pairedUpload?PAIRED_UPLOAD_BYTES:8*1024*1024;
+  bindAttachments(()=>({pairedUpload,threadId:state.threadId,requestId:draftRequest.current,
+    onPairedCommit:uploadId=>{
+      const stored=storage.read<UploadDraft>(key);
+      if(stored?.requestId===draftRequest.current&&!pendingUploadIds(stored).includes(uploadId)&&
+        !storage.write(key,{...stored,pendingUploadIds:[...pendingUploadIds(stored),uploadId]}))
+        setDraftNotice('上传身份暂未写入本地草稿，请保留当前页面。');
+    },
     enabled:(!blocked||!!handedUpload&&uploadingRef.current)&&!answerEditing&&!!state.features?.draftUpload&&state.upgrade.phase==='running',
     notice:setDraftNotice,removed:(identity,file)=>{
       if(identity.threadId!==state.threadId||identity.requestId!==draftRequest.current)return;
@@ -991,7 +1039,7 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
   useEffect(()=>{if(editDraft){if(answerRef.current){setDraftNotice(editDraft.source==='welcome'?'请先退出当前答复，再选择示例。':'请先退出当前编辑，再把历史文字加入新草稿。');return;}const current=aui.composer().getState().text;aui.composer().setText(current.trim()?current+'\n\n'+editDraft.text:editDraft.text);setDraftNotice(editDraft.source==='welcome'?'示例已加入输入框，确认后发送。':'已复制原消息到草稿，编辑后将作为新消息发送；历史记录保留。');}},[editDraft?.id,aui]);
   function uploadIssue(files:File[]){
     if(files.some(f=>!f.size&&f.type.startsWith('image/')))return 'Homer 无法解码空图片，空普通文件可上传。';
-    if(files.some(f=>f.size>8*1024*1024||/[\x00-\x1f/\\]/.test(f.name)))return 'Homer 每个上传文件最多8MiB，文件名不能包含路径或控制字符。';
+    if(files.some(f=>f.size>attachmentBytes||/[\x00-\x1f/\\]/.test(f.name)))return `Homer 每个上传文件最多 ${attachmentBytes/1048576} MiB，文件名不能包含路径或控制字符。`;
   }
   function checkQuotes(value:readonly AnnotatedQuote[]){
     if(value.length>20||value.some(q=>!q.text.trim()||q.annotation.length>16000)||value.reduce((n,q)=>n+q.annotation.length,0)>48000)throw Error('引用最多20条；单条评论16000字符，评论合计48000字符。');
@@ -1477,6 +1525,8 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
     {draftNotice.startsWith('本地图片来源无法核验。')&&<button type="button" onClick={()=>void keepLocalImageComments().catch(()=>setDraftNotice('图片附件移除未确认，请检查当前草稿。'))}>只保留本地图片批注备注</button>}
     {uploading&&<div className="composer-upload-status" role="status">正在处理附件…</div>}
     </div>}
+    {!answerEditing&&uploading&&pairedUpload&&draftAttachments.some(item=>item.file.size>8*1024*1024&&item.status.type==='running')&&
+      <div className="composer-upload-actions"><button type="button" onClick={()=>attachmentOwner.cancelPairedUpload()}>取消上传</button></div>}
     {!answerEditing&&retryAttachments.length>0&&<div className="composer-upload-actions"><button type="button" disabled={uploading||blocked||state.upgrade.phase!=='running'} onClick={()=>void uploadFiles(retryAttachments.map(attachment=>attachmentOwner.retryFile(attachment)))}>重试上传</button><button type="button" disabled={uploading||blocked} onClick={()=>void discardUnconfirmed()}>不添加这些附件</button></div>}
     <HomerComposerInput className="composer-input" aria-label={boundTask?'给事项发消息':'给荷马发消息'} placeholder={boundTask?'补充这项事项…':answerEditing?'回答上面的问题…':accountRequired?'请先连接账号':connected ? quotes.length ? "说说你对这段原文的要求…" : state.queueDispatch?.awaitingUser ? "发送消息，说明如何继续…" : "说说你想办的事…" : "连接恢复后继续发送，草稿会保留"} autoFocus={!boundTask} disabled={blocked} onFiles={(files,source)=>void(source==='drop'?selectAttachments(files):uploadFiles(files))} onPaste={answerEditing?event=>{if(event.clipboardData?.files.length){event.preventDefault();setDraftNotice('答复时不能添加附件，原普通草稿已保留。');}}:undefined}/>
     <div className="composer-toolbar">
@@ -1668,7 +1718,7 @@ function TaskReader({page,view,locate,original,task,state,connected,onSend,submi
  const messages=useMemo(()=>page.messages.map(message=>runtimeConversationMessage(message)),[page.messages]);
  const runtime=useExternalStoreRuntime({messages,convertMessage:useCallback((message:ThreadMessageLike)=>message,[]),
   adapters:{attachments:attachmentOwner},isSendDisabled:!canAcceptInput(connected,state.upgrade), onNew:async()=>{}});
- const localPreview={openLink:(href:string,trigger:HTMLAnchorElement)=>openLink(href,trigger,resources),openReference:browser.openReference};
+ const localPreview={...browser,openLink:(href:string,trigger:HTMLAnchorElement)=>openLink(href,trigger,resources),openReference:browser.openReference};
  return <AssistantRuntimeProvider runtime={runtime}><ComposerInputFocusContext.Provider value={focus}>
   <MessageIdPrefixContext.Provider value="task-message-"><QuoteNavigationContext.Provider value={quote=>locate(quote.messageId,quote.whole===true?undefined:quote)}>
   <ProcessMessagesContext.Provider value={messageMap}><ArtifactsContext.Provider value={{files:resources,open:openFile}}>
@@ -2610,12 +2660,12 @@ function HomerApp() {
     });
   }
   function openHtmlAttachment(messageId:string,asset:MediaView,trigger:HTMLElement){
-    if(asset.local){
+    if(asset.local&&!mobileView){
       const destination=`/api/media/${messageId}/${asset.assetId}/${asset.revision}`;
       openLocalFile(messageId,destination,asset.filename,trigger);
-    }else if(asset.sha256){
+    }else if(asset.sha256||pairedFile){
       openArtifact({id:JSON.stringify([messageId,asset.assetId,asset.revision]),messageId,assetId:asset.assetId,revision:asset.revision,
-        sha256:asset.sha256,title:asset.filename,size:asset.size},trigger);
+        sha256:asset.sha256??'',title:asset.filename,size:asset.size},trigger);
     }
   }
   function openBrowserLink(destination:string,trigger:HTMLAnchorElement,resources=artifacts){
@@ -2627,6 +2677,11 @@ function HomerApp() {
         const file=resources.find(item=>item.messageId===messageId&&(item.destination&&decodeMessageLink(item.destination)===decodeMessageLink(destination)||item.assetId===attachment.assetId&&item.revision===attachment.revision&&item.messageId===attachment.messageId));
         if(file)openArtifact(file,trigger);
         else setPageNotice('这个文件的交付版本不可用。');
+        return true;
+      }
+      if(pairedFile){
+        const title=(decodeMessageLink(destination)??destination).split(/[\\/]/).pop()||destination;
+        openLocalFile(messageId,destination,title,trigger);
         return true;
       }
       if(!window.homerBrowserPreview||mobileView){
@@ -2714,7 +2769,11 @@ function HomerApp() {
   const indicator=useMainProcessingIndicator(processing,processingInline,viewport,messageList);
   const featureTour = mobileView ? undefined : window.homerDesktopFeatureTour;
   const feedback = error || (!accountRequired&&!connected ? connectionError || (state.threadId ? "与荷马的连接暂时中断，正在自动重连。草稿已保留。" : "正在恢复主对话…") : "");
-  return <BrowserPreviewContext.Provider value={{openLink:openBrowserLink,openReference:openBrowserReference,openHtmlAttachment}}><QuoteNavigationContext.Provider value={quote=>locateMessage(quote.messageId,quote.whole===true?undefined:quote)}><TaskReferenceNavigationContext.Provider value={taskId=>setTaskLocation({taskId,threadId:state.threadId,readEpoch:state.history?.readEpoch})}><ScheduleNavigationContext.Provider value={connected?openScheduleDetail:undefined}><ArtifactsContext.Provider value={{files:artifacts,selectedId:canvasOpen?canvasArtifact?.id:undefined,open:openArtifact}}><AssistantRuntimeProvider runtime={runtime}><PreviewActionsContext.Provider value={{canQuote:()=>previewComposer.current?.canQuote()??false,openQuote:(snapshot,trigger)=>previewComposer.current?.openQuote(snapshot,trigger)??false,quoteNotice:message=>previewComposer.current?.quoteNotice(message),appendQuote:quote=>previewComposer.current?.appendQuote(quote)}}>
+  const nativeFileBridge=useSyncExternalStore(subscribePairedBridge,pairedBridgeReady,()=>false);
+  const pairedFile=mobileView&&connected&&state.features?.pairedFile===1;
+  useEffect(()=>{if(pairedFile&&state.features?.pairedTransfer===1)probePairedBridge();},[pairedFile,state.features?.pairedTransfer]);
+  const pairedTransfer=pairedFile&&nativeFileBridge&&state.features?.pairedTransfer===1;
+  return <BrowserPreviewContext.Provider value={{pairedFile,pairedTransfer,openLink:openBrowserLink,openReference:openBrowserReference,openHtmlAttachment}}><QuoteNavigationContext.Provider value={quote=>locateMessage(quote.messageId,quote.whole===true?undefined:quote)}><TaskReferenceNavigationContext.Provider value={taskId=>setTaskLocation({taskId,threadId:state.threadId,readEpoch:state.history?.readEpoch})}><ScheduleNavigationContext.Provider value={connected?openScheduleDetail:undefined}><ArtifactsContext.Provider value={{files:artifacts,selectedId:canvasOpen?canvasArtifact?.id:undefined,open:openArtifact}}><AssistantRuntimeProvider runtime={runtime}><PreviewActionsContext.Provider value={{canQuote:()=>previewComposer.current?.canQuote()??false,openQuote:(snapshot,trigger)=>previewComposer.current?.openQuote(snapshot,trigger)??false,quoteNotice:message=>previewComposer.current?.quoteNotice(message),appendQuote:quote=>previewComposer.current?.appendQuote(quote)}}>
     <div className={canvasOpen?"app-shell canvas-open":"app-shell"} data-native-titlebar={nativeTitlebar||undefined} data-narrow-preview={narrowPreview||undefined}>
       {featureTour && <DesktopFeatureTour bridge={featureTour}
         ready={accountRequired || (connected && !!state.threadId && state.upgrade.phase === 'running')}
