@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {CommittedDatabase} from '../src/committed-database.js';
 import {Schedules,SCHEDULE_SCHEMA} from '../src/schedules.js';
-import {readScheduleDisplay} from '../src/schedule-display.js';
+import {readScheduleDisplay,type ScheduleSummary} from '../src/schedule-display.js';
 function fixture(){
  const db=new CommittedDatabase(':memory:');db.exec(SCHEDULE_SCHEMA+`;CREATE TABLE meta(key TEXT,value TEXT);INSERT INTO meta VALUES('mainAgentId','main');CREATE TABLE operations(id TEXT,actorAgentId TEXT,scopeId TEXT,kind TEXT,state TEXT,responseJson TEXT);CREATE TABLE agent_messages(id TEXT,senderAgentId TEXT,recipientAgentId TEXT,kind TEXT,operationKey TEXT,payloadJson TEXT);`);
  const now=Date.parse('2026-11-17T10:30:00+08:00'),schedules=new Schedules(db,{transaction:fn=>fn(),enqueue:()=>{throw Error('read_must_not_enqueue');},now:()=>now});
@@ -24,7 +24,7 @@ test('user read lists all authorized creators, filters before pagination, hides 
  assert.equal(f.db.prepare('SELECT total_changes() n').get()!.n,changes);
  }finally{f.close();}
 });
-test('disabled is not cancelled, only the current confirmed revision proves cancellation; deliveries mean inbox only',()=>{
+test('disabled and delivered schedules omit routine notes and retain confirmed cancellation status',()=>{
  const f=fixture();try{const a=f.create(),b=f.create(),c=f.create();
  f.schedules.cancel({scheduleId:a.id,expectedRevision:1});f.schedules.cancel({scheduleId:b.id,expectedRevision:1});f.schedules.cancel({scheduleId:c.id,expectedRevision:1});
  const op=f.db.prepare('INSERT INTO operations VALUES(?,?,?,?,?,?)');
@@ -32,13 +32,33 @@ test('disabled is not cancelled, only the current confirmed revision proves canc
  op.run('cancel-b','main','schedules','schedule_cancel','confirmed',JSON.stringify({scheduleId:b.id,revision:2}));
  op.run('delivery','host','scheduled-deliveries','schedule_delivery','confirmed',JSON.stringify({messageId:'inbox'}));
  f.db.prepare('INSERT INTO agent_messages VALUES(?,?,?,?,?,?)').run('inbox','host','main','scheduled_message','delivery',JSON.stringify({threadId:'thread',scheduleId:c.id,scheduledAt:1}));
- const r=f.read();assert.ok('items' in r);const map=new Map(r.items.map(x=>[x.scheduleId,x]));assert.equal(map.get(a.id)!.status,'已停用');assert.equal(map.get(b.id)!.status,'已取消后续投递');assert.equal(map.get(c.id)!.status,'已停用');assert.match(map.get(c.id)!.note,/收件箱/);assert.doesNotMatch(map.get(c.id)!.note,/工作已完成/);
+ const r=f.read();assert.ok('items' in r);
+ const expectedStatuses=[[a,'已停用'],[b,'已取消后续投递'],[c,'已停用']] as const;
+ for(const [schedule,status] of expectedStatuses){
+  const row:ScheduleSummary=r.items.find(item=>item.scheduleId===schedule.id)!;
+  assert.equal(row.status,status);assert.equal(row.note,'');
+  const detail=f.read({readEpoch:'epoch',view:'detail',scheduleId:schedule.id});assert.ok('item' in detail);
+  assert.equal(detail.item.status,status);assert.equal(detail.item.note,'');assert.equal(detail.item.text,schedule.text);
+ }
  }finally{f.close();}
 });
 test('future, overdue, quarantine, missing times and denied details retain honest states; failures do not become empty lists',()=>{
  const f=fixture();try{const future=f.create(),due=f.create(),bad=f.create(),missing=f.create(),hidden=f.create('denied');
  f.db.prepare('UPDATE schedules SET nextFireAt=1 WHERE id=?').run(due.id);f.db.prepare("UPDATE schedules SET errorCode='schedule_cron_invalid',nextFireAt=NULL WHERE id=?").run(bad.id);f.db.prepare('UPDATE schedules SET trigger=?,nextFireAt=1 WHERE id=?').run(JSON.stringify({cron:'invalid',timeZone:'Invalid/Zone'}),bad.id);f.db.prepare('UPDATE schedules SET nextFireAt=NULL WHERE id=?').run(missing.id);
- const r=f.read();assert.ok('items' in r);const map=new Map(r.items.map(x=>[x.scheduleId,x.status]));assert.equal(map.get(future.id),'已启用');assert.equal(map.get(due.id),'到期待投递');assert.equal(map.get(bad.id),'规则异常');assert.equal(map.get(missing.id),'状态待核对');
+ const r=f.read();assert.ok('items' in r);
+ const expectedStates=[
+  [future,'已启用',''],
+  [due,'到期待投递','原定时间已到，尚未确认入箱，原因未确认。'],
+  [bad,'规则异常','时间规则异常，请在对话中让荷马核对。'],
+  [missing,'状态待核对',''],
+ ] as const;
+ for(const [schedule,status,note] of expectedStates){
+  const row:ScheduleSummary=r.items.find(item=>item.scheduleId===schedule.id)!;
+  assert.equal(row.status,status);assert.equal(row.note,note);
+  const detail=f.read({readEpoch:'epoch',view:'detail',scheduleId:schedule.id});assert.ok('item' in detail);
+  assert.equal(detail.item.status,status);assert.equal(detail.item.note,note);
+ }
+ assert.equal(r.items.find(item=>item.scheduleId===future.id)?.nextFireAt,future.nextFireAt);
  assert.throws(()=>f.read({readEpoch:'epoch',view:'detail',scheduleId:hidden.id}),/schedule_unavailable/);
  assert.throws(()=>f.read({readEpoch:'other',view:'list'}),/history_epoch_changed/);assert.throws(()=>f.read({readEpoch:'epoch',view:'list',owner:'other'}),/schedule_query_invalid/);assert.throws(()=>f.read({readEpoch:'epoch',view:'list',limit:101}),/schedule_query_invalid/);
  f.create('outage');assert.throws(()=>f.read(),/disk_failure/);

@@ -9,8 +9,10 @@ const artifact={id:'synthetic-file',title:'原文件.md',messageId:'synthetic-re
 const fixture=await composerFixture({webDir,beforeDir:webDir,branding:resolve('assets/branding/odysseus-20261030/homer-odysseus-256.png'),resource:(_req,res)=>{res.writeHead(200,{'Content-Type':'text/markdown','X-Homer-Artifact-Hash':artifact.sha256});res.end('# 原文件\n\n原文件内容保持可预览。');}});
 const start=new Date('2026-11-18T00:00:00Z');
 const base={revision:1,trigger:{cron:'0 10 * * *',timeZone:'Asia/Shanghai'},enabled:true,nextFireAt:Date.parse('2026-11-18T02:00:00Z'),status:'已启用',timeLabel:'下次投递',timeText:'2026年11月18日 10:00',cadence:'每天 10:00 · Asia/Shanghai',note:''};
-const rows=[{...base,scheduleId:'schedule-00000000-0000-4000-8000-000000000001',title:'整理 AI 行业简报'},{...base,scheduleId:'schedule-00000000-0000-4000-8000-000000000002',title:'核对项目进展',trigger:{at:'2026-11-19T07:00:00Z'},nextFireAt:Date.parse('2026-11-19T07:00:00Z'),cadence:'仅一次 · Asia/Shanghai',timeText:'2026年11月19日 15:00'},{...base,scheduleId:'schedule-00000000-0000-4000-8000-000000000003',title:'已取消的合成安排',enabled:false,nextFireAt:null,status:'已取消后续投递',timeLabel:'后续投递',timeText:'不再投递',note:'已入箱消息不会被撤回。'}];
-const extraRows=Array.from({length:99},(_,i)=>({...base,scheduleId:'schedule-00000000-0000-4000-8000-'+String(i+10).padStart(12,'0'),title:'合成分页任务 '+i,nextFireAt:null,status:'规则异常',timeText:'无法计算'}));
+const rows=[{...base,scheduleId:'schedule-00000000-0000-4000-8000-000000000001',title:'整理 AI 行业简报'},{...base,scheduleId:'schedule-00000000-0000-4000-8000-000000000002',title:'核对项目进展',trigger:{at:'2026-11-19T07:00:00Z'},nextFireAt:Date.parse('2026-11-19T07:00:00Z'),cadence:'仅一次 · Asia/Shanghai',timeText:'2026年11月19日 15:00'},{...base,scheduleId:'schedule-00000000-0000-4000-8000-000000000003',title:'已取消的合成安排',enabled:false,nextFireAt:null,status:'已取消后续投递',timeLabel:'后续投递',timeText:'不再投递'}];
+const ruleNote='时间规则异常，请在对话中让荷马核对。';
+const overdueNote='原定时间已到，尚未确认入箱，原因未确认。';
+const extraRows=Array.from({length:99},(_,i)=>({...base,scheduleId:'schedule-00000000-0000-4000-8000-'+String(i+10).padStart(12,'0'),title:'合成分页任务 '+i,nextFireAt:null,status:'规则异常',timeText:'无法计算',note:ruleNote}));
 const text='每天汇总三条 AI 行业进展，说明来源和对项目的影响。\n\n'+('这段较长的合成任务内容用于核对详情滚动，不会创建真实日程。\n').repeat(160)+'完整任务内容尾部';
 const checks=[],errors=[];let chrome,failure,exit;
 try{
@@ -27,7 +29,8 @@ try{
    if(deny)return route.fulfill({status:409,json:{error:'schedule_unavailable'}});
    const common={threadId:'composer-review',readEpoch:input.readEpoch,displayTimeZone:'Asia/Shanghai'};
    if(input.view==='detail'){
-    const item={...currentRows.find(x=>x.scheduleId===input.scheduleId),text:detailText};
+    const row=currentRows.find(x=>x.scheduleId===input.scheduleId)??extraRows.find(x=>x.scheduleId===input.scheduleId);
+    const item={...row,text:detailText};
     if(holdDetail){onHeldDetail();await holdDetail;}
     return route.fulfill({json:{...common,item}});
    }
@@ -72,6 +75,7 @@ try{
   assert.equal(await firstRelative.getAttribute('title'),rows[0].timeText);
   assert.match(await firstRelative.evaluate(el=>el.shadowRoot.textContent),/2\s*小时后/);
   await page.getByText('不再投递',{exact:true}).waitFor();
+  assert.equal(await page.locator('.homer-schedule-card .schedule-note').count(),0);
   assert.doesNotMatch(await page.locator('.homer-schedules').innerText(),/当前定时安排|已加载/);
   assert.equal(await page.locator('.homer-schedule-card').evaluateAll(cards=>cards.every(card=>{
    const box=card.getBoundingClientRect(),list=card.parentElement.getBoundingClientRect();
@@ -83,12 +87,17 @@ try{
   await dialog.getByRole('button',{name:'关闭',exact:true}).click({trial:true});
   assert.equal(await dialog.getByRole('button',{name:'关闭',exact:true}).evaluate(node=>{const r=node.getBoundingClientRect();return node.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}),true,'close button must be above the narrow Preview');
   assert.equal(await dialog.locator('[data-slot=dialog-title]').innerText(),rows[0].title);assert.equal(await dialog.locator('[data-slot=spec-sheet]>div:last-child>div').last().locator('span').last().textContent(),text);
+  assert.equal(await dialog.getByText('说明',{exact:true}).count(),0);
   await dialog.getByText(rows[0].timeText,{exact:true}).waitFor();
   await dialog.getByText('Asia/Shanghai',{exact:true}).waitFor();
   await page.keyboard.press('Tab');await page.waitForFunction(()=>document.querySelector('.homer-schedule-detail')?.contains(document.activeElement));await page.keyboard.press('Shift+Tab');await page.waitForFunction(()=>document.querySelector('.homer-schedule-detail')?.contains(document.activeElement));
   await page.screenshot({animations:'disabled',path:join(dest,'detail-'+width+'.png')});
   await dialog.locator('[data-slot=spec-sheet]').evaluate(node=>{node.scrollTop=node.scrollHeight;});assert.ok(await dialog.getByRole('button',{name:'关闭',exact:true}).isVisible());await page.screenshot({animations:'disabled',path:join(dest,'detail-bottom-'+width+'.png')});
   await page.keyboard.press('Escape');await dialog.waitFor({state:'hidden'});assert.equal(await detailButton.evaluate(node=>node===document.activeElement),true);assert.equal(await page.locator('#canvas-panel').count(),1);
+  await page.getByRole('button',{name:'查看定时任务详情：已取消的合成安排',exact:true}).click();
+  await dialog.getByText('已取消后续投递',{exact:true}).waitFor();
+  assert.equal(await dialog.getByText('说明',{exact:true}).count(),0);
+  await page.keyboard.press('Escape');await dialog.waitFor({state:'hidden'});
   const before=detailReads;await page.getByRole('button',{name:'在对话中说：整理 AI 行业简报',exact:true}).click();
   await page.getByRole('button',{name:'移除定时任务引用',exact:true}).waitFor();assert.equal(detailReads,before);assert.equal(fixture.received.messages.length,0);assert.equal(await editor.innerText(),'把这个改到每天上午十点。');
   if(width<=800){await page.locator('#canvas-panel').waitFor({state:'hidden'});assert.equal(await editor.evaluate(node=>node.contains(document.activeElement)),true);}
@@ -166,16 +175,25 @@ try{
   fixture.update({});
   await page.locator(`relative-time[datetime="${new Date(deadline).toISOString()}"]`).waitFor();
   const beforeDue=listReads;
-  Object.assign(currentRows[0],{status:'到期待投递',timeLabel:'原定投递'});
+  Object.assign(currentRows[0],{status:'到期待投递',timeLabel:'原定投递',note:overdueNote});
   await page.clock.fastForward(61_000);
   await page.getByText('到期待投递',{exact:true}).waitFor();
   assert.equal(listReads,beforeDue+1);
+  await page.locator('.homer-schedule-card').getByText(overdueNote,{exact:true}).waitFor();
+  await page.getByRole('button',{name:'查看定时任务详情：已刷新：整理 AI 行业简报',exact:true}).click();
+  await dialog.getByText(overdueNote,{exact:true}).waitFor();
+  await page.keyboard.press('Escape');await dialog.waitFor({state:'hidden'});
+  await page.locator('.homer-schedule-card').getByText(ruleNote,{exact:true}).first().waitFor();
+  await page.getByRole('button',{name:'查看定时任务详情：合成分页任务 0',exact:true}).click();
+  await dialog.getByText(ruleNote,{exact:true}).waitFor();
+  await page.screenshot({animations:'disabled',path:join(dest,'rule-detail-'+width+'.png')});
+  await page.keyboard.press('Escape');await dialog.waitFor({state:'hidden'});
   assert.equal(await page.locator('relative-time').count(),1);
   assert.match(await firstRelative.evaluate(el=>el.shadowRoot.textContent),/3\s*小时后/);
   assert.equal(await page.locator('.homer-schedule-card').count(),22);
   const beforeWake=listReads;
   const later=await page.evaluate(()=>Date.now()+3_600_000);
-  Object.assign(currentRows[0],{revision:2,enabled:false,nextFireAt:null,status:'已停用',timeLabel:'后续投递',timeText:'不再投递'});
+  Object.assign(currentRows[0],{revision:2,enabled:false,nextFireAt:null,status:'已停用',timeLabel:'后续投递',timeText:'不再投递',note:''});
   await page.evaluate(()=>{
    Object.defineProperty(document,'visibilityState',{configurable:true,value:'hidden'});
    document.dispatchEvent(new Event('visibilitychange'));
