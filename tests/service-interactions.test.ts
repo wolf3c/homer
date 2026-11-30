@@ -145,7 +145,10 @@ async function fixture(mode: "answer" | "user" | "deny" | "approve" | "direct" |
         const id = /interactionId=([^。]+)/.exec(text)![1]!;
         const item = await callEngineMcp(this, "inspect_interaction", { interactionId: id });
         assert.equal(item.state,'pending_user');assert.equal(item.responseUserText,'允许本次操作');
-        assert.ok(item.responseUserMessageId);assert.ok(item.userQuestion);assert.ok(item.escalationReason);
+        assert.equal(item.waitingFor,'main');
+        assert.ok(app.interactions.inspect(id).responseUserMessageId);
+        assert.ok(app.interactions.inspect(id).userQuestion);
+        assert.ok(app.interactions.inspect(id).escalationReason);
         for (const permissions of [{network:{enabled:true}}, {fileSystem:{read:[resolve(item.details.params.cwd,"..")]}}]) {
           await assert.rejects(callEngineMcp(this, "respond_interaction", {interactionId:id,action:"approve",reason:"Overbroad",permissions}),/interaction_permission_scope/);
           assert.equal(app.interactions.inspect(id).state,"pending_user");

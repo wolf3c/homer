@@ -71,6 +71,11 @@ try{
    await button('form','提交表单');
    await page.until(()=>document.body.textContent.includes('已提交表单'));
    assert.deepEqual(received,[{action:'accept',content:{count:0,confirmed:false,topics:['alpha']}}]);
+   for(const [state,text] of [['awaiting_main','等待荷马回复原请求'],['expired','原 MCP 请求已失效']]){
+    fixture.update({elicitationReceipt:{id:'form',action:'approve',state}});
+    await page.until(`document.querySelector('.mcp-receipt')?.textContent.includes(${JSON.stringify(text)})`);
+   }
+   fixture.update({elicitationReceipt:undefined});
    await page.evaluate(()=>document.querySelector('#task-interaction-link').scrollIntoView({block:'center'}));
    await page.screenshot('url-'+width+'.png');
    assert.equal(await page.evaluate(()=>document.querySelector('.mcp-link-address code').textContent),url);

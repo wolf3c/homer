@@ -304,10 +304,10 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
   if(existing){existing.callbacks.push(callback);return;}
   const interactive=p.control==='user'&&!p.taskPaused&&(!p.agentAssigned||selected===p.id),context=p.locationDenied?p.locationContext:undefined;
   if(!permissionEvent||!interactive&&!context){p.locationDenied=true;callback(false);changed();return;}
-  const id=randomUUID(),request={id,page:p,document:p.document,key,callbacks:[callback]};
+  const id=randomUUID(),request={id,page:p,document:p.document,key,turnId:interactive?undefined:context?.turnId,callbacks:[callback]};
   request.timer=setTimeout(()=>finishPermission(request,false,true),120000);
   permissions.set(id,request);
-  if(!permissionEvent({id,owner:p.owner,threadId:p.threadId,pageId:p.id,origin,permission,interactive,...(!interactive?context:{})}))
+  if(!permissionEvent({id,owner:p.owner,threadId:p.threadId,pageId:p.id,document:p.document,origin,permission,interactive,...(!interactive?context:{})}))
    finishPermission(request,false);
  });
  function contentCaller(event){const p=[...pages.values()].find(p=>p.view.webContents===event.sender);if(!p||event.senderFrame!==p.view.webContents.mainFrame)throw Error('preview_sender_denied');return p;}
@@ -479,6 +479,7 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
    if(!request||p.owner!==actor.owner||p.threadId!==actor.threadId||p.document!==request.document||p.closed||p.view.webContents.isDestroyed())
     throw Error('preview_permission_expired');
    if(action==='location-card'){
+    if(input.pageId!==undefined&&(input.pageId!==p.id||input.document!==request.document))throw Error('preview_permission_expired');
     request.cardId=input.cardId;p.locationApproval=input.cardId;
     window().webContents.send('homer:preview:show',publicPage(p));changed();return;
    }
@@ -505,6 +506,7 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
    return publicPage(p);
   }
   if(action==='pause'||action==='turn-ended'){
+   for(const request of permissions.values())if(request.page.owner===actor.owner&&request.page.threadId===actor.threadId&&request.turnId&&(!actor.turnId||request.turnId===actor.turnId))finishPermission(request,false,true);
    for(const p of pages.values())if(p.owner===actor.owner&&p.threadId===actor.threadId&&locked(p)&&(!actor.turnId||p.lockTurn===turn)){
     if(action==='pause'){expirePermissions(p);p.taskPaused=true;}
     void release(p,action==='pause');
@@ -524,8 +526,8 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
   }
   if(p.loading){if(action==='read')return{...publicPage(p),content:'页面正在加载，请稍后重新读取。',offset:0,total:0,truncated:false};if(action==='act')throw Error('preview_page_loading');}
   const permissionPending=[...permissions.values()].some(request=>request.page===p);
-  if(permissionPending&&!['read','screenshot'].includes(action))throw Error('preview_user_control');
-  if(p.inFlight)throw Error('preview_page_busy');
+  if(permissionPending&&!['read','screenshot','close'].includes(action))throw Error('preview_user_control');
+  if(p.inFlight&&!(permissionPending&&action==='close'))throw Error('preview_page_busy');
   if(action==='navigate'&&localSource(p.source))throw Error('preview_action_denied');
   const write=['act','navigate','close'].includes(action);
   const document=input.document??p.document;
@@ -538,7 +540,7 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
   }
   if(action==='close')return close(p.id);
   const operation=++p.operation;
-  const guard=()=>{if(p.closed||p.view.webContents.isDestroyed())throw Error('preview_page_unavailable');if(operation!==p.operation)throw Error('preview_result_unconfirmed');if(write&&(p.lockTurn!==turn||p.releasing||p.locationApproval))throw Error('preview_user_control');if(document!==p.document)throw Error('preview_document_changed');};
+  const guard=()=>{if(p.closed||p.view.webContents.isDestroyed())throw Error('preview_page_unavailable');if(operation!==p.operation)throw Error('preview_result_unconfirmed');if(write&&(p.lockTurn!==turn||p.releasing||[...permissions.values()].some(request=>request.page===p)))throw Error('preview_user_control');if(document!==p.document)throw Error('preview_document_changed');};
   guard();p.busy=true;
   const work=(async()=>{
    if(action==='read'){const result=await automation.read(p.view.webContents,input);guard();p.readTurn=turn;p.readDocument=document;const related=[...pages.values()].filter(other=>other!==p&&other.owner===actor.owner&&other.threadId===actor.threadId);return {...publicPage(p),...result,relatedPages:related.slice(0,20).map(other=>({pageId:other.id,url:other.view.webContents.getURL(),title:other.view.webContents.getTitle(),control:other.control})),relatedPagesTruncated:related.length>20};}

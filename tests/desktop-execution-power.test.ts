@@ -1,3 +1,4 @@
+import {callEngineMcp} from './fixtures/host-mcp-call.js';
 import {openTaskWorker} from './fixtures/open-task-worker.js';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
@@ -18,7 +19,7 @@ function fixture(){
  const config:Config={workspace,runtime,codexBin:'/usr/bin/false',codexHome:join(dir,'engine'),nativeCodexHome:join(dir,'engine'),model:'synthetic',requiresOpenaiAuth:false,stopGraceMs:50};
  let sequence=0;
  const engines:Fake[]=[];
- const scripts:{main:(engine:Fake,text:string)=>Promise<TurnResult>;worker:(engine:Fake,text:string)=>Promise<TurnResult>}={main:async()=>({status:'completed',text:'Synthetic complete'}),worker:async()=>({status:'completed',text:'Synthetic Worker complete'})};
+ const scripts:{main:(engine:Fake,text:string)=>Promise<TurnResult>;worker:(engine:Fake,text:string)=>Promise<TurnResult>;internal?:(engine:Fake,text:string)=>Promise<TurnResult>}={main:async()=>({status:'completed',text:'Synthetic complete'}),worker:async()=>({status:'completed',text:'Synthetic Worker complete'})};
  class Fake extends EventEmitter implements EngineLike{
   threadId:string;turnId?:string;turnActive=false;nativeInteractionPending=false;nativeBusy=false;closeConfirmed=true;starts=0;turns=0;responses=0;
   private release?:()=>void;
@@ -27,7 +28,7 @@ function fixture(){
   async turn(text:string,options?:{onStarted?:(id:string)=>void}){
    this.turns++;this.turnActive=true;this.turnId='turn:'+ ++sequence;options?.onStarted?.(this.turnId);
    const cancelled=new Promise<TurnResult>(done=>{this.release=()=>done({status:'interrupted',text:''});});
-   try{return await Promise.race([text.startsWith('[内部协作输入')?Promise.resolve({status:'completed',text:''}):scripts[this.options.role==='worker'?'worker':'main'](this,text),cancelled]);}
+   try{return await Promise.race([text.startsWith('[内部协作输入')?scripts.internal?.(this,text)??Promise.resolve({status:'completed',text:''}):scripts[this.options.role==='worker'?'worker':'main'](this,text),cancelled]);}
    finally{this.turnActive=false;this.emit('powerActivity');}
   }
   call(tool:string,args:unknown){return this.handle({threadId:this.threadId,turnId:this.turnId!,callId:'call:'+ ++sequence,tool,arguments:args});}
@@ -125,19 +126,44 @@ test('CUA display protection pauses for window approval and is acknowledged befo
  const f=fixture();try{
   await f.app.start();f.app.bindDesktopPowerProtection(async()=>{});
   const worker=gate<TurnResult>();f.scripts.worker=async()=>worker.promise;
-  f.scripts.main=async engine=>{await openTaskWorker(engine,'Synthetic desktop work');return {status:'completed',text:'Delegated'};};
+  const inspected=gate(),escalate=gate(),userTurn=gate(),reply=gate();
+  f.scripts.internal=async engine=>{
+   const item=f.app.interactions.list().find(item=>item.state==='pending_main');
+   if(!item)return {status:'completed',text:''};
+   await callEngineMcp(engine,'inspect_interaction',{interactionId:item.id});
+   await assert.rejects(callEngineMcp(engine,'respond_interaction',{interactionId:item.id,action:'approve',reason:'No user decision'}),/interaction_user_decision_required/);
+   inspected.resolve();await escalate.promise;
+   await callEngineMcp(engine,'escalate_interaction',{interactionId:item.id,question:'Use window?',reason:'A window needs your decision'});
+   return {status:'completed',text:'Please confirm the window.'};
+  };
+  f.scripts.main=async (engine,text)=>{
+   if(!text.includes('[用户答复原待答]')){await openTaskWorker(engine,'Synthetic desktop work');return {status:'completed',text:'Delegated'};}
+   const item=f.app.interactions.list().find(item=>item.state==='pending_user')!;
+   await callEngineMcp(engine,'inspect_interaction',{interactionId:item.id});userTurn.resolve();await reply.promise;
+   await callEngineMcp(engine,'respond_interaction',{interactionId:item.id,action:'approve',reason:'Verified the user decision'});
+   return {status:'completed',text:'Window decision returned.'};
+  };
   await f.app.message('Synthetic desktop work','power-cua');await until(()=>!!f.worker()?.turns);
   let invoked=false,resumed=false;
   (f.app as any).cua={async invoke(_owner:string,_name:string,_args:unknown,_guard:()=>void,_write:unknown,review:(app:string,title:string)=>Promise<void>){invoked=true;assert.deepEqual(f.app.desktopPowerFacts(),{executing:true,displayRequired:true});await review('Synthetic','Window');resumed=true;assert.equal(f.app.desktopPowerFacts().displayRequired,true);return {state:'observed'};},async close(){return true;}};
   const ack=gate();let displays=0;
   f.app.bindDesktopPowerProtection(async value=>{if(value.displayRequired&&++displays===2)await ack.promise;});
   const operation=(f.app as any).workerCuaTool(f.slot(),'desktop_read',{app:'Synthetic'});
-  await until(()=>f.app.interactions.list().some(item=>item.state==='pending_user'));
+  await inspected.promise;
+  assert.equal(f.app.interactions.list().some(item=>item.state==='pending_user'),false);
+  escalate.resolve();
+  await until(()=>f.app.interactions.list().some(item=>item.state==='pending_user')&&!f.app.conversationControlState().isRunning);
   assert.equal(invoked,true);assert.deepEqual(f.app.desktopPowerFacts(),stopped);
   const item=f.app.interactions.list().find(item=>item.state==='pending_user')!;
+  assert.equal(item.runId,f.slot().id);
   f.app.submitMessage({requestId:'power-cua-answer',text:'允许本次操作',interactionId:item.id});
+  await userTurn.promise;
+  assert.equal(resumed,false);assert.equal(f.app.interactions.inspect(item.id).waitingFor,'main');
+  reply.resolve();
   await until(()=>displays===2);assert.equal(resumed,false);ack.resolve();await operation;
-  assert.equal(resumed,true);assert.deepEqual(f.app.desktopPowerFacts(),{executing:true,displayRequired:false});
+  assert.equal(resumed,true);
+  await until(()=>!f.app.conversationControlState().isRunning);
+  assert.deepEqual(f.app.desktopPowerFacts(),{executing:true,displayRequired:false});
   worker.resolve({status:'completed',text:'Done'});await f.app.idle();assert.deepEqual(f.app.desktopPowerFacts(),stopped);
  }finally{await f.close();}
 });

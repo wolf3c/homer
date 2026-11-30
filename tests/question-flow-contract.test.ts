@@ -21,7 +21,7 @@ const cases:{name:string;questions:{id:string;question:string;options?:{label:st
 for(const c of cases)test('readable user answer reaches native callback: '+c.name,async()=>{
  const db=new DatabaseSync(':memory:'),interactions=new WorkerInteractions(db),history=new ConversationHistory(db),approvals=new MainNativeApprovals(interactions,history);
  try{
-  const scope={threadId:'main',turnId:'turn',generationId:'generation',sourceRequestId:'source',userText:'合成请求',isCurrent:()=>true};
+  const scope={worker:null,threadId:'main',turnId:'turn',generationId:'generation',sourceRequestId:'source',userText:'合成请求',isCurrent:()=>true};
   const request={requestId:1,method:'item/tool/requestUserInput',threadId:'main',turnId:'turn',itemId:'question',kind:'question' as const,details:{questions:c.questions}};
   const opened=approvals.open(request,scope),input={requestId:'answer',text:'用户可读答复',questionAnswers:c.answers} as ConversationInput;
   const bridge=homerWebBridge({registerWebSurface(){},submitMessage(value:ConversationInput){return approvals.respond(value.interactionId!,value);}} as unknown as Homer);
@@ -50,7 +50,7 @@ test('new structured answers preserve legacy hashes and participate in new reque
 test('question fields never authorize an operation or release an invalid native answer',()=>{
  const db=new DatabaseSync(':memory:'),interactions=new WorkerInteractions(db),history=new ConversationHistory(db),approvals=new MainNativeApprovals(interactions,history);
  try{
-  const scope={threadId:'main',turnId:'turn',generationId:'generation',sourceRequestId:'source',userText:'合成请求',isCurrent:()=>true};
+  const scope={worker:null,threadId:'main',turnId:'turn',generationId:'generation',sourceRequestId:'source',userText:'合成请求',isCurrent:()=>true};
   const native={requestId:1,method:'item/commandExecution/requestApproval',threadId:'main',turnId:'turn',itemId:'command',kind:'authorization' as const,details:{command:'synthetic command',availableDecisions:['accept','decline']}};
   const opened=approvals.open(native,scope);
   assert.throws(()=>approvals.respond(opened.id,{requestId:'fake-grant',text:'允许本次操作',questionAnswers:{q:['允许']}}),/interaction_response_kind/);

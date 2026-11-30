@@ -9,8 +9,8 @@ function tool(name: string, description: string, properties: Record<string, unkn
 }
 
 export const MAIN_INTERACTION_TOOLS: Tool[] = [
-  tool("inspect_interaction", "Read a Worker question or native operation request by its exact interactionId in the active Main turn. Read the original task context and user instructions when needed. Inspection records no decision. Main's own native approvals go to the user through the host approval prompt.", { interactionId: str }),
-  tool("respond_interaction", "Inspect this Worker request in the same Main turn first. A pending business question can be answered during background work. A pending native request requires the Main turn handling that request or an active user turn authorized to handle it. Before escalation, decide within the user's actual instructions for the specific operation and requested permission subset. After escalation, follow the actual user decision recorded by the host. Answering a business question grants no action permission.", {
+  tool("inspect_interaction", "Read a Worker question or host approval or personal handoff by its exact interactionId in the active Main turn. Read the original task context and user instructions when needed. Inspection records no decision. Main's own native approvals go to the user through the host approval prompt.", { interactionId: str }),
+  tool("respond_interaction", "Inspect this Worker request in the same Main turn first. A pending business question can be answered during background work. A pending Worker approval requires the Main turn handling that request or an active user turn authorized to handle it. Before escalation, decide within the user's actual instructions for the specific operation and requested permission subset. If requiresUserDecision is true, escalate before approving. After escalation, return the host-recorded user decision on the same request. For an MCP form or link, only return the decision action. The host supplies any original form data. Answering a business question grants no action permission.", {
     interactionId: str,
     action: { type: "string", enum: ["answer", "approve", "deny"] },
     reason: str,
@@ -36,7 +36,7 @@ export const MAIN_INTERACTION_TOOLS: Tool[] = [
       }, required: ["network", "fileSystem"], additionalProperties: false,
     },
   }),
-  tool("escalate_interaction", "Inspect this Worker request in the same Main turn first. Escalate when the user's instructions do not cover the operation, its impact is unclear, information is missing, or personal confirmation is required. A pending native request requires the Main turn handling that request or an active user turn authorized to handle it. End with a brief nonempty final reply explaining the necessity, scope and impact and asking for the user's decision. For a Worker business question you can offer two to eight choices with distinct IDs, labels and consequences. Free text remains available.", {
+  tool("escalate_interaction", "Inspect this Worker request in the same Main turn first. Escalate when the user's instructions do not cover the operation, its impact is unclear, information is missing, or personal confirmation is required. A pending Worker approval requires the Main turn handling that request or an active user turn authorized to handle it. End with a brief nonempty final reply explaining the necessity, scope and impact and asking for the user's decision. For a Worker business question you can offer two to eight choices with distinct IDs, labels and consequences. Free text remains available.", {
     interactionId:str,question:str,reason:str,
     options:{type:'array',minItems:2,maxItems:8,items:{type:'object',properties:{id:str,label:str,description:str},required:['id','label','description'],additionalProperties:false}},
   },['interactionId','question','reason']),

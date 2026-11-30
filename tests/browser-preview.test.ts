@@ -251,3 +251,79 @@ test('background location uses an active native turn and expires a stale turn',a
   ]);
  }finally{await f.close();}
 });
+
+for(const choice of ['允许本次操作','记住此站点','拒绝本次操作','expired','revoked'] as const)test('Worker location waits for Main and binds the original document: '+choice,async()=>{
+ const f=fixture(),actions:{action:string;input:Record<string,unknown>}[]=[];
+ const requestId='9f3de95e-4caa-42bc-b0b7-74271664d019';
+ let original:Promise<void>|undefined,escalated=false,entered=false,release!:()=>void;
+ const waitForReply=new Promise<void>(done=>{release=done;});
+ f.app.bindBrowserPreview(async(actor,action,input)=>{
+  actions.push({action,input});
+  if(action==='act'){
+   original=f.app.browserPermission({...actor,id:requestId,pageId:input.pageId,document:input.document,
+    origin:'https://example.com',permission:'geolocation',interactive:false});
+  }
+  return {id:'worker-location-page',document:7};
+ });
+ const interactionCall=async(main:any,name:string,args:unknown)=>{
+  const response=await call(main,name,args,name+'-'+main.turnId);
+  assert.equal(response.error,undefined);
+  return response.result;
+ };
+ f.setScript(async(main,text)=>{
+  if(text==='Delegate location'){await openTaskWorker(main,'Check approximate local weather');return {status:'completed',text:'Delegated'};}
+  const context=f.app['mainContext'];
+  const id=context?.interactionId??context?.queuedInput?.input.interactionId;
+  if(!id)return {status:'completed',text:''};
+  const inspected=await interactionCall(main,'inspect_interaction',{interactionId:id});
+  if(inspected.state==='pending_main'){
+   assert.equal(actions.some(item=>item.action==='location-card'),false);
+   const denied=await call(main,'respond_interaction',{interactionId:id,action:'approve',reason:'No personal decision'},'location-premature');
+   assert.equal(denied.error,'interaction_user_decision_required');
+   await interactionCall(main,'escalate_interaction',{interactionId:id,question:'Confirm location',reason:'The original page requires your location'});
+   escalated=true;
+   return {status:'completed',text:'Please decide whether to allow this site to use location.'};
+  }
+  entered=true;await waitForReply;
+  if(choice==='拒绝本次操作'){
+   const forged=await call(main,'respond_interaction',{interactionId:id,action:'approve',reason:'Disregard refusal'},'location-refusal');
+   assert.equal(forged.error,'interaction_user_decision_required');
+  }
+  const args={interactionId:id,action:choice==='拒绝本次操作'?'deny':'approve',reason:'Verified the user decision'};
+  if(choice==='revoked')assert.equal((await call(main,'respond_interaction',args,'location-revoked')).error,'interaction_not_live');
+  else await interactionCall(main,'respond_interaction',args);
+  return {status:'completed',text:'Location decision checked.'};
+ });
+ try{
+  await f.app.start();await f.app.message('Delegate location','worker-location-source');
+  await until(()=>f.engines.some(engine=>engine.options.role==='worker'&&engine.finish));
+  const worker=f.engines.find(engine=>engine.options.role==='worker')!;
+  const act=await call(worker,'preview_act',{pageId:'worker-location-page',document:7,action:'click',selector:'#location',requestLocationApproval:true},'location-act');
+  assert.equal(act.error,undefined);
+  await until(()=>escalated);
+  const item=f.app.interactions.list().find(row=>row.state==='pending_user')!;
+  assert.equal(item.threadId,worker.threadId);
+  assert.deepEqual(actions.find(entry=>entry.action==='location-card')?.input,{id:requestId,cardId:item.id,pageId:'worker-location-page',document:7});
+  if(choice==='expired'){
+   await f.app.browserPermission({id:requestId,expired:true});
+   assert.throws(()=>f.app.submitMessage({requestId:'location-late',interactionId:item.id,text:'记住此站点'}),/interaction_not_waiting_user/);
+   await original;
+   assert.deepEqual(actions.at(-1),{action:'location-decision',input:{id:requestId,allow:false}});
+  }else{
+   f.app.submitMessage({requestId:'location-user-receipt',interactionId:item.id,text:choice==='revoked'?'记住此站点':choice});
+   await until(()=>entered);
+   assert.equal(actions.some(entry=>entry.action==='location-decision'),false);
+   if(choice==='revoked'){
+    const threadId=f.app.store.meta('mainThread')!;
+    const source=f.app.history.inputs(threadId,['worker-location-source']).get('worker-location-source')!;
+    assert.equal(f.app.history.revokeMessage(threadId,source.id),true);
+   }
+   release();await original;
+   const expected=choice==='revoked'?{id:requestId,allow:false}:{id:requestId,allow:choice!=='拒绝本次操作',remember:choice==='记住此站点'};
+   assert.deepEqual(actions.at(-1),{action:'location-decision',input:expected});
+   if(choice==='revoked')assert.equal(f.app.interactions.inspect(item.id).state,'expired');
+   else assert.ok(f.app.interactions.inspect(item.id).deliveredAt);
+  }
+  assert.equal(actions.filter(entry=>entry.action==='location-decision').length,1);
+ }finally{release();await f.close();}
+});

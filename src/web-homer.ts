@@ -569,14 +569,18 @@ export function homerWebBridge(app: Homer,{draftUpload=true}:{draftUpload?:boole
           const workTitle=typeof title==='string'?title:String(runId).startsWith('main-native:')?'主对话':'后台工作';
           return view?[{id:String(id),runId:String(runId),workTitle,kind:'authorization',question:'MCP 服务请求用户决定',reason:null,...view}]:[];
         });
-        const recentDecision=app.store.db.prepare(`SELECT id,json_extract(decision,'$.action') action,deliveredAt,code
+        const recentDecision=app.store.db.prepare(`SELECT id,state,deliveredAt,code,coalesce(json_extract(decision,'$.action'),
+          CASE responseUserText WHEN '允许本次操作' THEN 'approve'
+          WHEN '拒绝本次操作' THEN 'deny' WHEN '取消本次请求' THEN 'cancel' END) action
           FROM worker_interactions WHERE json_extract(details,'$.standardElicitation')=1
-            AND json_extract(details,'$.historyThreadId')=? AND decision IS NOT NULL AND updatedAt>=?
+            AND json_extract(details,'$.historyThreadId')=? AND (decision IS NOT NULL OR responseUserMessageId IS NOT NULL) AND updatedAt>=?
           ORDER BY updatedAt DESC LIMIT 1`).get(threadId,Date.now()-5*60*1000);
         const action=recentDecision?.action;
         const elicitationReceipt:WebState['elicitationReceipt']=(action==='approve'||action==='deny'||action==='cancel')?{id:String(recentDecision?.id),action,
           state:recentDecision?.deliveredAt!=null?'resolved' as const:
-            recentDecision?.code&&recentDecision.code!=='interaction_user_cancelled'?'uncertain' as const:'submitted' as const}:undefined;
+            recentDecision?.state==='pending_user'?'awaiting_main' as const:
+            recentDecision?.code==='interaction_send_unconfirmed'||recentDecision?.code==='interaction_send_failed'?'uncertain' as const:
+            recentDecision?.state==='expired'||recentDecision?.state==='cancelled'&&recentDecision.code!=='interaction_user_cancelled'?'expired' as const:'submitted' as const}:undefined;
         const current=app.conversationControlState();
         const activity=current.mainActivity;
         if(activity?.source==='internal'){

@@ -2766,6 +2766,8 @@ function HomerApp() {
                 respond={elicitation=>post('/api/interactions/'+item.id,{elicitation})} onReceipt={text=>setElicitationReceipt({id:item.id,text})}/>)}
               {(nativeElicitationReceipt||elicitationReceipt)&&<p className="mcp-receipt" role="status">
                 {nativeElicitationReceipt?.state==='resolved'?(nativeElicitationReceipt.action==='cancel'?'MCP 等待已结束。':'Codex 已结束本次回调。'):
+                  nativeElicitationReceipt?.state==='awaiting_main'?'已接收本次决定，等待荷马回复原请求。':
+                  nativeElicitationReceipt?.state==='expired'?'原 MCP 请求已失效。':
                   nativeElicitationReceipt?.state==='uncertain'?'本次决定的回传结果未确认。':
                   elicitationReceipt?.text||'已提交本次决定，等待 Codex 回调结束。'}</p>}</div>
             {!accountRequired&&<button type="button" className="scroll-latest" disabled={!history.current.archived&&isAtBottom&&!hasNewContent} onClick={returnLatest}>↓ {hasNewContent?'有新内容 · 最新消息':'最新消息'}</button>}

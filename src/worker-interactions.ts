@@ -17,13 +17,14 @@ export type InteractionInput = {
   authority: { description: string; sourceRequestId?: string; nativeApprovals: boolean };
 };
 export function isWorkerNativeApproval(item: Pick<InteractionInput, 'runId' | 'source' | 'kind' | 'details'>) {
-  return item.source === 'native' && !item.details.standardElicitation && item.kind === 'authorization' && !item.runId.startsWith('main-native:') &&
-    NATIVE_INTERACTION_METHODS.some(method => method === item.details.method);
+  return item.source === 'native' && item.kind === 'authorization' && !item.runId.startsWith('main-native:') &&
+    (item.details.requiresUserDecision === true || NATIVE_INTERACTION_METHODS.some(method => method === item.details.method));
 }
 export type InteractionState = "pending_main" | "pending_user" | "approved" | "denied" | "answered" | "cancelled" | "expired";
 export type InteractionResolution = {
   status: "approved" | "denied" | "answered" | "cancelled" | "expired";
   decision?: InteractionDecision;
+  assertApprovalCurrent?: () => void;
   code?: string;
 };
 export type InteractionRecord = InteractionInput & {
@@ -50,6 +51,7 @@ type Live = {
   validate?: (decision: InteractionDecision) => void;
   elicitation?: McpElicitation;
   ticket?: string;
+  userElicitation?: InteractionDecision;
 };
 type Hooks = {
   // Queue a main turn; this callback MUST NOT await the Worker's response.
@@ -130,8 +132,10 @@ export class WorkerInteractions {
       const timeout = setTimeout(() => this.expire(id, 'interaction_elicitation_timeout'), 540000);
       timeout.unref();
       void response.then(() => clearTimeout(timeout));
+    }
+    if (elicitation && input.details.requiresUserDecision !== true)
       this.escalate(id, 'MCP 服务请求用户决定', '只处理当前请求。');
-    } else this.hooks.ready?.(id);
+    else this.hooks.ready?.(id);
     return { id, response };
   }
   openQuestion(input:InteractionInput,isCurrent:()=>boolean){
@@ -209,10 +213,13 @@ export class WorkerInteractions {
     const live = this.actionable(id) ? this.live.get(id) : undefined;
     if (live?.elicitation) return {elicitation:live.elicitation, ...(live.ticket ? {elicitationClaimed:true as const} : {})};
   }
-  respondElicitation(id: string, input: McpElicitationInput) {
+  respondElicitation(id: string, input: McpElicitationInput, accept: (decision: InteractionDecision) => void) {
     const live = this.current(id);
     const form = live?.elicitation;
     if (!form || this.row(id).state !== 'pending_user') throw Error('interaction_not_live');
+    const row = this.row(id);
+    const worker = JSON.parse(row.details).requiresUserDecision === true;
+    if (row.responseUserMessageId) throw Error('interaction_already_resolved');
     if (input.action === 'claim') {
       if (form.mode !== 'url' || live.ticket) throw Error('interaction_elicitation_claimed');
       live.ticket = input.ticket;
@@ -227,26 +234,34 @@ export class WorkerInteractions {
     } else if (live.ticket && input.action !== 'cancel') throw Error('interaction_elicitation_claimed');
     if (form.mode === 'url' && input.action === 'accept') throw Error('interaction_response_kind');
     const action = input.action === 'decline' ? 'deny' : input.action === 'cancel' ? 'cancel' : 'approve';
-    return this.respond(id, {action, reason: '用户已决定本次 MCP 请求。',
-      ...('content' in input ? {content: input.content} : {})}, {userMessageId: id}, true);
+    const decision: InteractionDecision = {action, reason: '用户已决定本次 MCP 请求。',
+      ...('content' in input ? {content: input.content} : {})};
+    if (!worker) return this.respond(id, decision, {userMessageId: id}, true);
+    if (JSON.stringify(decision).length > 64000) throw Error('interaction_invalid_response');
+    live.validate?.(decision);
+    // Only the action enters the conversation receipt. Keep values in this callback.
+    accept({action,reason:decision.reason});
+    live.userElicitation = decision;
+    live.ticket = undefined;
+    return { duplicate: false };
   }
   private prepareResponse(id: string, decision: InteractionDecision, context: { userMessageId?: string; userText?: string } = {}, elicitation = false) {
     const live = this.current(id), row = this.row(id);
-    if (Boolean(live?.elicitation) !== elicitation) throw Error('interaction_response_kind');
+    if (elicitation && !live?.elicitation || !elicitation && live?.elicitation && row.runId.startsWith('main-native:')) throw Error('interaction_response_kind');
     if (!text(decision.reason, 2000)) throw new Error("interaction_reason_required");
     const details = JSON.parse(row.details);
-    const canCancel = elicitation || row.source === "native" && details.method === "mcpServer/elicitation/request" && details.params?._meta?.codex_approval_kind === "mcp_tool_call";
+    const canCancel = details.standardElicitation || row.source === "native" && details.method === "mcpServer/elicitation/request" && details.params?._meta?.codex_approval_kind === "mcp_tool_call";
     if (row.kind === "question" ? !["answer", "deny"].includes(decision.action) : !["approve", "deny", ...(canCancel ? ["cancel"] : [])].includes(decision.action))
       throw new Error("interaction_response_kind");
     if (decision.action === "answer" && row.source === "ask_main" && !text(decision.answer, 16000)) throw new Error("interaction_answer_required");
     if (decision.action === "answer" && row.source === "native" && (!decision.answers || !Object.keys(decision.answers).length)) throw new Error("interaction_answer_required");
     if (decision.action === "approve" && !JSON.parse(row.authority).nativeApprovals) throw new Error("interaction_capability_denied");
-    if (details.review && row.userQuestion !== null && (decision.action === 'approve' || decision.action === 'cancel')) {
-      const expected = decision.action === 'approve' ? '允许本次操作' : '取消本次请求';
-      if (!row.responseUserMessageId || row.responseUserMessageId !== context.userMessageId || row.responseUserText !== expected)
+    if (details.review && (row.userQuestion !== null || details.requiresUserDecision === true) && (decision.action === 'approve' || decision.action === 'cancel')) {
+      const expected = decision.action === 'cancel' ? '取消本次请求' : decision.rememberLocation ? '记住此站点' : '允许本次操作';
+      if (!row.userQuestion || !row.responseUserMessageId || row.responseUserMessageId !== context.userMessageId || row.responseUserText !== expected)
         throw Error('interaction_user_decision_required');
     }
-    const serialized = JSON.stringify(elicitation ? {action: decision.action, reason: decision.reason} : decision);
+    const serialized = JSON.stringify(details.standardElicitation ? {action: decision.action, reason: decision.reason} : decision);
     if (JSON.stringify(decision).length > 64000) throw new Error("interaction_invalid_response");
     if (!pending(row.state)) {
       if (row.decision === serialized && row.responseUserMessageId === (context.userMessageId ?? null)) return { duplicate: true, live, row, serialized };
@@ -254,8 +269,10 @@ export class WorkerInteractions {
     }
     // Only the host's actual user-message context supplies this association.
     if (row.state === "pending_user" && decision.action !== "deny" && !text(context.userMessageId, 200)) throw new Error("interaction_user_reply_required");
-    live?.validate?.(decision);
-    return { duplicate: false, live, row, serialized };
+    const original = live?.elicitation && !elicitation && decision.action !== 'deny' ? live.userElicitation : decision;
+    if (!original || original.action !== decision.action) throw Error('interaction_user_decision_required');
+    live?.validate?.(original);
+    return { duplicate: false, live, row, serialized, original };
   }
   validateResponse(id: string, decision: InteractionDecision, context: { userMessageId?: string; userText?: string } = {}) {
     this.prepareResponse(id, decision, context);
@@ -267,20 +284,24 @@ export class WorkerInteractions {
     const row=this.row(id);
     if (row.state !== 'pending_user' || row.responseUserMessageId) throw Error('interaction_already_resolved');
     this.db.prepare('UPDATE worker_interactions SET responseUserMessageId=?,responseUserText=?,updatedAt=? WHERE id=?').run(requestId,userText,Date.now(),id);
-    this.validateResponse(id,decision,{userMessageId:requestId,userText});
+    if (!JSON.parse(row.details).standardElicitation) this.validateResponse(id,decision,{userMessageId:requestId,userText});
   }
   respond(id: string, decision: InteractionDecision, context: { userMessageId?: string; userText?: string } = {}, elicitation = false) {
-    const { duplicate, live, row, serialized } = this.prepareResponse(id, decision, context, elicitation);
+    const { duplicate, live, row, serialized, original } = this.prepareResponse(id, decision, context, elicitation);
     if (duplicate) return { duplicate: true };
     const state = decision.action === "approve" ? "approved" : decision.action === "deny" ? "denied" : decision.action === "cancel" ? "cancelled" : "answered";
     this.db.prepare("UPDATE worker_interactions SET state=?,decision=?,responseUserMessageId=?,responseUserText=?,code=?,updatedAt=? WHERE id=?")
       .run(state, serialized, row.responseUserMessageId ?? (elicitation ? null : context.userMessageId) ?? null, row.responseUserText ?? context.userText ?? null, decision.action === "cancel" ? "interaction_user_cancelled" : null, Date.now(), id);
-    if (live && elicitation) {
+    if (live?.elicitation) {
       live.elicitation = undefined;
       live.ticket = undefined;
       live.validate = undefined;
+      live.userElicitation = undefined;
     }
-    live?.resolve({ status: state, decision: elicitation ? decision : JSON.parse(serialized) });
+    // The transport may wait before sending. Recheck the same live approval at delivery.
+    const assertApprovalCurrent = state === 'approved' && row.source === 'native' && !row.runId.startsWith('main-native:')
+      ? () => { this.current(id); } : undefined;
+    live?.resolve({ status: state, decision: original, ...(assertApprovalCurrent ? {assertApprovalCurrent} : {}) });
     if (live && !this.hasPending(row.runId,row.source==='native')) this.hooks.waiting?.(row.runId, false);
     return { duplicate: false };
   }

@@ -14,7 +14,7 @@ function setup(){
  engine.threadId=actor.threadId;engine.turnId=actor.turnId;engine['active']={} as any;
  const sent:any[]=[],slot={id:actor.runId!,epoch:actor.epoch!,engine,requests:new Map()},workers=new Map([[slot.id,slot]]),history=new ConversationHistory(f.store.db);
  const interactions=new WorkerInteractions(f.store.db,{waiting:()=>host.syncInteractionWaiting(slot)}),approvals=new MainNativeApprovals(interactions,history);
- Object.assign(host,{config,store:f.store,tasks:f.tasks,files:f.files,inputs:f.inputs,workers,interactions,mainApprovals:approvals,hostActors:new WeakSet(),protectedExecutionPaths:()=>[],invalidateState(){}});
+ Object.assign(host,{config,store:f.store,tasks:f.tasks,files:f.files,inputs:f.inputs,history,workers,interactions,mainApprovals:approvals,hostActors:new WeakSet(),protectedExecutionPaths:()=>[],invalidateState(){}});
  engine['send']=m=>{sent.push(m);};
  engine.on('interactionWaiting',()=>host.syncInteractionWaiting(slot));
  engine.on('interactionDelivered',id=>interactions.markDelivered(slot.requests.get(JSON.stringify(['native',id]))));
@@ -197,4 +197,43 @@ test('writeStdin without reviewable input cannot approve the running command thr
   await f.receive({method:'serverRequest/resolved',params:{threadId,requestId:7}});
   assert.ok(f.interactions.inspect(item!.id).deliveredAt);
  }finally{f.engine['active']=undefined;await f.engine.close();f.close();}
+});
+
+for(const scenario of ['command revoked','form revoked','form cancelled'])test('Worker does not return an approval after waiting for power: '+scenario,async()=>{
+ const f=setup();
+ let entered!:()=>void,release!:()=>void;
+ const waiting=new Promise<void>(resolve=>{entered=resolve;});
+ const ack=new Promise<void>(resolve=>{release=resolve;});
+ try{
+  const forward=f.engine.options.onInteraction!;
+  f.host.requestDesktopPowerProtection=()=>{entered();return ack;};
+  f.host.scheduleInputs=()=>{};
+  f.engine.options.onInteraction=request=>f.host.nativeInteractionPower(f.engine,request,()=>forward(request));
+  const form=scenario.startsWith('form');
+  const {threadId,turnId}=f.actor;
+  const pending=form?f.receive({id:1,method:'mcpServer/elicitation/request',params:{threadId,turnId,serverName:'synthetic',mode:'form',message:'Synthetic form',requestedSchema:{type:'object',properties:{note:{type:'string'}}}}}):f.request(1);
+  const item=f.interactions.list()[0]!;
+  if(form){
+   f.interactions.escalate(item.id,'Review synthetic form','Personal response');
+   f.host.respondMcpElicitation(item.id,{action:'accept',content:{note:'TRANSIENT_SYNTHETIC_FORM_VALUE'}});
+  }
+  const accepted=f.interactions.inspect(item.id);
+  f.interactions.respond(item.id,{action:'approve',reason:'Verified the decision'},{
+   ...(accepted.responseUserMessageId?{userMessageId:accepted.responseUserMessageId}:{}),
+  });
+  await waiting;
+  assert.deepEqual(f.sent,[]);
+  if(scenario.endsWith('cancelled'))f.interactions.cancelRun(f.slot.id,'worker_stopped');
+  else{
+   const thread=main.threadId!,source=f.history.inputs(thread,['user-synthetic']).get('user-synthetic')!;
+   assert.equal(f.history.revokeMessage(thread,source.id),true);
+  }
+  release();
+  await pending;
+  assert.deepEqual(f.sent,[{id:1,error:{code:-32001,message:'interaction_not_live'}}]);
+  const history=f.interactions.inspect(item.id);
+  assert.equal(history.state,scenario.endsWith('cancelled')?'cancelled':'expired');
+  assert.equal(history.deliveredAt,null);
+  assert.doesNotMatch(JSON.stringify(history),/TRANSIENT_SYNTHETIC_FORM_VALUE/);
+ }finally{release();f.engine['active']=undefined;await f.engine.close();f.close();}
 });

@@ -131,7 +131,7 @@ const make = (nativeTools?: 'main' | 'worker', threadId?: string, workdir = work
     const peer = new CodexEngine(config, { cwd: workdir, readRoots: [workdir], instructions: 'Synthetic bounded native tool verification. No real account or external service.', tools: [], ...(nativeTools ? { nativeTools } : {}), threadId, onInteraction: async (request) => {
             assert.equal(request.threadId, engine!.threadId);
             assert.equal(request.turnId, engine!.turnId);
-            const opened = approvals.open(request, { threadId: request.threadId, turnId: request.turnId, generationId: 'synthetic-generation-' + turn, sourceRequestId: 'synthetic-request-' + turn, userText: 'Synthetic explicit one-operation authorization fixture.', isCurrent: () => engine?.turnId === request.turnId });
+            const opened = approvals.open(request, { worker:null, threadId: request.threadId, turnId: request.turnId, generationId: 'synthetic-generation-' + turn, sourceRequestId: 'synthetic-request-' + turn, userText: 'Synthetic explicit one-operation authorization fixture.', isCurrent: () => engine?.turnId === request.turnId });
             checks.approvals.push({ method: request.method, decision: approval });
             approvals.respond(opened.id, { requestId: 'synthetic-decision-' + turn, text: approval === 'approve' ? '允许本次操作' : '拒绝本次操作' });
             return opened.response;

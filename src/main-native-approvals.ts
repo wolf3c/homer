@@ -12,12 +12,13 @@ export type MainApprovalScope = {
     userText: string;
     isCurrent: () => boolean;
     historyThreadId?: string;
-    worker?: Pick<InteractionInput, 'runId' | 'runEpoch' | 'taskVersion'>;
+    worker: Required<Pick<InteractionInput, 'runId' | 'runEpoch' | 'taskVersion'>> | null;
 };
 const ownerPrefix = 'main-native:';
 export const AUDIO_APPROVAL_METHOD='homer_audio_generation';
 export const VIDEO_APPROVAL_METHOD='homer_video_generation';
 export const LOCATION_APPROVAL_METHOD='homer_preview_location';
+export const WINDOW_APPROVAL_METHOD='homer_desktop_window';
 export function approvalDecision(item: Pick<InteractionInput, 'details'>, input: ConversationInput): InteractionDecision {
     if (input.questionAnswers) throw Error('interaction_response_kind');
     if (input.attachments?.length || input.quote || input.quotes || input.resourceReference || input.resourceReferences)
@@ -339,7 +340,7 @@ export class MainNativeApprovals {
     private openReview(requestId: string | number, kind: InteractionInput['kind'], details: InteractionInput['details'], question: string, reason: string, scope: MainApprovalScope, validate?: (decision: InteractionDecision) => void) {
         let ownerId: string | undefined;
         const opened = this.interactions.open({
-            ...(scope.worker ?? {runId:ownerPrefix + scope.generationId}), threadId:scope.threadId, turnId:scope.turnId, requestId, source:'native', kind,
+            ...(scope.worker === null ? {runId:ownerPrefix + scope.generationId} : scope.worker), threadId:scope.threadId, turnId:scope.turnId, requestId, source:'native', kind,
             details:{...details,historyThreadId:scope.historyThreadId??scope.threadId,...(scope.worker?{review:question,reviewReason:reason}:{})},
             authority:{description:scope.userText.slice(0,24000)||'主对话本轮操作',sourceRequestId:scope.sourceRequestId,nativeApprovals:true}
         }, scope.isCurrent, decision => {
@@ -347,8 +348,8 @@ export class MainNativeApprovals {
             validate?.(decision);
         });
         ownerId = opened.id;
+        if (!scope.worker || kind === 'authorization' && details.method === LOCATION_APPROVAL_METHOD) this.callbacks.set(requestId, opened.id);
         if (!scope.worker) {
-            this.callbacks.set(requestId, opened.id);
             this.interactions.escalate(opened.id, question, reason);
         }
         return opened;
@@ -360,16 +361,23 @@ export class MainNativeApprovals {
         if(!review.question.trim()||review.question.length>4000||(review.preview?.length??0)>4000||JSON.stringify(review.details).length>64000)throw Error('capability_review_too_large');
         const reason = review.reason ?? '仅批准所示安装或配置；不批准额外登录、费用、外发、系统权限或自动重试。取消或本轮结束后失效。';
         const approval: WebApproval = { title: review.question, scope: reason, ...(review.preview!==undefined?{details:review.preview}:{}), ...(review.method===LOCATION_APPROVAL_METHOD?{rememberLocation:true,previewPageId:String(review.details.pageId??'') }:{}) };
-        return this.openReview(review.requestId,'authorization',{method:review.method??'homer_capability_operation',operation:review.details,approval},review.question,reason,scope);
+        return this.openReview(review.requestId,'authorization',{method:review.method??'homer_capability_operation',operation:review.details,approval,...(scope.worker?{requiresUserDecision:true}:{})},review.question,reason,scope);
     }
     openElicitation(request: NativeRequest, scope: MainApprovalScope) {
         if (!request.elicitation || request.threadId !== scope.threadId || request.turnId !== scope.turnId || !scope.isCurrent())
             throw Error('interaction_not_live');
+        const form = request.elicitation;
+        const question = 'MCP 服务请求用户决定';
+        const details = scope.worker ? {
+            review:question, requiresUserDecision:true, mode:form.mode,
+            purpose:form.mode==='url'?'MCP 服务请求用户确认打开外链。':'MCP 服务请求用户填写表单。',
+            ...(form.mode==='url'?{host:form.host}:{}),
+        } : {};
         const opened = this.interactions.open({
-            ...(scope.worker ?? {runId:ownerPrefix + scope.generationId}),
+            ...(scope.worker === null ? {runId:ownerPrefix + scope.generationId} : scope.worker),
             threadId:scope.threadId, turnId:scope.turnId, requestId:request.requestId, source:'native', kind:'authorization',
-            details:{method:request.method, standardElicitation:true, historyThreadId:scope.historyThreadId??scope.threadId},
-            authority:{description:'MCP 服务请求用户决定',sourceRequestId:scope.sourceRequestId,nativeApprovals:true}
+            details:{method:request.method, standardElicitation:true, historyThreadId:scope.historyThreadId??scope.threadId,...details},
+            authority:{description:scope.worker ? scope.userText.slice(0,24000)||question : question,sourceRequestId:scope.sourceRequestId,nativeApprovals:true}
         },scope.isCurrent,decision=>{nativeResponse(request,decision);},request.elicitation);
         if (!scope.worker) this.callbacks.set(request.requestId, opened.id);
         return opened;
@@ -381,6 +389,7 @@ export class MainNativeApprovals {
         if (request.threadId !== scope.threadId || request.turnId !== scope.turnId || !scope.isCurrent())
             throw Error('interaction_not_live');
         const command = request.method === 'item/commandExecution/requestApproval';
+        const plugin = request.method === 'mcpServer/elicitation/request' && (request.details._meta as any)?.codex_approval_kind === 'tool_suggestion';
         const ordinary = request.method === 'mcpServer/elicitation/request' && (request.details._meta as any)?.codex_approval_kind === 'mcp_tool_call';
         const worker = !!scope.worker && request.kind === 'authorization';
         if (!worker && !command && JSON.stringify(request.details).length > (ordinary ? 128 * 1024 : 3000))
@@ -403,7 +412,7 @@ export class MainNativeApprovals {
             _meta: {codex_approval_kind: 'mcp_tool_call'},
         } : request.details);
         const reason = request.kind==='question'?'答复交给荷马继续处理，不授予操作权限。':request.method === 'item/permissions/requestApproval' ? ((request.details.permissions as any)?.network?.enabled === true ? '网络许可覆盖当前回复轮次的网络访问，不限单一站点；本轮结束即失效。' : '文件许可仅当前回复轮次有效，本轮结束即失效。') : '仅授权当前请求；不授予永久权限或自动重试。';
-        return this.openReview(request.requestId,request.kind,{method:request.method,params,...(review ? {approval:review.approval} : {})},question,reason,scope,
+        return this.openReview(request.requestId,request.kind,{method:request.method,params,...(worker&&plugin?{requiresUserDecision:true}:{}),...(review ? {approval:review.approval} : {})},question,reason,scope,
             decision=>{
                 if (decision.action === 'approve' && projected?.approval.canApprove === false) throw Error('interaction_approval_unavailable');
                 validateNativeDecision(request,decision);

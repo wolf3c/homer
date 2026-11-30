@@ -164,6 +164,8 @@ Worker 原生操作已收窄为仅在升级后要求用户决定，主 Agent 可
 
 2026-11-26 [Worker 原生长审批进入 Main 审核](main-worker-chat-architecture.md#worker-原生长审批进入-main-审核)已接入隔离源码候选。固定 Codex 本地回环验证完整模型输入、一次原生回执、超限和未处理结案。独立复审及安装版待验。
 
+2026-11-30 [统一 Worker 宿主审批](main-worker-chat-architecture.md#统一-worker-宿主审批)已接入隔离源码候选。四个新增入口共用 Main 待答，覆盖桌面首次绑定、Preview 定位、插件安装及标准 MCP 本人交接。合成宿主和协议验收已执行，独立代码复审、安装候选及配对真机待验。
+
 [核心精简实施与验收](homer-simplification-plan.md#8-交付与停止条件)记录了固定引擎、隔离桌面候选和实际 ChatGPT 验证。C5 实测覆盖授权充分时直接完成，以及需要用户决定时沿原 Worker 会话续办；待答卡路径有合成测试证据。
 
 

@@ -99,6 +99,7 @@ export class WorkerNativeRequests {
           return;
         }
         if (!resolution.decision) throw new Error("interaction_decision_missing");
+        resolution.assertApprovalCurrent?.();
         const result = nativeResponse(request, resolution.decision);
         sending = true;
         this.hooks.send({ id, result });

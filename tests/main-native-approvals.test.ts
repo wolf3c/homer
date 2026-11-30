@@ -7,7 +7,7 @@ import { MainNativeApprovals } from '../src/main-native-approvals.js';
 function fixture() {
     const db = new DatabaseSync(':memory:'), interactions = new WorkerInteractions(db), history = new ConversationHistory(db);
     let current = true;
-    const scope = { threadId: 'main-thread', turnId: 'main-turn', generationId: 'generation-1', sourceRequestId: 'source-request', userText: 'Synthetic user request', isCurrent: () => current };
+    const scope = { worker:null, threadId: 'main-thread', turnId: 'main-turn', generationId: 'generation-1', sourceRequestId: 'source-request', userText: 'Synthetic user request', isCurrent: () => current };
     const approvals = new MainNativeApprovals(interactions, history);
     const native = { method: 'item/commandExecution/requestApproval', threadId: scope.threadId, turnId: scope.turnId, itemId: 'command-1', kind: 'authorization' as const, requestId: 1, details: { command: 'synthetic command', availableDecisions: ['accept', 'decline'] } };
     return { db, interactions, history, scope, native, approvals, expire() { current = false; }, close() { db.close(); } };

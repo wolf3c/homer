@@ -63,7 +63,7 @@ export type WebState = {
   history?:{protocol:3;readEpoch:string;page:Omit<import('./web-history-pages.js').HistoryPage,'messages'|'queue'>;moreQueue:number|null;moreInteractions:number|null};
   inactiveInteractions?:InactiveInteraction[];
   elicitationInteractions?:WebInteraction[];
-  elicitationReceipt?:{id:string; state:'submitted'|'resolved'|'uncertain'; action:'approve'|'deny'|'cancel'};
+  elicitationReceipt?:{id:string; state:'awaiting_main'|'submitted'|'resolved'|'expired'|'uncertain'; action:'approve'|'deny'|'cancel'};
   orderWarning?:string;
   queueDispatch?:{orderVersion:string;totalWaiting:number;unscoped?:number;awaitingUser?:true};
   conversationView?:typeof CONVERSATION_VIEW; acceptedRequestIds?:string[];

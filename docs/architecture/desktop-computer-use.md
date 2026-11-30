@@ -18,6 +18,8 @@ Windows x64 源码已接入同一组 Worker 工具。官方驱动 ZIP 和 SDK �
 
 ## 接入与授权
 
+2026-11-30 窗口审批路由。隔离候选的[统一 Worker 宿主审批](main-worker-chat-architecture.md#统一-worker-宿主审批)将首次绑定登记到实际 Worker。Homer 核对窗口和操作范围后升级。用户确认并经 Homer 回复后，宿主复核同一窗口及进程，再启动驱动。合成宿主验证了提前批准被拒、用户决定后原操作等待、回复后核对电源保护。安装候选的驱动、授权过期和真实窗口待验。
+
 1. 经包资源校验的本机 Worker 沿现有 MCP 发现 `browser_open`、`browser_read` 和 `browser_click`，发现时零驱动启动。底层用原厂 `list_windows`、`get_window_state`、`click` 和键盘工具。导航把目标 Chrome 窗口切到前台，核对焦点在该窗口的工具栏，输入后核对地址再回车。点击用最近一次视口快照及原厂 `capture_id`，由宿主换算到窗口像素。 [Worker MCP](../../src/worker-interaction-mcp.ts) · [原厂窗口与输入](https://cua.ai/docs/cua-driver/concepts/how-cua-driver-works)
 2. 仅对主会话本机来源的当前 Worker 轮次开放。已配对移动端沿用主会话来源，外部聊天渠道的任务不注册这些工具。宿主绑定 `PID + window_id`，调用前核对事项版本和轮次。明确的浏览器任务省去标签页和网站审批卡。桌面首次读取时由用户批准具体窗口，宿主在批准后重新核对窗口和进程身份。点击和键入只接受该窗口最新快照的元素令牌。macOS 沿「本机权限」授予辅助功能和屏幕录制；Windows 使用同一桌面会话的原生 UI Automation，不额外安装工具或申请管理员权限。 [宿主接线](../../src/service.ts)
 3. 从目标 Chrome 的原生无障碍树读取可见网页区域。macOS 缺少网页 AX 节点时，helper 只向已绑定的 Chrome 进程请求一次 `AXEnhancedUserInterface`，随后最多等待约三秒；Chromium 有两秒防抖，不能根据设置调用的返回值立即判失败，也不能在轮询中反复设置。每次重读均复核同一窗口，保留原有节点预算、唯一视口、HTTP(S)、父子边界及窗口包含关系检查。Homer 自建访客 Chrome 同时带 `--force-renderer-accessibility`，已有 Chrome 不重启、不追加启动参数。快照前后核对页面和尺寸，匹配原厂截图坐标，再由包内解码器裁剪。Windows 用 UI Automation 定位唯一可见的 `RootWebArea` 和地址栏，不匹配本地化标题；原厂窗口帧裁掉的 1 px 边缘不计入截图，无法确认坐标就拒绝裁剪。`browser_read` 返回预览和坐标，指定 `save_as` 时保存原尺寸 PNG 并只返回文件回执，沿用 2 MiB MCP 回包上限。主 Agent 从原会话交付原件。 [macOS 视口定位](../../packaging/macos/ChromeViewport.swift) · [Windows 视口定位](../../packaging/windows/CuaWindows.cs) · [消息与附件统一交付](main-worker-chat-architecture.md#消息与附件统一交付)

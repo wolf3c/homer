@@ -10,12 +10,12 @@ import {approvalDecision, MainNativeApprovals} from '../src/main-native-approval
 import {WorkerInteractions} from '../src/worker-interactions.js';
 import {ConversationHistory} from '../src/web-history.js';
 import {homerWebBridge} from '../src/web-homer.js';
-import {fixture,running} from './recursive-fixture.js';
+import {complete,fixture,main,openWorker,running} from './recursive-fixture.js';
 const until=async(f:()=>boolean)=>{for(let n=0;n<100;n++){if(f())return;await new Promise(r=>setTimeout(r,1));}throw Error('fixture_wait');};
 function setup(){
  const f=fixture('.codex/scratch/mcp-routing'),interactions=new WorkerInteractions(f.store.db),history=new ConversationHistory(f.store.db),approvals=new MainNativeApprovals(interactions,history),host:any=Object.create(Homer.prototype);
  const generation={threadId:'thread:synthetic-main',turnId:'turn',generationId:'generation',sourceRequestId:'user-synthetic'},context={generation,userText:'Synthetic authorization'},config={codexHome:f.dir,nativeCodexHome:f.dir};
- Object.assign(host,{config,store:f.store,tasks:f.tasks,files:f.files,inputs:f.inputs,interactions,history,mainApprovals:approvals,mainContext:context,main:{threadId:'thread:synthetic-main',turnId:'turn'},workers:new Map(),hostActors:new WeakSet(),nativeRevision:0,validateMainContext(){},protectedExecutionPaths:()=>[],registerWebSurface(){}});
+ Object.assign(host,{config,store:f.store,tasks:f.tasks,files:f.files,inputs:f.inputs,interactions,history,mainApprovals:approvals,mainContext:context,main:{threadId:'thread:synthetic-main',turnId:'turn'},workers:new Map(),hostActors:new WeakSet(),nativeRevision:0,validateMainContext(){},protectedExecutionPaths:()=>[],registerWebSurface(){},invalidateState(){},scheduleInputs(){}});
  f.store.setMeta('mainThread','thread:synthetic-main');
  return {...f,interactions,history,approvals,host,context};
 }
@@ -36,7 +36,7 @@ test('Worker native projection resolves its actual task title, never main',async
  const f=setup();try{
   const worker=f.tasks.workerOpen({agentId:f.store.meta('mainAgentId')!,threadId:'thread:synthetic-main',sourceRequestId:'user-synthetic'},{operationId:'open-native',taskId:f.task.taskId,text:'Inspect synthetic'}),actor=running(f,worker.runId);f.store.db.prepare('UPDATE tasks SET title=? WHERE id=?').run('Actual Worker title',f.tasks.run(actor.runId!).taskId);
   const native={...nativeInteraction('mcpServer/elicitation/request',{threadId:actor.threadId,turnId:actor.turnId,serverName:'any',mode:'form',message:'Review',requestedSchema:{type:'object',properties:{}},_meta:{codex_approval_kind:'mcp_tool_call'}})!,requestId:1};
-  const opened=f.approvals.open(native,{threadId:native.threadId,turnId:native.turnId,generationId:'worker-native:'+actor.runId,sourceRequestId:'user-synthetic',userText:'Synthetic',isCurrent:()=>true,historyThreadId:'thread:synthetic-main'});
+  const opened=f.approvals.open(native,{worker:null,threadId:native.threadId,turnId:native.turnId,generationId:'worker-native:'+actor.runId,sourceRequestId:'user-synthetic',userText:'Synthetic',isCurrent:()=>true,historyThreadId:'thread:synthetic-main'});
   const cards=(await homerWebBridge(f.host).history!.interactions(0)).items;assert.equal(cards[0]!.workTitle,'Actual Worker title');assert.equal(cards[0]!.canCancel,true);f.approvals.end('worker-native:'+actor.runId);await opened.response;
  }finally{f.close();}
 });
@@ -79,7 +79,7 @@ for(const role of ['main','worker'])for(const outcome of ['approve','deny','expi
   const run=role==='worker'?f.tasks.workerOpen({agentId:f.store.meta('mainAgentId')!,threadId:'thread:synthetic-main',sourceRequestId:'user-synthetic'},{operationId:'plugin-worker',taskId:f.task.taskId,text:'Inspect plugin'}):undefined;
   const actor=run?running(f,run.runId):undefined;
   const worker=actor?{id:actor.runId,epoch:actor.epoch,requests:new Map(),engine:{threadId:actor.threadId,turnId:actor.turnId}}:undefined;
-  if(worker){f.host.liveNativeInteraction=()=>true;f.host.liveInteraction=()=>true;f.host.pauseClock=()=>{};f.host.resumeClock=()=>{};}
+  if(worker){f.host.workers.set(worker.id,worker);f.host.liveNativeInteraction=()=>true;f.host.liveInteraction=()=>true;f.host.pauseClock=()=>{};f.host.resumeClock=()=>{};}
   const params={threadId:actor?.threadId??'thread:synthetic-main',turnId:actor?.turnId??'turn',serverName:'codex_apps',mode:'form',message:'Install reviewed plugin',requestedSchema:{type:'object',properties:{}},_meta:{codex_approval_kind:'tool_suggestion',tool_type:'plugin',suggest_type:'install',tool_id:'sample@synthetic'}};
   const native={...nativeInteraction('mcpServer/elicitation/request',params)!,requestId:1,isCurrent:()=>true};
   const response=worker?f.host.openNativePluginInteraction(native,worker,f.dir):f.host.openMainNativeInteraction(native);
@@ -88,6 +88,7 @@ for(const role of ['main','worker'])for(const outcome of ['approve','deny','expi
   if(worker){
    assert.equal(pending.state,'pending_main');
    const item=f.interactions.inspect(pending.id);
+   assert.throws(()=>f.interactions.respond(item.id,{action:'approve',reason:'No personal receipt'}),/interaction_user_decision_required/);
    f.interactions.escalate(pending.id,String(item.details.review),String(item.details.reviewReason));
   }
   const card=(await homerWebBridge(f.host).history!.interactions(0)).items.find(i=>i.id===pending.id)!;assert.equal(card.canCancel,undefined);
@@ -146,16 +147,49 @@ for(const role of ['main','worker'])test('standard MCP uses the '+role+' host an
   Object.assign(f.host,{processes:f.processes,conversationControlState:()=>({isRunning:false,activeMessageId:null}),runningTaskIds:()=>[]});
   if(actor)f.store.db.prepare('UPDATE tasks SET title=? WHERE id=?').run('宿主事项标题',f.task.taskId);
   const web=homerWebBridge(f.host),chat=createWebChat(web),method='mcpServer/elicitation/request';
-  const raw={threadId,turnId,serverName:'synthetic-server',message:'Please decide',_meta:null};
+  const raw={threadId,turnId,serverName:'SERVER_OPAQUE_SENTINEL',message:'Please decide OPAQUE_CREDENTIAL_SENTINEL',_meta:null};
+  const review=async()=>{
+   const item=f.interactions.list().at(-1)!;
+   if(!actor)return item;
+   assert.equal(item.state,'pending_main');
+   assert.equal((await web.history!.state()).elicitationInteractions?.length,0);
+   f.host.mainContext={event:true,interactionId:item.id};
+   const inspected=await f.host.interactionTool('inspect_interaction',{interactionId:item.id});
+   assert.doesNotMatch(JSON.stringify({inspected,row:f.interactions.inspect(item.id)}),/OPAQUE.*SENTINEL|TRANSIENT_URL/);
+   assert.match(inspected.details.purpose,/^MCP 服务请求用户/);
+   await assert.rejects(f.host.interactionTool('respond_interaction',{interactionId:item.id,action:'approve',reason:'Pending personal decision'}),/interaction_user_decision_required/);
+   await f.host.interactionTool('escalate_interaction',{interactionId:item.id,question:'Review service',reason:'Personal handoff'});
+   return item;
+  };
+  const returnDecision=async(id:string,action:'approve'|'deny')=>{
+   if(!actor)return;
+   const item=f.interactions.inspect(id);
+   assert.equal(item.waitingFor,'main');
+   assert.equal(item.decision,null);
+   assert.equal((await web.history!.state()).elicitationReceipt?.state,'awaiting_main');
+   assert.equal(f.interactions.elicitation(id),undefined);
+   const queuedInput=f.inputs.byRequestIds([item.responseUserMessageId!])[0]!;
+   f.host.mainContext={event:false,requestId:queuedInput.input.requestId,queuedInput};
+   const inspected=await f.host.interactionTool('inspect_interaction',{interactionId:id});
+   assert.doesNotMatch(JSON.stringify({inspected,queuedInput}),/TRANSIENT_ANSWER|TRANSIENT_URL/);
+   await f.host.interactionTool('respond_interaction',{interactionId:id,action,reason:'Verified the person’s decision'});
+  };
   const form=bridge.receive(1,method,{...raw,mode:'form',requestedSchema:{type:'object',properties:{note:{type:'string'},enabled:{type:'boolean'}},required:['enabled']}});
-  const card=f.interactions.list().find(row=>row.state==='pending_user')!;
+  const card=await review();
   assert.equal((await web.history!.interactions(0)).items.length,0,'legacy clients omit standard cards');
   assert.equal(f.interactions.elicitation(card.id)?.elicitation.mode,'form');
+  assert.equal(f.interactions.elicitation(card.id)?.elicitation.message,raw.message);
+  assert.equal(f.interactions.elicitation(card.id)?.elicitation.server,raw.serverName);
   assert.equal((await web.history!.state()).elicitationInteractions?.[0]?.workTitle,actor?'宿主事项标题':'主对话');
   assert.throws(()=>f.approvals.respond(card.id,{requestId:'legacy',text:'允许本次操作'}),/interaction/);
   const choose=(id:string,elicitation:unknown)=>chat('interactions.respond',{id,input:{elicitation}});
   await assert.rejects(choose(card.id,{action:'accept',content:{enabled:'false'}}),/interaction_answer_scope/);
   await choose(card.id,{action:'accept',content:{enabled:false,note:'TRANSIENT_ANSWER'}});
+  if(actor){
+   assert.deepEqual(sent,[]);
+   await assert.rejects(choose(card.id,{action:'decline'}),/interaction_already_resolved/);
+  }
+  await returnDecision(card.id,'approve');
   await form;
   const closed=()=>f.interactions.inspect(card.id);
   assert.deepEqual(sent,[{id:1,result:{action:'accept',content:{enabled:false,note:'TRANSIENT_ANSWER'},_meta:null}}]);
@@ -169,10 +203,10 @@ for(const role of ['main','worker'])test('standard MCP uses the '+role+' host an
   assert.equal(f.interactions.elicitation(card.id),undefined);
 
   const url='https://local.example/authorize?nonce=TRANSIENT_URL';
-  const link=bridge.receive('1',method,{...raw,mode:'url',url,elicitationId:'mcp-url'});
-  const pending=f.interactions.list().find(row=>row.state==='pending_user')!;
+  const link=bridge.receive('1',method,{...raw,message:'Open '+url,mode:'url',url,elicitationId:'mcp-url'});
+  const pending=await review();
   assert.doesNotMatch(JSON.stringify(f.interactions.inspect(pending.id)),/TRANSIENT_URL/);
-  assert.deepEqual(f.interactions.elicitation(pending.id)?.elicitation,{mode:'url',url,server:raw.serverName,message:raw.message,host:'local.example'});
+  assert.deepEqual(f.interactions.elicitation(pending.id)?.elicitation,{mode:'url',url,server:raw.serverName,message:'Open '+url,host:'local.example'});
   const ticket='11111111-1111-1111-1111-111111111111',other='22222222-2222-2222-2222-222222222222';
   await assert.rejects(choose(pending.id,{action:'accept',content:{}}),/interaction_response_kind/);
   await choose(pending.id,{action:'claim',ticket});
@@ -184,6 +218,8 @@ for(const role of ['main','worker'])test('standard MCP uses the '+role+' host an
   assert.doesNotMatch(JSON.stringify((await web.history!.state()).elicitationInteractions),new RegExp(other));
   const reconnected=createWebChat(homerWebBridge(f.host));
   await reconnected('interactions.respond',{id:pending.id,input:{elicitation:{action:'cancel'}}});
+  if(actor)assert.equal(sent.length,1);
+  await returnDecision(pending.id,'deny');
   await link;
   await assert.rejects(choose(pending.id,{action:'cancel'}),/interaction_not_live/);
   await assert.rejects(choose(pending.id,{action:'opened',ticket:other}),/interaction_not_live/);
@@ -192,12 +228,44 @@ for(const role of ['main','worker'])test('standard MCP uses the '+role+' host an
   bridge.resolved(threadId,'1');
   assert.ok(f.interactions.inspect(pending.id).deliveredAt);
   const ending=bridge.receive('ending',method,{...raw,mode:'url',url,elicitationId:'mcp-url'});
-  const endingId=f.interactions.list().find(row=>row.state==='pending_user')!.id;
+  const endingId=(await review()).id;
   await choose(endingId,{action:'claim',ticket});
+  if(actor)await choose(endingId,{action:'opened',ticket});
   active=false;
   bridge.endTurn(turnId,threadId);
   await ending;
   assert.equal(sent.length,2);
   await assert.rejects(choose(endingId,{action:'opened',ticket}),/interaction_not_live/);
+ }finally{f.close();}
+});
+
+test('background Worker approval requires the same-task verified dispatch origin',async()=>{
+ const f=setup();
+ try{
+  const taskId=f.task.taskId;
+  const original=running(f,openWorker(f,'original-source',taskId).runId);
+  const reply=complete(f,original,'Worker-supplied instructions');
+  assert.ok(reply.messageId);
+  const {sourceRequestId:_source,...background}=main;
+  const open=(operationId:string,inputMessageId?:string)=>{
+   const run=f.tasks.workerOpen({...background,inputMessageId},{operationId,taskId,text:'Synthetic follow-up'});
+   const actor=running(f,run.runId);
+   const slot={id:run.runId,epoch:actor.epoch,requests:new Map(),engine:{threadId:actor.threadId,turnId:actor.turnId}};
+   f.host.workers.set(run.runId,slot);
+   assert.equal(f.tasks.run(run.runId).sourceRequestId,null);
+   const native={...nativeInteraction('item/commandExecution/requestApproval',{threadId:actor.threadId,turnId:actor.turnId,itemId:operationId,command:'node --version',cwd:f.dir})!,requestId:operationId};
+   return ()=>f.host.openInteraction({runId:run.runId,threadId:native.threadId,turnId:native.turnId,requestId:native.requestId,source:'native',kind:native.kind,details:{}},native);
+  };
+  assert.throws(open('no-source'),/interaction_scope_denied/);
+  assert.throws(open('forged-source','forged-reply-id'),/interaction_scope_denied/);
+  assert.equal(f.interactions.list().length,0);
+  const request=open('verified-source',reply.messageId)();
+  const item=f.interactions.inspect(request.id);
+  assert.equal(item.authority.sourceRequestId,'user-synthetic');
+  assert.equal(item.authority.description,'用户本次实际要求：Synthetic permission for local work');
+  const source=f.history.inputs(main.threadId!,['user-synthetic']).get('user-synthetic')!;
+  assert.equal(f.history.revokeMessage(main.threadId!,source.id),true);
+  assert.throws(()=>f.interactions.respond(request.id,{action:'approve',reason:'Stale approval'}),/interaction_not_live/);
+  assert.equal((await request.response).status,'expired');
  }finally{f.close();}
 });

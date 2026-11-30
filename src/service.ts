@@ -57,7 +57,7 @@ import {
 import type { Config } from "./config.js";
 import {capabilityHome,usesHomerNativeHome,effectiveModelConfig,configuredWebSearchMode} from "./config.js";
 import {ChannelPlugin,type ChannelAdapter} from './channel-plugin.js';
-import {approvalDecision, MainNativeApprovals, AUDIO_APPROVAL_METHOD, VIDEO_APPROVAL_METHOD, LOCATION_APPROVAL_METHOD} from "./main-native-approvals.js";
+import {approvalDecision, MainNativeApprovals, AUDIO_APPROVAL_METHOD, VIDEO_APPROVAL_METHOD, LOCATION_APPROVAL_METHOD, WINDOW_APPROVAL_METHOD} from "./main-native-approvals.js";
 import { loadPrompts, type Prompts } from "./prompts.js";
 import { MAIN_TOOLS, object, string } from "./tools.js";
 import { acquireLock, leaseOwnerGone, processIdentity, terminateLease } from "./processes.js";
@@ -188,30 +188,35 @@ export class Homer {
       const requestId=typeof input.requestId==='string'?input.requestId:undefined;
       const context=this.mainContext;
       const worker=typeof input.runId==='string'?this.workers.get(input.runId):undefined;
+      if(input.runId!==undefined&&(!worker||input.interactive===true))throw Error('preview_permission_invalid');
       const turnId=typeof input.turnId==='string'?input.turnId:undefined;
       const isCurrent=()=>{
         if(this.closing||this.browserTransport!==transport||this.store.meta('mainThread')!==threadId)return false;
         if(input.interactive===true)return true;
         if(!turnId)return false;
-        if(worker)try{
+        if(worker){
           const run=this.tasks.run(worker.id);
-          if(this.workers.get(worker.id)!==worker||worker.stopping||owner!=='worker:'+run.workerId+':'+run.version||worker.engine.turnId!==turnId||worker.engine.turnActive===false)return false;
-          this.tasks.guard(this.workerActor(worker));return true;
-        }catch{return false;}
+          return owner==='worker:'+run.workerId+':'+run.version&&requestId===(run.sourceRequestId??undefined)&&
+            this.liveInteraction(worker.id,worker.engine.threadId!,turnId);
+        }
         return owner==='main:'+threadId&&context===this.mainContext&&!!context&&this.main?.turnId===turnId&&this.main.turnActive!==false&&!context.stopRequested&&!context.terminalConfirmed;
       };
       if(!isCurrent())throw Error('preview_permission_expired');
       const label=permission==='geolocation-approximate'?'近似位置':'位置';
+      const document=input.document;
+      if(worker&&(!Number.isSafeInteger(document)||Number(document)<0))throw Error('preview_permission_invalid');
+      const scope=worker?this.workerApprovalScope(worker,worker.engine.threadId!,turnId!,isCurrent):
+        {threadId,turnId:turnId??id,generationId:'preview-location:'+id,worker:null,sourceRequestId:requestId,userText:'网页请求'+label,isCurrent};
       const review=this.mainApprovals.openOperation({requestId:id,method:LOCATION_APPROVAL_METHOD,
         question:'允许 '+origin.origin+' 使用'+label+'？',
         reason:'记住后，此来源可在荷马前台和后台预览中复用此定位权限，直至撤销。',
-        details:{origin:origin.origin,permission,pageId:string(input.pageId,100)},
+        details:{origin:origin.origin,permission,pageId:string(input.pageId,100),document},
         preview:input.interactive===true?'网页请求定位。':'当前任务操作需要重新请求定位。'},
-        {threadId,turnId:turnId??id,generationId:'preview-location:'+id,sourceRequestId:requestId,userText:'网页请求'+label,isCurrent});
+        scope);
       this.invalidateState();
-      await transport(actor,'location-card',{id,cardId:review.id});
+      if(!worker)await transport(actor,'location-card',{id,cardId:review.id});
       const result=await review.response;
-      if(!isCurrent()||!['approved','denied'].includes(result.status))throw Error('preview_permission_expired');
+      if(!scope.isCurrent()||!['approved','denied'].includes(result.status))throw Error('preview_permission_expired');
       deciding=true;
       await transport(actor,'location-decision',{id,allow:result.status==='approved',remember:result.decision?.rememberLocation===true});
       this.mainApprovals.delivered(id);
@@ -347,7 +352,7 @@ export class Homer {
   private async browserTool(name:string,value:unknown,meta:unknown,slot?:WorkerSlot){
     const transport=this.browserTransport,engine=slot?.engine??this.main,context=this.mainContext;
     if(!transport||!engine)throw Error('preview_unavailable');
-    const current=()=>{if(this.closing)return false;if(slot){try{return this.workers.get(slot.id)===slot&&!slot.stopping&&(this.tasks.guard(this.workerActor(slot)),true);}catch{return false;}}return this.main===engine&&this.mainContext===context&&!!context&&!context.stopRequested&&!context.terminalConfirmed;};
+    const current=()=>{if(this.closing)return false;if(slot){try{return this.workers.get(slot.id)===slot&&!slot.stopping&&(this.tasks.guard(this.workerActor(slot),['executing','rpc_wait']),true);}catch{return false;}}return this.main===engine&&this.mainContext===context&&!!context&&!context.stopRequested&&!context.terminalConfirmed;};
     const {turnId}=await this.scheduleCalls.authenticate(engine,name,value,meta,current,true);
     const definition=BROWSER_PREVIEW_TOOLS.find(t=>t.name===name);if(!definition)throw Error('preview_action_denied');validateToolArguments(value,definition.inputSchema);
     const input=object(value),threadId=this.store.meta('mainThread')!,run=slot?this.tasks.run(slot.id):undefined;
@@ -965,7 +970,7 @@ export class Homer {
     this.interactions = new WorkerInteractions(this.store.db, {
       questionCurrent:item=>this.tasks.questionCurrent(item),
       userPending:id=>this.emitDesktopNotification('interaction',id),
-      persisted:id=>{if(!this.mainApprovals?.owns(id)&&!this.interactions.inspect(id).details.standardElicitation)this.tasks?.queueInteraction(id);},
+      persisted:id=>{if(!this.mainApprovals?.owns(id))this.tasks?.queueInteraction(id);},
       ready: id => {if(!this.mainApprovals?.owns(id))this.scheduleInputs();},
       waiting: id => {const slot=this.workers.get(id);if(slot)this.syncInteractionWaiting(slot);},
     });
@@ -2133,7 +2138,13 @@ export class Homer {
   }
   respondMcpElicitation(id:string,input:import('./mcp-elicitation.js').McpElicitationInput) {
     if(this.closing||this.closed)throw Error('interaction_not_live');
-    const result=this.interactions.respondElicitation(id,input);
+    const result=this.interactions.respondElicitation(id,input,decision=>{
+      const text=decision.action==='approve'?'允许本次操作':decision.action==='cancel'?'取消本次请求':'拒绝本次操作';
+      const requestId=randomUUID();
+      this.acceptMessage({requestId,interactionId:id,text},{source:'native_approval',persist:receipt=>{
+        if(receipt.fresh)this.interactions.recordUserDecision(id,decision,requestId,text);
+      }});
+    });
     this.invalidateState('user-input');
     return result;
   }
@@ -2890,7 +2901,7 @@ export class Homer {
     if (!context || this.closing) throw new Error("tool_scope_denied");
     const a = object(args), id = string(a.interactionId, 100);
     const item = this.interactions.inspect(id);
-    if(this.mainApprovals.owns(id)||item.details.standardElicitation)throw Error("main_native_user_decision_required");
+    if(this.mainApprovals.owns(id))throw Error("main_native_user_decision_required");
     if (tool === "inspect_interaction") {
       const {review:_review,historyThreadId:_history,params,approval,...details}=item.details;
       if(params){
@@ -2910,7 +2921,7 @@ export class Homer {
       const {taskId,workerId,workingDirectory,status,phase}=this.tasks.run(item.runId);
       const workerApproval=isWorkerNativeApproval(item);
       const liveApproval=workerApproval && (item.state==='pending_main'||item.state==='pending_user');
-      const userDecisions=['允许本次操作','拒绝本次操作','取消本次请求'];
+      const userDecisions=['允许本次操作','拒绝本次操作','取消本次请求','记住此站点'];
       const result={id,runId:item.runId,kind:item.kind,state:item.state,waitingFor:item.waitingFor,...(item.source==='ask_main'?{deliveredAt:item.deliveredAt}:{}),
         authority:item.authority,details,run:{taskId,workerId,workingDirectory,status,phase},
         ...(workerApproval ? {
@@ -2921,7 +2932,7 @@ export class Homer {
           .filter(key=>item[key]!=null).map(key=>[key,item[key]])))};
       // The user-facing rationale and full receipts stay on the original record.
       // Budget a complete live review with its longest possible decision text.
-      const budgeted=liveApproval ? {...result,responseUserText:userDecisions[2]} : result;
+      const budgeted=liveApproval ? {...result,responseUserText:userDecisions[0]} : result;
       if(workerApproval && Buffer.byteLength(JSON.stringify({
         isError:false,content:[{type:'text',text:JSON.stringify(budgeted)}],
       })) > WORKER_APPROVAL_INSPECTION_BYTES){
@@ -2942,7 +2953,19 @@ export class Homer {
     if (tool === "escalate_interaction") {
       if(item.responseUserMessageId)throw Error('interaction_already_resolved');
       const question=string(a.question,4000),reason=string(a.reason,2000);
-      return {interactionId:id,...this.interactions.escalate(id,typeof item.details.review==='string'?item.details.review:question,!isWorkerNativeApproval(item)&&typeof item.details.reviewReason==='string'?item.details.reviewReason:reason,a.options),waitingFor:'user'};
+      const result=this.interactions.escalate(id,typeof item.details.review==='string'?item.details.review:question,!isWorkerNativeApproval(item)&&typeof item.details.reviewReason==='string'?item.details.reviewReason:reason,a.options);
+      if(!result.duplicate&&item.details.method===LOCATION_APPROVAL_METHOD){
+        const transport=this.browserTransport,threadId=this.store.meta('mainThread')!,run=this.tasks.run(item.runId);
+        try{
+          if(!transport)throw Error('preview_unavailable');
+          const {pageId,document}=item.details.operation as {pageId:string;document:number};
+          await transport({threadId,owner:'worker:'+run.workerId+':'+run.version},'location-card',{id:item.requestId,cardId:id,pageId,document});
+        }catch{
+          this.interactions.expire(id,'preview_permission_expired');
+          throw Error('preview_permission_expired');
+        }
+      }
+      return {interactionId:id,...result,waitingFor:'user'};
     }
     if (tool !== "respond_interaction") throw new Error("interaction_tool_denied");
     const action = string(a.action, 20);
@@ -2966,11 +2989,17 @@ export class Homer {
     const recorded=item.details.review&&item.responseUserMessageId&&currentInput?.requestId!==item.responseUserMessageId
       ? this.inputs.byRequestIds([item.responseUserMessageId])[0] : undefined;
     const reply=recorded&&!['queued','processing'].includes(recorded.state)?recorded.input:currentInput;
-    const associated=reply?.interactionId===id&&reply.requestId===item.responseUserMessageId;
+    const associated=reply?.interactionId===id&&reply.requestId===item.responseUserMessageId&&
+      this.history.inputs(this.store.meta('mainThread')!,[reply.requestId]).get(reply.requestId)?.revokedAt===null;
     if(item.details.review&&associated){
-      const userDecision=approvalDecision(item,reply);
-      if(decision.action==='approve'&&decision.permissions===undefined&&userDecision.permissions!==undefined)decision.permissions=userDecision.permissions;
-      if(decision.action==='deny'&&userDecision.action==='cancel')decision.action='cancel';
+      if(item.details.standardElicitation){
+        if(decision.action==='deny'&&reply.text==='取消本次请求')decision.action='cancel';
+      }else{
+        const userDecision=approvalDecision(item,reply);
+        if(decision.action==='approve'&&decision.permissions===undefined&&userDecision.permissions!==undefined)decision.permissions=userDecision.permissions;
+        if(decision.action==='approve'&&userDecision.rememberLocation===true)decision.rememberLocation=true;
+        if(decision.action==='deny'&&userDecision.action==='cancel')decision.action='cancel';
+      }
     }
     let receipt=item.details.review?(associated?{userMessageId:reply.requestId,userText:reply.text}:{})
       :context.event?{}:{userMessageId:context.requestId,userText:context.userText};
@@ -2993,18 +3022,15 @@ export class Homer {
   }
   private async openNativePluginInteraction(request:NativeRequest,worker?:WorkerSlot,workerCwd?:string){
     const context=this.mainContext;
-    const run=worker?this.tasks.run(worker.id):undefined;
-    const authority=run?this.workerContext(run):undefined;
-    const scope=run&&authority?{generationId:run.id,threadId:request.threadId,turnId:request.turnId,
-      sourceRequestId:authority.sourceRequestId,userText:authority.description,
-      worker:{runId:run.id,runEpoch:run.epoch,taskVersion:run.version},historyThreadId:this.store.meta('mainThread')}
-      :context?.generation??this.backgroundApprovalScope(context);
-    if(!scope)throw Error('interaction_scope_denied');
+    const mainScope=worker?undefined:context?.generation??this.backgroundApprovalScope(context);
     const isCurrent=()=>!this.closing&&(worker?this.liveNativeInteraction(worker,request):
       !!context&&this.mainContext===context&&!context.stopRequested&&!context.terminalConfirmed&&this.main?.threadId===request.threadId&&
       this.main?.turnId===request.turnId&&(!context.event||!!this.backgroundApprovalScope(context))&&request.isCurrent?.()!==false);
+    const scope=worker?this.workerApprovalScope(worker,request.threadId,request.turnId,isCurrent):
+      mainScope&&{...mainScope,worker:null,userText:('userText' in mainScope?String(mainScope.userText):context?.userText)??'',isCurrent};
+    if(!scope)throw Error('interaction_scope_denied');
     const guard=(inFlight=false)=>{
-      if(!isCurrent())throw Error('interaction_not_live');
+      if(!(inFlight?isCurrent():scope.isCurrent()))throw Error('interaction_not_live');
       if(worker&&!inFlight)this.tasks.guard(this.workerActor(worker),['executing','rpc_wait']);
       if(!worker&&context)this.validateMainContext(context);
     };
@@ -3030,7 +3056,7 @@ export class Homer {
       tool_params:{pluginId:tool_id,...target,version:summary.version,
         skills:detail.plugin.skills?.length,hooks:detail.plugin.hooks?.length,
         apps:detail.plugin.apps?.length,mcpServers:detail.plugin.mcpServers?.length},
-    }}},{...scope,userText:('userText' in scope?String(scope.userText):context?.userText)??'',isCurrent});
+    }}},scope);
     if(worker)worker.requests.set(JSON.stringify(['native',request.requestId]),opened.id);
     this.invalidateState();
     const timeout=setTimeout(()=>this.interactions.expire(opened.id,'native_approval_timeout'),540000);timeout.unref();
@@ -3073,6 +3099,28 @@ export class Homer {
     const original=run.sourceRequestId?this.inputs.byRequestIds([run.sourceRequestId])[0]:undefined;
     return {sourceRequestId:run.sourceRequestId??undefined,description:original?userAuthorityDescription(conversationUserText(original.input)):run.goal};
   }
+  private workerApprovalScope(slot:WorkerSlot,threadId:string,turnId:string,live:()=>boolean){
+    const run=this.tasks.run(slot.id),historyThreadId=this.store.meta('mainThread');
+    // Background follow-ups use the same confirmed dispatch lineage as Worker media.
+    const sourceRequestId=run.sourceRequestId??this.workerMediaInput(run)?.requestId;
+    if(!historyThreadId||!sourceRequestId)throw Error('interaction_scope_denied');
+    const sourceActor=this.mainActor(true);
+    this.tasks.source(sourceActor,sourceRequestId);
+    const original=this.inputs.byRequestIds([sourceRequestId])[0];
+    if(!original)throw Error('interaction_scope_denied');
+    const isCurrent=()=>{
+      try{
+        if(this.workers.get(run.id)!==slot||slot.epoch!==run.epoch||!live()||this.store.meta('mainThread')!==historyThreadId)return false;
+        const task=this.tasks.guard(this.workerActor(slot),['executing','rpc_wait']);
+        if(task.headVersion!==run.version)return false;
+        this.tasks.source(sourceActor,sourceRequestId);
+        return true;
+      }catch{return false;}
+    };
+    return {threadId,turnId,generationId:run.id,historyThreadId,sourceRequestId,
+      userText:userAuthorityDescription(conversationUserText(original.input)),
+      worker:{runId:run.id,runEpoch:run.epoch,taskVersion:run.version},isCurrent};
+  }
   private backgroundApprovalScope(context:MainContext|undefined) {
     const input=context?.workerInput,turnId=context?.nativeActivity?.turnId,threadId=this.main?.threadId;
     if(!context?.event||!context.processId||!turnId||!threadId||this.main?.turnId!==turnId||input?.senderAgentId!=='host')return;
@@ -3090,7 +3138,7 @@ export class Homer {
     if(!context||!scope||context.stopRequested||this.closing||!usesHomerNativeHome(this.config))throw Error("interaction_scope_denied");
     this.validateMainContext(context);
     const open=request.elicitation?this.mainApprovals.openElicitation:this.mainApprovals.open;
-    const opened=open.call(this.mainApprovals,request,{...scope,userText:context.userText??('userText' in scope?String(scope.userText):''),isCurrent:()=>!this.closing&&!context.stopRequested&&this.mainContext===context&&this.main?.threadId===scope.threadId&&this.main?.turnId===scope.turnId&&(!context.event||!!this.backgroundApprovalScope(context))&&(request.isCurrent?.()??true)});
+    const opened=open.call(this.mainApprovals,request,{...scope,worker:null,userText:context.userText??('userText' in scope?String(scope.userText):''),isCurrent:()=>!this.closing&&!context.stopRequested&&this.mainContext===context&&this.main?.threadId===scope.threadId&&this.main?.turnId===scope.turnId&&(!context.event||!!this.backgroundApprovalScope(context))&&(request.isCurrent?.()??true)});
     this.invalidateState();
     return opened.response;
   }
@@ -3118,20 +3166,15 @@ export class Homer {
     this.tasks.guard(this.workerActor(slot),['executing','rpc_wait']);
     if(!this.liveNativeInteraction(slot,native))throw Error('interaction_not_live');
     const run=this.tasks.run(input.runId);
-    const authority=this.workerContext(run);
     if(native.kind==='authorization'){
       const open=native.elicitation?this.mainApprovals.openElicitation:this.mainApprovals.open;
-      const request=open.call(this.mainApprovals,native,{
-        threadId:native.threadId,turnId:native.turnId,generationId:run.id,
-        worker:{runId:run.id,runEpoch:run.epoch,taskVersion:run.version},
-        sourceRequestId:authority.sourceRequestId,userText:authority.description,isCurrent:()=>this.liveNativeInteraction(slot,native),
-        historyThreadId:this.store.meta('mainThread')
-      });
+      const request=open.call(this.mainApprovals,native,
+        this.workerApprovalScope(slot,native.threadId,native.turnId,()=>this.liveNativeInteraction(slot,native)));
       slot.requests.set(JSON.stringify(['native',native.requestId]),request.id);
       if(native.elicitation)this.invalidateState();
       return request;
     }
-    const request = this.interactions.open({ ...input,runEpoch:run.epoch,taskVersion:run.version, authority: { ...authority, nativeApprovals: false } },
+    const request = this.interactions.open({ ...input,runEpoch:run.epoch,taskVersion:run.version, authority: { ...this.workerContext(run), nativeApprovals: false } },
       () => this.liveNativeInteraction(slot,native),
       decision => { if(decision.action!=='deny')nativeResponse(native, decision); });
     this.workers.get(input.runId)!.requests.set(JSON.stringify([input.source, input.requestId]), request.id);
@@ -3346,9 +3389,17 @@ export class Homer {
     const definition=CUA_TOOLS.find(tool=>tool.name===name)!;
     validateToolArguments(args,definition.inputSchema);
     const actor=this.workerActor(slot);
+    const active=()=>!this.closing&&this.workers.get(slot.id)===slot&&!slot.stopping&&
+      slot.engine.turnActive!==false&&slot.engine.threadId===actor.threadId&&slot.engine.turnId===actor.turnId;
+    const scope=name.startsWith('desktop_')&&actor.threadId&&actor.turnId
+      ?this.workerApprovalScope(slot,actor.threadId,actor.turnId,active):undefined;
     const guard=()=>{
-      if(this.closing||this.workers.get(slot.id)!==slot||slot.stopping||slot.engine.turnActive===false)throw Error('tool_scope_denied');
-      this.tasks.guard(actor);
+      if(scope){
+        if(!scope.isCurrent())throw Error('tool_scope_denied');
+      }else{
+        if(!active())throw Error('tool_scope_denied');
+        this.tasks.guard(actor);
+      }
     };
     guard();
     const run=this.tasks.run(slot.id);
@@ -3359,28 +3410,24 @@ export class Homer {
       guard();
       return this.tasks.writeFile(actor,{operationId:randomUUID(),filename,bytes});
     },async(app,title)=>{
-      const authority=this.workerContext(run);
-      const input=authority.sourceRequestId?this.inputs.byRequestIds([authority.sourceRequestId])[0]:undefined;
-      const historyThreadId=this.store.meta('mainThread');
-      if(!actor.threadId||!actor.turnId||!historyThreadId)throw Error('tool_scope_denied');
-      const isCurrent=()=>{try{guard();return true;}catch{return false;}};
+      if(!scope)throw Error('tool_scope_denied');
       const requestId=randomUUID(),target=(app+' · '+(title||'无标题窗口')).replace(/[\r\n\t]/g,' ').slice(0,400);
-      const review=this.mainApprovals.openOperation({requestId,method:'homer_desktop_window',question:'允许荷马操作这个窗口？ '+target,
-        reason:'本次 Worker 可读取、点击、键入和截图。授权随本轮结束。',details:{target}},
-        {threadId:actor.threadId,turnId:actor.turnId,historyThreadId,generationId:'worker-cua:'+slot.id,
-         sourceRequestId:authority.sourceRequestId,userText:input?.input.text??run.prompt,isCurrent});
-      this.pauseClock(slot);power.pause();this.invalidateState();
+      const review=this.mainApprovals.openOperation({requestId,method:WINDOW_APPROVAL_METHOD,question:'允许荷马操作这个窗口？ '+target,
+        reason:'本次 Worker 可读取、点击、键入和截图。授权随本轮结束。',details:{target}},scope);
+      power.pause();this.invalidateState();
       let approved=false;
       try{
         const result=await review.response;
-        if(!isCurrent())throw Error('tool_scope_denied');
-        this.mainApprovals.delivered(requestId);
+        if(!scope.isCurrent())throw Error('tool_scope_denied');
+        if(result.status==='approved')await power.resume();
+        if(!scope.isCurrent())throw Error('tool_scope_denied');
+        if(result.decision)this.interactions.markDelivered(review.id);
         if(result.status!=='approved')throw Error('desktop_window_denied');
         approved=true;
-        await power.resume();guard();
       }finally{
-        this.mainApprovals.invalidated(requestId,'desktop_window_approval_expired');
-        this.resumeClock(slot);if(!approved)await this.requestDesktopPowerProtection();this.invalidateState();
+        this.interactions.expire(review.id,'desktop_window_approval_expired');
+        if(!approved)await this.requestDesktopPowerProtection();
+        this.invalidateState();
       }
     });
     },true);
