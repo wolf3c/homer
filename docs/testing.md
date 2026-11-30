@@ -10,6 +10,12 @@
 
 旧版 Pixel QA 经系统分享目标手动保存到「下载」，从系统选择器选回同一文件，下载和回传 Mac 的 13 MiB SHA-256 均与源文件一致。停用设备后新文件读取被拒绝，重新启用后冷启动沿原绑定恢复聊天和文件预览。新版 Pixel、签名手机版在限网下的大文件、活跃传输中断及完整实机性能仍待验证。单次隔离 RTC 回环只记录本次耗时和一条并行状态更新时间，实机聊天 p95 和双端峰值内存仍待测。上传分段的磁盘配额检查会同步扫描媒体目录，大目录的延迟尚未实测。Windows 原生真机验收已豁免。连接能力协商期间旧 8 MiB 提示闪现另列待办。
 
+## 手机文件保存与分享
+
+定向离线入口为 `node --test tests/mobile-paired-file.test.mjs mobile/{connection,local-network,rebind,update,privacy}.test.mjs`。使用合成 WebView 和文件系统，覆盖可信主帧、8 MiB 解码上限、暂存交接前取消和交接后清理、系统结果反馈。
+
+浏览器专项沿用 `tests/mobile-app-chat.integration.mjs` 中的 `bundled chat pairs` 案例。使用现有 Yezi2 项目的本机回环 lab（`HOMER_YEZI2_ROOT`）、本机 Chrome 和独立 `HOMER_MOBILE_CHAT_FIXTURE`。在可写的隔离副本中运行 `node --import ./tests/fixtures/synthetic-home.mjs --import tsx --test --test-name-pattern="bundled chat pairs" tests/mobile-app-chat.integration.mjs`。此专项验证点击、桥消息及分段字节，系统选择器、Downloads 与真机分享按[保存方案](mobile-file-save-design.md#验收)独立验证。
+
 ## Homer 工具升级
 
 固定 Codex `0.171.0-alpha.7` 配合本地回环 Responses。工具升级专项保留原线程的成功调用，分别在目录增删改、只改必填参数后，检查模型收到的第一份请求，再核对处理器实收参数。Code Mode 用一段脚本串联两个工具。同时覆盖随包 GPT 目录、DeepSeek 原生函数、写入授权及丢回执冷恢复。异步业务提问专项覆盖同轮送达、冷恢复、停止和未知回执。业务与原生问答各有一个实际等待超过十分钟的用例。

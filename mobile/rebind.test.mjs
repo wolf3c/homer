@@ -21,10 +21,12 @@ const mocks={
  };`,
  'expo-secure-store':`exports.getItemAsync=key=>key==='homer.mobile-appearance'?(globalThis.__rebindTest.readAppearance?.()??Promise.resolve(null)):key.startsWith('homer.mobile-update-dismissed.')?(globalThis.__rebindTest.readUpdate?.(key)??Promise.resolve(null)):key==='homer.mobile-cancel'?Promise.resolve(globalThis.__rebindTest.cancel??null):globalThis.__rebindTest.read();exports.setItemAsync=(key,value)=>key==='homer.mobile-appearance'?globalThis.__rebindTest.writeAppearance(value):key.startsWith('homer.mobile-update-dismissed.')?(globalThis.__rebindTest.writeUpdate?.(key,value)??Promise.resolve()):key==='homer.mobile-cancel'?(globalThis.__rebindTest.storeCancel?globalThis.__rebindTest.storeCancel(value):(globalThis.__rebindTest.cancel=value,Promise.resolve())):globalThis.__rebindTest.write(value);exports.deleteItemAsync=key=>key==='homer.mobile-cancel'?(globalThis.__rebindTest.removeCancel?globalThis.__rebindTest.removeCancel():(globalThis.__rebindTest.cancel=null,Promise.resolve())):globalThis.__rebindTest.remove();`,
  'expo-application':`Object.defineProperties(exports,{applicationId:{get:()=>globalThis.__rebindTest.applicationId??'com.homer.mobile.qa'},nativeApplicationVersion:{get:()=> '0.1.1'},nativeBuildVersion:{get:()=> '3'}});exports.getAppleStoreEnvironmentAsync=async()=>('storeEnvironment' in globalThis.__rebindTest?globalThis.__rebindTest.storeEnvironment:'production');`,
- 'expo':`exports.requireOptionalNativeModule=()=>globalThis.__rebindTest.storefrontMissing?null:({current:()=>globalThis.__rebindTest.readStorefront?.()??Promise.resolve('storefront' in globalThis.__rebindTest?globalThis.__rebindTest.storefront:'CHN')});`,
+ 'expo':`exports.requireOptionalNativeModule=name=>name==='HomerFileSave'?(globalThis.__rebindTest.saveFile?{save:globalThis.__rebindTest.saveFile}:null):globalThis.__rebindTest.storefrontMissing?null:({current:()=>globalThis.__rebindTest.readStorefront?.()??Promise.resolve('storefront' in globalThis.__rebindTest?globalThis.__rebindTest.storefront:'CHN')});`,
  'expo-device':`Object.defineProperties(exports,{deviceName:{get:()=>globalThis.__rebindDeviceName??null},supportedCpuArchitectures:{get:()=>globalThis.__rebindTest.abis??['arm64-v8a']}});`,
  'expo-crypto':`exports.randomUUID=()=>globalThis.__rebindTest.uuid();`,
- 'expo-file-system':`exports.File=class{};exports.Paths={cache:'test'};`,
+ 'expo-file-system':`exports.Paths={cache:'file:///cache'};exports.Directory=class{
+  exists=false;constructor(parent,name){this.uri=(parent.uri??parent)+'/'+name;}create(){this.exists=true;}delete(){this.exists=false;}
+ };exports.File=class{constructor(directory,name){this.uri=directory.uri+'/'+name;}create(){}async write(data){this.size=Buffer.from(data,'base64').length;}};`,
  'expo-sharing':`exports.isAvailableAsync=()=>globalThis.__rebindTest.sharingAvailable??Promise.resolve(false);exports.shareAsync=async()=>{};`,
  'react-native-webview':`const React=require('react');exports.WebView=React.forwardRef((props,ref)=>{React.useImperativeHandle(ref,()=>({injectJavaScript:script=>(script.includes('__homerMobileUpdate=')?(globalThis.__rebindTest.updates??=[]):script.includes('homer-mobile-appearance')?(globalThis.__rebindTest.appearances??=[]):globalThis.__rebindTest.injections).push(script)}));return React.createElement('WebView',props)});`,
 };
@@ -109,7 +111,7 @@ for(const platform of ['ios','android'])test('update check runs once across fore
  const originalFetch=globalThis.fetch,channel=process.env.EXPO_PUBLIC_HOMER_RELEASE_CHANNEL;
  globalThis.IS_REACT_ACT_ENVIRONMENT=true;globalThis.__DEV__=false;process.env.EXPO_PUBLIC_HOMER_RELEASE_CHANNEL='stable';
  let count=0,serial=0,failOpen=true,written=[],opened=[];
- const ctx={platform,applicationId:'com.homer.mobile',injections:[],uuid:()=>`update-${++serial}`,read:async()=>JSON.stringify(old),write:async()=>{},readUpdate:async()=>null,writeUpdate:async(key,value)=>{written.push([key,value]);throw Error('disk failed');},openURL:async url=>{opened.push(url);if(failOpen)throw Error('cannot open');}};
+ const ctx={platform,applicationId:'com.homer.mobile',injections:[],uuid:()=>`00000000-0000-0000-0000-${String(++serial).padStart(12,'0')}`,read:async()=>JSON.stringify(old),write:async()=>{},readUpdate:async()=>null,writeUpdate:async(key,value)=>{written.push([key,value]);throw Error('disk failed');},openURL:async url=>{opened.push(url);if(failOpen)throw Error('cannot open');}};
  const destination=platform==='android'?'https://github.com/wolf3c/homer/releases/download/mobile-0.1.2/Homer.apk':'https://super-tree.com/homer/app';
  const release=platform==='android'?{schemaVersion:1,releases:{stable:{android:{status:'available',version:'0.1.2',versionCode:4,minApiLevel:33,supportedAbis:['arm64-v8a'],downloadUrl:destination,sha256:'a'.repeat(64)}}}}:releaseFixture;
  globalThis.__rebindTest=ctx;globalThis.fetch=async url=>{assert.equal(url,platform==='android'?'https://raw.githubusercontent.com/wolf3c/homer/main/mobile/android-releases.json':'https://super-tree.com/homer/mobile-releases.json');count++;return new Response(JSON.stringify(release));};
@@ -551,4 +553,47 @@ test('privacy stays available before pairing, in scanner and after a chat page f
   assert.equal(opened.at(-1),'https://super-tree.com/homer/privacy');assert.equal(writes.length,0);
   assert.equal(tree.root.findAllByType('WebView').length,1);
  }finally{if(tree)await act(async()=>tree.unmount());delete globalThis.__rebindTest;delete globalThis.__DEV__;delete globalThis.IS_REACT_ACT_ENVIRONMENT;}
+});
+
+test('native save accepts only the current local main frame and acknowledges before the system result',async()=>{
+ globalThis.IS_REACT_ACT_ENVIRONMENT=true;
+ const saves=[],alerts=[];
+ let serial=0,resolveSave,tree;
+ const ctx={injections:[],alerts,uuid:()=>`00000000-0000-0000-0000-${String(++serial).padStart(12,'0')}`,
+  read:async()=>JSON.stringify(old),saveFile:(...args)=>{saves.push(args);return new Promise(resolve=>{resolveSave=resolve;});}};
+ globalThis.__rebindTest=ctx;
+ try{
+  tree=await boot(ctx);
+  const dispatch=(item,{url='https://localhost/',isMainFrame=true}={})=>web(tree).props.onMessage({
+   nativeEvent:{url,isMainFrame,data:'homer-paired-file:'+JSON.stringify({nonce:token(ctx),document:appearanceSnapshot(ctx).document,...item})},
+  });
+  const reply=()=>JSON.parse(ctx.injections.findLast(script=>script.includes('homer-paired-file')).match(/detail:(.*)\}\)\);true;/)[1]);
+  await act(async()=>dispatch({action:'hello'}));
+  assert.equal(reply().save,true);
+  const file={action:'small',operation:'save',id:ctx.uuid(),filename:'合成.txt',mime:'text/plain',data:'YQ=='};
+  await act(async()=>{
+   dispatch(file,{isMainFrame:false});
+   dispatch(file,{url:'https://foreign.example/'});
+   dispatch({...file,document:'previous'});
+   dispatch({...file,nonce:'previous'});
+  });
+  assert.equal(saves.length,0);
+  await act(async()=>dispatch(file));
+  assert.equal(reply().ok,true);
+  assert.deepEqual(saves,[['file:///cache/homer-paired-downloads/'+file.id+'/合成.txt','text/plain']]);
+  assert.deepEqual(alerts,[]);
+  await act(async()=>send(tree,ctx,{type:'connection-status',code:'unavailable'}));
+  await act(async()=>resolveSave('saved'));
+  assert.deepEqual(alerts,[['已存储到文件']]);
+  await act(async()=>dispatch({...file,id:ctx.uuid()}));
+  assert.equal(reply().ok,false);
+  assert.equal(saves.length,1);
+  await act(async()=>send(tree,ctx,{type:'connection-status',code:'active'}));
+  await act(async()=>dispatch({...file,id:ctx.uuid()}));
+  await act(async()=>resolveSave('cancelled'));
+  assert.deepEqual(alerts,[['已存储到文件']]);
+ }finally{
+  if(tree)await act(async()=>tree.unmount());
+  delete globalThis.__rebindTest;delete globalThis.IS_REACT_ACT_ENVIRONMENT;
+ }
 });

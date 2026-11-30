@@ -36,10 +36,10 @@ test('bundled chat pairs, approves, sends, reconnects with one credential and re
   pageServer=createServer((request,response)=>{response.writeHead(request.url==='/'?200:404,{'Content-Type':'text/html'});response.end(request.url==='/'?html:'');});pageServer.listen(0,'127.0.0.1');await once(pageServer,'listening');
   await page.addInitScript(()=>{window.__homerMobileNonce='synthetic';window.__qaMessages=[];window.ReactNativeWebView={postMessage:value=>{
     if(value.startsWith('homer-paired-file:')){
-     const {action,id,nonce,filename,offset,size,data}=JSON.parse(value.slice('homer-paired-file:'.length));
+     const {action,id,nonce,filename,offset,size,data,mime,operation}=JSON.parse(value.slice('homer-paired-file:'.length));
      window.__qaSegments??=[];
-     window.__qaSegments.push({action,filename,offset,size,data});
-     setTimeout(()=>window.dispatchEvent(new CustomEvent('homer-paired-file',{detail:{action,id,nonce,document:'synthetic-document',ok:true}})),action==='write'?12:0);
+     window.__qaSegments.push({action,filename,offset,size,data,mime,operation});
+     setTimeout(()=>window.dispatchEvent(new CustomEvent('homer-paired-file',{detail:{action,id,nonce,document:'synthetic-document',ok:true,save:window.__qaSave===true}})),action==='write'?12:0);
      return;
     }
     const message=JSON.parse(value);window.__qaMessages.push(message);
@@ -74,6 +74,21 @@ test('bundled chat pairs, approves, sends, reconnects with one credential and re
   await page.getByRole('link',{name:'下载 synthetic.txt',exact:true}).click();
   await page.waitForFunction(()=>window.__qaMessages.some(value=>value.type==='share-file'));
   assert.equal(await page.evaluate(()=>atob(window.__qaMessages.find(value=>value.type==='share-file').base64)),Buffer.from('合成附件正文').toString('latin1'));
+  await page.evaluate(()=>{
+   window.__qaSave=true;
+   window.dispatchEvent(new CustomEvent('homer-paired-file',{detail:{
+    action:'hello',nonce:window.__homerMobileNonce,document:'synthetic-document',ok:true,save:true,
+   }}));
+  });
+  const smallActions=page.locator('.homer-media-file').filter({hasText:'synthetic.txt'}).first();
+  for(const [label,operation] of [['保存','save'],['分享','share']]){
+   await smallActions.getByRole('button',{name:label,exact:true}).click();
+   await page.waitForFunction(operation=>window.__qaSegments.some(part=>part.action==='small'&&part.operation===operation),operation);
+   const payload=await page.evaluate(operation=>window.__qaSegments.find(part=>part.action==='small'&&part.operation===operation),operation);
+   assert.equal(payload.filename,'synthetic.txt');
+   assert.equal(Buffer.from(payload.data,'base64').toString(),'合成附件正文');
+  }
+
   await page.reload();await page.getByRole('textbox').first().waitFor();
   await page.evaluate(binding=>window.dispatchEvent(new CustomEvent('homer-mobile-connect',{detail:binding})),{signalOrigin,routeId:binding.routeId,credential});
   await page.waitForFunction(()=>window.__qaMessages.some(value=>value.type==='connection-status'&&value.code==='active'));
@@ -115,19 +130,25 @@ test('bundled chat pairs, approves, sends, reconnects with one credential and re
   host.publish();
   await page.getByRole('link',{name:'打开合成大文件',exact:true}).click();
   const preview=page.getByRole('dialog',{name:'预览：'+largeName});
+  await preview.getByRole('button',{name:'保存或分享',exact:true}).waitFor();
+  await page.evaluate(()=>window.dispatchEvent(new CustomEvent('homer-paired-file',{detail:{
+   action:'hello',nonce:window.__homerMobileNonce,document:'synthetic-document',ok:true,save:true,
+  }})));
   const begin=performance.now();
-  await preview.getByRole('button',{name:'保存或分享',exact:true}).click();
+  await preview.getByRole('button',{name:'分享',exact:true}).waitFor();
+  await preview.getByRole('button',{name:'保存',exact:true}).click();
   await page.waitForFunction(()=>window.__qaSegments?.some(part=>part.action==='write'));
   const pushed=performance.now(),during='分段传输期间收到主端消息';
   host.history.record('while-downloading','synthetic-mobile-main',during);host.publish();
   await page.waitForFunction(text=>document.body.textContent.includes(text),during);
   const stateDelay=performance.now()-pushed;
-  assert.equal(await page.evaluate(()=>window.__qaSegments.some(part=>part.action==='share')),false);
-  await page.waitForFunction(()=>window.__qaSegments?.some(part=>part.action==='share'));
+  assert.equal(await page.evaluate(()=>window.__qaSegments.some(part=>part.action==='save')),false);
+  await page.waitForFunction(()=>window.__qaSegments?.some(part=>part.action==='save'));
   t.diagnostic(`Loopback transfer with 12 ms synthetic native write delay: ${Math.round(performance.now()-begin)} ms; concurrent state visible in ${Math.round(stateDelay)} ms`);
   const segments=await page.evaluate(()=>window.__qaSegments.filter(part=>part.action==='open'||part.action==='write'));
   assert.equal(segments[0].filename,largeName);
   assert.equal(segments[0].size,large.length);
+  assert.equal(segments[0].mime,'application/octet-stream');
   const hash=createHash('sha256');let received=0;
   for(const part of segments.slice(1)){
    assert.equal(part.offset,received);

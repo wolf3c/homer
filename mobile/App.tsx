@@ -9,12 +9,10 @@ import * as Application from 'expo-application';
 import {requireOptionalNativeModule} from 'expo';
 import {availableUpdate,downloadPage,fetchRelease,releaseEnabled,type MobileUpdate,type ReleaseIdentity} from './update.mjs';
 import chatHtml from './.generated/chat.mjs';
-import {File,Paths} from 'expo-file-system';
-import * as Sharing from 'expo-sharing';
 import {WebView} from 'react-native-webview';
 import {navigation,pairingAddress,savedPairing,downloadMessage,shareCacheName,connectionScreen,LOCAL_ORIGIN,type Pairing,type ConnectionStatus} from './connection.mjs';
-import {pairedDownloads} from './paired-file';
-import {PAIRED_BRIDGE_PREFIX,PAIRED_CHUNK_BYTES} from '../src/paired-transfer-contract';
+import {pairedDownloads,type SaveResult} from './paired-file';
+import {MOBILE_SMALL_FILE_MESSAGE_BYTES,PAIRED_BRIDGE_PREFIX,PAIRED_CHUNK_BYTES} from '../src/paired-transfer-contract';
 import {localNetworkAccess} from './local-network.mjs';
 
 const storageKey='homer.mobile-pairing';
@@ -59,15 +57,16 @@ function Client({initialPreference}:{initialPreference:Preference}){
  const theme=preference==='system'?(system==='dark'?'dark':'light'):preference;
  const colors=palettes[theme],styles=appearanceStyles[theme];
  const [appearanceApplied,setAppearanceApplied]=useState(false);
- const [downloads]=useState(pairedDownloads);
  const documentId=useRef<string|undefined>(undefined),webUrl=useRef(source.baseUrl),appearanceSaving=useRef(false);
  const [uri]=useState(LOCAL_ORIGIN+'/'),[loading,setLoading]=useState(true),[webFailed,setWebFailed]=useState(false),[scanning,setScanning]=useState(false),[scanError,setScanError]=useState(false),[error,setError]=useState(''),[page,setPage]=useState(0);
  const [status,setStatus]=useState<ConnectionStatus>('restoring'),[wasConnected,setWasConnected]=useState(false),[canRestore,setCanRestore]=useState(false);
  const [update,setUpdate]=useState<MobileUpdate|null>(null),[openError,setOpenError]=useState(false),[updateBusy,setUpdateBusy]=useState(false),[pickerBusy,setPickerBusy]=useState(false);
+ const [fileSave]=useState(()=>requireOptionalNativeModule<{save:(uri:string,mime:string)=>Promise<SaveResult>}>('HomerFileSave'));
+ const [downloads]=useState(()=>pairedDownloads(fileSave?(uri,mime)=>fileSave.save(uri,mime):undefined,setUpdateBusy));
  const [permission,requestPermission,getPermission]=useCameraPermissions();
  const requestingCamera=useRef(false);
  const isIOS=Platform.OS==='ios',cameraSettings=isIOS||permission?.canAskAgain===false;
- const web=useRef<WebView<object>>(null),scanLock=useRef(false),active=useRef(true),sharing=useRef(false),binding=useRef<Pairing|undefined>(undefined),savedBinding=useRef<Pairing|undefined>(undefined),replacing=useRef(false),saving=useRef(false),saveFailed=useRef(false),cancelRequested=useRef(false),cancelPreparing=useRef(false),cancelFinishing=useRef(false),cancelTimer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined),initialSave=useRef<Promise<boolean>|undefined>(undefined),statusDuringSave=useRef<ConnectionStatus>('active'),bindingReady=useRef(false),loaded=useRef(false),nonce=useRef(randomUUID()),writes=useRef(Promise.resolve());
+ const web=useRef<WebView<object>>(null),scanLock=useRef(false),active=useRef(true),binding=useRef<Pairing|undefined>(undefined),savedBinding=useRef<Pairing|undefined>(undefined),replacing=useRef(false),saving=useRef(false),saveFailed=useRef(false),cancelRequested=useRef(false),cancelPreparing=useRef(false),cancelFinishing=useRef(false),cancelTimer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined),initialSave=useRef<Promise<boolean>|undefined>(undefined),statusDuringSave=useRef<ConnectionStatus>('active'),bindingReady=useRef(false),loaded=useRef(false),nonce=useRef(randomUUID()),writes=useRef(Promise.resolve());
  const updateVisible=!!update&&!scanning&&!updateBusy&&!pickerBusy&&!['restoring','pending','saving','save-error','cancelling','cancel-error','cancel-approved','cancel-manual'].includes(status)&&!replacing.current;
  const updateSnapshot=updateVisible?{version:update!.version,openError}:null;
  const snapshot=useRef(updateSnapshot);snapshot.current=updateSnapshot;
@@ -152,19 +151,23 @@ function Client({initialPreference}:{initialPreference:Preference}){
  const confirmedLink=useRef<{ticket:string;digest:string;document:string;expires:number}|undefined>(undefined);
  async function message(data:string,url:string,isMainFrame?:boolean){
   if(data.startsWith(PAIRED_BRIDGE_PREFIX)){
-   if(isMainFrame!==true||data.length>Math.ceil(PAIRED_CHUNK_BYTES/3)*4+1024||
+   if(isMainFrame!==true||data.length>MOBILE_SMALL_FILE_MESSAGE_BYTES||
      navigation(url,LOCAL_ORIGIN)!=='internal'||!loaded.current||!documentId.current)return;
    const document=documentId.current,attempt=nonce.current;
    const current=()=>active.current&&loaded.current&&documentId.current===document&&nonce.current===attempt;
    try{
     const item=JSON.parse(data.slice(PAIRED_BRIDGE_PREFIX.length));
-    if(item.nonce!==attempt||item.action!=='hello'&&item.document!==document)return;
+    if(item.action!=='small'&&data.length>Math.ceil(PAIRED_CHUNK_BYTES/3)*4+1024||
+       item.nonce!==attempt||item.action!=='hello'&&item.document!==document)return;
     const ack=(ok:boolean)=>{if(current())web.current?.injectJavaScript(
-     'window.dispatchEvent(new CustomEvent("homer-paired-file",{detail:'+JSON.stringify({action:item.action,id:item.id,document,nonce:attempt,ok})+'}));true;'
+     'window.dispatchEvent(new CustomEvent("homer-paired-file",{detail:'+JSON.stringify({
+      action:item.action,id:item.id,document,nonce:attempt,ok,...(item.action==='hello'?{save:!!fileSave}:{})
+     })+'}));true;'
     );};
     if(item.action==='hello')ack(true);
-    else await downloads.handle(item,current,ack);
-   }catch{if(current())Alert.alert('文件未能打开','请重新连接主端后重试。');}
+    else if(item.action==='small'&&status!=='active')ack(false);
+    else await handleFile(item,current,ack);
+   }catch{/* Ignore malformed bridge messages. */}
    return;
   }
   try{
@@ -229,7 +232,16 @@ function Client({initialPreference}:{initialPreference:Preference}){
     if(item.code==='active'&&(replacing.current||savedBinding.current!==binding.current)){statusDuringSave.current='active';void saveApproved();return;}
     else{setStatus(item.code);if(item.code==='active')setWasConnected(true);}return;
    }
-   if(item.type==='share-file')await share(data,url);
+   if(item.type==='share-file'){
+    const input=downloadMessage(data,LOCAL_ORIGIN,url);
+    const document=documentId.current,attempt=nonce.current;
+    const current=()=>active.current&&loaded.current&&documentId.current===document&&nonce.current===attempt;
+    const id=randomUUID();
+    const filename=new Blob([input.filename]).size<=255?input.filename:shareCacheName(input.filename,id);
+    await handleFile({action:'small',operation:'share',id,document,nonce:attempt,filename,data:input.base64},current,ok=>{
+      if(!ok&&current())Alert.alert('未能分享文件','请重试。');
+     });
+   }
   }catch{setError('无法读取主端配对信息，请重新扫码。');}
  }
  async function restore(){
@@ -263,15 +275,22 @@ function Client({initialPreference}:{initialPreference:Preference}){
   binding.current=address;replacing.current=!!savedBinding.current;saveFailed.current=false;cancelRequested.current=false;initialSave.current=undefined;setCanRestore(replacing.current);nonce.current=randomUUID();downloads.cancel();
   setError('');setWasConnected(false);setStatus('connecting');setScanning(false);if(webFailed)setPage(value=>value+1);else connect();
  }
- async function share(data:string,url:string){
-  if(sharing.current)return;sharing.current=true;setUpdateBusy(true);let file:File|undefined;
+ async function handleFile(
+  item:Parameters<typeof downloads.handle>[0],current:()=>boolean,ack:(ok:boolean)=>void,
+ ){
+  const final=item.action==='small'||item.action==='save'||item.action==='share';
+  const saving=item.action==='save'||item.action==='small'&&item.operation==='save';
+  let handedOff=false;
   try{
-   const input=downloadMessage(data,LOCAL_ORIGIN,url);
-   if(!await Sharing.isAvailableAsync())throw Error('sharing_unavailable');
-   file=new File(Paths.cache,shareCacheName(input.filename,randomUUID()));await file.write(input.base64,{encoding:'base64'});
-   await Sharing.shareAsync(file.uri,{dialogTitle:input.filename});
-  }catch{Alert.alert('文件未能打开','请重新连接主端后重试。');}
-  finally{try{if(file?.exists)await file.delete();}catch{/* Cache cleanup cannot block the next explicit download. */}sharing.current=false;if(active.current)setUpdateBusy(false);}
+   const result=await downloads.handle(item,current,ok=>{
+    if(final&&ok)handedOff=true;
+    ack(ok);
+   });
+   if(active.current&&(result==='downloads'||result==='saved'))
+    Alert.alert(result==='downloads'?'已保存到下载':Platform.OS==='ios'?'已存储到文件':'已保存');
+  }catch{
+   if(active.current&&handedOff)Alert.alert(saving?'未能保存文件':'未能分享文件','请重试。');
+  }
  }
  const button=(text:string,onPress:()=>void)=><Pressable accessibilityRole="button" onPress={onPress} style={styles.button}><Text style={styles.buttonText}>{text}</Text></Pressable>;
  const primary=(text:string,onPress:()=>void)=><Pressable accessibilityRole="button" onPress={onPress} style={styles.primary}><Text style={styles.primaryText}>{text}</Text></Pressable>;

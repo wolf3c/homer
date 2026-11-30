@@ -2,7 +2,9 @@ import {canDecodePreviewText,decodePreviewText,isPatchFile,markdownPreview,MAX_P
 import {parsePreviewDiff} from '../src/preview-diff';
 import type {BrowserCaptureRegion,MessageFileInfo} from '../src/browser-preview';
 import {LazyMarkdownImage} from './lazy-media';
-import {sharePairedFile} from './mobile-file-transfer';
+import {deliverPairedFile,mobileFileSaveReady,subscribePairedBridge} from './mobile-file-transfer';
+import type {MobileFileOperation} from '../src/paired-transfer-contract';
+import {mobileTransferConnection} from './mobile-connection';
 import {BrowserPreviewContext} from './browser-preview';
 import {MOBILE_DOWNLOAD_LIMIT_NOTICE,mobileDownloadNotice,saveBlob} from './file-download';
 import {MOBILE_PACKET_BYTES} from '../src/mobile-channel';
@@ -15,7 +17,7 @@ import {createPortal} from 'react-dom';
 import type {Annotation} from './vendor/agentation-3.1.2/index.mjs';
 import {previewAnnotations,type PreviewSource} from '../src/preview-reference';
 import {imageNotes,type PreviewRequest,type WebPreviewSource} from './preview-reference';
-import {Component,lazy,Suspense,useContext,useEffect,useLayoutEffect,useMemo,useRef,useState,type RefObject,type ReactNode} from 'react';
+import {Component,lazy,Suspense,useContext,useEffect,useSyncExternalStore,useLayoutEffect,useMemo,useRef,useState,type RefObject,type ReactNode} from 'react';
 import {connectionFetch,mobileView} from './web-connection-client';
 import {htmlPreviewShell} from '../src/html-preview';
 import ReactMarkdown,{defaultUrlTransform,type Components} from 'react-markdown';
@@ -251,6 +253,7 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
   const [sourceView,setSourceView]=useState<boolean>();
   const artifact=tabArtifact;
   const {pairedFile,pairedTransfer}=useContext(BrowserPreviewContext);
+  const supportsSave=useSyncExternalStore(subscribePairedBridge,mobileFileSaveReady,()=>false);
   const desktopMore=!mobileView&&window.homerBrowserPreview?.more;
   const fixedAttachment=desktopMore&&file?.sha256&&artifact&&!artifact.resource;
   const localFile=!!local||!!artifact?.resource;
@@ -278,6 +281,7 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
     return await response.json() as MessageFileInfo;
   }
   function invalidateFile(error:FileReadFailure){
+    transferAbort.current?.abort();
     if(file)URL.revokeObjectURL(file.url);
     setFile(null);setLocalInfo(undefined);setNotice('');setReadError(error);
     if(body.current?.contains(document.activeElement))body.current.focus();
@@ -455,7 +459,7 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
     if(focusedText?.anchor?.representation==='source')setSourceView(true);
     if(focusedText?.anchor?.representation==='markdown')setSourceView(false);
   },[file,annotationFocus?.nonce,focusedText?.anchor?.representation]);
-  const patchRaw=file&&<>{!localFile&&!downloadNotice&&!fixedAttachment&&<a href={file.url} download={file.name} onClick={event=>{event.preventDefault();void saveBlob(file.blob,file.name).then(()=>{if(readerCurrent())setNotice('');},()=>{if(readerCurrent())setNotice('下载未完成，请重新连接后重试。');});}}>下载原文件</a>}{file.decoded===undefined?<pre>{file.text}</pre>:<SourceCodePreview name={file.name} code={file.text} size={file.blob.size} representation="patch"/>}</>;
+  const patchRaw=file&&<>{!supportsSave&&!localFile&&!downloadNotice&&!fixedAttachment&&<a href={file.url} download={file.name} onClick={event=>{event.preventDefault();void saveBlob(file.blob,file.name).then(()=>{if(readerCurrent())setNotice('');},()=>{if(readerCurrent())setNotice('下载未完成，请重新连接后重试。');});}}>下载原文件</a>}{file.decoded===undefined?<pre>{file.text}</pre>:<SourceCodePreview name={file.name} code={file.text} size={file.blob.size} representation="patch"/>}</>;
   const mediaKind=file?.mime.startsWith('audio/')?'audio':file?.mime.startsWith('video/')?'video':null;
   const isText=file?.decoded!==undefined,isHtml=isText&&file?.mime==='text/html'&&!pairedSelection;
   const isMarkdown=isText&&!!file&&markdownPreview(file.name,file.mime);
@@ -514,14 +518,14 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
         localInfo?.filename??file!.name,platform,fileFallback||readError?!!localInfo?.reveal:undefined);
     if(readError)moreItems=moreItems.filter(item=>item.input.action==='reveal');
   }
-  async function savePaired(){
+  async function savePaired(operation:MobileFileOperation){
     if(transferAbort.current){transferAbort.current.abort();return;}
     if(!pairedSelection||!readerCurrent()||actionPending.current)return;
     const controller=new AbortController();transferAbort.current=controller;
     actionPending.current=true;setActing(true);setNotice('正在接收文件…');
     try{
-      await sharePairedFile(pairedSelection,file?.sha256||undefined,controller.signal);
-      if(readerCurrent()&&!controller.signal.aborted)setNotice('已请求系统分享。');
+      await deliverPairedFile(pairedSelection,file?.sha256||undefined,controller.signal,operation);
+      if(readerCurrent()&&!controller.signal.aborted)setNotice(supportsSave?'':'已请求系统分享。');
     }catch(error){
       if(readerCurrent()){
         const code=error instanceof Error?error.message:undefined;
@@ -534,13 +538,20 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
       if(readerCurrent())setActing(false);
     }
   }
-  const pairedSave=canTransfer&&(file||readError?.code==='mobile_packet_size_limit')
-    ?<button type="button" onClick={event=>{if(event.isTrusted)void savePaired();}}>{acting?'取消接收':'保存或分享'}</button>:null;
-  async function runFallback(item?:PreviewMoreItem){
+  function mobileFileButtons(run:(operation:MobileFileOperation)=>Promise<void>,cancellable=false){
+    if(acting&&cancellable)return <button type="button" onClick={event=>{if(event.isTrusted)void run('share');}}>取消接收</button>;
+    if(!supportsSave)return <button type="button" disabled={acting} onClick={event=>{if(event.isTrusted)void run('share');}}>保存或分享</button>;
+    return <><button type="button" disabled={acting} onClick={event=>{if(event.isTrusted)void run('save');}}>保存</button>
+      <button type="button" disabled={acting} onClick={event=>{if(event.isTrusted)void run('share');}}>分享</button></>;
+  }
+  const pairedSave=canTransfer&&(file||readError?.code==='mobile_packet_size_limit')?mobileFileButtons(savePaired,true):null;
+  async function runFallback(item?:PreviewMoreItem,operation:MobileFileOperation='save'){
     if(actionPending.current||!readerCurrent())return;
     actionPending.current=true;setActing(true);setNotice('');
+    const controller=new AbortController(),connection=supportsSave?mobileTransferConnection():undefined;
+    if(supportsSave)transferAbort.current=controller;
     const epoch=generation.current;
-    const current=()=>readerCurrent()&&epoch===generation.current;
+    const current=()=>readerCurrent()&&epoch===generation.current&&!controller.signal.aborted&&(!connection||connection.current());
     try{
       if(item){
         await runPreviewMore(item.input,current,(message,code)=>{
@@ -551,7 +562,7 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
           else setNotice(message);
         });
       }else if(pairedSelection&&file){
-        const response=await requestPaired();
+        const response=await requestPaired(controller.signal);
         if(!current())return;
         if(!response.ok){
           const code=await fileResponseError(response);
@@ -562,8 +573,8 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
           invalidateFile(new FileReadFailure('文件内容已变化，请重新打开。',true));
           return;
         }
-        await saveBlob(await response.blob(),file.name,current);
-        if(current())setNotice('已请求系统分享。');
+        await saveBlob(await response.blob(),file.name,current,operation,controller.signal);
+        if(current())setNotice(supportsSave?'':'已请求系统分享。');
       }else if(fixedSource){
         const path='/api/media/'+[fixedSource.messageId,fixedSource.assetId,fixedSource.revision].map(encodeURIComponent).join('/');
         const response=await connectionFetch(path);
@@ -581,14 +592,17 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
           invalidateFile(new FileReadFailure('此文件的交付版本不可用，请重新打开。',false));
           return;
         }
-        await saveBlob(await response.blob(),fixedSource.title,current);
-        if(current())setNotice(mobileShare?'已向手机发送分享请求。':'已请求下载当前版本。');
+        await saveBlob(await response.blob(),fixedSource.title,current,operation,controller.signal);
+        if(current())setNotice(supportsSave?'':mobileShare?'已向手机发送分享请求。':'已请求下载当前版本。');
+      }else if(supportsSave&&file&&!localFile){
+        await saveBlob(file.blob,file.name,current,operation,controller.signal);
       }
     }catch(error){
       if(current())setNotice(error instanceof Error&&error.message==='mobile_file_size_limit'
-        ?MOBILE_DOWNLOAD_LIMIT_NOTICE:mobileShare?'未能发送分享请求，请重试。':'下载未完成，请重新连接后重试。');
+        ?MOBILE_DOWNLOAD_LIMIT_NOTICE:mobileShare&&!supportsSave?'未能发送分享请求，请重试。':'下载未完成，请重新连接后重试。');
     }finally{
-      if(current()){actionPending.current=false;setActing(false);}
+      if(transferAbort.current===controller)transferAbort.current=null;
+      if(readerCurrent()&&epoch===generation.current){actionPending.current=false;setActing(false);}
     }
   }
   const mobileShare=mobileView&&!!window.ReactNativeWebView;
@@ -599,8 +613,9 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
   const onImageError=()=>{if(readerCurrent())setMediaError('此图片无法在当前预览中显示。');};
   return <CanvasSplitDocument>
     {actions&&pairedSave&&!fileFallback&&!readError&&createPortal(pairedSave,actions)}
-    {actions&&!canTransfer&&pairedSelection&&file&&!fileFallback&&!downloadNotice&&createPortal(<button type="button" disabled={acting} onClick={event=>{if(event.isTrusted)void runFallback();}}>保存或分享</button>,actions)}
-    {actions&&!pairedSelection&&file&&!fileFallback&&!localFile&&!downloadNotice&&!fixedAttachment&&createPortal(<FileDownload data={file.url} mimeType={file.mime} filename={file.name} onClick={event=>{
+    {actions&&!canTransfer&&pairedSelection&&file&&!fileFallback&&!downloadNotice&&createPortal(mobileFileButtons(operation=>runFallback(undefined,operation)),actions)}
+    {actions&&supportsSave&&!canTransfer&&!pairedSelection&&file&&!fileFallback&&!localFile&&!downloadNotice&&createPortal(mobileFileButtons(operation=>runFallback(undefined,operation)),actions)}
+    {actions&&!supportsSave&&!pairedSelection&&file&&!fileFallback&&!localFile&&!downloadNotice&&!fixedAttachment&&createPortal(<FileDownload data={file.url} mimeType={file.mime} filename={file.name} onClick={event=>{
       event.preventDefault();
       void saveBlob(file.blob,file.name).then(()=>{if(readerCurrent())setNotice('');},error=>{
         if(readerCurrent())setNotice(error instanceof Error&&error.message==='mobile_file_size_limit'
@@ -638,7 +653,9 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
         {readError?.retryable&&<button type="button" onClick={event=>{if(local&&!event.isTrusted)return;setRetry(value=>value+1);}}>重试读取</button>}
         {moreItems.length?moreItems.map(item=><button type="button" key={item.input.action} aria-disabled={acting||undefined} onClick={event=>{if(event.isTrusted)void runFallback(item);}}>
             {item.input.action==='reveal'&&'file'in item.input?'在文件夹中显示':item.input.action==='download'?'下载文件':item.label}
-          </button>):!canTransfer&&!readError&&(fixedSource||pairedSelection&&file)&&!downloadNotice&&<button type="button" aria-disabled={acting||undefined} onClick={event=>{if(event.isTrusted)void runFallback();}}>{mobileShare?'保存或分享':'下载文件'}</button>}
+          </button>):!canTransfer&&!readError&&(fixedSource||pairedSelection&&file||supportsSave&&file&&!localFile)&&!downloadNotice&&
+            (mobileShare?mobileFileButtons(operation=>runFallback(undefined,operation)):
+              <button type="button" disabled={acting} onClick={event=>{if(event.isTrusted)void runFallback();}}>下载文件</button>)}
       </div>
       {fileFallback&&notice&&<p className="canvas-note" role="status">{notice}</p>}
     </div>:file?<>
@@ -655,7 +672,7 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
         }}/>:<video ref={node=>{if(node)mediaElement.current=node;}} controls playsInline preload="none" src={file.url} aria-label={'视频预览：'+file.name} onError={event=>{
           if(readerCurrent()&&mediaElement.current===event.currentTarget&&event.currentTarget.getAttribute('src')===file.url)setMediaError('此视频无法在当前预览中播放。');
         }}/>}
-        {!localFile&&!downloadNotice&&!fixedAttachment&&<a href={file.url} download={file.name} onClick={event=>{event.preventDefault();void saveBlob(file.blob,file.name).catch(()=>setNotice('下载未完成，请重新连接后重试。'));}}>下载文件</a>}
+        {!supportsSave&&!localFile&&!downloadNotice&&!fixedAttachment&&<a href={file.url} download={file.name} onClick={event=>{event.preventDefault();void saveBlob(file.blob,file.name).catch(()=>setNotice('下载未完成，请重新连接后重试。'));}}>下载文件</a>}
       </div>:
       isMarkdown?<div data-preview-text="markdown" className="markdown canvas-markdown"><ReactMarkdown remarkPlugins={[remarkGfm,remarkMath,remarkPreviewMath]} rehypePlugins={markdownLinePlugin?[markdownLinePlugin,rehypeKatex]:[rehypeKatex]} urlTransform={(url,key)=>key==='href'&&source&&canOpenLinks&&isMessageFileLink(url)?url:defaultUrlTransform(url)} components={previewMarkdownComponents}>{file.text}</ReactMarkdown></div>:
       isText?rawText:

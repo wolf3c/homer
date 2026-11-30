@@ -1,3 +1,5 @@
+import type {MobileFileOperation} from '../src/paired-transfer-contract';
+import {mobileTransferConnection} from './mobile-connection';
 import type {BrowserCaptureRegion} from '../src/browser-preview';
 import {ReferenceCard} from './reference-card';
 import type {WebSendScope} from '../src/web-contract';
@@ -5,7 +7,7 @@ import {TaskConversation,type TaskConversationWindow} from './task-conversation'
 import type {OverviewTask,TaskDetail} from '../src/task-overview';
 import {taskName} from '../src/task-presentation';
 import {useVirtualizer,defaultRangeExtractor} from '@tanstack/react-virtual';
-import {pairedBridgeReady,pairedUploadReceipt,probePairedBridge,subscribePairedBridge} from './mobile-file-transfer';
+import {mobileFileSaveReady,pairedBridgeReady,pairedUploadReceipt,probePairedBridge,subscribePairedBridge} from './mobile-file-transfer';
 import {PAIRED_UPLOAD_BYTES} from '../src/paired-transfer-contract';
 import {MOBILE_DOWNLOAD_LIMIT_NOTICE,mobileDownloadNotice,saveBlob} from './file-download';
 import {isViewportAtBottom,observeContentResize} from '@assistant-ui/store/client';
@@ -167,12 +169,30 @@ function Markdown() {
   return <MarkdownTextPrimitive className="markdown" remarkPlugins={[remarkGfm,remarkMath,remarkPreviewMath]} rehypePlugins={[rehypeKatex]} urlTransform={messageUrlTransform} components={{img:MessageMarkdownImage,CodeHeader,SyntaxHighlighter:Highlight,a:MessageMarkdownLink}} />;
 }
 function ResourceDownload({path,filename,mimeType,size,downloadInPreview}:{path:string;filename:string;mimeType:string;size?:number;downloadInPreview?:boolean}){
- const [error,setError]=useState('');
+ const [error,setError]=useState(''),[busy,setBusy]=useState(false);
+ const pending=useRef<AbortController|undefined>(undefined);
+ useEffect(()=>()=>pending.current?.abort(),[path]);
+ const supportsSave=useSyncExternalStore(subscribePairedBridge,mobileFileSaveReady,()=>false);
  const unavailable=mobileDownloadNotice(size);
  if(unavailable)return downloadInPreview?null:<span role="status">{unavailable}</span>;
- async function download(){try{const response=await fetch(path);if(!response.ok)throw Error();await saveBlob(await response.blob(),filename);setError('');
- }catch(error){setError(error instanceof Error&&error.message==='mobile_file_size_limit'?MOBILE_DOWNLOAD_LIMIT_NOTICE:'下载未完成，请重新连接后重试。');}}
- return <><FileDownload data={new URL(path,location.href).href} sourceType="url" filename={filename} mimeType={mimeType} onClick={event=>{event.preventDefault();void download();}}/>{error&&<span role="status">{error}</span>}</>;
+ async function download(operation:MobileFileOperation='save'){
+  if(pending.current)return;
+  const controller=new AbortController(),connection=supportsSave?mobileTransferConnection():undefined;
+  const current=()=>!controller.signal.aborted&&(!connection||connection.current());
+  pending.current=controller;setBusy(true);
+  try{
+   const response=await fetch(path,{signal:controller.signal});
+   if(!response.ok)throw Error();
+   const blob=await response.blob();
+   await saveBlob(blob.type?blob:blob.slice(0,blob.size,mimeType),filename,current,operation,controller.signal);
+   if(!controller.signal.aborted)setError('');
+  }catch(error){if(!controller.signal.aborted)setError(error instanceof Error&&error.message==='mobile_file_size_limit'?MOBILE_DOWNLOAD_LIMIT_NOTICE:'下载未完成，请重新连接后重试。');}
+  finally{pending.current=undefined;if(!controller.signal.aborted)setBusy(false);}
+ }
+ return <>{supportsSave?<><button type="button" disabled={busy} onClick={event=>{if(event.isTrusted)void download('save');}}>保存</button>
+ <button type="button" disabled={busy} onClick={event=>{if(event.isTrusted)void download('share');}}>分享</button></>:
+ <FileDownload data={new URL(path,location.href).href} sourceType="url" filename={filename} mimeType={mimeType} onClick={event=>{event.preventDefault();void download();}}/>}
+ {error&&<span role="status">{error}</span>}</>;
 }
 function MediaAttachment({asset,messageId,index,ratio='4:3'}:{asset:MediaView;messageId:string;index:number;ratio?:'auto'|'4:3'}){
  const labels:Record<string,string>={received:'等待下载',downloading:'准备中',retryable_failed:'等待重试',failed:'准备失败',expired:'已过期',deleted:'已清理',revoked:'已撤回'};
@@ -2771,6 +2791,12 @@ function HomerApp() {
   const feedback = error || (!accountRequired&&!connected ? connectionError || (state.threadId ? "与荷马的连接暂时中断，正在自动重连。草稿已保留。" : "正在恢复主对话…") : "");
   const nativeFileBridge=useSyncExternalStore(subscribePairedBridge,pairedBridgeReady,()=>false);
   const pairedFile=mobileView&&connected&&state.features?.pairedFile===1;
+  useEffect(()=>{
+    if(!mobileView)return;
+    window.addEventListener('homer-mobile-connect',probePairedBridge);
+    probePairedBridge();
+    return ()=>window.removeEventListener('homer-mobile-connect',probePairedBridge);
+  },[]);
   useEffect(()=>{if(pairedFile&&state.features?.pairedTransfer===1)probePairedBridge();},[pairedFile,state.features?.pairedTransfer]);
   const pairedTransfer=pairedFile&&nativeFileBridge&&state.features?.pairedTransfer===1;
   return <BrowserPreviewContext.Provider value={{pairedFile,pairedTransfer,openLink:openBrowserLink,openReference:openBrowserReference,openHtmlAttachment}}><QuoteNavigationContext.Provider value={quote=>locateMessage(quote.messageId,quote.whole===true?undefined:quote)}><TaskReferenceNavigationContext.Provider value={taskId=>setTaskLocation({taskId,threadId:state.threadId,readEpoch:state.history?.readEpoch})}><ScheduleNavigationContext.Provider value={connected?openScheduleDetail:undefined}><ArtifactsContext.Provider value={{files:artifacts,selectedId:canvasOpen?canvasArtifact?.id:undefined,open:openArtifact}}><AssistantRuntimeProvider runtime={runtime}><PreviewActionsContext.Provider value={{canQuote:()=>previewComposer.current?.canQuote()??false,openQuote:(snapshot,trigger)=>previewComposer.current?.openQuote(snapshot,trigger)??false,quoteNotice:message=>previewComposer.current?.quoteNotice(message),appendQuote:quote=>previewComposer.current?.appendQuote(quote)}}>
