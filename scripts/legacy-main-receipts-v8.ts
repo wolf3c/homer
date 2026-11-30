@@ -1,5 +1,5 @@
 // Historical receipt evidence and the explicit schema 6/7 → 8 transition.
-import {SCHEDULE_SCHEMA} from '../src/schedules.js';
+import {scheduleSchema} from '../src/schedules.js';
 import {DatabaseSync} from 'node:sqlite';
 import {createHash,randomUUID} from 'node:crypto';
 import {realpathSync,statSync} from 'node:fs';
@@ -119,7 +119,7 @@ export function migrateMainReceiptsInTransaction(db:DatabaseSync,preview:MainRec
   const result=db.prepare('UPDATE agent_receipts SET state=?,revision=revision+1 WHERE messageId=? AND recipientAgentId=? AND state=? AND revision=?').run(row.targetState,row.messageId,row.recipientAgentId,row.sourceState,row.revision);
   if(result.changes!==1)throw Error('main_receipt_preview_stale');changed++;
  }
- db.exec(SCHEDULE_SCHEMA);
+ db.exec(scheduleSchema(false));
  const result={changed,unchanged:current.rows.length-changed,uncertain:current.rows.filter(row=>row.targetState==='uncertain').length};
  db.prepare('INSERT INTO meta(key,value) VALUES(?,?)').run(key,JSON.stringify({database:databaseIdentity(db),sourceSchema:preview.sourceSchema,targetSchema:STORE_SCHEMA_VERSION,fingerprint:preview.fingerprint,rows:preview.rows,result}));
  db.prepare("UPDATE meta SET value=? WHERE key='recursiveSchemaVersion'").run(STORE_SCHEMA_VERSION);

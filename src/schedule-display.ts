@@ -5,7 +5,7 @@ import {isScheduleId} from './schedule-reference.js';
 export type ScheduleReadRequest={readEpoch:string;view:'list';offset?:number;limit?:number}|{readEpoch:string;view:'detail';scheduleId:string};
 export type ScheduleSummary={scheduleId:string;revision:number;title:string;trigger:ScheduleTrigger;enabled:boolean;nextFireAt:number|null;status:string;timeLabel:string;timeText:string;cadence:string;note:string};
 export type ScheduleReadResult={threadId:string;readEpoch:string;displayTimeZone:string;items:ScheduleSummary[];nextOffset:number|null}|{threadId:string;readEpoch:string;displayTimeZone:string;item:ScheduleSummary&{text:string}};
-export const scheduleTitle=(text:string)=>text.split(/[。！？\n]/)[0]!.slice(0,100).trim()||'定时任务';
+export const scheduleTitle=(text:string,title?:unknown)=>(typeof title==='string'?title.trim():'')||text.split(/[。！？\n]/)[0]!.slice(0,100).trim()||'定时任务';
 export {isScheduleId} from './schedule-reference.js';
 const denied=new Set(['schedule_scope_denied','task_authority_source_denied','channel_binding_denied']);
 
@@ -43,7 +43,7 @@ export function readScheduleDisplay(db:Pick<DatabaseSync,'prepare'>,schedules:Pi
     else if(row.nextFireAt===null)status='状态待核对';
     else if(row.nextFireAt<=now){status='到期待投递';timeLabel='原定投递';note='原定时间已到，尚未确认入箱，原因未确认。';}
     if(row.errorCode)note='时间规则异常，请在对话中让荷马核对。';
-    return {scheduleId:row.id,revision:row.revision,title:scheduleTitle(row.text),trigger:row.trigger,enabled:row.enabled,nextFireAt:row.nextFireAt,status,timeLabel,timeText,cadence,note,...(detail?{text:row.text}:{})};
+    return {scheduleId:row.id,revision:row.revision,title:scheduleTitle(row.text,row.title),trigger:row.trigger,enabled:row.enabled,nextFireAt:row.nextFireAt,status,timeLabel,timeText,cadence,note,...(detail?{text:row.text}:{})};
   });
   const common={threadId:scope.threadId,readEpoch:scope.readEpoch,displayTimeZone};
   return detail?{...common,item:items[0] as ScheduleSummary&{text:string}}:{...common,items,nextOffset:more?offset+limit:null};

@@ -3,18 +3,20 @@ import {Cron} from 'croner';
 import type {CommittedDatabase} from './committed-database.js';
 import type {Tool} from './engine.js';
 
-export const SCHEDULE_SCHEMA=`
+export const scheduleSchema=(withTitle=true)=>`
   CREATE TABLE IF NOT EXISTS schedules(
     id TEXT PRIMARY KEY,text TEXT NOT NULL,trigger TEXT NOT NULL,timeZone TEXT,
     enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),nextFireAt INTEGER,errorCode TEXT,
-    revision INTEGER NOT NULL,sourceRef TEXT NOT NULL,createdAt INTEGER NOT NULL,updatedAt INTEGER NOT NULL
+    revision INTEGER NOT NULL,sourceRef TEXT NOT NULL,createdAt INTEGER NOT NULL,updatedAt INTEGER NOT NULL${withTitle?",title TEXT":""}
   );
   CREATE INDEX IF NOT EXISTS schedules_due ON schedules(nextFireAt,id) WHERE enabled=1 AND errorCode IS NULL;
 `;
 
+export const SCHEDULE_SCHEMA=scheduleSchema();
+
 export type ScheduleTrigger={at:string}|{cron:string;timeZone:string};
-export type Schedule={id:string;text:string;trigger:ScheduleTrigger;timeZone:string|null;enabled:boolean;nextFireAt:number|null;errorCode:string|null;revision:number;sourceRef:string;createdAt:number;updatedAt:number};
-export type ScheduleDelivery={deliveryId:string;scheduleId:string;scheduledAt:number;text:string;sourceRef:string};
+export type Schedule={id:string;text:string;title:string|null;trigger:ScheduleTrigger;timeZone:string|null;enabled:boolean;nextFireAt:number|null;errorCode:string|null;revision:number;sourceRef:string;createdAt:number;updatedAt:number};
+export type ScheduleDelivery={deliveryId:string;scheduleId:string;scheduledAt:number;text:string;title?:string;sourceRef:string};
 type Row=Omit<Schedule,'trigger'|'enabled'>&{trigger:string;enabled:number};
 type ScheduleOptions={
   transaction:<T>(fn:()=>T)=>T;
@@ -24,18 +26,23 @@ type ScheduleOptions={
   clock?:{setTimeout:(fn:()=>void,delay:number)=>unknown;clearTimeout:(timer:unknown)=>void};
 };
 
-const str={type:'string',minLength:1},text={...str,maxLength:16000};
+const str={type:'string',minLength:1},text={...str,maxLength:16000},title={...str,maxLength:100,description:"Short one-line display title. Use the schedule name specified by the user if supplied, otherwise summarize the instructions."};
 const trigger={type:'object',properties:{at:str,cron:str,timeZone:str},additionalProperties:false};
 const tool=(name:string,description:string,properties:Record<string,unknown>,required:string[]):Tool=>({type:'function',name,description,inputSchema:{type:'object',properties,required,additionalProperties:false}});
 export const SCHEDULE_TOOLS:Tool[]=[
-  tool('schedule_create','Schedule a message to Homer once at an offset ISO time, or with five-field cron and an explicit IANA timeZone. Recurring messages require ongoing authorization. Set taskId only when the original user wants the result delivered to the existing subscription for this task. Accepted means scheduled, not completed.',{text,trigger,taskId:str},['text','trigger']),
+  tool('schedule_create','Schedule a message to Homer once at an offset ISO time, or with five-field cron and an explicit IANA timeZone. Recurring messages require ongoing authorization. Set taskId only when the original user wants the result delivered to the existing subscription for this task. Accepted means scheduled, not completed.',{title,text,trigger,taskId:str},['title','text','trigger']),
   tool('schedule_list','Main lists schedules in its conversation and Worker lists schedules it created. Set receipts=true to recover original create/update/cancel receipts after a lost response; do not combine receipts with scheduleId or enabled. A missing receipt does not prove the earlier call failed.',{scheduleId:str,enabled:{type:'boolean'},receipts:{type:'boolean'},offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:100}},[]),
-  tool('schedule_update','Change a visible schedule with its current revision. Omit taskId to keep the existing delivery binding. Set taskId only when the user explicitly authorizes binding future results to that task’s subscription. Messages already in the inbox retain their previous target. Re-enabling or updating starts future delivery from now.',{scheduleId:str,expectedRevision:{type:'integer',minimum:1},text,trigger,enabled:{type:'boolean'},taskId:str},['scheduleId','expectedRevision']),
+  tool('schedule_update','Change a visible schedule with its current revision. Omit taskId to keep the existing delivery binding. Set taskId only when the user explicitly authorizes binding future results to that task’s subscription. Messages already in the inbox retain their previous target. A title-only rename preserves the delivery time. Omit title to preserve the current name. Other updates start future delivery from now.',{scheduleId:str,expectedRevision:{type:'integer',minimum:1},title,text,trigger,enabled:{type:'boolean'},taskId:str},['scheduleId','expectedRevision']),
   tool('schedule_cancel','Disable future delivery at the expected revision. Messages already accepted by Homer remain in its inbox.',{scheduleId:str,expectedRevision:{type:'integer',minimum:1}},['scheduleId','expectedRevision']),
 ];
 
 class RuleError extends Error {}
 function invalid(code:string):never{throw new RuleError(code);}
+function validTitle(value:string){
+  const title=typeof value==='string'?value.trim():'';
+  if(!title||value.length>100||/[\r\n\u2028\u2029]/.test(title))invalid('schedule_title_invalid');
+  return title;
+}
 function validText(value:string){if(typeof value!=='string'||!value.trim()||value.length>16000)invalid('schedule_text_invalid');return value;}
 function normalizeTrigger(input:ScheduleTrigger):{trigger:ScheduleTrigger;value:string;timeZone:string|null} {
   if(!input||typeof input!=='object'||Array.isArray(input))invalid('schedule_trigger_invalid');
@@ -82,21 +89,28 @@ export class Schedules {
     if(!Number.isSafeInteger(offset)||offset<0||!Number.isSafeInteger(limit)||limit<1||limit>100)throw Error('schedule_pagination_invalid');
     return (this.db.prepare('SELECT * FROM schedules WHERE (? IS NULL OR id=?) AND (? IS NULL OR enabled=?) ORDER BY createdAt,id LIMIT ? OFFSET ?').all(scheduleId??null,scheduleId??null,enabled===undefined?null:Number(enabled),enabled===undefined?null:Number(enabled),limit,offset) as Row[]).map(view);
   }
-  create(input:{text:string;trigger:ScheduleTrigger;sourceRef:string}):Schedule {
+  create(input:{title:string;text:string;trigger:ScheduleTrigger;sourceRef:string}):Schedule {
     if(this.closed)throw Error('schedules_closed');
     const now=this.now(),rule=normalizeTrigger(input.trigger),nextFireAt=nextTime(rule,now);
     if(nextFireAt<=now)invalid('schedule_time_past');
     const id='schedule-'+randomUUID();
-    this.db.prepare('INSERT INTO schedules VALUES(?,?,?,?,1,?,NULL,1,?,?,?)').run(id,validText(input.text),rule.value,rule.timeZone,nextFireAt,input.sourceRef,now,now);
+    this.db.prepare('INSERT INTO schedules(id,title,text,trigger,timeZone,enabled,nextFireAt,errorCode,revision,sourceRef,createdAt,updatedAt) VALUES(?,?,?,?,?,1,?,NULL,1,?,?,?)').run(id,validTitle(input.title),validText(input.text),rule.value,rule.timeZone,nextFireAt,input.sourceRef,now,now);
     return this.get(id);
   }
-  update(input:{scheduleId:string;expectedRevision:number;text?:string;trigger?:ScheduleTrigger;enabled?:boolean;sourceRef?:string}):Schedule {
+  update(input:{scheduleId:string;expectedRevision:number;title?:string;text?:string;trigger?:ScheduleTrigger;enabled?:boolean;sourceRef?:string}):Schedule {
     if(this.closed)throw Error('schedules_closed');
-    if(input.text===undefined&&input.trigger===undefined&&input.enabled===undefined&&input.sourceRef===undefined)throw Error('schedule_empty_update');
+    const renameOnly=input.text===undefined&&input.trigger===undefined&&input.enabled===undefined&&input.sourceRef===undefined;
+    if(renameOnly&&input.title===undefined)throw Error('schedule_empty_update');
     const row=this.row(input.scheduleId);if(row.revision!==input.expectedRevision)throw Error('schedule_revision_conflict');
+    const title=input.title===undefined?row.title:validTitle(input.title);
+    if(renameOnly){
+      const result=this.db.prepare('UPDATE schedules SET title=?,revision=revision+1 WHERE id=? AND revision=?').run(title,row.id,input.expectedRevision);
+      if(!result.changes)throw Error('schedule_revision_conflict');
+      return this.get(row.id);
+    }
     const now=this.now(),rule=normalizeTrigger(input.trigger??view(row).trigger),enabled=input.enabled??(row.enabled===1);
     const calculated=nextTime(rule,now),nextFireAt=enabled?calculated:null;if(nextFireAt!==null&&nextFireAt<=now)invalid('schedule_time_past');
-    const result=this.db.prepare('UPDATE schedules SET text=?,trigger=?,timeZone=?,enabled=?,nextFireAt=?,errorCode=NULL,revision=revision+1,sourceRef=?,updatedAt=? WHERE id=? AND revision=?').run(validText(input.text??row.text),rule.value,rule.timeZone,Number(enabled),nextFireAt,input.sourceRef??row.sourceRef,now,row.id,input.expectedRevision);
+    const result=this.db.prepare('UPDATE schedules SET title=?,text=?,trigger=?,timeZone=?,enabled=?,nextFireAt=?,errorCode=NULL,revision=revision+1,sourceRef=?,updatedAt=? WHERE id=? AND revision=?').run(title,validText(input.text??row.text),rule.value,rule.timeZone,Number(enabled),nextFireAt,input.sourceRef??row.sourceRef,now,row.id,input.expectedRevision);
     if(!result.changes)throw Error('schedule_revision_conflict');return this.get(row.id);
   }
   cancel(input:{scheduleId:string;expectedRevision:number}):Schedule{
@@ -165,7 +179,7 @@ export class Schedules {
             scheduledAt=latest.getTime();nextFireAt=nextTime(rule,now);
           }else if(nextTime(rule,now)!==row.nextFireAt)invalid('schedule_cursor_invalid');
         }catch(error){if(error instanceof RuleError){this.quarantine(row,error);return;}throw error;}
-        const messageId=this.options.enqueue({deliveryId:`schedule:${row.id}:${row.revision}:${scheduledAt}`,scheduleId:row.id,scheduledAt,text:row.text,sourceRef:row.sourceRef});
+        const messageId=this.options.enqueue({deliveryId:`schedule:${row.id}:${row.revision}:${scheduledAt}`,scheduleId:row.id,scheduledAt,text:row.text,sourceRef:row.sourceRef,...(row.title===null?{}:{title:row.title})});
         if(typeof messageId!=='string'||!messageId)throw Error('schedule_enqueue_failed');
         const updated=this.db.prepare('UPDATE schedules SET enabled=?,nextFireAt=?,revision=revision+1,updatedAt=? WHERE id=? AND revision=?').run(Number(nextFireAt!==null),nextFireAt,now,row.id,row.revision);
         if(!updated.changes)throw Error('schedule_revision_conflict');

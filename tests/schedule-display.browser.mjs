@@ -41,11 +41,12 @@ try{
    if(holdList){const pending=holdList;holdList=undefined;onHeldList();await pending;}
    await route.fulfill({json});
   });
-  fixture.reset({features:{draftUpload:true,taskOverview:false,previewReferenceCollections:2,scheduleReference:1},artifacts:[artifact],messages:[{id:artifact.messageId,threadId:'composer-review',requestId:'synthetic-request',role:'assistant',text:'已按要求登记安排。后续如需调整，直接告诉我。',status:'completed',createdAt:1700000000000,receipts:[{key:'schedule-update',kind:'schedule',status:'已更新',title:rows[0].title.repeat(12),targetId:rows[0].scheduleId}],media:[{...artifact,filename:artifact.title,kind:'file',state:'ready',mime:'text/markdown',size:45}]}]});
+  fixture.reset({features:{draftUpload:true,taskOverview:false,previewReferenceCollections:2,scheduleReference:1},artifacts:[artifact],messages:[{id:artifact.messageId,threadId:'composer-review',requestId:'synthetic-request',role:'assistant',text:'已按要求登记安排。后续如需调整，直接告诉我。',status:'completed',createdAt:1700000000000,receipts:[{key:'schedule-update',kind:'schedule',status:'已更新',title:'改名前的定时简报'.repeat(12),targetId:rows[0].scheduleId}],media:[{...artifact,filename:artifact.title,kind:'file',state:'ready',mime:'text/markdown',size:45}]}]});
   await page.goto(fixture.url);const editor=page.locator('[contenteditable=true]');await editor.waitFor();await editor.fill('把这个改到每天上午十点。');
   const assistant=page.locator('#message-synthetic-reply');
   const receipt=assistant.getByRole('button',{name:/已更新，查看定时任务详情/});
   await receipt.waitFor();
+  assert.match(await receipt.innerText(),/改名前的定时简报/);
   assert.ok(await receipt.locator('.lucide-corner-down-right').isVisible());
   assert.ok(await receipt.locator('.lucide-clock3').isVisible());
   await receipt.click();

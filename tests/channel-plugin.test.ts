@@ -292,7 +292,7 @@ for(const variant of ['visible','archive-before-timer','archive-before-send','re
       }else if(text.includes('"kind":"task_archived"')){
         return {status:'completed',text:''};
       }else if(text==='plan'){
-        const created=await call('schedule_create',{text:'Prepare the timed report',...(!revoke?{taskId}:{}),trigger:{at:new Date(now+60000).toISOString()}});
+        const created=await call('schedule_create',{title:'Prepare the timed report',text:'Prepare the timed report',...(!revoke?{taskId}:{}),trigger:{at:new Date(now+60000).toISOString()}});
         scheduleError=created.error;
         if(created.result){
           ({scheduleId,revision}=created.result as {scheduleId:string;revision:number});
@@ -316,7 +316,7 @@ for(const variant of ['visible','archive-before-timer','archive-before-send','re
         }
         if(variant==='edited'){
           const row=f.app.schedules.get(scheduleId);
-          timedErrors.push((await call('schedule_create',{text:'Another report',trigger:{at:new Date(now+60000).toISOString()},taskId})).error);
+          timedErrors.push((await call('schedule_create',{title:'Another report',text:'Another report',trigger:{at:new Date(now+60000).toISOString()},taskId})).error);
           timedErrors.push((await call('schedule_update',{scheduleId,expectedRevision:row.revision,taskId})).error);
         }
         return {status:'completed',text:final,messages:[{itemId:'f',phase:'final_answer',text:final}]};

@@ -1,9 +1,9 @@
 import {randomUUID} from 'node:crypto';
 import {CommittedDatabase} from './committed-database.js';
 import {SCHEDULE_SCHEMA} from './schedules.js';
-export const STORE_SCHEMA_VERSION='10';
+export const STORE_SCHEMA_VERSION='11';
 export const READABLE_STORE_SCHEMA_VERSIONS:readonly string[]=[STORE_SCHEMA_VERSION];
-export const MIGRATABLE_STORE_SCHEMA_VERSIONS:readonly string[]=['8','9'];
+export const MIGRATABLE_STORE_SCHEMA_VERSIONS:readonly string[]=['8','9','10'];
 export const RUN_COLUMNS=`(id TEXT PRIMARY KEY,taskId TEXT NOT NULL REFERENCES tasks(id),workerId TEXT NOT NULL REFERENCES runs(id) DEFERRABLE INITIALLY DEFERRED,version INTEGER NOT NULL,sourceRequestId TEXT,goal TEXT NOT NULL,prompt TEXT NOT NULL,status TEXT NOT NULL,phase TEXT NOT NULL DEFAULT 'ready',epoch INTEGER NOT NULL DEFAULT 0,stateRevision INTEGER NOT NULL DEFAULT 0,threadId TEXT,turnId TEXT,pid INTEGER,startedAt INTEGER,endedAt INTEGER,stopRequestedAt INTEGER,stopReason TEXT,errorCode TEXT,checkpointJson TEXT,replacesRunId TEXT REFERENCES runs(id),workingDirectory TEXT NOT NULL,activeMs INTEGER NOT NULL DEFAULT 0,usage TEXT,createdAt INTEGER NOT NULL)`;
 export const TASK_COLUMNS=`(id TEXT PRIMARY KEY,title TEXT NOT NULL,headVersion INTEGER NOT NULL,notes TEXT NOT NULL DEFAULT '',state TEXT NOT NULL CHECK(state IN ('open','paused')),revision INTEGER NOT NULL,historyState TEXT NOT NULL DEFAULT 'visible' CHECK(historyState IN ('visible','archived')),createdAt INTEGER NOT NULL,updatedAt INTEGER NOT NULL)`;
 export const TASK_INDEXES=`CREATE INDEX IF NOT EXISTS tasks_history ON tasks(historyState);
@@ -35,7 +35,7 @@ export class Store {
     if(recursive&&MIGRATABLE_STORE_SCHEMA_VERSIONS.includes(recursive))throw Error('desktop_store_migration_required');
     if(recursive!==STORE_SCHEMA_VERSION)throw Error('recursive_schema_unsupported');
     if(['tasks','task_versions','operations','agent_messages','agent_receipts'].some(table=>!tables.includes(table)))throw Error('recursive_schema_unsupported');
-    if(!tables.includes('schedules'))throw Error('recursive_schema_unsupported');
+    if(!tables.includes('schedules')||!this.db.prepare('PRAGMA table_info(schedules)').all().some(column=>column.name==='title'))throw Error('recursive_schema_unsupported');
     const taskColumns=this.db.prepare('PRAGMA table_info(tasks)').all().map(row=>row.name);
     if(['id','title','headVersion','notes','revision','historyState','state','createdAt','updatedAt'].some(name=>!taskColumns.includes(name))||
        ['outcome','settledAt','controlState'].some(name=>taskColumns.includes(name)))throw Error('recursive_schema_unsupported');

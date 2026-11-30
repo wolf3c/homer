@@ -24,6 +24,7 @@ function fixture(){
  INSERT INTO runs(id,taskId,workerId,version,sourceRequestId,goal,prompt,status,phase,threadId,workingDirectory,createdAt)
  VALUES('run','task','run',1,'synthetic','goal','prompt','succeeded','ended','${worker}','${root.replaceAll("'","''")}',1);
  INSERT INTO meta VALUES('mainThread','${main}'),('mainToolsHash','${toolHash}');
+ ALTER TABLE schedules DROP COLUMN title;
  UPDATE meta SET value='8' WHERE key='recursiveSchemaVersion';`);
  db.close();
  const native=new DatabaseSync(join(codexHome,'state_5.sqlite'));native.exec('CREATE TABLE thread_dynamic_tools(thread_id TEXT,name TEXT)');native.close();
@@ -91,7 +92,8 @@ test('v9 migration rolls back on a copy error and preserves Run rowids, referenc
   await migrateDesktopBaseline(f.runtime,f.codexHome);
   const db=new DatabaseSync(f.database,{enableForeignKeyConstraints:false});
   try{
-   db.exec(`UPDATE meta SET value='9' WHERE key='recursiveSchemaVersion';
+   db.exec(`ALTER TABLE schedules DROP COLUMN title;
+    UPDATE meta SET value='9' WHERE key='recursiveSchemaVersion';
     UPDATE tasks SET state='open',historyState='visible';
     UPDATE runs SET rowid=13;
     INSERT INTO runs(rowid,id,taskId,workerId,version,sourceRequestId,goal,prompt,status,phase,workingDirectory,createdAt,replacesRunId)
@@ -118,6 +120,26 @@ test('v9 migration rolls back on a copy error and preserves Run rowids, referenc
     assert.equal(store.run('next')!.replacesRunId,'run');
     assert.equal(store.db.prepare("SELECT \"notnull\" AS required FROM pragma_table_info('runs') WHERE name='sourceRequestId'").get()?.required,0);
    }finally{store.close();}
+  }finally{db.close();}
+ }finally{f.close();}
+});
+
+test('v10 title migration preserves schedule rowids and delivery facts on retry',async()=>{
+ const f=fixture();try{
+  await migrateDesktopBaseline(f.runtime,f.codexHome);
+  const db=new DatabaseSync(f.database);
+  try{
+   db.exec(`ALTER TABLE schedules DROP COLUMN title;
+    UPDATE meta SET value='10' WHERE key='recursiveSchemaVersion';
+    INSERT INTO schedules(rowid,id,text,trigger,timeZone,enabled,nextFireAt,revision,sourceRef,createdAt,updatedAt)
+     VALUES(27,'schedule-original','Original body','* * * * *','UTC',1,123,4,'original-source',1,2);`);
+   const before={...db.prepare('SELECT rowid,* FROM schedules').get()};
+   assert.throws(()=>new Store(f.database),/desktop_store_migration_required/);
+   await migrateDesktopBaseline(f.runtime,f.codexHome);
+   await migrateDesktopBaseline(f.runtime,f.codexHome);
+   const after=new Store(f.database);
+   try{assert.deepEqual({...after.db.prepare('SELECT rowid,* FROM schedules').get()},{...before,title:null});}
+   finally{after.close();}
   }finally{db.close();}
  }finally{f.close();}
 });

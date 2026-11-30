@@ -9,6 +9,7 @@ import {pinnedInventory} from '../scripts/pinned-build.mjs';
 import {writeDesktopManifest} from '../packaging/electron/forge.config.mjs';
 import {desktopBoundary,prepareDesktopProfile} from '../scripts/desktop-profile.mjs';
 import {DatabaseSync} from 'node:sqlite';
+import {STORE_SCHEMA_VERSION} from '../src/store.ts';
 import {PassThrough,Writable} from 'node:stream';
 import {pathToFileURL} from 'node:url';
 const scratch=resolve('.codex/scratch/macos-desktop-application'),app=resolve(process.env.HOMER_TEST_APP??join(scratch,'Homer.app'));
@@ -283,7 +284,7 @@ test('adoption requires reviewed gateway CAS, then original owner retains curren
   const s=await stateWhen(await run.url(),s=>s.upgrade.phase==='running');assert.equal(s.threadId,'synthetic-desktop-main');
   const db=new DatabaseSync(f.dbPath,{readOnly:true});
   try{
-   assert.equal(db.prepare("SELECT value FROM meta WHERE key='recursiveSchemaVersion'").get().value,'9');
+   assert.equal(db.prepare("SELECT value FROM meta WHERE key='recursiveSchemaVersion'").get().value,STORE_SCHEMA_VERSION);
    assert.equal(db.prepare("SELECT value FROM meta WHERE key='mainToolsHash'").get().value,f.toolsHash);
    const node=JSON.parse(db.prepare("SELECT value FROM meta WHERE key='publicMainNode:v1:adoption-unknown'").get().value);
    assert.equal(node.status,'running');assert.equal(node.items[0].status,'running');

@@ -9,6 +9,8 @@ import {ChannelPlugin} from '../src/channel-plugin.js';
 import {renameSync} from 'node:fs';
 import {join} from 'node:path';
 import {migrateDesktopBaseline} from '../src/desktop-baseline-migration.js';
+import {recursiveHash} from '../src/recursive-tasks.js';
+import {toolOperationId} from '../src/recursive-tools.js';
 
 async function call(peer:any,name:string,args:unknown,id:string){
   const role=peer.options.role==='worker'?'worker':'main';
@@ -21,11 +23,14 @@ test('Main four schedule tools authenticate calls and recover committed receipts
   const f=fixture();
   try{
     f.setScript(async main=>{
-      const args={text:'Inspect the report',trigger:{cron:'0 9 * * *',timeZone:'Asia/Shanghai'}};
+      const args={title:'Report check',text:'Inspect the report',trigger:{cron:'0 9 * * *',timeZone:'Asia/Shanghai'}};
+      const {title,...untitled}=args;
+      assert.equal((await call(main,'schedule_create',untitled,'missing-title')).error,'invalid_tool_arguments');
       const first=await call(main,'schedule_create',args,'scheduled-create');
       assert.equal(first.error,undefined);
       const result=first.result as any;
       assert.ok(result.scheduleId);
+      assert.equal(result.title,title);
       assert.deepEqual((await call(main,'schedule_create',args,'scheduled-create')).result,result);
       const other=(await call(main,'schedule_create',args,'independent-create')).result as any;
       assert.notEqual(other.scheduleId,result.scheduleId);
@@ -34,12 +39,56 @@ test('Main four schedule tools authenticate calls and recover committed receipts
       assert.ok(receipts.items.some((item:any)=>item.response.scheduleId===result.scheduleId));
       const updated=(await call(main,'schedule_update',{scheduleId:result.scheduleId,expectedRevision:result.revision,text:'Inspect updated report'},'update-schedule')).result as any;
       assert.equal(updated.text,'Inspect updated report');
+      assert.equal(updated.title,title);
       const cancelled=(await call(main,'schedule_cancel',{scheduleId:updated.scheduleId,expectedRevision:updated.revision},'cancel-schedule')).result as any;
       assert.equal(cancelled.enabled,false);
       return {status:'completed',text:'Scheduled'};
     });
     await f.app.start();assert.equal(await f.app.message('Set up the ongoing report','schedule-source'),'Scheduled');
     assert.equal(f.app.store.db.prepare('SELECT count(*) n FROM schedules').get()!.n,2);
+  }finally{await f.close();}
+});
+
+test('an authenticated legacy create can recover the matching confirmed receipt',async()=>{
+  const f=fixture();
+  let observations:unknown;
+  let originalResponse:unknown;
+  try{
+    f.setScript(async main=>{
+      const name='schedule_create',callId='legacy-create',operationKey='legacy-operation';
+      const args={text:'Original reminder',trigger:{cron:'0 9 * * *',timeZone:'UTC'}};
+      const {threadId,turnId}=main,agentId=f.app.store.meta('mainAgentId')!;
+      const sourceRef=JSON.stringify({instanceId:agentId,threadId,creatorAgentId:agentId});
+      const {id:scheduleId,title:_,sourceRef:__,...schedule}=f.app.schedules.create({...args,title:'Reminder',sourceRef});
+      const response={...schedule,scheduleId,operationKey};
+      originalResponse=response;
+      const db=f.app.store.db;
+      db.prepare('UPDATE schedules SET title=NULL WHERE id=?').run(scheduleId);
+      db.prepare(`INSERT INTO operations (id,actorAgentId,scopeId,operationId,kind,payloadHash,state,detailsJson,responseJson)
+        VALUES(?,?,'schedules',?,?,?,'confirmed',?,?)`).run(operationKey,agentId,toolOperationId({agentId,threadId,turnId},callId),
+          name,recursiveHash([name,args]),JSON.stringify({sourceRef,threadId,turnId,callId}),JSON.stringify(response));
+
+      const retried=await call(main,name,args,callId);
+      db.prepare("UPDATE operations SET state='accepted' WHERE id=?").run(operationKey);
+      const unconfirmed=(await call(main,name,args,callId)).error;
+      db.prepare("UPDATE operations SET state='confirmed' WHERE id=?").run(operationKey);
+      db.prepare('UPDATE operations SET payloadHash=? WHERE id=?').run(recursiveHash([name,{...args,text:'Different reminder'}]),operationKey);
+      const conflict=(await call(main,name,args,callId)).error;
+      db.prepare('UPDATE operations SET payloadHash=?,detailsJson=? WHERE id=?').run(recursiveHash([name,args]),
+        JSON.stringify({sourceRef:JSON.stringify({instanceId:'another-instance',threadId,creatorAgentId:agentId})}),operationKey);
+      const denied=(await call(main,name,args,callId)).error;
+      observations={error:retried.error,result:retried.result,unconfirmed,conflict,denied};
+      db.prepare("UPDATE operations SET state='accepted',detailsJson=? WHERE id=?").run(JSON.stringify({sourceRef,threadId,turnId,callId}),operationKey);
+      return {status:'completed',text:'Recovered'};
+    });
+    await f.app.start();
+    assert.equal(await f.app.message('Recover the original reminder','legacy-create-recovery'),'Recovered');
+    assert.deepEqual(observations,{error:undefined,result:originalResponse,unconfirmed:'operation_uncertain',conflict:'operation_payload_conflict',denied:'schedule_scope_denied'});
+    assert.equal(f.app.schedules.list().length,1);
+    assert.equal(f.app.schedules.list()[0]?.title,null);
+    const {messages}=await homerWebBridge(f.app).history!.state();
+    const reply=messages.find(message=>message.requestId==='legacy-create-recovery'&&message.role==='assistant'&&message.receipts);
+    assert.deepEqual(reply?.receipts?.map(receipt=>receipt.status),['结果待核对']);
   }finally{await f.close();}
 });
 
@@ -50,13 +99,13 @@ test('schedule receipts are projected on the originating Main turn across histor
     const bridge=homerWebBridge(f.app);
     f.setScript(async(main,text)=>{
       if(text==='Create'){
-        const result=await call(main,'schedule_create',{text:'Original schedule',trigger:{cron:'0 9 * * *',timeZone:'Asia/Shanghai'}},'create');
+        const result=await call(main,'schedule_create',{title:'Original schedule',text:'Original instructions',trigger:{cron:'0 9 * * *',timeZone:'Asia/Shanghai'}},'create');
         assert.equal(result.error,undefined);
         id=result.result.scheduleId;
         const state=await bridge.history!.state();
         assert.ok(state.messages.some(message=>message.receipts?.some(row=>row.targetId===id&&row.status==='已创建')));
       }else{
-        assert.equal((await call(main,'schedule_update',{scheduleId:id,expectedRevision:1,text:'Updated schedule'},'update')).error,undefined);
+        assert.equal((await call(main,'schedule_update',{scheduleId:id,expectedRevision:1,title:'Updated schedule'},'update')).error,undefined);
         assert.equal((await call(main,'schedule_update',{scheduleId:id,expectedRevision:1,text:'Stale'},'stale')).error,'schedule_revision_conflict');
         const tools=f.app['scheduleTools'],handle=tools.handle;
         tools.handle=()=>{throw Error('operation_uncertain');};
@@ -92,9 +141,9 @@ test('ordinary task updates attach to the exact Main turn and appear in task his
       }else{
         await main.call('task_update',{taskId,notes:'Only in task details'});
         const trigger={cron:'0 9 * * *',timeZone:'Asia/Shanghai'};
-        assert.equal((await call(main,'schedule_create',{text:'Other reminder',trigger,taskId:otherTaskId},'other-schedule')).error,undefined);
-        assert.equal((await call(main,'schedule_create',{text:'Own reminder',trigger,taskId},'own-schedule')).error,undefined);
-        assert.equal((await call(main,'schedule_create',{text:'Missing task',trigger,taskId:'task-00000000-0000-4000-8000-000000000001'},'missing-task')).error,'task_not_found');
+        assert.equal((await call(main,'schedule_create',{title:'Other reminder',text:'Other reminder',trigger,taskId:otherTaskId},'other-schedule')).error,undefined);
+        assert.equal((await call(main,'schedule_create',{title:'Own reminder',text:'Own reminder',trigger,taskId},'own-schedule')).error,undefined);
+        assert.equal((await call(main,'schedule_create',{title:'Missing task',text:'Missing task',trigger,taskId:'task-00000000-0000-4000-8000-000000000001'},'missing-task')).error,'task_not_found');
       }
       const reply='Mixed operation reply';
       main.emit('agentMessage',{threadId:main.threadId,turnId:main.turnId,itemId:'mixed-final',phase:'final_answer',text:reply,completed:true});
@@ -135,13 +184,13 @@ test('Worker shares all four tools and its completed turn does not revoke a remi
     await f.app.start();await f.app.message('Delegate reminder','worker-reminder-source');
     await until(()=>f.engines.some(peer=>peer.options.role==='worker'&&peer.finish));
     const worker=f.engines.find(peer=>peer.options.role==='worker')!;
-    const created=(await call(worker,'schedule_create',{text:'Worker future reminder',trigger:{at:new Date(Date.now()+60000).toISOString()}},'worker-create')).result as any;
+    const created=(await call(worker,'schedule_create',{title:'Worker future reminder',text:'Worker future reminder',trigger:{at:new Date(Date.now()+60000).toISOString()}},'worker-create')).result as any;
     assert.ok(created.scheduleId);firstId=created.scheduleId;
     const changed=(await call(worker,'schedule_update',{scheduleId:firstId,expectedRevision:created.revision,text:'Worker updated reminder'},'worker-update')).result as any;
     assert.equal(changed.text,'Worker updated reminder');
     const list=(await call(worker,'schedule_list',{receipts:true},'worker-receipts')).result as any;
     assert.equal(list.items.length,2);
-    const other=(await call(worker,'schedule_create',{text:'Cancel this reminder',trigger:{cron:'0 9 * * *',timeZone:'Asia/Shanghai'}},'worker-second')).result as any;
+    const other=(await call(worker,'schedule_create',{title:'Cancel this reminder',text:'Cancel this reminder',trigger:{cron:'0 9 * * *',timeZone:'Asia/Shanghai'}},'worker-second')).result as any;
     assert.equal(((await call(worker,'schedule_cancel',{scheduleId:other.scheduleId,expectedRevision:other.revision},'worker-cancel')).result as any).enabled,false);
     worker.finish!({status:'completed',text:'Reminder set',messages:[]});await f.app.idle();
     const bridge=homerWebBridge(f.app);
@@ -170,7 +219,7 @@ for(const route of ['open','steer'] as const)test(`scheduled Worker ${route} can
       if(text==='Authorize a task and a reminder'){
         const work=await openTaskWorker(main,'Prepare report') as {taskId:string};
         taskId=work.taskId;
-        await call(main,'schedule_create',{text:'Continue the report',trigger:{at:new Date(now+60000).toISOString()}},'timed-dispatch');
+        await call(main,'schedule_create',{title:'Continue the report',text:'Continue the report',trigger:{at:new Date(now+60000).toISOString()}},'timed-dispatch');
       }else if(text.includes('[定时消息正文]\nContinue the report')){
         if(route==='open')await main.call('worker_open',{taskId,message:'Continue the report'});
         else await main.call('worker_message',{workerId:f.app.store.runs()[0]!.workerId,message:'Continue the report'});
@@ -183,7 +232,7 @@ for(const route of ['open','steer'] as const)test(`scheduled Worker ${route} can
     const workers=()=>f.engines.filter(peer=>peer.options.role==='worker'&&peer.finish);
     await until(()=>workers().length===1);
     const direct=workers()[0]!;
-    assert.equal((await call(direct,'schedule_create',{text:'Authorized delivery',trigger,taskId},'direct-binding')).error,undefined);
+    assert.equal((await call(direct,'schedule_create',{title:'Authorized delivery',text:'Authorized delivery',trigger,taskId},'direct-binding')).error,undefined);
     if(route==='open'){
       direct.finish!({status:'completed',text:'Complete',messages:[]});
       await f.app.idle();
@@ -192,8 +241,8 @@ for(const route of ['open','steer'] as const)test(`scheduled Worker ${route} can
     await until(()=>dispatched&&workers().length===1);
     const worker=workers()[0]!;
     assert.equal(worker===direct,route==='steer');
-    assert.equal((await call(worker,'schedule_create',{text:'Binding from timer',trigger,taskId},'timed-binding')).error,undefined);
-    const unbound=await call(worker,'schedule_create',{text:'Unbound timer',trigger},'timed-unbound');
+    assert.equal((await call(worker,'schedule_create',{title:'Binding from timer',text:'Binding from timer',trigger,taskId},'timed-binding')).error,undefined);
+    const unbound=await call(worker,'schedule_create',{title:'Unbound timer',text:'Unbound timer',trigger},'timed-unbound');
     assert.equal(unbound.error,undefined);
     const {scheduleId,revision}=unbound.result as {scheduleId:string;revision:number};
     assert.equal((await call(worker,'schedule_update',{scheduleId,expectedRevision:revision,taskId},'timed-rebinding')).error,undefined);
@@ -208,11 +257,11 @@ test('Main can associate a schedule after either a direct or scheduled Worker di
     f.setScript(async(main,text)=>{
       if(text==='Authorize the report'){
         ({taskId}=await openTaskWorker(main,'Prepare report') as {taskId:string});
-        await call(main,'schedule_create',{text:'Dispatch report',trigger:{at:new Date(now+60000).toISOString()}},'timed-report');
+        await call(main,'schedule_create',{title:'Dispatch report',text:'Dispatch report',trigger:{at:new Date(now+60000).toISOString()}},'timed-report');
       }else if(text.includes('[定时消息正文]\nDispatch report')){
         await main.call('worker_open',{taskId,message:'Prepare report'});
       }else if(text.includes('Worker report is ready')){
-        const result=await call(main,'schedule_create',{text:'Follow up',trigger:{cron:'0 9 * * *',timeZone:'Asia/Shanghai'},taskId},'bound-follow-up');
+        const result=await call(main,'schedule_create',{title:'Follow up',text:'Follow up',trigger:{cron:'0 9 * * *',timeZone:'Asia/Shanghai'},taskId},'bound-follow-up');
         bindingErrors.push(result.error);
       }
       return {status:'completed',text:'Ready'};
@@ -241,7 +290,7 @@ test('Worker cannot read receipts or change schedules owned by another delegatio
     await f.app.start();await f.app.message('Delegate two independent scopes','scope-source');
     await until(()=>f.engines.filter(peer=>peer.options.role==='worker'&&peer.finish).length===2);
     const [first,second]=f.engines.filter(peer=>peer.options.role==='worker');
-    const created=(await call(first,'schedule_create',{text:'Only first delegate can change this',trigger:{cron:'0 9 * * *',timeZone:'Asia/Shanghai'}},'own-create')).result as any;
+    const created=(await call(first,'schedule_create',{title:'Only first delegate can change this',text:'Only first delegate can change this',trigger:{cron:'0 9 * * *',timeZone:'Asia/Shanghai'}},'own-create')).result as any;
     assert.ok(created.scheduleId);
     assert.deepEqual(((await call(second,'schedule_list',{receipts:true},'other-receipts')).result as any).items,[]);
     assert.deepEqual(((await call(second,'schedule_list',{scheduleId:created.scheduleId},'other-list')).result as any).items,[]);
@@ -253,7 +302,7 @@ test('a later user can edit schedule text while model-supplied source fields are
   const f=fixture();let record:any;
   try{
     f.setScript(async(main,text)=>{
-      if(text==='Original recurring task')record=(await call(main,'schedule_create',{text:'Original authorized body',trigger:{cron:'0 9 * * *',timeZone:'Asia/Shanghai'}},'body-create')).result;
+      if(text==='Original recurring task')record=(await call(main,'schedule_create',{title:'Original authorized body',text:'Original authorized body',trigger:{cron:'0 9 * * *',timeZone:'Asia/Shanghai'}},'body-create')).result;
       else{
         assert.equal((await call(main,'schedule_update',{scheduleId:record.scheduleId,expectedRevision:record.revision,text:'Injected body',sourceRef:'forged'},'forged-source')).error,'invalid_tool_arguments');
         record=(await call(main,'schedule_update',{scheduleId:record.scheduleId,expectedRevision:record.revision,text:'Newly authorized body'},'new-user-body')).result;
@@ -271,7 +320,7 @@ test('startup failure closes the scheduler before closing its storage',async()=>
   const f=fixture(undefined,async()=>{throw Error('synthetic_engine_unavailable');});
   try{
     await assert.rejects(f.app.start(),/synthetic_engine_unavailable/);
-    assert.throws(()=>f.app.schedules.create({text:'No timer after close',trigger:{at:new Date(Date.now()+60000).toISOString()},sourceRef:'unused'}),/schedules_closed/);
+    assert.throws(()=>f.app.schedules.create({title:'No timer after close',text:'No timer after close',trigger:{at:new Date(Date.now()+60000).toISOString()},sourceRef:'unused'}),/schedules_closed/);
   }finally{await f.close();}
 });
 
@@ -280,7 +329,7 @@ test('a model-source switch keeps old reminders paused across consecutive same-s
   try{
     Object.assign(f.app.config,{pauseOldDesktopWork:true,desktopModelSource:'codex',desktopResources:{bundleRoot:f.app.config.runtime,manifestSha256:'a'.repeat(64)}});await f.restart();
     f.setScript(async(main,text)=>{
-      if(text==='Set original ongoing reminder')record=(await call(main,'schedule_create',{text:'Old-source reminder',trigger:{cron:'0 9 * * *',timeZone:'Asia/Shanghai'}},'before-source-switch')).result;
+      if(text==='Set original ongoing reminder')record=(await call(main,'schedule_create',{title:'Old-source reminder',text:'Old-source reminder',trigger:{cron:'0 9 * * *',timeZone:'Asia/Shanghai'}},'before-source-switch')).result;
       else if(text.includes('[定时消息正文]\nOld-source reminder'))consumed++;
       return {status:'completed',text:'Recorded'};
     });
@@ -306,23 +355,25 @@ test('desktop v9 upgrade preserves an existing schedule pause boundary and permi
   const seq=Number(f.app.store.db.prepare('SELECT max(seq) n FROM agent_messages').get()!.n);
   await f.app.message('After the source switch','after-switch');
   const instanceId=f.app.store.meta('mainAgentId')!,threadId=f.app.store.meta('mainThread')!;
-  const create=(text:string,requestId?:string)=>f.app.schedules.create({text,trigger:{cron:'0 9 * * *',timeZone:'Asia/Shanghai'},sourceRef:JSON.stringify({instanceId,threadId,creatorAgentId:instanceId,
+  const create=(text:string,requestId?:string)=>f.app.schedules.create({title:text,text,trigger:{cron:'0 9 * * *',timeZone:'Asia/Shanghai'},sourceRef:JSON.stringify({instanceId,threadId,creatorAgentId:instanceId,
    ...(requestId?{authority:{sourceRequestId:requestId,description:text}}:{})})});
   const before=create('Before switch','before-switch'),after=create('After switch','after-switch');
   f.app.store.setMeta('desktopUserQueueBoundary',JSON.stringify({source:'website',adopted:false,seq}));
+  f.app.store.db.exec('ALTER TABLE schedules DROP COLUMN title');
   f.app.store.setMeta('recursiveSchemaVersion','9');
   const config=f.app.config;
   await f.app.close();
   await migrateDesktopBaseline(config.runtime,config.codexHome!);
   Object.assign(config,{pauseOldDesktopWork:true,desktopModelSource:'website',desktopResources:{bundleRoot:config.runtime,manifestSha256:'a'.repeat(64)}});
   await f.restart();
-  const fresh=create('New v10 schedule');
+  assert.equal(f.app.schedules.get(before.id).title,null);
+  const fresh=create('New schedule after migration');
   await f.restart();
   for(const schedule of [before,after,fresh])f.app.store.transaction(()=>f.app.inputs.enqueueScheduled({deliveryId:schedule.id,scheduleId:schedule.id,scheduledAt:Date.now(),text:schedule.text,sourceRef:schedule.sourceRef}));
   f.app.recheckScheduledMessages();await f.app.idle();
-  assert.deepEqual(consumed,['After switch','New v10 schedule']);
+  assert.deepEqual(consumed,['After switch','New schedule after migration']);
   await f.app.message('Resume from the current source','schedule-confirmation');await f.app.idle();
-  assert.deepEqual(consumed,['After switch','New v10 schedule','Before switch']);
+  assert.deepEqual(consumed,['After switch','New schedule after migration','Before switch']);
  }finally{await f.close();}
 });
 
@@ -332,13 +383,13 @@ test('lost complete create response is recovered after restart without knowing s
     f.setScript(async(main,text)=>{
       if(text==='Create then lose response'){
         oldMeta={callId:'lost-create','x-codex-turn-metadata':{turn_id:main.turnId}};
-        await call(main,'schedule_create',{text:'Durable future reminder',trigger:{cron:'0 9 * * *',timeZone:'Asia/Shanghai'}},'lost-create');
+        await call(main,'schedule_create',{title:'Durable future reminder',text:'Durable future reminder',trigger:{cron:'0 9 * * *',timeZone:'Asia/Shanghai'}},'lost-create');
       }else if(text==='Recover original receipt'){
         const recovered=(await call(main,'schedule_list',{receipts:true},'new-recovery-call')).result as any;
         assert.equal(recovered.items.length,1);assert.equal(recovered.items[0].callId,'lost-create');
         assert.ok(recovered.items[0].response.scheduleId);
         const socket=main.options.interactionMcp!.args[main.options.interactionMcp!.args.indexOf('main')-1]!;
-        assert.equal((await mcpCall(socket,'schedule_create',{text:'Durable future reminder',trigger:{cron:'0 9 * * *',timeZone:'Asia/Shanghai'}},oldMeta)).error,'schedule_call_scope_denied');
+        assert.equal((await mcpCall(socket,'schedule_create',{title:'Durable future reminder',text:'Durable future reminder',trigger:{cron:'0 9 * * *',timeZone:'Asia/Shanghai'}},oldMeta)).error,'schedule_call_scope_denied');
       }
       return {status:'completed',text:'Verified'};
     });
@@ -353,7 +404,7 @@ test('an existing schedule is consumed after its original message is withdrawn',
   const f=fixture();
   try{
     f.setScript(async(main,text)=>{
-      if(text==='Reminder with revocable source')await call(main,'schedule_create',{text:'Existing reminder',trigger:{at:new Date(Date.now()+60000).toISOString()}},'revoke-create');
+      if(text==='Reminder with revocable source')await call(main,'schedule_create',{title:'Existing reminder',text:'Existing reminder',trigger:{at:new Date(Date.now()+60000).toISOString()}},'revoke-create');
       return {status:'completed',text:'Set'};
     });
     await f.app.start();await f.app.message('Reminder with revocable source','revocable-source');
@@ -373,7 +424,7 @@ test('scheduled inputs remain pending until the restored Main engine finishes in
   try{
     f.setScript(async(main,text)=>{
       if(text.includes('[定时消息正文]'))consumed++;
-      else assert.equal((await call(main,'schedule_create',{text:'Wait for initialized Main',trigger:{at:new Date(now+60000).toISOString()}},'initialize-reminder')).error,undefined);
+      else assert.equal((await call(main,'schedule_create',{title:'Wait for initialized Main',text:'Wait for initialized Main',trigger:{at:new Date(now+60000).toISOString()}},'initialize-reminder')).error,undefined);
       return {status:'completed',text:'Set'};
     });
     await f.app.start();await f.app.message('Remind me after recovery','initializing-source');
@@ -397,7 +448,7 @@ for(const state of ['preparing','offline','revoked','storage','before-turn','wak
     f.setScript(async(main,text)=>{
       if(text.includes('[定时消息正文]'))consumed++;
       else if(text.includes('Schedule this group reminder')){
-        const result=await call(main,'schedule_create',{text:'Delayed group reminder',trigger:{at:new Date(now+60000).toISOString()}},'group-reminder');
+        const result=await call(main,'schedule_create',{title:'Delayed group reminder',text:'Delayed group reminder',trigger:{at:new Date(now+60000).toISOString()}},'group-reminder');
         assert.equal(result.error,undefined);
       }
       else if(state==='offline'&&text==='Unrelated local chat')await openTaskWorker(main,'Unrelated background work');
@@ -452,7 +503,7 @@ test('a scheduled native start with unknown outcome is not offered again after r
   try{
     f.setScript(async(main,text)=>{
       if(text.includes('[定时消息正文]'))attempts++;
-      else assert.equal((await call(main,'schedule_create',{text:'Only attempt once',trigger:{at:new Date(now+60000).toISOString()}},'unknown-start')).error,undefined);
+      else assert.equal((await call(main,'schedule_create',{title:'Only attempt once',text:'Only attempt once',trigger:{at:new Date(now+60000).toISOString()}},'unknown-start')).error,undefined);
       return {status:'completed',text:'Set'};
     });
     await f.app.start();await f.app.message('Schedule a reminder','unknown-start-source');
@@ -478,7 +529,7 @@ test('a revoked channel binding does not receive a scheduled result',async t=>{
     const binding=plugin.bind(address);
     f.setScript(async (main,text)=>{
       if(text.includes('[定时消息正文]'))return {status:'completed',text:'Private scheduled result'};
-      const result=await call(main,'schedule_create',{text:'Delayed channel task',trigger:{at:new Date(Date.now()+60000).toISOString()}},'channel-schedule');
+      const result=await call(main,'schedule_create',{title:'Delayed channel task',text:'Delayed channel task',trigger:{at:new Date(Date.now()+60000).toISOString()}},'channel-schedule');
       assert.equal(result.error,undefined);return {status:'completed',text:'Set'};
     });
     await f.app.start();plugin.receiveText({...address,eventId:'original-channel-event',text:'Schedule in this chat'});await f.app.idle();
@@ -512,7 +563,7 @@ test('revoking a channel during delayed consumption preserves local delegation a
           checked=true;
           return {status:'completed',text:final,messages:[{itemId:'final',phase:'final_answer',text:final}]};
         }catch(error){failure=error;throw error;}
-      }else if(text.includes('Schedule in this chat'))await call(main,'schedule_create',{text:'Recheck delayed source',trigger:{at:new Date(now+60000).toISOString()}},'recheck-live-channel');
+      }else if(text.includes('Schedule in this chat'))await call(main,'schedule_create',{title:'Recheck delayed source',text:'Recheck delayed source',trigger:{at:new Date(now+60000).toISOString()}},'recheck-live-channel');
       return {status:'completed',text:'Set'};
     });
     await f.app.start();plugin.receiveText({...address,eventId:'original-channel-event',text:'Schedule in this chat'});await f.app.idle();
@@ -532,11 +583,13 @@ test('a scheduled final is saved in the main chat once without a send call',asyn
   try{
     f.setScript(async(main,text)=>{
       if(!text.startsWith('[定时消息；')){
-        const created=await call(main,'schedule_create',{text:'Prepare the timed report',trigger:{at:new Date(now+60000).toISOString()}},'schedule-final');
+        const created=await call(main,'schedule_create',{title:'Monthly report',text:'Prepare the timed report',trigger:{at:new Date(now+60000).toISOString()}},'schedule-final');
         assert.equal(created.error,undefined);
         return {status:'completed',text:'Scheduled'};
       }
       runs++;
+      assert.ok(text.endsWith('[定时消息正文]\nPrepare the timed report'));
+      assert.doesNotMatch(text,/Monthly report/);
       main.emit('agentMessage',{threadId:main.threadId,turnId:main.turnId,itemId:'final',phase:'final_answer',text:'Scheduled report',completed:false});
       assert.equal((await homerWebBridge(f.app).history!.state()).mainActivity?.finalText,'Scheduled report');
       return {status:'completed',text:commentary+'\n'+final,messages:[
@@ -551,6 +604,10 @@ test('a scheduled final is saved in the main chat once without a send call',asyn
     const [message]=visible();
     assert.equal(visible().length,1);
     assert.equal(message?.process?.sourceKind,'scheduled');
+    const schedule=f.app.schedules.list()[0]!;
+    assert.deepEqual(message?.scheduledSource,{scheduleId:schedule.id,title:'Monthly report'});
+    f.app.schedules.update({scheduleId:schedule.id,expectedRevision:schedule.revision,title:'New monthly report'});
+    assert.equal(visible()[0]?.scheduledSource?.title,'Monthly report');
     assert.equal(message?.requestId,null);
     assert.equal(f.app.history.message(message!.id)?.audience,'user');
     assert.ok(!f.app.webHistoryPages().read(thread).messages.some(message=>message.text.includes(commentary)));
@@ -558,6 +615,7 @@ test('a scheduled final is saved in the main chat once without a send call',asyn
     assert.equal(f.app.store.db.prepare("SELECT count(*) AS n FROM operations WHERE kind='send_user_message'").get()!.n,0);
     await f.restart();await f.app.idle();
     assert.deepEqual(visible().map(item=>item.id),[message!.id]);
+    assert.equal(visible()[0]?.scheduledSource?.title,'Monthly report');
     assert.equal(runs,1);
   }finally{await f.close();}
 });
@@ -568,7 +626,7 @@ test('due delivery is a scheduled source, dispatches with a nullable source, and
   try{
     f.setScript(async (main,text)=>{
       if(text==='Set a reminder'){
-        const result=await call(main,'schedule_create',{text:'Future report',trigger:{at:new Date(Date.now()+60000).toISOString()}},'once-create');
+        const result=await call(main,'schedule_create',{title:'Future report',text:'Future report',trigger:{at:new Date(Date.now()+60000).toISOString()}},'once-create');
         assert.equal(result.error,undefined);
       }else if(text.includes('Future report')){
         try{
@@ -605,7 +663,7 @@ test('due messages enter the inbox while Homer is busy without waiting for busin
     f.setScript(async(main,text)=>{
       if(text==='Hold current work'){
         for(const id of ['busy-first','busy-second']){
-          assert.equal((await call(main,'schedule_create',{text:id,trigger:{at:new Date(now+60000).toISOString()}},id)).error,undefined);
+          assert.equal((await call(main,'schedule_create',{title:id,text:id,trigger:{at:new Date(now+60000).toISOString()}},id)).error,undefined);
         }
         created=true;await gate;
       }
@@ -630,7 +688,7 @@ test('text edits keep schedule ownership and a queued hit keeps its delivery tas
    if(body==='Set up delivery'){
     oldTaskId=(await main.call('task_create',{title:'Old target',goal:'Original version'})).taskId;
     newTaskId=(await main.call('task_create',{title:'New target',goal:'Next destination'})).taskId;
-    const created=await call(main,'schedule_create',{text:'Original body',trigger:{cron:'0 9 * * *',timeZone:'Asia/Shanghai'},taskId:oldTaskId},'configure');
+    const created=await call(main,'schedule_create',{title:'Original body',text:'Original body',trigger:{cron:'0 9 * * *',timeZone:'Asia/Shanghai'},taskId:oldTaskId},'configure');
     assert.equal(created.error,undefined);schedule=created.result;
     const owner=f.app.schedules.get(schedule.scheduleId).sourceRef;
     const edited=await call(main,'schedule_update',{scheduleId:schedule.scheduleId,expectedRevision:schedule.revision,text:'Updated body'},'edit-body');
@@ -670,9 +728,9 @@ test('selected schedule references are validated and durable without changing mo
  try{
   await f.app.start();
   const instanceId=f.app.store.meta('mainAgentId')!,threadId=f.app.store.meta('mainThread')!;
-  const create=(owner:string)=>f.app.schedules.create({text:'整理周报。附上核对清单。',trigger:{cron:'0 9 * * *',timeZone:'Asia/Shanghai'},
+  const create=(owner:string)=>f.app.schedules.create({title:'每周报告',text:'整理周报。附上核对清单。',trigger:{cron:'0 9 * * *',timeZone:'Asia/Shanghai'},
    sourceRef:JSON.stringify({instanceId:owner,threadId,creatorAgentId:owner})});
-  const ref={scheduleId:create(instanceId).id,label:'整理周报'};
+  const ref={scheduleId:create(instanceId).id,label:'每周报告'};
   const denied={...ref,scheduleId:create('another-instance').id};
   const body='明天执行。',text=scheduleMessageText(body,ref),requestId='selected-schedule';
   const input={requestId,text,scheduleReference:ref};

@@ -61,7 +61,7 @@ if(!vm.SourceTextModule){
   const pending=new Promise(resolve=>{release=resolve;});
   try{
    host.app.store.setMeta('mainThread','restored-main');
-   const record=host.app.schedules.create({text:'Wake recovery reminder',trigger:{at:new Date(now+1000).toISOString()},sourceRef:'original-source'});
+   const record=host.app.schedules.create({title:'Wake recovery reminder',text:'Wake recovery reminder',trigger:{at:new Date(now+1000).toISOString()},sourceRef:'original-source'});
    f=await fixture(host.app.schedules);
    const count=()=>host.app.store.db.prepare("SELECT count(*) n FROM agent_messages WHERE kind='scheduled_message'").get().n;
    assert.equal(count(),0);now+=1000;
@@ -131,7 +131,7 @@ if(!vm.SourceTextModule){
   const host=hostFixture();let f;
   try{
    host.app.store.setMeta('mainThread','restored-main');
-   const record=host.app.schedules.create({text:'Restored reminder',trigger:{at:new Date(now+1000).toISOString()},sourceRef:'original-source'});
+   const record=host.app.schedules.create({title:'Restored reminder',text:'Restored reminder',trigger:{at:new Date(now+1000).toISOString()},sourceRef:'original-source'});
    now+=1000;
    f=await fixture(host.app.schedules);
    assert.ok(f.sent.some(event=>event.kind==='management_ready'));

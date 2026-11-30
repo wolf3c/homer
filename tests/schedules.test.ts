@@ -37,11 +37,11 @@ function fixture(initial='2026-11-12T00:00:00Z',path=':memory:') {
 
 test('one-time schedules normalize offset ISO and publish changes only after commit',async()=>{
   const f=fixture();try{
-    const schedule=f.transaction(()=>f.schedules.create({text:'Keep this\nmessage',trigger:{at:'2026-11-13T09:00:00+08:00'},sourceRef:'opaque source'}));
+    const schedule=f.transaction(()=>f.schedules.create({title:'Message reminder',text:'Keep this\nmessage',trigger:{at:'2026-11-13T09:00:00+08:00'},sourceRef:'opaque source'}));
     assert.ok('at' in schedule.trigger);assert.equal(schedule.trigger.at,'2026-11-13T01:00:00.000Z');
     assert.equal(schedule.nextFireAt,at('2026-11-13T01:00:00Z'));assert.equal(schedule.revision,1);
     assert.equal(f.changed,0);await flush();assert.equal(f.changed,1);
-    assert.throws(()=>f.transaction(()=>{f.schedules.create({text:'Rollback',trigger:{at:'2026-11-14T00:00:00Z'},sourceRef:'other'});throw Error('rollback');}),/rollback/);
+    assert.throws(()=>f.transaction(()=>{f.schedules.create({title:'Rollback',text:'Rollback',trigger:{at:'2026-11-14T00:00:00Z'},sourceRef:'other'});throw Error('rollback');}),/rollback/);
     await flush();assert.equal(f.changed,1);assert.equal(f.schedules.list().length,1);
     assert.equal(f.schedules.nearestFireAt(),schedule.nextFireAt);
   }finally{f.close();}
@@ -54,15 +54,16 @@ test('time and message trust boundaries reject invalid inputs without saving rul
       {at:'2027-02-29T01:00:00Z'}, {at:'2026-11-13T24:00:00Z'},
       {cron:'0 0 9 * * *',timeZone:'UTC'}, {cron:'0 0 * * *',timeZone:'Invalid/Zone'},
       {cron:'0 0 31 2 *',timeZone:'UTC'}, {cron:'@daily',timeZone:'UTC'},
-    ])assert.throws(()=>f.transaction(()=>f.schedules.create({text:'Message',trigger,sourceRef:'source'})),/schedule_/);
-    for(const text of ['', '   ', 'a'.repeat(16001)])assert.throws(()=>f.transaction(()=>f.schedules.create({text,trigger:{at:'2026-11-13T00:00:00Z'},sourceRef:'source'})),/schedule_text_invalid/);
+    ])assert.throws(()=>f.transaction(()=>f.schedules.create({title:'Message',text:'Message',trigger,sourceRef:'source'})),/schedule_/);
+    for(const text of ['', '   ', 'a'.repeat(16001)])assert.throws(()=>f.transaction(()=>f.schedules.create({title:'Reminder',text,trigger:{at:'2026-11-13T00:00:00Z'},sourceRef:'source'})),/schedule_text_invalid/);
+    for(const title of ['', '   ', 'a'.repeat(101), 'Bad\nTitle'])assert.throws(()=>f.schedules.create({title,text:'Message',trigger:{at:'2026-11-13T00:00:00Z'},sourceRef:'source'}),/schedule_title_invalid/);
     assert.equal(f.schedules.list().length,0);
   }finally{f.close();}
 });
 
 test('revision guards update and cancel while re-enabling computes future time',()=>{
   const f=fixture();try{
-    const first=f.transaction(()=>f.schedules.create({text:'Daily',trigger:{cron:'0 9 * * *',timeZone:'Asia/Shanghai'},sourceRef:'source'}));
+    const first=f.transaction(()=>f.schedules.create({title:'Daily',text:'Daily',trigger:{cron:'0 9 * * *',timeZone:'Asia/Shanghai'},sourceRef:'source'}));
     assert.equal(first.nextFireAt,at('2026-11-12T01:00:00Z'));
     assert.throws(()=>f.transaction(()=>f.schedules.update({scheduleId:first.id,expectedRevision:1})),/schedule_empty_update/);
     const cancelled=f.transaction(()=>f.schedules.cancel({scheduleId:first.id,expectedRevision:1}));
@@ -71,7 +72,7 @@ test('revision guards update and cancel while re-enabling computes future time',
     f.advance('2026-11-15T05:00:00Z');
     const resumed=f.transaction(()=>f.schedules.update({scheduleId:first.id,expectedRevision:2,enabled:true}));
     assert.equal(resumed.nextFireAt,at('2026-11-16T01:00:00Z'));assert.equal(resumed.revision,3);
-    const once=f.transaction(()=>f.schedules.create({text:'Once',trigger:{at:'2026-11-16T00:00:00Z'},sourceRef:'source'}));
+    const once=f.transaction(()=>f.schedules.create({title:'Once',text:'Once',trigger:{at:'2026-11-16T00:00:00Z'},sourceRef:'source'}));
     const off=f.transaction(()=>f.schedules.cancel({scheduleId:once.id,expectedRevision:1}));
     f.advance('2026-11-17T00:00:00Z');
     assert.throws(()=>f.transaction(()=>f.schedules.update({scheduleId:once.id,expectedRevision:off.revision,enabled:true})),/schedule_time_past/);
@@ -79,9 +80,24 @@ test('revision guards update and cancel while re-enabling computes future time',
   }finally{f.close();}
 });
 
+test('renaming an overdue schedule preserves its cursor across restart',()=>{
+  const f=fixture();try{
+    const first=f.schedules.create({title:'Old name',text:'Keep the original instructions',trigger:{cron:'* * * * *',timeZone:'UTC'},sourceRef:'source'});
+    f.advance('2026-11-12T00:01:30Z');
+    const renamed=f.schedules.update({scheduleId:first.id,expectedRevision:first.revision,title:'  New name  '});
+    assert.deepEqual(renamed,{...first,title:'New name',revision:2});
+    f.restart();
+    assert.equal(f.inbox().length,1);
+    assert.equal(f.inbox()[0]!.text,first.text);
+    assert.equal(f.inbox()[0]!.scheduledAt,first.nextFireAt);
+    f.restart();
+    assert.equal(f.inbox().length,1);
+  }finally{f.close();}
+});
+
 test('due one-time input commits with cursor once and leaves source opaque',()=>{
   const f=fixture();try{
-    const schedule=f.transaction(()=>f.schedules.create({text:'Deliver to Homer',trigger:{at:'2026-11-12T00:01:00Z'},sourceRef:'unchanged opaque source'}));
+    const schedule=f.transaction(()=>f.schedules.create({title:'Deliver to Homer',text:'Deliver to Homer',trigger:{at:'2026-11-12T00:01:00Z'},sourceRef:'unchanged opaque source'}));
     f.advance('2026-11-12T00:01:00Z');f.schedules.check();f.schedules.check();
     assert.equal(f.inbox().length,1);assert.equal(f.inbox()[0]!.text,'Deliver to Homer');assert.equal(f.inbox()[0]!.sourceRef,'unchanged opaque source');
     assert.equal(f.inbox()[0]!.scheduledAt,at('2026-11-12T00:01:00Z'));
@@ -92,7 +108,7 @@ test('due one-time input commits with cursor once and leaves source opaque',()=>
 
 test('restart catches only the latest missed recurring time and never replays accepted input',()=>{
   const f=fixture();try{
-    const daily=f.transaction(()=>f.schedules.create({text:'Daily',trigger:{cron:'0 9 * * *',timeZone:'Asia/Shanghai'},sourceRef:'source'}));
+    const daily=f.transaction(()=>f.schedules.create({title:'Daily',text:'Daily',trigger:{cron:'0 9 * * *',timeZone:'Asia/Shanghai'},sourceRef:'source'}));
     f.advance('2026-11-16T03:00:00Z');f.restart();
     assert.equal(f.inbox().length,1);assert.equal(f.inbox()[0]!.scheduledAt,at('2026-11-16T01:00:00Z'));
     assert.equal(f.schedules.get(daily.id).nextFireAt,at('2026-11-17T01:00:00Z'));assert.equal(f.schedules.get(daily.id).enabled,true);
@@ -113,15 +129,15 @@ test('calendar, day-or-week and daylight-saving boundaries follow pinned Croner 
     ['2026-11-01T05:45:00Z','*/30 * * * *','America/New_York','2026-11-01T06:00:00Z'],
   ];
   for(const [now,cron,timeZone,next] of cases){const f=fixture(now);try{
-    const schedule=f.transaction(()=>f.schedules.create({text:'Calendar',trigger:{cron,timeZone},sourceRef:'source'}));
+    const schedule=f.transaction(()=>f.schedules.create({title:'Calendar',text:'Calendar',trigger:{cron,timeZone},sourceRef:'source'}));
     assert.equal(schedule.nextFireAt,at(next),`${cron}, ${now}`);
   }finally{f.close();}}
 });
 
 test('corrupt rules are isolated at startup without delivery or blocking healthy rules',async()=>{
   const f=fixture();try{
-    const broken=f.transaction(()=>f.schedules.create({text:'Broken',trigger:{cron:'0 9 * * *',timeZone:'UTC'},sourceRef:'broken-source'}));
-    const healthy=f.transaction(()=>f.schedules.create({text:'Healthy',trigger:{at:'2026-11-12T00:01:00Z'},sourceRef:'source'}));
+    const broken=f.transaction(()=>f.schedules.create({title:'Broken',text:'Broken',trigger:{cron:'0 9 * * *',timeZone:'UTC'},sourceRef:'broken-source'}));
+    const healthy=f.transaction(()=>f.schedules.create({title:'Healthy',text:'Healthy',trigger:{at:'2026-11-12T00:01:00Z'},sourceRef:'source'}));
     f.db.prepare('UPDATE schedules SET trigger=? WHERE id=?').run('0 0 31 2 *',broken.id);
     f.schedules.start();const isolated=f.schedules.get(broken.id);
     assert.equal(isolated.enabled,true);assert.equal(isolated.nextFireAt,null);assert.equal(isolated.errorCode,'schedule_no_next_time');assert.equal(isolated.revision,2);
@@ -136,7 +152,7 @@ test('corrupt rules are isolated at startup without delivery or blocking healthy
 test('failed inbox append and failed COMMIT both roll back cursor and message together',()=>{
   for(const failure of ['append','commit'] as const){const f=fixture();try{
     const originalEnqueue=f.options.enqueue,originalTransaction=f.options.transaction;
-    const schedule=f.transaction(()=>f.schedules.create({text:'Atomic',trigger:{at:'2026-11-12T00:01:00Z'},sourceRef:'source'}));
+    const schedule=f.transaction(()=>f.schedules.create({title:'Atomic',text:'Atomic',trigger:{at:'2026-11-12T00:01:00Z'},sourceRef:'source'}));
     if(failure==='append')f.options.enqueue=input=>{originalEnqueue(input);throw Error('append failure after insert');};
     else {
       f.db.exec('PRAGMA foreign_keys=ON;CREATE TABLE parent(id INTEGER PRIMARY KEY);CREATE TABLE commit_guard(id INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED)');
@@ -151,7 +167,7 @@ test('failed inbox append and failed COMMIT both roll back cursor and message to
 
 test('capacity refusal is bounded and rotates past a full batch of rejected rules',async()=>{
   const f=fixture();try{
-    const schedules=f.transaction(()=>Array.from({length:40},(_,index)=>f.schedules.create({text:'Message '+index,trigger:{at:'2026-11-12T00:01:00Z'},sourceRef:'source'}))).sort((a,b)=>a.id.localeCompare(b.id));
+    const schedules=f.transaction(()=>Array.from({length:40},(_,index)=>f.schedules.create({title:'Message ',text:'Message '+index,trigger:{at:'2026-11-12T00:01:00Z'},sourceRef:'source'}))).sort((a,b)=>a.id.localeCompare(b.id));
     const rejected=new Set(schedules.slice(0,32).map(schedule=>schedule.id)),enqueue=f.options.enqueue;
     let attempts=0;f.options.enqueue=input=>{attempts++;if(rejected.has(input.scheduleId))throw Error('inbox_capacity');return enqueue(input);};
     f.schedules.start();await flush();f.advance('2026-11-12T00:01:00Z');f.schedules.check();
@@ -167,7 +183,7 @@ test('capacity refusal is bounded and rotates past a full batch of rejected rule
 test('empty idle hosts do not poll and close removes the single timer and observer',async()=>{
   const f=fixture();try{
     f.schedules.start();await flush();assert.equal(f.timers.size,0);
-    f.transaction(()=>f.schedules.create({text:'Future',trigger:{at:'2026-11-13T00:00:00Z'},sourceRef:'source'}));
+    f.transaction(()=>f.schedules.create({title:'Future',text:'Future',trigger:{at:'2026-11-13T00:00:00Z'},sourceRef:'source'}));
     await flush();assert.equal(f.timers.size,1);assert.equal([...f.timers.values()][0]!.delay,60000);
     f.schedules.check();f.schedules.check();assert.equal(f.timers.size,1);
     f.schedules.close();const changed=f.changed;assert.equal(f.timers.size,0);
@@ -177,9 +193,9 @@ test('empty idle hosts do not poll and close removes the single timer and observ
 
 test('future wake candidates bypass overdue cursors without changing delivery facts',()=>{
   const f=fixture();try{
-    const once=f.transaction(()=>f.schedules.create({text:'Past once',trigger:{at:'2026-11-12T00:01:00Z'},sourceRef:'source'}));
-    const recurring=f.transaction(()=>f.schedules.create({text:'Recurring',trigger:{cron:'*/5 * * * *',timeZone:'UTC'},sourceRef:'source'}));
-    const sooner=f.transaction(()=>f.schedules.create({text:'Sooner',trigger:{at:'2026-11-12T00:07:00Z'},sourceRef:'source'}));
+    const once=f.transaction(()=>f.schedules.create({title:'Past once',text:'Past once',trigger:{at:'2026-11-12T00:01:00Z'},sourceRef:'source'}));
+    const recurring=f.transaction(()=>f.schedules.create({title:'Recurring',text:'Recurring',trigger:{cron:'*/5 * * * *',timeZone:'UTC'},sourceRef:'source'}));
+    const sooner=f.transaction(()=>f.schedules.create({title:'Sooner',text:'Sooner',trigger:{at:'2026-11-12T00:07:00Z'},sourceRef:'source'}));
     f.advance('2026-11-12T00:06:00Z');const before=[once,recurring,sooner].map(s=>f.schedules.get(s.id));
     assert.equal(f.schedules.nearestFireAt(),once.nextFireAt);
     assert.equal(f.schedules.nearestFutureFireAt(),sooner.nextFireAt);
@@ -193,7 +209,7 @@ test('future wake candidates bypass overdue cursors without changing delivery fa
 
 test('early wake, clock jumps and repeated callbacks never deliver early or duplicate',async()=>{
   const f=fixture();try{
-    f.transaction(()=>f.schedules.create({text:'Minute',trigger:{cron:'* * * * *',timeZone:'UTC'},sourceRef:'source'}));
+    f.transaction(()=>f.schedules.create({title:'Minute',text:'Minute',trigger:{cron:'* * * * *',timeZone:'UTC'},sourceRef:'source'}));
     f.schedules.start();await flush();
     f.advance('2026-11-12T00:00:30Z');f.fire();assert.equal(f.inbox().length,0);assert.equal(f.timers.size,1);
     f.advance('2026-11-12T00:03:59.999Z');f.fire();assert.equal(f.inbox().length,1);assert.equal(f.inbox()[0]!.scheduledAt,at('2026-11-12T00:03:00Z'));
@@ -205,7 +221,7 @@ test('early wake, clock jumps and repeated callbacks never deliver early or dupl
 test('shared storage failure retains all rules and recovers through a bounded timer',async()=>{
   const f=fixture();try{
     const original=f.options.transaction;
-    const first=f.transaction(()=>f.schedules.create({text:'Storage',trigger:{at:'2026-11-12T00:01:00Z'},sourceRef:'source'}));
+    const first=f.transaction(()=>f.schedules.create({title:'Storage',text:'Storage',trigger:{at:'2026-11-12T00:01:00Z'},sourceRef:'source'}));
     f.schedules.start();await flush();f.advance('2026-11-12T00:01:00Z');
     f.options.transaction=()=>{throw Error('SQLITE_BUSY');};f.fire();
     assert.equal(f.schedules.get(first.id).errorCode,null);assert.equal(f.schedules.get(first.id).revision,1);assert.equal(f.inbox().length,0);
@@ -218,7 +234,7 @@ test('shared storage failure retains all rules and recovers through a bounded ti
 test('reentrant checks and a concurrent revision update cannot append a stale delivery',()=>{
   const f=fixture();try{
     const originalEnqueue=f.options.enqueue,originalTransaction=f.options.transaction;
-    const first=f.transaction(()=>f.schedules.create({text:'Old text',trigger:{at:'2026-11-12T00:01:00Z'},sourceRef:'old source'}));
+    const first=f.transaction(()=>f.schedules.create({title:'Old text',text:'Old text',trigger:{at:'2026-11-12T00:01:00Z'},sourceRef:'old source'}));
     f.advance('2026-11-12T00:01:00Z');let race=true;
     f.options.transaction=fn=>{
       if(race){race=false;originalTransaction(()=>f.schedules.update({scheduleId:first.id,expectedRevision:1,text:'New text',trigger:{at:'2026-11-12T00:02:00Z'},sourceRef:'new source'}));}
@@ -237,7 +253,7 @@ test('a committed delivery survives reopening SQLite after the wake-up response 
   const scratch=join(process.cwd(),'.codex/scratch');mkdirSync(scratch,{recursive:true});
   const dir=mkdtempSync(join(scratch,'schedules-restart-')),path=join(dir,'isolated.sqlite');let f=fixture(undefined,path);
   try{
-    const first=f.transaction(()=>f.schedules.create({text:'Committed before crash',trigger:{at:'2026-11-12T00:01:00Z'},sourceRef:'source'}));
+    const first=f.transaction(()=>f.schedules.create({title:'Committed before crash',text:'Committed before crash',trigger:{at:'2026-11-12T00:01:00Z'},sourceRef:'source'}));
     const original=f.options.transaction;f.options.transaction=fn=>{original(fn);throw Error('process exits after COMMIT, before wake');};
     f.advance('2026-11-12T00:01:00Z');f.schedules.check();const messageId=f.inbox()[0]!.messageId;
     f.close();f=fixture('2026-11-13T00:00:00Z',path);f.schedules.start();f.schedules.check();
@@ -247,7 +263,7 @@ test('a committed delivery survives reopening SQLite after the wake-up response 
 
 test('ongoing minute delivery retains accepted messages and resumes latest after capacity refusal',()=>{
   const f=fixture();try{
-    const first=f.transaction(()=>f.schedules.create({text:'Every minute',trigger:{cron:'* * * * *',timeZone:'UTC'},sourceRef:'source'}));
+    const first=f.transaction(()=>f.schedules.create({title:'Every minute',text:'Every minute',trigger:{cron:'* * * * *',timeZone:'UTC'},sourceRef:'source'}));
     const original=f.options.enqueue;let capacity=3;
     f.options.enqueue=input=>{if(f.inbox().length>=capacity)throw Error('inbox_capacity');return original(input);};
     for(const minute of ['01','02','03','04','05']){f.advance('2026-11-12T00:'+minute+':00Z');f.schedules.check();}
@@ -259,7 +275,7 @@ test('ongoing minute delivery retains accepted messages and resumes latest after
 
 test('corrupt due rules can be cancelled and invalid no-future replacement is rejected while disabled',()=>{
   const f=fixture();try{
-    const first=f.transaction(()=>f.schedules.create({text:'Will corrupt',trigger:{at:'2026-11-12T00:01:00Z'},sourceRef:'source'}));
+    const first=f.transaction(()=>f.schedules.create({title:'Will corrupt',text:'Will corrupt',trigger:{at:'2026-11-12T00:01:00Z'},sourceRef:'source'}));
     f.db.prepare('UPDATE schedules SET trigger=? WHERE id=?').run('invalid',first.id);
     f.advance('2026-11-12T00:01:00Z');f.schedules.check();
     assert.equal(f.schedules.get(first.id).errorCode,'schedule_time_invalid');assert.equal(f.inbox().length,0);

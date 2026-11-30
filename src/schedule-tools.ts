@@ -6,26 +6,35 @@ import {toolOperationId} from './recursive-tools.js';
 
 export type ScheduleSource={instanceId:string;threadId:string;creatorAgentId:string;authority?:Authority;deliveryTask?:{taskId:string;taskVersion:number;authority?:Authority}};
 type Caller={actor:Actor;source:ScheduleSource};
-const publicSchedule=({id,text,trigger,timeZone,enabled,nextFireAt,errorCode,revision,createdAt,updatedAt,sourceRef}:Schedule)=>{
+const publicSchedule=({id,title,text,trigger,timeZone,enabled,nextFireAt,errorCode,revision,createdAt,updatedAt,sourceRef}:Schedule)=>{
   const target=(JSON.parse(sourceRef) as ScheduleSource).deliveryTask;
-  return {scheduleId:id,text,trigger,timeZone,enabled,nextFireAt,errorCode,revision,createdAt,updatedAt,...(target?{taskId:target.taskId}:{})};
+  return {scheduleId:id,...(title===null?{}:{title}),text,trigger,timeZone,enabled,nextFireAt,errorCode,revision,createdAt,updatedAt,...(target?{taskId:target.taskId}:{})};
 };
 
 // Host-side authorization and original tool receipts; the scheduler never interprets a source.
 export class ScheduleTools{
   constructor(private store:Store,private schedules:Schedules,private validateSource:(source:ScheduleSource)=>void){}
-  private allowed(caller:Caller,ref:string){
+  private allowed(actor:Actor,ref:string){
     try{
       const source=JSON.parse(ref) as ScheduleSource;
-      if(caller.actor.runId&&source.creatorAgentId!==caller.actor.agentId)return false;
+      if(actor.runId&&source.creatorAgentId!==actor.agentId)return false;
       this.validateSource(source);return true;
     }catch{
       return false;
     }
   }
+  originalResponse(actor:Actor,name:string,operationId:string,hash:string):Record<string,unknown>|undefined{
+    const prior=this.store.db.prepare("SELECT kind,payloadHash,state,detailsJson,responseJson FROM operations WHERE actorAgentId=? AND scopeId='schedules' AND operationId=?").get(actor.agentId,operationId);
+    if(!prior)return;
+    if(prior.kind!==name||prior.payloadHash!==hash)throw Error('operation_payload_conflict');
+    if(!this.allowed(actor,JSON.parse(String(prior.detailsJson)).sourceRef))throw Error('schedule_scope_denied');
+    if(prior.state!=='confirmed'||!prior.responseJson)throw Error('operation_uncertain');
+    return JSON.parse(String(prior.responseJson));
+  }
   recordFailure(actor:Actor,name:string,callId:string,code:string,beforeWrite=false){
     if(name!=='schedule_create'&&name!=='schedule_update')return;
-    const status=beforeWrite||code.startsWith('schedule_')||code==='operation_payload_conflict'?'failed':'unknown';
+    const failed=code!=='operation_uncertain'&&(beforeWrite||code.startsWith('schedule_')||code==='operation_payload_conflict');
+    const status=failed?'failed':'unknown';
     try{
       this.store.db.prepare(`INSERT OR IGNORE INTO operations
         (id,actorAgentId,scopeId,operationId,kind,payloadHash,state,detailsJson,responseJson)
@@ -49,7 +58,7 @@ export class ScheduleTools{
         const ref=details?.sourceRef??row.sourceRef;
         const schedule=args.receipts===true?undefined:this.schedules.get(String(row.id));
         if(schedule&&args.enabled!==undefined&&schedule.enabled!==args.enabled)continue;
-        if(typeof ref!=='string'||!this.allowed(caller,ref))continue;
+        if(typeof ref!=='string'||!this.allowed(caller.actor,ref))continue;
         if(seen++<offset)continue;
         if(items.length===limit){more=true;break;}
         items.push(details?{operationKey:row.id,tool:row.kind,threadId:details.threadId,turnId:details.turnId,callId:details.callId,response:JSON.parse(String(row.responseJson))}:publicSchedule(schedule!));
@@ -58,18 +67,13 @@ export class ScheduleTools{
     }
     const operationId=toolOperationId(caller.actor,callId),hash=recursiveHash([name,args]);
     return this.store.transaction(()=>{
-      const prior=this.store.db.prepare("SELECT * FROM operations WHERE actorAgentId=? AND scopeId='schedules' AND operationId=?").get(caller.actor.agentId,operationId);
-      if(prior){
-        if(prior.kind!==name||prior.payloadHash!==hash)throw Error('operation_payload_conflict');
-        if(!this.allowed(caller,JSON.parse(String(prior.detailsJson)).sourceRef))throw Error('schedule_scope_denied');
-        if(!prior.responseJson)throw Error('operation_uncertain');
-        return JSON.parse(String(prior.responseJson));
-      }
+      const prior=this.originalResponse(caller.actor,name,operationId,hash);
+      if(prior)return prior;
       let schedule:Schedule;
-      if(name==='schedule_create')schedule=this.schedules.create({text:String(args.text),trigger:args.trigger as ScheduleTrigger,sourceRef:JSON.stringify(caller.source)});
+      if(name==='schedule_create')schedule=this.schedules.create({title:args.title as string,text:String(args.text),trigger:args.trigger as ScheduleTrigger,sourceRef:JSON.stringify(caller.source)});
       else{
         const previous=this.schedules.get(String(args.scheduleId));
-        if(!this.allowed(caller,previous.sourceRef))throw Error('schedule_scope_denied');
+        if(!this.allowed(caller.actor,previous.sourceRef))throw Error('schedule_scope_denied');
         const change={scheduleId:previous.id,expectedRevision:Number(args.expectedRevision)};
         if(name==='schedule_cancel')schedule=this.schedules.cancel(change);
         else if(name==='schedule_update'){
@@ -77,7 +81,7 @@ export class ScheduleTools{
           const sourceRef=caller.source.deliveryTask
             ?JSON.stringify({...JSON.parse(previous.sourceRef),deliveryTask:caller.source.deliveryTask})
             :undefined;
-          schedule=this.schedules.update({...change,text,trigger:args.trigger as ScheduleTrigger|undefined,enabled:args.enabled as boolean|undefined,sourceRef});
+          schedule=this.schedules.update({...change,title:args.title as string|undefined,text,trigger:args.trigger as ScheduleTrigger|undefined,enabled:args.enabled as boolean|undefined,sourceRef});
         }
         else throw Error('schedule_tool_denied');
       }

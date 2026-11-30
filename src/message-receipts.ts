@@ -56,7 +56,7 @@ export function withMessageReceipts(db:DatabaseSync,messages:readonly DisplayMes
   }else{
    if(result.operationKey!==row.id||!isScheduleId(result.scheduleId)||typeof result.text!=='string'||
       typeof row.sourceRef!=='string'||!visibleSchedule(row.sourceRef))continue;
-   receipt={key,kind:'schedule',status:row.kind==='schedule_create'?'已创建':'已更新',title:scheduleTitle(result.text),targetId:result.scheduleId};
+   receipt={key,kind:'schedule',status:row.kind==='schedule_create'?'已创建':'已更新',title:scheduleTitle(result.text,result.title),targetId:result.scheduleId};
   }
   const list=results.get(id)??[];
   list.push(receipt);results.set(id,list);

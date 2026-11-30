@@ -298,11 +298,11 @@ export class WebHistoryPages{
     AND o.actorAgentId='host' AND o.scopeId='scheduled-deliveries' AND o.kind='schedule_delivery' AND o.state='confirmed'
     AND json_extract(CASE WHEN json_valid(o.responseJson) THEN o.responseJson END,'$.messageId')=m.id`).all(...ids);
   for(const row of rows){
-   let payload:{threadId?:unknown;text?:unknown;scheduleId?:unknown;sourceRef?:unknown}|null;
+   let payload:{threadId?:unknown;text?:unknown;title?:unknown;scheduleId?:unknown;sourceRef?:unknown}|null;
    try{payload=JSON.parse(String(row.payloadJson));}catch{continue;}
    if(payload?.threadId!==threadId||typeof payload.sourceRef!=='string'||!this.canReadScheduleSource(payload.sourceRef))continue;
-   const {scheduleId,text}=payload;
-   sources.set(String(row.id),{title:scheduleTitle(typeof text==='string'?text:''),...(isScheduleId(scheduleId)?{scheduleId}:{})});
+   const {scheduleId,text,title}=payload;
+   sources.set(String(row.id),{title:scheduleTitle(typeof text==='string'?text:'',title),...(isScheduleId(scheduleId)?{scheduleId}:{})});
   }
   return sources;
  }

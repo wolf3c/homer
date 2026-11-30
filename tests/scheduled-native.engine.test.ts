@@ -27,8 +27,8 @@ test('pinned Main and Worker discover scheduled tools on old threads and authent
       const output=JSON.stringify(last.output);
       assert.doesNotMatch(output,/schedule_call_scope_denied|schedule_scope_denied|invalid_tool_arguments/);
       if(state.index===0){
-        const row=app!.store.db.prepare('SELECT id FROM schedules WHERE text=?').get(role+' native reminder');
-        assert.ok(row,'the real host must commit the native create');state.scheduleId=String(row.id);
+        const row=app!.store.db.prepare('SELECT id,title FROM schedules WHERE text=?').get(role+' native reminder');
+        assert.ok(row,'the real host must commit the native create');assert.equal(row.title,role+' reminder');state.scheduleId=String(row.id);
         assert.ok(output.includes(state.scheduleId));
       }else if(state.index===1||state.index===4){
         const operations=app!.store.db.prepare("SELECT id,kind,responseJson FROM operations WHERE scopeId='schedules' AND json_extract(responseJson,'$.scheduleId')=? ORDER BY rowid").all(state.scheduleId!);
@@ -50,7 +50,7 @@ test('pinned Main and Worker discover scheduled tools on old threads and authent
     const tools=JSON.stringify([...(payload.tools??[]),...(payload.input??[]).filter((item:any)=>item.type==='additional_tools').flatMap((item:any)=>item.tools??[])]),discovery=payload.input?.findLast((item:any)=>item.type==='tool_search_output');
     if(!tools.includes(name)&&!JSON.stringify(discovery??{}).includes(name))
       return {type:'tool_search_call',call_id:role+'-search-'+state.index,execution:'client',arguments:{query:name}};
-    const args=state.index===0?{text:role+' native reminder',trigger:{at:new Date(Date.now()+86_400_000).toISOString()}}
+    const args=state.index===0?{title:role+' reminder',text:role+' native reminder',trigger:{at:new Date(Date.now()+86_400_000).toISOString()}}
       :state.index===1||state.index===4?{receipts:true}
       :{scheduleId:state.scheduleId,expectedRevision:state.index===2?1:2,...(state.index===2?{text:role+' updated reminder'}:{})};
     state.callId=role+'-schedule-'+state.index;

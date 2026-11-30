@@ -47,13 +47,15 @@ test('same-instance unclaimed scheduled input survives desktop pause and claimed
   try{
     const enqueue=(f.inputs as any).enqueueScheduled;
     assert.equal(typeof enqueue,'function');
-    const id=f.store.transaction(()=>enqueue.call(f.inputs,delivery('due-a')));
-    assert.equal(f.store.transaction(()=>enqueue.call(f.inputs,delivery('due-a'))),id);
+    const id=f.store.transaction(()=>enqueue.call(f.inputs,{...delivery('due-a'),title:'Original title'}));
+    assert.equal(f.store.transaction(()=>enqueue.call(f.inputs,{...delivery('due-a'),title:'Changed name'})),id);
+    assert.throws(()=>f.store.transaction(()=>enqueue.call(f.inputs,{...delivery('due-a'),text:'Different body'})),/schedule_delivery_conflict/);
     const cutoff=Number(f.store.db.prepare('SELECT max(seq) n FROM agent_messages').get()!.n);
     assert.equal(new MainInputs(f.tasks,f.history,undefined,undefined,{pausedThroughSeq:cutoff,resumeScheduled:false}).claim([],'all'),undefined);
     const resumed=new MainInputs(f.tasks,f.history,undefined,undefined,{pausedThroughSeq:cutoff});
     const claimed=resumed.claim([],'all')!;
     assert.equal(claimed.origin,'scheduled');assert.equal(claimed.messageId,id);
+    assert.equal((claimed.payload as {title?:string}).title,'Original title');
     resumed.reconcile();
     assert.equal(resumed.claim([],'all'),undefined);
     assert.equal(f.store.db.prepare('SELECT state FROM agent_receipts WHERE messageId=?').get(id)!.state,'uncertain');

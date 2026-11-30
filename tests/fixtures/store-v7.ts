@@ -1,6 +1,6 @@
 // Frozen Store from c6f8fd21 src/store.ts; only dependency import paths relocated.
 import {CommittedDatabase} from '../../src/committed-database.js';
-import {SCHEDULE_SCHEMA} from '../../src/schedules.js';
+import {scheduleSchema} from '../../src/schedules.js';
 
 export const STORE_SCHEMA_VERSION='7';
 export const READABLE_STORE_SCHEMA_VERSIONS:readonly string[]=['6',STORE_SCHEMA_VERSION];
@@ -51,7 +51,7 @@ export class Store {
     CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT,runId TEXT REFERENCES runs(id),type TEXT NOT NULL,code TEXT,at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS requests(id TEXT PRIMARY KEY,hash TEXT NOT NULL,state TEXT NOT NULL,response TEXT,createdAt INTEGER NOT NULL);`);
    this.transaction(()=>{
-    this.db.exec(SCHEDULE_SCHEMA);
+    this.db.exec(scheduleSchema(false));
     if(this.meta('recursiveSchemaVersion')==='6')this.setMeta('recursiveSchemaVersion',STORE_SCHEMA_VERSION);
    });
   }catch(error){this.db.close();throw error;}

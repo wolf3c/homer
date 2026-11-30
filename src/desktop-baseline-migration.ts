@@ -91,16 +91,20 @@ export async function migrateDesktopBaseline(runtime:string,codexHome:string){
   if(meta('recursiveSchemaVersion')===STORE_SCHEMA_VERSION)return;
   if(existsSync(join(runtime,'cli.lock'))||existsSync(join(runtime,'gateway','cli.lock')))throw Error('desktop_run_review_required');
   if(meta('recursiveSchemaVersion')==='8')await migrateV8(db,codexHome);
-  if(meta('recursiveSchemaVersion')!=='9')throw Error('desktop_schema_incompatible');
+  const version=meta('recursiveSchemaVersion');
+  if(version!=='9'&&version!=='10')throw Error('desktop_schema_incompatible');
   db.exec('PRAGMA synchronous=FULL; BEGIN IMMEDIATE;');
   try{
-   const indexes=db.prepare("SELECT sql FROM sqlite_schema WHERE type='index' AND tbl_name='runs' AND sql IS NOT NULL ORDER BY name").all();
-   const columns=['rowid',...db.prepare('PRAGMA table_info(runs)').all().map(row=>'"'+String(row.name).replaceAll('"','""')+'"')].join(',');
-   db.exec(`CREATE TABLE runs_v10${RUN_COLUMNS};
-    INSERT INTO runs_v10(${columns}) SELECT ${columns} FROM runs;
-    DROP TABLE runs; ALTER TABLE runs_v10 RENAME TO runs;`);
-   for(const index of indexes)db.exec(String(index.sql));
-   if(db.prepare('PRAGMA foreign_key_check').get())throw Error('desktop_schema_incompatible');
+   if(version==='9'){
+    const indexes=db.prepare("SELECT sql FROM sqlite_schema WHERE type='index' AND tbl_name='runs' AND sql IS NOT NULL ORDER BY name").all();
+    const columns=['rowid',...db.prepare('PRAGMA table_info(runs)').all().map(row=>'"'+String(row.name).replaceAll('"','""')+'"')].join(',');
+    db.exec(`CREATE TABLE runs_v10${RUN_COLUMNS};
+     INSERT INTO runs_v10(${columns}) SELECT ${columns} FROM runs;
+     DROP TABLE runs; ALTER TABLE runs_v10 RENAME TO runs;`);
+    for(const index of indexes)db.exec(String(index.sql));
+    if(db.prepare('PRAGMA foreign_key_check').get())throw Error('desktop_schema_incompatible');
+   }
+   db.exec('ALTER TABLE schedules ADD COLUMN title TEXT');
    db.prepare("UPDATE meta SET value=? WHERE key='recursiveSchemaVersion'").run(STORE_SCHEMA_VERSION);
    db.exec('COMMIT');
   }catch(error){db.exec('ROLLBACK');throw error;}

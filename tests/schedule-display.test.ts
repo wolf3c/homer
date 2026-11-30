@@ -9,18 +9,22 @@ function fixture(){
  const db=new CommittedDatabase(':memory:');db.exec(SCHEDULE_SCHEMA+`;CREATE TABLE meta(key TEXT,value TEXT);INSERT INTO meta VALUES('mainAgentId','main');CREATE TABLE operations(id TEXT,actorAgentId TEXT,scopeId TEXT,kind TEXT,state TEXT,responseJson TEXT);CREATE TABLE agent_messages(id TEXT,senderAgentId TEXT,recipientAgentId TEXT,kind TEXT,operationKey TEXT,payloadJson TEXT);`);
  const now=Date.parse('2026-11-17T10:30:00+08:00'),schedules=new Schedules(db,{transaction:fn=>fn(),enqueue:()=>{throw Error('read_must_not_enqueue');},now:()=>now});
  const scope={threadId:'thread',readEpoch:'epoch',validateSource:(ref:string)=>{if(ref==='denied')throw Error('schedule_scope_denied');if(ref==='outage')throw Error('disk_failure');}};
- const create=(ref='main')=>schedules.create({text:'整理简报。完整说明\n'.repeat(50),trigger:{at:'2026-11-18T09:00:00+08:00'},sourceRef:ref});
+ const create=(ref='main')=>schedules.create({title:'每周简报',text:'整理简报。完整说明\n'.repeat(50),trigger:{at:'2026-11-18T09:00:00+08:00'},sourceRef:ref});
  const read=(input:any={readEpoch:'epoch',view:'list'})=>readScheduleDisplay(db,schedules,input,scope,now);
  return {db,schedules,scope,create,read,close(){schedules.close();db.close();}};
 }
 test('user read lists all authorized creators, filters before pagination, hides private fields and writes nothing',()=>{
  const f=fixture();try{
  const main=f.create(),worker=f.create('worker');f.create('denied');
+ f.db.prepare('UPDATE schedules SET title=NULL WHERE id=?').run(worker.id);
+ assert.equal(f.schedules.update({scheduleId:worker.id,expectedRevision:worker.revision,text:'改后的安排。其余内容'}).title,null);
  const changes=f.db.prepare('SELECT total_changes() n').get()!.n;
  const first=f.read({readEpoch:'epoch',view:'list',limit:1});assert.ok('items' in first);assert.equal(first.items.length,1);assert.equal(first.nextOffset,1);
  const second=f.read({readEpoch:'epoch',view:'list',limit:1,offset:1});assert.ok('items' in second);assert.equal(second.nextOffset,null);assert.deepEqual(new Set([...first.items,...second.items].map(x=>x.scheduleId)),new Set([main.id,worker.id]));
+ const titles=new Map([...first.items,...second.items].map(item=>[item.scheduleId,item.title]));
+ assert.equal(titles.get(main.id),'每周简报');assert.equal(titles.get(worker.id),'改后的安排');
  assert.equal('text' in first.items[0]!,false);assert.equal('sourceRef' in first.items[0]!,false);
- const detail=f.read({readEpoch:'epoch',view:'detail',scheduleId:main.id});assert.ok('item' in detail);assert.equal(detail.item.text,main.text);
+ const detail=f.read({readEpoch:'epoch',view:'detail',scheduleId:main.id});assert.ok('item' in detail);assert.equal(detail.item.title,main.title);assert.equal(detail.item.text,main.text);
  assert.equal(f.db.prepare('SELECT total_changes() n').get()!.n,changes);
  }finally{f.close();}
 });

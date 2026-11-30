@@ -125,7 +125,8 @@ export class MainInputs {
   }
   // The scheduler owns this transaction; a duplicate must succeed even at capacity.
   enqueueScheduled(delivery:ScheduleDelivery):string{
-    const operationId=delivery.deliveryId,hash=recursiveHash(delivery);
+    const {title:_title,...deliveryIdentity}=delivery;
+    const operationId=delivery.deliveryId,hash=recursiveHash(deliveryIdentity);
     const prior=this.db.prepare("SELECT payloadHash,responseJson FROM operations WHERE actorAgentId='host' AND scopeId='scheduled-deliveries' AND operationId=?").get(operationId);
     if(prior){if(prior.payloadHash!==hash)throw Error('schedule_delivery_conflict');return JSON.parse(String(prior.responseJson)).messageId;}
     const threadId=this.store.meta('mainThread');if(!threadId)throw Error('queue_thread_missing');

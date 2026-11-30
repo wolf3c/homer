@@ -1017,8 +1017,8 @@ export class Homer {
         }
         if(input.scheduleReference){
           const {scheduleId,label}=input.scheduleReference;
-          const schedule=this.store.db.prepare('SELECT text,sourceRef FROM schedules WHERE id=?').get(scheduleId);
-          if(!schedule||scheduleTitle(String(schedule.text))!==label||!this.visibleScheduleSource(String(schedule.sourceRef)))throw Error('schedule_reference_unavailable');
+          const schedule=this.store.db.prepare('SELECT title,text,sourceRef FROM schedules WHERE id=?').get(scheduleId);
+          if(!schedule||scheduleTitle(String(schedule.text),schedule.title)!==label||!this.visibleScheduleSource(String(schedule.sourceRef)))throw Error('schedule_reference_unavailable');
         }
         for(const reference of referencesOf(input))this.validateResourceReference(this.store.meta('mainThread')!,input,reference);
         if(input.interactionId&&this.interactions.inspect(input.interactionId).state!=='pending_user')throw Error('interaction_not_waiting_user');
@@ -2789,19 +2789,25 @@ export class Homer {
     const identity=await this.scheduleCalls.authenticate(engine,name,args,meta,guard);
     const definition=SCHEDULE_TOOLS.find(tool=>tool.name===name);if(!definition)throw Error('schedule_tool_denied');
     const actor={...(slot?this.workerActor(slot):this.mainActor()),threadId:identity.threadId,turnId:identity.turnId};
+    const scheduleArgs=object(args);
     let beforeWrite=true;
     try{
-      validateToolArguments(args,definition.inputSchema);
+      // A confirmed legacy create can be replayed with its original untitled arguments.
+      const prior=name==='schedule_create'&&!Object.hasOwn(scheduleArgs,'title')
+        ?this.scheduleTools.originalResponse(actor,name,toolOperationId(actor,identity.callId),recursiveHash([name,scheduleArgs]))
+        :undefined;
+      if(!prior)validateToolArguments(args,definition.inputSchema);
       const run=slot?this.tasks.run(slot.id):undefined;
       const source:ScheduleSource={instanceId:this.store.meta('mainAgentId')!,threadId:this.store.meta('mainThread')!,creatorAgentId:actor.agentId};
-      const taskId=object(args).taskId;
+      const taskId=scheduleArgs.taskId;
       if(typeof taskId==='string'){
         if(run&&taskId!==run.taskId)throw Error('schedule_scope_denied');
         const task=run?this.tasks.guard(actor):this.tasks.visibleTask(actor,taskId);
         source.deliveryTask={taskId:task.id,taskVersion:run?.version??task.headVersion};
       }
+      if(prior)return prior;
       beforeWrite=false;
-      return this.scheduleTools.handle({actor,source},name,object(args),identity.callId);
+      return this.scheduleTools.handle({actor,source},name,scheduleArgs,identity.callId);
     }catch(error){
       this.scheduleTools.recordFailure(actor,name,identity.callId,engineError(error),beforeWrite);
       throw error;
