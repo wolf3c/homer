@@ -1,14 +1,14 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import {isDraftImageReference,parseResourceReference,parseResourceReferences,referencesOf,resourceHasComment,type ResourceReference} from './preview-reference.js';
-import { messageQuoteText,previewQuoteText,sourceQuoteText } from './message-quote.js';
+import { messageQuoteText,previewQuoteText,sourceQuoteText,quoteContent } from './message-quote.js';
 import type { AttachmentRef,MediaView } from './media-store.js';
 import {hidesReservedReply,isHostAnswer,nativeAnswerItems} from './conversation-projection.js';
 import { messageLinks, type MessageSource } from './message-links.js';
 import {isScheduleId,scheduleMessageBody,type ScheduleReference} from './schedule-reference.js';
 export type MessageToolActivity = { id: string; label: string; status: 'running' | 'completed' | 'failed' | 'blocked' };
 
-export type MessageQuote = { messageId: string; text: string; itemIds?:string[]; position?:import('./preview-reference.js').PreviewTextAnchor & {sourceHash:string} };
+export type MessageQuote = { messageId: string; text: string; whole?:true; itemIds?:string[]; position?:import('./preview-reference.js').PreviewTextAnchor & {sourceHash:string} };
 function quotePosition(value:unknown,text:string):MessageQuote['position']{
  if(value===undefined)return;
  if(!value||typeof value!=='object'||Array.isArray(value))throw Error('invalid_quote');
@@ -95,6 +95,7 @@ export function conversationInput(value: unknown): ConversationInput {
   if(taskReference&&(input.interactionId!==undefined||input.questionAnswers!==undefined))throw Error('invalid_task_reference');
   const validQuote = (quote: unknown): quote is MessageQuote => !!quote && typeof quote === "object" &&
     typeof (quote as MessageQuote).messageId === "string" && /^[\w:-]{1,100}$/.test((quote as MessageQuote).messageId) &&
+    ((quote as MessageQuote).whole===undefined||(quote as MessageQuote).whole===true) &&
     typeof (quote as MessageQuote).text === "string" && !!(quote as MessageQuote).text.trim() &&
     ((quote as MessageQuote).itemIds===undefined||(Array.isArray((quote as MessageQuote).itemIds)&&!!(quote as MessageQuote).itemIds!.length&&(quote as MessageQuote).itemIds!.length<=200&&new Set((quote as MessageQuote).itemIds).size===(quote as MessageQuote).itemIds!.length&&(quote as MessageQuote).itemIds!.every(id=>typeof id==='string'&&id.length>0&&id.length<=512)));
   if (input.quote !== undefined && (input.quotes !== undefined || !validQuote(input.quote))) throw new Error("invalid_quote");
@@ -107,7 +108,7 @@ export function conversationInput(value: unknown): ConversationInput {
   if(resourceReference&&isDraftImageReference(resourceReference))throw Error('invalid_resource_reference');
   const resourceReferences=input.resourceReferences===undefined?undefined:parseResourceReferences(input.resourceReferences);
   const references=referencesOf({resourceReference,resourceReferences});
-  const quotes = input.quotes?.map(({ messageId, text, annotation,itemIds,position }) => ({ messageId, text, annotation,...(itemIds?{itemIds:[...itemIds]}:{}),...(position!==undefined?{position:quotePosition(position,text)}:{}) }));
+  const quotes = input.quotes?.map(({ messageId, text, annotation,itemIds,position,whole }) => ({ messageId, text, annotation,...(whole?{whole}:{}),...(itemIds?{itemIds:[...itemIds]}:{}),...(position!==undefined?{position:quotePosition(position,text)}:{}) }));
   if(input.attachments!==undefined&&(!Array.isArray(input.attachments)||input.attachments.some(ref=>!ref||!/^asset-[a-f0-9-]{36}$/.test(ref.assetId)||!Number.isSafeInteger(ref.revision)||ref.revision<1)))throw Error('invalid_attachments');
   const attachments=input.attachments?.map(({assetId,revision})=>({assetId,revision}));
   if(resourceReferences&&attachments&&new Set(attachments.map(ref=>JSON.stringify([ref.assetId,ref.revision]))).size!==attachments.length)throw Error('invalid_attachments');
@@ -123,7 +124,7 @@ export function conversationInput(value: unknown): ConversationInput {
     questionAnswers=Object.fromEntries(Object.entries(answers).sort(([a],[b])=>a<b?-1:a>b?1:0).map(([id,list])=>[id,[...list]]));
   }
   return { requestId: input.requestId, text: input.text,...(scheduleReference?{scheduleReference}:{}),...(taskReference?{taskReference}:{}),...(resourceReference?{resourceReference}:{}),...(resourceReferences?{resourceReferences}:{}),
-    ...(input.quote ? { quote: { messageId: input.quote.messageId, text: input.quote.text,...(input.quote.itemIds?{itemIds:[...input.quote.itemIds]}:{}),...(input.quote.position!==undefined?{position:quotePosition(input.quote.position,input.quote.text)}:{}) } } : {}),
+    ...(input.quote ? { quote: { messageId: input.quote.messageId, text: input.quote.text,...(input.quote.whole?{whole:input.quote.whole}:{}),...(input.quote.itemIds?{itemIds:[...input.quote.itemIds]}:{}),...(input.quote.position!==undefined?{position:quotePosition(input.quote.position,input.quote.text)}:{}) } } : {}),
     ...(quotes?.length ? { quotes } : {}), ...(attachments?.length?{attachments}:{}), ...(input.interactionId ? { interactionId: input.interactionId } : {}),...(questionAnswers?{questionAnswers}:{}) };
 }
 
@@ -301,7 +302,7 @@ export class ConversationHistory {
   accept(threadId: string, value: ConversationInput, options: AcceptOptions = {}) {
     const input = conversationInput(value);
     if (options.source !== undefined && !/^[a-z][a-z0-9_:-]{1,100}$/.test(options.source)) throw new Error("invalid_input_source");
-    const hash = createHash("sha256").update(JSON.stringify([input.text, input.quotes ? { quotes: input.quotes } : input.quote ?? null, input.interactionId ?? null, ...(options.source ? [options.source] : []),...(options.optionId?[{optionId:options.optionId}]:[]),...(input.attachments? [{attachments:input.attachments}]:[]),...(input.questionAnswers?[{questionAnswers:input.questionAnswers}]:[]),...(input.resourceReference?[{resourceReference:input.resourceReference}]:[]),...(input.resourceReferences?[{resourceReferences:input.resourceReferences}]:[]),...(input.taskReference?[{taskReference:input.taskReference}]:[])])).digest("hex");
+    const hash = createHash("sha256").update(JSON.stringify([input.text, input.quotes ? { quotes: input.quotes.map(quoteContent) } : input.quote ? quoteContent(input.quote) : null, input.interactionId ?? null, ...(options.source ? [options.source] : []),...(options.optionId?[{optionId:options.optionId}]:[]),...(input.attachments? [{attachments:input.attachments}]:[]),...(input.questionAnswers?[{questionAnswers:input.questionAnswers}]:[]),...(input.resourceReference?[{resourceReference:input.resourceReference}]:[]),...(input.resourceReferences?[{resourceReferences:input.resourceReferences}]:[]),...(input.taskReference?[{taskReference:input.taskReference}]:[])])).digest("hex");
     const persist = (receipt: ConversationReceipt) => {
       const result: unknown = options.persist?.(receipt);
       if (result && typeof (result as PromiseLike<unknown>).then === "function") throw new Error("accept_hook_must_be_synchronous");

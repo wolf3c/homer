@@ -180,19 +180,24 @@ try{
    await f.app.idle();
    checks.push({width,fixed:true,patchAndRawReopen:true,formats:true,submission:true});
 
+   const historyCard='.preview-reference[aria-label="review.patch"]';
+   const historyNote=historyCard+' li:nth-of-type(6) .annotation-excerpt-action';
+   await activate(historyNote);
+   await until(()=>{
+    const row=document.querySelector('[data-preview-diff-row="1:204"]'),body=document.querySelector('[data-slot=canvas-split-body]');
+    return row&&body.scrollTop>0&&row.getBoundingClientRect().bottom<=innerHeight;
+   });
+   const historyHighlighted=()=>[...CSS.highlights.values()].some(h=>[...h].some(range=>range.toString()==='新增行 505'));
+   assert.equal(await ev(()=>!!document.querySelector('.annotation-comment-form')),false);
+   assert.equal(await ev(historyHighlighted),true);
+   await activate(historyCard+' .annotation-source-action');
+   await until('!!document.querySelector("#canvas-panel")&&!('+historyHighlighted+')()');
+   await page.screenshot('diff-history-cleared-'+width+'.png');
+   await close();
+
    if(width===1440){
     await page.command('Page.addScriptToEvaluateOnNewDocument',{source:'window.homerBrowserPreview={list:async()=>[],onChanged:()=>()=>{},onShow:()=>()=>{}};'});
     await page.navigate();await until(()=>!!document.querySelector(`[data-conversation-message="source-live-patch"] a`));
-    const historyNote='.preview-reference:has([title="review.patch"]) button:nth-of-type(6)';
-    await activate(historyNote);
-    await until(()=>{
-     const row=document.querySelector('[data-preview-diff-row="1:204"]'),body=document.querySelector('[data-slot=canvas-split-body]');
-     return row&&body.scrollTop>0&&row.getBoundingClientRect().bottom<=innerHeight;
-    });
-    assert.equal(await ev(()=>!!document.querySelector('.annotation-comment-form')),false);
-    assert.equal(await ev(()=>[...CSS.highlights.values()].some(h=>[...h].some(range=>range.toString()==='新增行 505'))),true);
-    await page.screenshot('diff-history-1440.png');
-    await close();
     await activate('[data-conversation-message="source-live-patch"] a');
     await until(()=>!!document.querySelector('[data-preview-text=diff]'));
     await select(removal,'same 😀');await note('换版保留原注');await close();

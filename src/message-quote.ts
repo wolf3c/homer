@@ -23,6 +23,8 @@ export function messageQuoteText(markdown:string):string{
 export function previewMathText(value:string,display:boolean):string{
  return display?`$$\n${value}\n$$`:`$${value}$`;
 }
+export function quoteContent<T extends {whole?:true}>({whole:_,...quote}:T):Omit<T,'whole'>{return quote;}
+
 export function previewQuoteText(markdown:string):string{
  return visibleMarkdown(fromMarkdown(markdown,{extensions:[gfm(),math()],mdastExtensions:[gfmFromMarkdown(),mathFromMarkdown()]}));
 }

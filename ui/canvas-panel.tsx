@@ -12,7 +12,7 @@ import {FileIcon,PanelRight,XIcon} from 'lucide-react';
 import {createPortal} from 'react-dom';
 import type {Annotation} from './vendor/agentation-3.1.2/index.mjs';
 import {previewAnnotations,type PreviewSource} from '../src/preview-reference';
-import type {PreviewRequest,WebPreviewSource} from './preview-reference';
+import {imageNotes,type PreviewRequest,type WebPreviewSource} from './preview-reference';
 import {Component,lazy,Suspense,useEffect,useLayoutEffect,useMemo,useRef,useState,type RefObject,type ReactNode} from 'react';
 import {connectionFetch,mobileView} from './web-connection-client';
 import {htmlPreviewShell} from '../src/html-preview';
@@ -348,12 +348,15 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
   const htmlKey=source?referenceKey({kind:'web',source}):'';
   const textReference=referencesOf(draft).find(r=>r.kind==='text'&&source&&referenceKey(r)===referenceKey({kind:'text',source}));
   const imageReference=Object.values(draft.preparingImages??{}).find(r=>source&&referenceKey(r)===referenceKey({kind:'image',source}))??referencesOf(draft).find(r=>r.kind==='image'&&source&&referenceKey(r)===referenceKey({kind:'image',source}));
-  const historicImage=annotationFocus?.history?.kind==='image'&&annotationFocus.key===noteKey?annotationFocus.history:undefined;
+  const imageHistory=annotationFocus?.history?.kind==='image'?annotationFocus.history:undefined;
+  const historicImage=imageHistory&&annotationFocus?.key===noteKey?imageHistory:undefined;
   const savedCount=referencesOf(draft).find(r=>r.kind==='web'&&referenceKey(r)===htmlKey)?.annotations?.length??0;
   const focusId=annotationFocus&&source&&[referenceKey({kind:isImageSource()?'image':'text',source}),htmlKey].includes(annotationFocus.key)?annotationFocus.id:undefined;
+  const historicImageNotes=historicImage?imageNotes(historicImage):[];
+  const imageHistoryFocus=historicImageNotes.find(note=>note.id===focusId)?.id;
   const historyText=focusId&&annotationFocus?.history?.kind==='text'?annotationFocus.history.annotations?.find(note=>note.id===focusId):undefined;
   const focusedText=historyText??(textReference?.kind==='text'?textReference.annotations?.find(note=>note.id===focusId):undefined);
-  useEffect(()=>{if(annotationFocus&&source&&!focusId&&!(file?.mime==='text/html'&&window.homerBrowserPreview))setNotice('当前预览无法准确定位这条批注，原摘录与备注已保留。');},[annotationFocus?.nonce,source]);
+  useEffect(()=>{if(annotationFocus&&source&&(!focusId||imageHistory&&!imageHistoryFocus)&&!(file?.mime==='text/html'&&window.homerBrowserPreview))setNotice('当前预览无法准确定位这条批注，原摘录与备注已保留。');},[annotationFocus?.nonce,source,focusId,imageHistory,imageHistoryFocus]);
   function isImageSource(){return !!file&&file.mime.startsWith('image/');}
   useEffect(()=>{if(focusId&&!focusedText&&file?.mime==='text/html'&&!runtime)setNotice('已打开来源；点击“批注”后定位这条网页批注。');},[focusId,annotationFocus?.nonce,runtime]);
   function stopHtmlAnnotation(error=false){
@@ -600,15 +603,15 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
       </div>:
       isMarkdown?<div data-preview-text="markdown" className="markdown canvas-markdown"><ReactMarkdown remarkPlugins={[remarkGfm,remarkMath,remarkPreviewMath]} rehypePlugins={markdownLinePlugin?[markdownLinePlugin,rehypeKatex]:[rehypeKatex]} urlTransform={(url,key)=>key==='href'&&source&&canOpenLinks&&isMessageFileLink(url)?url:defaultUrlTransform(url)} components={previewMarkdownComponents}>{file.text}</ReactMarkdown></div>:
       isText?rawText:
-      imagePreview?isImage&&referencesEnabled&&source&&imageFile&&imageActions?<Suspense fallback={<p role="status">加载图片批注器…</p>}><ImageAnnotation preview onLoadError={onImageError} initialEnabled={false} readOnly={!!historicImage} key={file.url} url={file.url} title={source.title} actions={imageActions} control={imageControl}
-        notes={historicImage?.annotations??(imageReference?.kind==='image'?imageReference.annotations??[{id:'legacy-image-region',region:imageReference.region,comment:imageReference.comment}]:[])}
+      imagePreview?isImage&&referencesEnabled&&source&&imageFile&&imageActions?<Suspense fallback={<p role="status">加载图片批注器…</p>}><ImageAnnotation preview onLoadError={onImageError} initialEnabled={false} readOnly={!!imageHistory} key={file.url} url={file.url} title={source.title} actions={imageActions} control={imageControl}
+        notes={imageHistory?historicImageNotes:imageReference?.kind==='image'?imageNotes(imageReference):[]}
         onSave={(annotations,size,isCurrent)=>onReference({kind:'image',source,...size,annotations},annotationDraft.imageFile(noteKey,imageFile),isCurrent)}
         onRemove={id=>{
           if(source.kind==='message-file'&&imageReference?.kind==='image'&&(imageReference.annotations?.length??1)===1){
             return onReference({kind:'image',source,width:imageReference.width,height:imageReference.height,annotations:[]});
           }
           annotationDraft.remove(noteKey,id);
-        }} focusAnnotation={historicImage?undefined:focusId} focusRequest={annotationFocus?.nonce}/></Suspense>:<PreviewImageViewport key={file.url} actions={imageActions}><ImageRoot className="canvas-image-root"><ImagePreview draggable={false} onStatusChange={status=>{if(status==='error')onImageError();}} src={file.url} alt={local?file.name:artifact?.title??'成果图片'}/></ImageRoot></PreviewImageViewport>:
+        }} focusAnnotation={imageHistory?undefined:focusId} readOnlyHighlight={imageHistoryFocus} focusRequest={annotationFocus?.nonce}/></Suspense>:<PreviewImageViewport key={file.url} actions={imageActions}><ImageRoot className="canvas-image-root"><ImagePreview draggable={false} onStatusChange={status=>{if(status==='error')onImageError();}} src={file.url} alt={local?file.name:artifact?.title??'成果图片'}/></ImageRoot></PreviewImageViewport>:
       file.mime==='application/pdf'?<iframe title="PDF 成果" src={file.url+(localFile?'#toolbar=0':'')}/>:null}
     </>:<p className="canvas-note">从对话中选择网页或成果进行预览。</p>}
     {hasFrame&&<div className="canvas-frame-exit"><p className="canvas-note">预览内部的快捷键由网页处理，可用 Tab 移到“收起预览”按钮。</p><button type="button" onClick={onClose}>收起预览</button></div>}

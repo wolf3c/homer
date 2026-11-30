@@ -14,6 +14,8 @@
 
 [文本预览统一批注](preview-architecture.md#文本预览统一批注)已进入隔离源码候选，覆盖 UTF-8 正文、Markdown 与 HTML 源码、彩色和原文补丁。验证范围及待验平台见正文。
 
+2026-11-30 [对话批注与引用卡统一展示](preview-architecture.md#对话批注与引用卡统一展示)已通过 v12 合成 Demo 评审。实施方案复用现有网页批注卡和输入框紧凑引用卡，已补齐旧单框图片、网页标题重开授权及队列 API 兼容验收。已确认「事件引用」指现有事项引用，直接复用输入框的事项引用卡。隔离源码候选已实现，定向验证范围见正文。独立代码复核通过，安装版及配对真机验收待进行。
+
 2026-11-24 Preview 的[源码语法着色](preview-architecture.md#源码预览语法着色方案)已复用现有 `highlight.js` 和主题，叠加[目标行定位](preview-architecture.md#文件链接的源码行定位)。隔离 macOS Electron 宽窄窗及宿主权限、快照回归通过。本机 0.1.24（build 312）早于两项能力，安装版待验。
 
 2026-11-25 [工作状态与 Preview 三栏](preview-architecture.md#工作状态与-preview-三栏)已接入固定 300 CSS px 与 700 CSS px 下限，隔离 Chrome 及 macOS Electron 验证通过，安装版和移动真机待验。

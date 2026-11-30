@@ -76,8 +76,7 @@
 .web-annotation-source>svg{flex:none;margin-top:2px;color:var(--muted)}
 .web-annotation-source>div,.web-annotation-reference li>div{flex:1;min-width:0}
 .web-annotation-title{font-weight:650}
-.web-annotation-host,.web-annotation-count,.web-annotation-element{font-size:12px;color:var(--muted)}
-.web-annotation-count{flex:none;white-space:nowrap}
+.web-annotation-element,.annotation-source-hint{font-size:12px;color:var(--muted)}
 .web-annotation-reference ol{list-style:none;margin:0;padding:0 11px}
 .web-annotation-reference li{padding:9px 0 10px}
 .web-annotation-reference li+li{border-top:1px solid var(--line)}
@@ -85,7 +84,22 @@
 .web-annotation-element{padding-left:7px;border-left:2px solid var(--strong-line)}
 .web-annotation-comment{margin:4px 0 0;font-size:14px;line-height:1.55}
 .web-annotation-element,.web-annotation-comment{white-space:pre-wrap}
-.preview-reference [data-slot=quote-block-text].resource-annotations-text{display:block;white-space:pre-wrap;-webkit-line-clamp:unset;line-clamp:unset;max-height:220px;overflow:auto;font-style:normal}
+.annotation-row{position:relative;display:flex;gap:8px;align-items:flex-start}
+.annotation-row-text{flex:1;min-width:0}
+.annotation-clip{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.web-annotation-element small{display:block}
+.annotation-source-action,.annotation-excerpt-action{border:0;background:none;padding:0;text-align:left;color:inherit;max-width:100%;cursor:pointer}
+.annotation-source-action{text-decoration:underline;text-decoration-color:var(--strong-line);text-underline-offset:3px}
+.annotation-excerpt-action:hover{text-decoration:underline}
+.annotation-top-image,.annotation-source-hint{padding:9px 11px;border-bottom:1px solid var(--line)}
+.annotation-row>.annotation-web-thumbnail{width:clamp(64px,20%,96px);flex:none;aspect-ratio:auto;max-height:none}
+.annotation-row>.annotation-web-thumbnail:is(:empty,:has(>.media-preview-placeholder)){position:absolute;width:1px;height:1px;max-height:none;visibility:hidden}
+.annotation-web-frame{position:relative;border:1px solid var(--strong-line);border-radius:6px;overflow:hidden}
+.annotation-web-frame img{display:block;width:100%;height:auto}
+.annotation-web-frame>.image-reference-regions,.aui-image-zoom-framed>.image-reference-regions{display:block}
+.annotation-web-frame .image-reference-region>span{display:none}
+.image-history-highlight{position:absolute;pointer-events:none;outline:2px solid var(--focus);background:color-mix(in srgb,var(--focus) 18%,transparent);border-radius:2px}
+
 .text-annotation-editor{max-width:var(--available-width);max-height:var(--available-height);overflow:auto;overscroll-behavior:contain;border:0;border-radius:16px;padding:0;background:transparent}
 
 
@@ -188,9 +202,9 @@
 @media (pointer:coarse){.composer-context .annotation-chip-remove{min-width:44px;min-height:44px}.composer-context .annotation-chip-open{min-height:44px}}
 
 /* The sent reference uses the same card in a vertical bubble. */
-.user-message-bubble>.schedule-chip{align-self:flex-start}
-.user-message-bubble>.schedule-chip>.annotation-chip-open{align-self:stretch;border-radius:6px;cursor:default}
-.user-message-bubble>.schedule-chip>button.annotation-chip-open{cursor:pointer}
+.user-message-bubble>.reference-card-compact{align-self:flex-start}
+.user-message-bubble>.reference-card-compact>.annotation-chip-open{align-self:stretch;border-radius:6px;cursor:default}
+.user-message-bubble>.reference-card-compact>button.annotation-chip-open{cursor:pointer}
 
 /* Retain the assistant-ui attachment tile and surface its name. */
 .composer-context .context-attachment-item{display:flex;align-items:center;gap:8px;padding:4px 7px}

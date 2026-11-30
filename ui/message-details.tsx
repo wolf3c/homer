@@ -128,7 +128,7 @@ function RuntimeMessageActions({message,write,busy,notice,onNotice,showTimestamp
     const parts=message.finalAnswers,selected=parts?sourceQuote(parts):{text:previewQuoteText(message.text)},text=selected.text.trim();
     if(!text){onNotice('本条消息没有可引用的正文。');return;}
     if(!canQuote())return;
-    appendQuote({messageId:message.id,text,...('itemIds' in selected&&selected.itemIds.length&&parts?.every(part=>part.turnId&&part.itemId)?{itemIds:selected.itemIds}:{})});
+    appendQuote({messageId:message.id,text,whole:true,...('itemIds' in selected&&selected.itemIds.length&&parts?.every(part=>part.turnId&&part.itemId)?{itemIds:selected.itemIds}:{})});
     onNotice(!!parts&&'itemIds' in selected&&parts.length>selected.itemIds.length?'正文较长，已引用可核验的前段。':'');
     window.getSelection()?.removeAllRanges();focusInput();
   }

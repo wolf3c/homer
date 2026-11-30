@@ -9,12 +9,18 @@ import {isolatedChrome} from './web-history-browser-cdp.mjs';
 const destination=resolve(process.env.HOMER_BROWSER_EVIDENCE??'.codex/scratch/message-actions-20261023/browser');
 const webDir=resolve(process.env.HOMER_COMPONENT_BUILD??process.env.HISTORY_FOLLOWUP_BUILD??'.codex/scratch/message-actions-20261023/candidate-web');
 mkdirSync(destination,{recursive:true});
-let earlier,releaseBefore;
+let earlier,releaseBefore,screenshotReads=0,httpFailures=0,decodeFailures=0,recoveredReads=0,recoverScreenshot=false;
 const sampleImage=readFileSync('assets/branding/odysseus-20261030/homer-odysseus-256.png');
 const fixture=await composerFixture({
  webDir,beforeDir:webDir,branding:resolve('assets/branding/odysseus-20261030/homer-odysseus-256.png'),
  resource(req,res,url){
-  if(url.pathname!=='/api/media/web-mixed/asset-00000000-0000-0000-0000-000000000001/1'){res.writeHead(404).end();return;}
+  if(!/^\/api\/media\/web-mixed\/asset-00000000-0000-0000-0000-00000000000[1345]\/1$/.test(url.pathname)){res.writeHead(404).end();return;}
+  if(url.pathname.endsWith("0003/1"))screenshotReads++;
+  if(url.pathname.endsWith("0004/1")){
+   if(!recoverScreenshot){httpFailures++;res.writeHead(404).end();return;}
+   recoveredReads++;
+  }
+  if(url.pathname.endsWith("0005/1")){decodeFailures++;res.writeHead(200,{'Content-Type':'image/png'}).end('invalid PNG');return;}
   res.writeHead(200,{'Content-Type':'image/png'}).end(sampleImage);
  },
  historyBefore:()=>earlier?'group-before':null,
@@ -357,11 +363,13 @@ try{
    }
    const original=message('web-original','assistant','普通引用原文');
    const image={assetId:'asset-00000000-0000-0000-0000-000000000001',revision:1};
+   const beforeScreenshots=screenshotReads;
+   const screenshot={...image,assetId:'asset-00000000-0000-0000-0000-000000000003',width:256,height:256};
    const mixed={...message('web-mixed','user','请修改套餐页。'),
-    quotes:[{messageId:original.id,text:original.text,annotation:'沿用原名。'}],
-    resourceReferences:[...webRefs,{kind:'image',source:{kind:'draft-image'},image,width:256,height:256,
+    quotes:[{messageId:original.id,text:original.text,annotation:'',whole:true},{messageId:original.id,text:original.text,annotation:'沿用原名。'}],
+    resourceReferences:[{...webRefs[0],annotations:webRefs[0].annotations.map((note,i)=>({...note,screenshot:{...screenshot,region:{x:20+i*80,y:20,width:30,height:30}}}))},webRefs[1],{kind:'image',source:{kind:'draft-image'},image,width:256,height:256,
      annotations:[{id:'region',region:{x:0,y:0,width:20,height:20},comment:'保留图注。'}]}],
-    media:[{...image,kind:'image',state:'ready',mime:'image/png',size:sampleImage.length,filename:'截图.png'},
+    media:[{...image,kind:'image',state:'ready',mime:'image/png',size:sampleImage.length,filename:'截图.png'},{...screenshot,kind:'image',state:'ready',mime:'image/png',size:sampleImage.length,filename:'网页截图.png'},
      {assetId:'asset-00000000-0000-0000-0000-000000000002',revision:1,kind:'file',state:'ready',mime:'text/csv',size:10,filename:'套餐名称.csv'}],
    };
    const legacy={...message('web-legacy','user','先处理历史备注。'),resourceReference:{...webRefs[0],annotations:webRefs[0].annotations.map(note=>({...note,id:'legacy-note'}))}};
@@ -369,17 +377,17 @@ try{
    await page.command('Page.reload');
    const mixedRow='#message-web-mixed';
    await wait(()=>!!document.querySelector('#message-web-mixed'));
-   await check('web annotations use separate static groups in the ordinary bubble',()=>{
-    const groups=[...document.querySelectorAll('#message-web-mixed .web-annotation-reference')];
-    return groups.length===2&&groups.every(group=>group.querySelector('.web-annotation-title')?.textContent==='套餐页'&&!group.querySelector('a, button, summary, [tabindex]'))&&groups[0].querySelectorAll('ol > li').length===2&&groups[1].querySelectorAll('ol > li').length===1&&groups[1].querySelector('.web-annotation-host')?.textContent==='plans.example';
+   await check('web annotations keep separate source groups and only available actions',()=>{
+    const groups=[...document.querySelectorAll('#message-web-mixed .web-annotation-card')];
+    return groups.length===2&&groups.every(group=>group.querySelector('.web-annotation-title')?.textContent==='套餐页'&&!group.querySelector('.annotation-source-action, summary'))&&groups[0].querySelectorAll('ol > li').length===2&&groups[1].querySelectorAll('ol > li').length===1&&!groups[1].querySelector('[role=button]');
    });
-   const shown=await page.evaluate(()=>[...document.querySelectorAll('#message-web-mixed .web-annotation-reference li')].map(item=>[
+   const shown=await page.evaluate(()=>[...document.querySelectorAll('#message-web-mixed .web-annotation-card li')].map(item=>[
     item.querySelector('.web-annotation-element').textContent,item.querySelector('.web-annotation-comment').textContent,
    ]));
    assert.deepEqual(shown,[['开始试用',longRemark],['自动续费','说明取消规则。'],['企业版','写明回复时间。']]);
    await check('legacy and current web notes retain selectable text, list semantics and wrapping',()=>{
-    const legacy=document.querySelector('#message-web-legacy .web-annotation-reference');
-    const lists=[...document.querySelectorAll('#message-web-mixed .web-annotation-reference ol')];
+    const legacy=document.querySelector('#message-web-legacy .web-annotation-card');
+    const lists=[...document.querySelectorAll('#message-web-mixed .web-annotation-card ol')];
     const note=lists[0].querySelector('.web-annotation-comment');
     const range=document.createRange(),selection=window.getSelection();
     range.selectNodeContents(note);selection.removeAllRanges();selection.addRange(range);
@@ -397,14 +405,76 @@ try{
    await page.evaluate(()=>window.__copyMode='success');
    await press(page,mixedRow+' [aria-label="复制"]');
    await wait(()=>window.__copies.at(-1)?.text==='请修改套餐页。');
-   await page.evaluate(()=>document.querySelector('#message-web-mixed .message-quote-source').scrollIntoView({block:'start'}));
-   await page.screenshot('web-annotations-'+width+'.png');
-   await page.evaluate(()=>document.querySelector('#message-web-mixed .message-quote-source').focus());
-   await key(page,'Tab');
-   await check('Tab skips the static web notes',()=>!document.activeElement.closest('.web-annotation-reference'));
+   await page.evaluate(()=>document.querySelector('#message-web-mixed .reference-card-compact').scrollIntoView({block:'start'}));
+   await page.screenshot('web-annotations-'+width+'-light.png');
+   await page.command('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:'dark'}]});
+   await wait(()=>document.documentElement.dataset.theme==='dark');
+   await check('dark annotations fit inside the viewport',()=>document.documentElement.scrollWidth<=innerWidth);
+   await page.screenshot('web-annotations-'+width+'-dark.png');
+   await page.command('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:'light'}]});
+   await wait(()=>document.querySelectorAll('#message-web-mixed .annotation-web-thumbnail [role=button]').length===2);
+   assert.equal(screenshotReads-beforeScreenshots,1,'two screenshot rows share one media request in the card');
+   for(const index of [0,1]){
+    await page.evaluate(`document.querySelectorAll('#message-web-mixed .annotation-web-thumbnail [role=button]')[${index}].focus()`);
+    await key(page,'Enter');
+    await wait(()=>!!document.querySelector('.aui-image-zoom-framed .image-reference-region'));
+    const frames=await page.evaluate(()=>[...document.querySelectorAll('.aui-image-zoom-framed .image-reference-region')].map(box=>box.textContent));
+    assert.deepEqual(frames,[String(index+1)]);
+    if(index===1){
+     await wait(()=>getComputedStyle(document.querySelector('[data-slot=image-zoom-overlay]')).opacity==='1');
+     await page.screenshot('web-zoom-'+width+'.png');
+    }
+    await key(page,'Escape');
+    await wait(()=>!document.querySelector('.aui-image-zoom-framed')&&document.activeElement.closest('.annotation-web-thumbnail'));
+   }
+   await check('whole card precedes the fragment card',()=>{
+    const bubble=document.querySelector('#message-web-mixed .user-message-bubble');
+    const children=[...bubble.children];
+    return children.findIndex(x=>x.textContent.includes('消息引用'))<children.findIndex(x=>x.querySelector('.message-quote-source'));
+   });
    await press(page,mixedRow+' .message-quote-source');
    await wait(()=>document.activeElement?.id==='message-web-original');
    checks.push({width,label:'ordinary quote keyboard navigation and whole-message copy preserve their behavior'});
+   if(width===1440){
+    const notes=mixed.resourceReferences[0].annotations;
+    const broken=[4,5].map((suffix,index)=>({...notes[index],id:'unavailable-'+suffix,comment:'截图不可用时保留备注 '+suffix,
+     screenshot:{...screenshot,assetId:screenshot.assetId.slice(0,-1)+suffix,region:notes[index].screenshot.region}}));
+    const separated={...mixed,resourceReferences:[{...mixed.resourceReferences[0],annotations:[
+     {...notes[0],comment:'长备注\n'.repeat(140)},notes[1],...broken]}],
+     media:[...mixed.media,...broken.map(({screenshot})=>({...screenshot,kind:'image',state:'ready',mime:'image/png',size:10,filename:'不可用.png'}))]};
+    const startReads=screenshotReads,startHttpFailures=httpFailures,startDecodeFailures=decodeFailures;
+    fixture.reset({messages:[original,separated],features:{draftUpload:true,taskOverview:false,previewReferenceCollections:2}});
+    await page.command('Page.reload');
+    await wait(()=>!!document.querySelector('#message-web-mixed .web-annotation-card li'));
+    await page.evaluate(()=>document.querySelector('#message-web-mixed .web-annotation-card li').scrollIntoView({block:'start'}));
+    await wait(()=>!!document.querySelector('#message-web-mixed .web-annotation-card li:first-child [role=button]'));
+    assert.equal(screenshotReads-startReads,1);
+    await page.evaluate(()=>document.querySelector('#message-web-mixed .web-annotation-card li:nth-child(2)').scrollIntoView({block:'center'}));
+    await wait(()=>!!document.querySelector('#message-web-mixed .web-annotation-card li:nth-child(2) [role=button]'));
+    assert.equal(screenshotReads-startReads,1,'distant rows share the same retained screenshot load');
+    await wait(()=>[...document.querySelectorAll('#message-web-mixed .web-annotation-card li:nth-child(n+3) .annotation-web-thumbnail')].every(node=>node.matches(':empty')));
+    assert.ok(httpFailures>startHttpFailures&&decodeFailures>startDecodeFailures);
+    await check('HTTP and decoding failures preserve the full-width annotation copy',()=>{
+     const rows=[...document.querySelectorAll('#message-web-mixed .web-annotation-card li:nth-child(n+3)')];
+     return rows.length===2&&rows.every(row=>{
+      const thumb=row.querySelector('.annotation-web-thumbnail');
+      const content=row.querySelector('.annotation-row-text');
+      return thumb&&getComputedStyle(thumb).position==='absolute'&&content.getBoundingClientRect().width===row.querySelector('.annotation-row').getBoundingClientRect().width&&row.textContent.includes('截图不可用时保留备注');
+     });
+    });
+    const startRecovered=recoveredReads;
+    recoverScreenshot=true;
+    try {
+     for(let visit=0;visit<2;visit++){
+      await page.evaluate(()=>document.querySelector('#message-web-mixed .web-annotation-card li').scrollIntoView({block:'start'}));
+      await wait(()=>!document.querySelector('#message-web-mixed .web-annotation-card li:nth-child(2) [role=button]'));
+      await page.evaluate(()=>document.querySelector('#message-web-mixed .web-annotation-card li:nth-child(3)').scrollIntoView({block:'center'}));
+      await wait(()=>!!document.querySelector('#message-web-mixed .web-annotation-card li:nth-child(3) [role=button] img')?.naturalWidth);
+      assert.equal(recoveredReads-startRecovered,1,'the failed read retries on re-entry, then the successful result remains shared');
+     }
+    } finally {recoverScreenshot=false;}
+    checks.push({width,label:'failed screenshot retries after viewport re-entry and retains the successful load'});
+   }
    if(width===1440){
     earlier=Array.from({length:5},(_,i)=>message('web-older-'+i,'assistant','更早的消息 '+i));
     releaseBefore=undefined;

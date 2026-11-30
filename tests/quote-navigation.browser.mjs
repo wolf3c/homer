@@ -44,7 +44,7 @@ try{
    await page.evaluate(()=>{const a=document.querySelector('#message-quoted .message-quote-source'),r=document.createRange();r.selectNodeContents(a.querySelector('[data-slot="quote-block-text"]'));getSelection().removeAllRanges();getSelection().addRange(r);a.click();});
    await check('copy selection in the excerpt remains at the quote',()=>getSelection().anchorNode.parentElement.closest('[data-conversation-message]').id==='message-quoted');
    await page.evaluate(()=>getSelection().removeAllRanges());
-   await press(page,'#message-quoted .message-quote-source:nth-of-type(5)');
+   await press(page,'#message-quoted .message-quote-source[aria-label="查看引用 5 的原消息"]');
    await wait(()=>document.querySelector('.history-navigation')?.textContent.includes('暂无法准确定位'));
    await check('legacy source still navigates with a clear exact-range limitation',()=>document.activeElement.id==='message-current-source'&&document.querySelector('#message-quoted').textContent.includes('旧引用摘录'));
    await click(page,5);await wait(()=>document.querySelector('.history-navigation')?.textContent.includes('暂无法准确定位'));
@@ -111,7 +111,7 @@ try{
   await press(page,'.message-quote-editor [aria-label="删除此批注"]');
   await wait(()=>!document.querySelector('.annotation-chip-open'));
   await check('deleting a quote returns to the editor without clearing the draft',()=>document.activeElement.matches('.aui-lexical-input')&&document.activeElement.innerText==='保留主草稿继续输入');
-  await press(page,'#message-quoted .message-quote-source:nth-of-type(5)');
+  await press(page,'#message-quoted .message-quote-source[aria-label="查看引用 5 的原消息"]');
   await wait(()=>document.activeElement.id==='message-current-source');
   await check('keyboard navigation focuses the source without a decorative line or native outline',()=>{const style=getComputedStyle(document.activeElement);return style.outlineStyle==='none'&&style.boxShadow==='none';});
   await page.screenshot('legacy-quote-source-focus.png');

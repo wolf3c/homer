@@ -76,10 +76,10 @@ try{
    await page.reload();await page.waitForFunction(()=>document.querySelectorAll('.image-reference-image').length===2);
    await page.locator('.thread-viewport').hover();await page.mouse.wheel(0,-10000);
    await page.waitForFunction(()=>{const e=document.querySelector('.image-reference-image'),img=e?.querySelector('img'),r=e?.getBoundingClientRect();return r?.top>=0&&r.top<innerHeight/2&&img?.naturalWidth===960&&!img.classList.contains('invisible');});
-   await check('exact identities pair once; missing or different revisions keep all notes',()=>document.querySelectorAll('.message-attachment').length===4&&document.body.textContent.includes('缺图仍保留批注')&&document.body.textContent.includes('修订不符仍保留批注')&&document.querySelector('.image-reference-comment').textContent.includes('保留原始换行'));
-   const layout=await page.locator('.image-reference-layout').first().evaluate(e=>{const image=e.querySelector('.image-reference-image').getBoundingClientRect(),notes=e.querySelector('.image-reference-notes').getBoundingClientRect();return {right:image.right,bottom:image.bottom,left:notes.left,top:notes.top};});
-   assert.ok(width===1440?layout.left>=layout.right:layout.top>=layout.bottom,'wide layout is side by side; narrow layout puts notes below');
-   assert.equal(await page.locator('.image-reference-comment').first().textContent(),note);checks.push({width,label:'full ordered notes use side-by-side or stacked layout'});
+   await check('exact identities pair once; missing or different revisions keep all notes',()=>document.querySelectorAll('.message-attachment').length===4&&document.body.textContent.includes('缺图仍保留批注')&&document.body.textContent.includes('修订不符仍保留批注')&&document.querySelector('.image-reference .web-annotation-comment').textContent.includes('保留原始换行'));
+   const layout=await page.locator('.image-reference').first().evaluate(e=>{const image=e.querySelector('.image-reference-image').getBoundingClientRect(),notes=e.querySelector('ol').getBoundingClientRect();return {right:image.right,bottom:image.bottom,left:notes.left,top:notes.top};});
+   assert.ok(layout.top>=layout.bottom,'image stays above its notes at every width');
+   assert.equal(await page.locator('.image-reference .web-annotation-comment').first().textContent(),note);checks.push({width,label:'full ordered notes stay below the source image'});
    await check('paired images keep their natural ratio and numbered regions',()=>{const e=document.querySelector('.image-reference-image'),img=e.querySelector('img'),r=img.getBoundingClientRect();return Math.abs(r.width/r.height-960/540)<.01&&e.querySelectorAll('.image-reference-region').length===2&&getComputedStyle(e.querySelector('.image-reference-regions')).display!=='none';});
    await check('annotated screenshot has no source or AX disclosure in the bubble',()=>[...document.querySelectorAll('.image-reference')].every(e=>!e.textContent.match(/截图来源与区域|窗口文字|批注截图中的 AX 摘录/)));
    await page.screenshot({path:join(destination,'image-annotations-'+width+'.png')});
@@ -87,7 +87,7 @@ try{
    const portraitImage=portraitFrame.locator('img');
    assert.ok(await portraitImage.evaluate(e=>{const r=e.getBoundingClientRect();return Math.abs(r.width/r.height-540/960)<.01;}));
    await check('AX-only references keep text and an unpaired image',()=>document.querySelectorAll('.message-attachments .message-attachment').length===2&&document.body.textContent.includes('原窗口文字摘录'));
-   await check('images and notes stay inside the viewport',()=>document.documentElement.scrollWidth<=innerWidth&&[...document.querySelectorAll('.image-reference-image,.image-reference-notes')].every(e=>{const r=e.getBoundingClientRect();return r.left>=0&&r.right<=innerWidth;}));
+   await check('images and notes stay inside the viewport',()=>document.documentElement.scrollWidth<=innerWidth&&[...document.querySelectorAll('.image-reference-image,.image-reference ol')].every(e=>{const r=e.getBoundingClientRect();return r.left>=0&&r.right<=innerWidth;}));
    assert.deepEqual(fixture.received.denied,[]);
    fixture.reset({features:{draftUpload:true,taskOverview:false},messages:[message([media(ids[5])],[ref(5,1500,300)])]});
    await page.reload();
@@ -98,7 +98,7 @@ try{
     const e=document.querySelector('.image-reference-image'),img=e.querySelector('img').getBoundingClientRect(),region=e.querySelector('.image-reference-region').getBoundingClientRect();
     return Math.max(Math.abs(region.x-img.x-img.width*.1),Math.abs(region.y-img.y-img.height*.2),Math.abs(region.width-img.width*.25),Math.abs(region.height-img.height*.25))<1;
    });
-   await check('annotation comments retain primary message typography',()=>[...document.querySelectorAll('.image-reference-comment')].every(e=>getComputedStyle(e).fontSize==='16px'));
+   await check('annotation comments retain primary message typography',()=>[...document.querySelectorAll('.image-reference .web-annotation-comment')].every(e=>getComputedStyle(e).fontSize===getComputedStyle(document.querySelector('.web-annotation-comment')).fontSize));
    await page.screenshot({path:join(destination,'image-annotations-ultrawide-'+width+'.png')});
    const longId='asset-00000000-0000-4000-8000-000000000099';
    const longBytes=await page.evaluate(()=>{const c=document.createElement('canvas');c.width=600;c.height=4000;const x=c.getContext('2d');x.fillStyle='#eee9db';x.fillRect(0,0,600,4000);x.fillStyle='#30382d';x.font='36px sans-serif';x.fillText('Synthetic long image',20,80);return c.toDataURL('image/png').split(',')[1];});
@@ -109,16 +109,21 @@ try{
    const longFrame=page.locator('.image-reference-image');await longFrame.scrollIntoViewIfNeeded();await page.waitForFunction(()=>{const i=document.querySelector('.image-reference-image img');return i?.naturalHeight===4000&&!i.classList.contains('invisible');});
    for(const zoom of [1,1.25]){
     await page.evaluate(z=>document.body.style.zoom=String(z),zoom);await longFrame.scrollIntoViewIfNeeded();
-    const geometry=await longFrame.evaluate(e=>{const img=e.querySelector('img').getBoundingClientRect(),r=e.querySelector('.image-reference-region').getBoundingClientRect();return {height:img.height,error:Math.max(Math.abs(r.x-img.x-img.width*.1),Math.abs(r.y-img.y-img.height*.2),Math.abs(r.width-img.width*.25),Math.abs(r.height-img.height*.25))};});
+    const geometry=await (await page.waitForFunction(()=>{
+     const frame=document.querySelector('.image-reference-image'),image=frame?.querySelector('img'),region=frame?.querySelector('.image-reference-region');
+     if(image?.naturalHeight!==4000||!region)return false;
+     const img=image.getBoundingClientRect(),r=region.getBoundingClientRect();
+     return {height:img.height,error:Math.max(Math.abs(r.x-img.x-img.width*.1),Math.abs(r.y-img.y-img.height*.2),Math.abs(r.width-img.width*.25),Math.abs(r.height-img.height*.25))};
+    })).jsonValue();
     assert.ok(geometry.height<=360*zoom&&geometry.error<1,JSON.stringify(geometry));checks.push({width,label:'long image height and region geometry at zoom '+zoom,...geometry});
    }
    await page.evaluate(()=>document.body.style.zoom='1');
-   const full=page.locator('.image-reference-long-comment'),longSummary=full.locator('summary');
-   assert.equal(await full.evaluate(e=>e.open),false);assert.equal(await full.locator('.image-reference-comment').isVisible(),false);assert.equal(await full.locator('p').textContent(),longComment);
-   assert.equal(await page.locator('.message-attachment').count(),1);assert.ok(await page.getByText('同图另一组批注不丢失',{exact:true}).isVisible());assert.ok(await page.getByText('短批注直接显示',{exact:true}).isVisible());checks.push({width,label:'long notes start collapsed without losing full text; shared-image groups keep text and one image'});
-   await page.screenshot({path:join(destination,'image-long-collapsed-'+width+'.png')});
-   await longSummary.focus();await page.keyboard.press('Enter');assert.equal(await full.evaluate(e=>e.open),true);assert.ok(await full.locator('p').isVisible());await page.screenshot({path:join(destination,'image-long-expanded-'+width+'.png')});await page.keyboard.press('Space');assert.equal(await full.evaluate(e=>e.open),false);checks.push({width,label:'native long-note disclosure supports Enter and Space'});
-   const longTrigger=longFrame.getByRole('button',{name:'放大图片'});await longTrigger.scrollIntoViewIfNeeded();await longTrigger.focus();const source=await longFrame.locator('img').getAttribute('src');await page.keyboard.press('Enter');await page.waitForFunction(()=>document.querySelector('[data-slot="image-zoom-content"]')?.naturalHeight===4000);
+   const full=page.locator('.image-reference .web-annotation-comment').filter({hasText:longComment.trim()});
+   assert.equal(await full.textContent(),longComment);assert.ok(await full.isVisible());
+   assert.equal(await page.locator('.image-reference details').count(),0);
+   assert.equal(await page.locator('.message-attachment').count(),1);assert.ok(await page.getByText('同图另一组批注不丢失',{exact:true}).isVisible());assert.ok(await page.getByText('短批注直接显示',{exact:true}).isVisible());checks.push({width,label:'long notes show the full text; shared-image groups keep their text and one image'});
+   await page.screenshot({path:join(destination,'image-long-note-'+width+'.png')});
+   const longTrigger=longFrame.getByRole('button',{name:'放大图片'});await longFrame.scrollIntoViewIfNeeded();await longTrigger.scrollIntoViewIfNeeded();await longTrigger.focus();const source=await longFrame.locator('img').getAttribute('src');await page.keyboard.press('Enter');await page.waitForFunction(()=>document.querySelector('[data-slot="image-zoom-content"]')?.naturalHeight===4000);
    assert.equal(await page.locator('[data-slot="image-zoom-content"]').getAttribute('src'),source);assert.equal(await page.locator('[data-slot="image-zoom-overlay"] .image-reference-region').count(),0);await page.keyboard.press('Escape');assert.ok(await longTrigger.evaluate(e=>e===document.activeElement));checks.push({width,label:'zoom keeps original image without markers and restores keyboard focus'});
    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
    assert.deepEqual(errors,[]);assert.deepEqual(blocked,[]);assert.deepEqual(fixture.received.denied,[]);

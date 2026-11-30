@@ -1,5 +1,6 @@
 import {resourceHasComment,referencesOf,type ResourceReference} from '../src/preview-reference.js';
 import {scheduleMessageText,scheduleMessageBody,type ScheduleReference} from '../src/schedule-reference.js';
+import {quoteContent} from '../src/message-quote.js';
 import {previewIntentTooLong} from '../src/user-intent.js';
 import type { ConversationInput, MessageQuote, AnnotatedQuote, TaskReference } from "../src/web-history.js";
 
@@ -15,10 +16,13 @@ export type QuoteDraft=AnnotatedQuote&{draftId:string};
 export function quoteDrafts(quotes:readonly AnnotatedQuote[],newId:()=>string):QuoteDraft[]{
  const used=new Set<string>();return quotes.map(q=>{let id=(q as QuoteDraft).draftId;if(typeof id!=='string'||!id||used.has(id))id=newId();used.add(id);return {...q,draftId:id};});
 }
-export function protocolQuote({messageId,text,itemIds,position}:MessageQuote):MessageQuote{
- return {messageId,text,...(itemIds?{itemIds:[...itemIds]}:{}),...(position?{position:(( {format,representation,start,end,exact,prefix,suffix,sourceHash})=>({format,representation,start,end,exact,prefix,suffix,sourceHash}))(position)}:{})};
+export function protocolQuote({messageId,text,itemIds,position,whole}:MessageQuote):MessageQuote{
+ return {messageId,text,...(whole?{whole}:{}),...(itemIds?{itemIds:[...itemIds]}:{}),...(position?{position:(( {format,representation,start,end,exact,prefix,suffix,sourceHash})=>({format,representation,start,end,exact,prefix,suffix,sourceHash}))(position)}:{})};
 }
 export function protocolQuotes(quotes:readonly AnnotatedQuote[]):AnnotatedQuote[]{return quotes.map(q=>({...protocolQuote(q),annotation:q.annotation}));}
+function sameQuoteContent(a:readonly AnnotatedQuote[],b:readonly AnnotatedQuote[]){
+ return JSON.stringify(protocolQuotes(a).map(quoteContent))===JSON.stringify(protocolQuotes(b).map(quoteContent));
+}
 export function singleComposerDraft(draft:ComposerDraft):ComposerDraft&{notice?:string}{return draft;}
 export type UnconfirmedInput={input:ConversationInput;taskScope?:string;target?:{messageId:string;generationId:string};draft?:{
   clearedRequestId:string;attachments:NonNullable<ComposerDraft['attachments']>;quotes:QuoteDraft[];contextOrder:string[];
@@ -32,7 +36,7 @@ export function restoreComposerDraft(draft: { taskReference?:TaskReference; sche
   const current = draft ? { text: draft.text, quotes: draftQuotes(draft),...(draft.taskReference?{taskReference:draft.taskReference}:{}),...(draft.scheduleContext?{scheduleContext:draft.scheduleContext}:{}),...(draft.resourceReference?{resourceReference:draft.resourceReference}:{}),...(draft.resourceReferences?{resourceReferences:draft.resourceReferences}:{}),...(draft.requestId?{requestId:draft.requestId}:{}),...(draft.attachments?.length?{attachments:draft.attachments}:{}) } : undefined;
   if (!pending) return current;
   const previous = { ...scheduleDraft(pending), quotes: draftQuotes(pending),...(pending.taskReference?{taskReference:pending.taskReference}:{}),...(pending.resourceReference?{resourceReference:pending.resourceReference}:{}),...(pending.resourceReferences?{resourceReferences:pending.resourceReferences}:{}) };
-  const same = current && (!current.requestId||current.requestId===pending.requestId)&&JSON.stringify(current.taskReference)===JSON.stringify(pending.taskReference)&&JSON.stringify(current.resourceReference)===JSON.stringify(pending.resourceReference)&&JSON.stringify(current.resourceReferences)===JSON.stringify(pending.resourceReferences)&& scheduleMessageText(current.text,current.scheduleContext) === pending.text && JSON.stringify(current.attachments?.map(({assetId,revision})=>({assetId,revision}))??[])===JSON.stringify(pending.attachments??[])&&JSON.stringify(protocolQuotes(current.quotes)) === JSON.stringify(protocolQuotes(previous.quotes));
+  const same = current && (!current.requestId||current.requestId===pending.requestId)&&JSON.stringify(current.taskReference)===JSON.stringify(pending.taskReference)&&JSON.stringify(current.resourceReference)===JSON.stringify(pending.resourceReference)&&JSON.stringify(current.resourceReferences)===JSON.stringify(pending.resourceReferences)&& scheduleMessageText(current.text,current.scheduleContext) === pending.text && JSON.stringify(current.attachments?.map(({assetId,revision})=>({assetId,revision}))??[])===JSON.stringify(pending.attachments??[])&&sameQuoteContent(current.quotes,previous.quotes);
   if (accepted) return same ? undefined : current;
   return current ?? previous;
 }
@@ -50,7 +54,7 @@ export function canSubmitMessage(text: string, quotes: readonly AnnotatedQuote[]
 export function prepareMessage(text: string, quote: MessageQuote | AnnotatedQuote[] | undefined, pending: ConversationInput | undefined, newId: () => string,attachments:NonNullable<ConversationInput['attachments']>=[],resourceReference?:ResourceReference,resourceReferences?:ResourceReference[],taskReference?:TaskReference): ConversationInput {
   const quotes = Array.isArray(quote) ? protocolQuotes(quote) : undefined;
   const current = quotes ?? (quote&&!Array.isArray(quote) ? [{ ...quote, annotation: "" }] : []);
-  if (pending && JSON.stringify(pending.taskReference)===JSON.stringify(taskReference)&&JSON.stringify(pending.resourceReference)===JSON.stringify(resourceReference)&&JSON.stringify(pending.resourceReferences)===JSON.stringify(resourceReferences)&& !pending.interactionId && pending.text === text && JSON.stringify(pending.attachments??[])===JSON.stringify(attachments)&&JSON.stringify(protocolQuotes(draftQuotes(pending))) === JSON.stringify(protocolQuotes(current))) return pending;
+  if (pending && JSON.stringify(pending.taskReference)===JSON.stringify(taskReference)&&JSON.stringify(pending.resourceReference)===JSON.stringify(resourceReference)&&JSON.stringify(pending.resourceReferences)===JSON.stringify(resourceReferences)&& !pending.interactionId && pending.text === text && JSON.stringify(pending.attachments??[])===JSON.stringify(attachments)&&sameQuoteContent(draftQuotes(pending),current)) return pending;
   return structuredClone({ requestId: newId(), text,...(taskReference?{taskReference}:{}),...(resourceReference?{resourceReference}:{}),...(resourceReferences?.length?{resourceReferences}:{}), ...(attachments.length?{attachments:attachments.map(({assetId,revision})=>({assetId,revision}))}:{}),...(quotes?.length ? { quotes: quotes.map(item => ({ ...item })) } : quote && !Array.isArray(quote) ? { quote: protocolQuote(quote) } : {}) });
 }
 

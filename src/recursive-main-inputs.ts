@@ -3,13 +3,17 @@ import { createHash, randomUUID } from 'node:crypto';
 import {validatePreviewIntent} from './user-intent.js';
 import {mainInputProcessingSql} from './main-process.js';
 import type { AgentMessage, RecursiveTasks } from './recursive-tasks.js';
+import {quoteContent} from './message-quote.js';
 import { recursiveHash } from './recursive-tasks.js';
 import {scheduleMessageBody} from './schedule-reference.js';
 import type {ScheduleDelivery} from './schedules.js';
 import { conversationInput, encodeConversationReferences, type ConversationHistory, type ConversationInput, type ConversationAcceptance, type ConversationReceipt, type ConversationMessage } from './web-history.js';
 // The canonical text already binds the schedule ID and label. The separate
 // display field must not change hashes that older hosts use to claim the queue.
-function inputHash({scheduleReference:_reference,...input}:ConversationInput){return recursiveHash(input);}
+function withoutQuoteDisplay<T extends Pick<ConversationInput,'quote'|'quotes'>>(input:T){
+ return {...input,...(input.quote?{quote:quoteContent(input.quote)}:{}),...(input.quotes?{quotes:input.quotes.map(quoteContent)}:{})};
+}
+function inputHash({scheduleReference:_reference,...input}:ConversationInput){return recursiveHash(withoutQuoteDisplay(input));}
 type InterruptTarget = {
   generationId: string;
   messageId: string;
@@ -414,10 +418,15 @@ export class MainInputs {
     if(updated.questionAnswers)throw Error('interaction_response_kind');
     if (updated.requestId !== input.requestId)
       throw Error('queue_request_id_conflict');
-    return this.mutate(input.requestId, input.operationId, input, (row, p) => {
+    return this.mutate(input.requestId, input.operationId, {...input,input:withoutQuoteDisplay(input.input)}, (row, p) => {
       this.scope(row,input);
       this.editable(row, input.expectedRevision);
       const previous=this.current(row).input;
+      const sameQuotes=JSON.stringify(withoutQuoteDisplay(updated).quotes??withoutQuoteDisplay(updated).quote)===JSON.stringify(withoutQuoteDisplay(previous).quotes??withoutQuoteDisplay(previous).quote);
+      if(sameQuotes){
+        if(updated.quote&&previous.quote?.whole)updated.quote={...updated.quote,whole:true};
+        if(updated.quotes&&previous.quotes)updated.quotes=updated.quotes.map((quote,index)=>previous.quotes?.[index]?.whole?{...quote,whole:true}:quote);
+      }
       const taskReference=previous.taskReference;
       if(updated.taskReference&&recursiveHash(updated.taskReference)!==recursiveHash(taskReference??null))throw Error('task_reference_changed');
       if(taskReference)updated=conversationInput({...updated,taskReference});
@@ -430,7 +439,7 @@ export class MainInputs {
       if (this.validateQuotes)
         this.validateQuotes({...updated,taskReference:undefined,scheduleReference:undefined,resourceReference:undefined,resourceReferences:undefined});
       else if (updated.quotes?.length || updated.quote) {
-        if (JSON.stringify(updated.quotes ?? updated.quote) !== JSON.stringify(previous.quotes ?? previous.quote))
+        if (!sameQuotes)
           throw Error('queue_quote_validation_required');
       }
       const thread = this.store.meta('mainThread')!;

@@ -155,3 +155,37 @@ test('HMR-QUEUE-TX: host durably reports failed claim validation without a half-
     assert.equal(f.app.submitMessage(input).fresh,false);assert.equal(attempts,1);
   }finally{await f.close();}
 });
+
+test('whole-message display metadata survives old queue edits and exact replay',async()=>{
+ const f=syntheticHost();
+ try {
+  await f.app.start();
+  const thread=f.app.store.meta('mainThread')!;
+  const source=f.app.history.add(thread,'可引用的消息。');
+  const quote={messageId:source,text:'可引用的消息。',annotation:''};
+  const accepted=f.app.inputs.accept({...input,quotes:[{...quote,whole:true}]});
+  const edit={requestId:input.requestId,operationId:'legacy-quote-edit',expectedRevision:accepted.revision!,input:{...changed,quotes:[quote]}};
+  const receipt=f.app.inputs.edit(edit);
+  assert.deepEqual(f.app.inputs.edit({...edit,input:{...changed,quotes:[{...quote,whole:true}]}}),receipt);
+  assert.throws(()=>f.app.inputs.edit({...edit,input:{...changed,text:'改动正文',quotes:[quote]}}),/queue_operation_conflict/);
+  assert.equal(f.app.inputs.claim()?.input.quotes?.[0].whole,true);
+ }finally{await f.close();}
+});
+
+test('the synthetic main engine receives quote contents without the display marker',async()=>{
+ const f=syntheticHost();
+ try {
+  await f.app.start();
+  const thread=f.app.store.meta('mainThread')!;
+  const messageId=f.app.history.add(thread,'合成完整原文。');
+  const quote={messageId,text:'合成完整原文。',annotation:'原备注'};
+  f.app.submitMessage({...input,quotes:[{...quote,whole:true}]});
+  const deadline=Date.now()+2000;
+  while(!f.seen.length){
+   assert.ok(Date.now()<deadline,'synthetic main engine did not receive the quoted request');
+   await new Promise(resolve=>setTimeout(resolve,5));
+  }
+  assert.ok(f.seen[0].includes(JSON.stringify([quote])));
+  assert.ok(!f.seen[0].includes('"whole"'));
+ }finally{await f.close();}
+});

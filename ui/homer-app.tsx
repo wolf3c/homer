@@ -16,7 +16,7 @@ import {previewIntentTooLong} from '../src/user-intent';
 import {Group,Panel,Separator} from 'react-resizable-panels';
 import {Clock3,CornerDownRight,ListTodoIcon,MessageCirclePlus,PanelRightIcon} from 'lucide-react';
 import {isDraftImageReference,parseResourceReference,parseResourceReferences,referenceKey,referencesOf,webScreenshotIds,type DraftImageReference,type PreviewImageAnnotation,type ResourceReference,type WindowAXNode} from '../src/preview-reference';
-import {PreviewActionsContext,ResourceReferenceBlock,AnnotationChips,ImageReferenceRegions,type PreviewComposer,type PreviewRequest} from './preview-reference';
+import {PreviewActionsContext,ResourceReferenceBlock,AnnotationCard,AnnotationChips,type PreviewComposer,type PreviewRequest} from './preview-reference';
 import {TaskStatusPopover} from './task-status';
 import {MobileSettings} from './mobile-settings';
 import type {StartFeedback} from './settings-about';
@@ -72,7 +72,6 @@ import {isVisibleConversationMessage} from './chat-date';
 import {MessageTimestamps,MessageDaySeparator,MessageTimestamp} from './message-timestamps';
 import { Highlight } from "./markdown-code";
 import {CodeHeader} from './vendor/assistant-ui/code-header';
-import {QuoteBlock} from './vendor/assistant-ui/quote';
 import { CONVERSATION_VIEW,type QueueReceipts,type WebState,type WebInteraction,type WebArtifact } from "../src/web-contract";
 import { QuestionFlow } from './vendor/assistant-ui/question-flow';
 import { McpElicitationCard } from './mcp-elicitation';
@@ -172,7 +171,7 @@ function ResourceDownload({path,filename,mimeType,size}:{path:string;filename:st
  }catch(error){setError(error instanceof Error&&error.message==='mobile_file_size_limit'?MOBILE_DOWNLOAD_LIMIT_NOTICE:'下载未完成，请重新连接后重试。');}}
  return <><FileDownload data={new URL(path,location.href).href} sourceType="url" filename={filename} mimeType={mimeType} onClick={event=>{event.preventDefault();void download();}}/>{error&&<span role="status">{error}</span>}</>;
 }
-function MediaAttachment({asset,messageId,index,ratio='4:3',regions}:{asset:MediaView;messageId:string;index:number;ratio?:'auto'|'4:3';regions?:ReactNode}){
+function MediaAttachment({asset,messageId,index,ratio='4:3'}:{asset:MediaView;messageId:string;index:number;ratio?:'auto'|'4:3'}){
  const labels:Record<string,string>={received:'等待下载',downloading:'准备中',retryable_failed:'等待重试',failed:'准备失败',expired:'已过期',deleted:'已清理',revoked:'已撤回'};
  const path='/api/media/'+messageId+'/'+asset.assetId+'/'+asset.revision;
  const previewPath=path;
@@ -186,7 +185,7 @@ function MediaAttachment({asset,messageId,index,ratio='4:3',regions}:{asset:Medi
  const previewStatus=useCallback((status:'loaded'|'error')=>setFailedPath(previous=>status==='error'?previewPath:previous===previewPath?'':previous),[previewPath]);
  const preview=previewable&&<LazyMedia key={previewPath} path={previewPath} kind={asset.kind as 'image'|'video'|'voice'} onError={image?previewError:undefined}>{url=>image?<ImageZoom src={url} alt={asset.filename}><ImagePreview src={url} alt={asset.filename} ratio={ratio} onStatusChange={previewStatus}/></ImageZoom>:asset.kind==='voice'?<audio controls preload="none" src={url} aria-label={'语音附件 '+(index+1)} onError={previewError}/>:<video controls preload="metadata" src={url} aria-label={'视频附件 '+(index+1)}/>}</LazyMedia>;
  return <ReferenceCard as="figure" className="message-attachment">
-  {image?<ImageRoot className="homer-image-attachment">{preview}{!imageFailed&&regions}</ImageRoot>:preview}
+  {image?<ImageRoot className="homer-image-attachment">{preview}</ImageRoot>:preview}
   {asset.kind==='voice'&&imageFailed&&<span role="status">当前设备无法播放此音频</span>}
   {(!image||imageFailed)&&<figcaption><FileRoot className="homer-media-file"><FileIconDisplay mimeType={asset.mime??undefined}/><FileName title={asset.filename}>{asset.filename}</FileName>{asset.size>0&&<FileSize bytes={asset.size}/>}
    {canOpenHtml&&<button type="button" onClick={event=>openHtml(messageId,asset,event.currentTarget)}>在预览中打开</button>}
@@ -195,22 +194,21 @@ function MediaAttachment({asset,messageId,index,ratio='4:3',regions}:{asset:Medi
    {asset.state!=='ready'&&<span role="status"> · {labels[asset.state]??'暂不可用'}{asset.error?'（'+asset.error+'）':''}</span>}</figcaption>}
  </ReferenceCard>;
 }
-function MediaAttachments({media,messageId,references=[],hideScreenshotDetails,webAnnotationsReadOnly}:{media:MediaView[];messageId:string;references?:ResourceReference[];hideScreenshotDetails?:boolean;webAnnotationsReadOnly?:boolean}){
+function MediaAttachments({media,messageId,references=[],hideScreenshotDetails}:{media:MediaView[];messageId:string;references?:ResourceReference[];hideScreenshotDetails?:boolean}){
  const paired=new Set<number>();
  return <>{references.map(reference=>{
   const index=reference.kind==='image'&&(reference.annotations?.length??1)>0?media.findIndex((asset,index)=>!paired.has(index)&&asset.kind==='image'&&asset.state==='ready'&&asset.assetId===reference.image.assetId&&asset.revision===reference.image.revision):-1;
   if(index>=0)paired.add(index);
-  return <ResourceReferenceBlock key={referenceKey(reference)} reference={reference} hideScreenshotDetails={hideScreenshotDetails} webAnnotationsReadOnly={webAnnotationsReadOnly}>{index>=0&&<MediaAttachment asset={media[index]} index={index} messageId={messageId} ratio="auto"/>}</ResourceReferenceBlock>;
- })}<div className="message-attachments">{media.map((asset,index)=>{
-  if(paired.has(index))return null;
-  const notes=references.flatMap(reference=>reference.kind==='web'?reference.annotations.flatMap(({id,screenshot},i)=>
-    screenshot?.assetId===asset.assetId&&screenshot.revision===asset.revision?[{id,number:i+1,...screenshot}]:[]):[]);
-  const frame=notes[0];
-  if(!frame||asset.kind!=='image'||asset.state!=='ready')return <MediaAttachment key={asset.assetId} asset={asset} index={index} messageId={messageId}/>;
-  return <div key={asset.assetId} className="image-reference-image" style={{maxWidth:Math.min(frame.height>frame.width?220:320,360*frame.width/frame.height)}}>
-    <MediaAttachment asset={asset} index={index} messageId={messageId} ratio="auto" regions={<ImageReferenceRegions width={frame.width} height={frame.height} notes={notes}/>}/>
-  </div>;
- })}</div></>;
+  const webScreenshots=new Map<string,string>();
+  if(reference.kind==='web')for(const {screenshot} of reference.annotations){
+   if(!screenshot)continue;
+   const frame=media.findIndex(asset=>asset.kind==='image'&&asset.state==='ready'&&(!asset.local||window.homerDesktopFiles)&&asset.assetId===screenshot.assetId&&asset.revision===screenshot.revision);
+   if(frame<0)continue;
+   paired.add(frame);
+   webScreenshots.set(screenshot.assetId+'@'+screenshot.revision,'/api/media/'+messageId+'/'+screenshot.assetId+'/'+screenshot.revision);
+  }
+  return <ResourceReferenceBlock key={referenceKey(reference)} reference={reference} hideScreenshotDetails={hideScreenshotDetails} webScreenshots={webScreenshots}>{index>=0&&<MediaAttachment asset={media[index]} index={index} messageId={messageId} ratio="auto"/>}</ResourceReferenceBlock>;
+ })}<div className="message-attachments">{media.map((asset,index)=>paired.has(index)?null:<MediaAttachment key={asset.assetId} asset={asset} index={index} messageId={messageId}/>)}</div></>;
 }
 const ArtifactsContext=createContext<{files:WebArtifact[];selectedId?:string;open:(file:CanvasArtifact,trigger?:HTMLElement,annotation?:{key:string;id:string})=>void}>({files:[],open:()=>{}});
 function ArtifactFiles({files}:{files:WebArtifact[]}){
@@ -223,11 +221,29 @@ const MessageIdPrefixContext=createContext('message-');
 const QuoteNavigationContext=createContext<(quote:MessageQuote)=>void>(()=>{});
 function QuoteSource({quote,index}:{quote:MessageQuote;index:number}){
  const locate=useContext(QuoteNavigationContext);
- return <ReferenceCard as="a" className="message-quote-source" href={'#message-'+encodeURIComponent(quote.messageId)} aria-label={'查看引用 '+(index+1)+' 的原消息'} onClick={event=>{
+ return <a className="message-quote-source annotation-excerpt-action" href={'#message-'+encodeURIComponent(quote.messageId)} aria-label={'查看引用 '+(index+1)+' 的原消息'} onClick={event=>{
   event.preventDefault();event.stopPropagation();
   const selection=window.getSelection();if(selection&&!selection.isCollapsed&&selection.containsNode(event.currentTarget,true))return;
   locate(quote);
- }}><QuoteBlock.Root><MessageCirclePlus data-slot="quote-block-icon" className="text-muted-foreground/60 mt-0.5 size-3 shrink-0" aria-hidden/><QuoteBlock.Text>{quote.text}</QuoteBlock.Text></QuoteBlock.Root></ReferenceCard>;
+ }}><span className="annotation-clip" data-slot="quote-block-text">{quote.text}</span></a>;
+}
+function MessageQuotes({quotes}:{quotes:AnnotatedQuote[]}){
+ const locate=useContext(QuoteNavigationContext);
+ const blocks:ReactNode[]=[];
+ const icon=<MessageCirclePlus size={15} aria-hidden/>;
+ for(let i=0;i<quotes.length;){
+  const start=i,quote=quotes[i++];
+  if(quote.whole===true){
+   blocks.push(<Fragment key={start}><ReferenceCard summary={{icon,title:quote.text,subtitle:'消息引用',
+    open:{'aria-label':'查看引用 '+(start+1)+' 的原消息',onClick:()=>locate(quote)}}}/>
+    {quote.annotation&&<p className="web-annotation-comment">{quote.annotation}</p>}</Fragment>);
+   continue;
+  }
+  while(i<quotes.length&&quotes[i].whole!==true&&quotes[i].messageId===quote.messageId)i++;
+  blocks.push(<AnnotationCard key={start} title="消息片段" icon={icon} rows={quotes.slice(start,i).map((note,index)=>({key:String(start+index),
+   excerpt:<QuoteSource quote={note} index={start+index}/>,comment:note.annotation}))}/>);
+ }
+ return <>{blocks}</>;
 }
 function CompletedInteractionCard({item}:{item:NonNullable<WebState['messages'][number]['interaction']>}){
  if(item.kind==='authorization'){
@@ -248,10 +264,8 @@ function CompletedInteractionCard({item}:{item:NonNullable<WebState['messages'][
 const TaskReferenceNavigationContext=createContext<(taskId:string)=>void>(()=>{});
 function TaskReferenceSource({reference}:{reference:TaskReference}){
  const locate=useContext(TaskReferenceNavigationContext);
- return <ReferenceCard as="a" href={'#task-'+encodeURIComponent(reference.taskId)} className="message-quote-source task-reference-source" aria-label={'查看引用事项：'+reference.title}
-  title={reference.title} onClick={event=>{event.preventDefault();locate(reference.taskId);}}><QuoteBlock.Root>
-  <ListTodoIcon size={15} aria-hidden/><div><QuoteBlock.Text>{reference.title}</QuoteBlock.Text><small>事项引用</small></div>
- </QuoteBlock.Root></ReferenceCard>;
+ return <ReferenceCard summary={{icon:<ListTodoIcon size={15} aria-hidden/>,title:reference.title,subtitle:'事项引用',
+  open:{'aria-label':'查看引用事项：'+reference.title,onClick:()=>locate(reference.taskId)}}}/>;
 }
 function UserMessage() {
   const prefix=useContext(MessageIdPrefixContext);
@@ -268,11 +282,8 @@ function UserMessage() {
     {channelSource&&<p className="message-source-label">{channelName+'@'+channelSource.entryLabel}</p>}
     {scheduleReference&&<ScheduleChip value={scheduleReference} onOpen={openSchedule&& (trigger=>openSchedule(scheduleReference.scheduleId,trigger))}/>}
     {original?.taskReference&&<TaskReferenceSource reference={original.taskReference}/>}
-    {quotes.map((quote, index) => <Fragment key={index}>
-      <QuoteSource quote={quote} index={index}/>
-      {quote.annotation && <div className="markdown"><p style={{whiteSpace:'pre-wrap'}}>{quote.annotation}</p></div>}
-    </Fragment>)}
-    <MediaAttachments media={(metadata.media as MediaView[])??[]} messageId={String(metadata.messageId)} references={referencesOf(metadata as {resourceReference?:ResourceReference;resourceReferences?:ResourceReference[]})} hideScreenshotDetails webAnnotationsReadOnly/>
+    <MessageQuotes quotes={quotes}/>
+    <MediaAttachments media={(metadata.media as MediaView[])??[]} messageId={String(metadata.messageId)} references={referencesOf(metadata as {resourceReference?:ResourceReference;resourceReferences?:ResourceReference[]})} hideScreenshotDetails/>
     {interaction?<CompletedInteractionCard item={interaction}/>:hasText&&<div data-aui-quote-selectable><MessagePrimitive.Parts components={{ Text: Markdown }} /></div>}
     {metadata.inputState==='uncertain'&&<p className="message-state">接收或结束结果待核实，未自动重跑</p>}
     </>;
@@ -392,7 +403,7 @@ function AssistantMessage() {
   </div>;
   const bubble=hasBubble&&<MessageBubble side="assistant" messageId={String(metadata.messageId)} fitTitle={scheduled||!!taskTitle||!!receiptRows}>
     {hasBody&&<div data-aui-quote-selectable>{parts.renderAnswers(Markdown)}</div>}
-    {!!original?.source&&<details><summary>查看原请求</summary>{draftQuotes(original.source).map((quote,i)=><blockquote key={i}><QuoteSource quote={quote} index={i}/>{quote.annotation&&<p>{quote.annotation}</p>}</blockquote>)}<MediaAttachments messageId={original.source.id} media={original.source.media??[]} references={referencesOf(original.source)}/><p style={{whiteSpace:'pre-wrap'}}>{original.source.text}</p></details>}
+    {!!original?.source&&<details><summary>查看原请求</summary><MessageQuotes quotes={draftQuotes(original.source)}/><MediaAttachments messageId={original.source.id} media={original.source.media??[]} references={referencesOf(original.source)}/><p style={{whiteSpace:'pre-wrap'}}>{original.source.text}</p></details>}
     <ArtifactFiles files={messageFiles}/>
   </MessageBubble>;
   return <><MessageDaySeparator messageId={String(metadata.messageId)}/><MessagePrimitive.Root id={prefix+String(metadata.messageId)} data-conversation-message={String(metadata.messageId)} data-message-source={original?.finalAnswers?.some(part=>part.turnId&&part.itemId)?'model':'host'} data-aui-quote-selectable="false" tabIndex={-1} className="message assistant-message" aria-label="荷马的回复">
@@ -1659,7 +1670,7 @@ function TaskReader({page,view,locate,original,task,state,connected,onSend,submi
   adapters:{attachments:attachmentOwner},isSendDisabled:!canAcceptInput(connected,state.upgrade), onNew:async()=>{}});
  const localPreview={openLink:(href:string,trigger:HTMLAnchorElement)=>openLink(href,trigger,resources),openReference:browser.openReference};
  return <AssistantRuntimeProvider runtime={runtime}><ComposerInputFocusContext.Provider value={focus}>
-  <MessageIdPrefixContext.Provider value="task-message-"><QuoteNavigationContext.Provider value={quote=>locate(quote.messageId,quote)}>
+  <MessageIdPrefixContext.Provider value="task-message-"><QuoteNavigationContext.Provider value={quote=>locate(quote.messageId,quote.whole===true?undefined:quote)}>
   <ProcessMessagesContext.Provider value={messageMap}><ArtifactsContext.Provider value={{files:resources,open:openFile}}>
   <BrowserPreviewContext.Provider value={localPreview}><PreviewActionsContext.Provider value={{
    canQuote:()=>composer.current?.canQuote()??false,openQuote:(snapshot,trigger)=>composer.current?.openQuote(snapshot,trigger)??false,
@@ -2533,9 +2544,8 @@ function HomerApp() {
       return;
     }
     claimPreviewOpen();
-    if(annotation)setAnnotationFocus({...annotation,nonce:crypto.randomUUID()});
+    setAnnotationFocus(annotation?{...annotation,nonce:crypto.randomUUID()}:undefined);
     if(canvasOpen&&canvasArtifact?.id===file.id&&canvasArtifact.sourceView===file.sourceView)return;
-    if(!annotation)setAnnotationFocus(undefined);
     if(!canvasOpen)captureAnchor();
     updatePreviewScope(true,file.id);
     setPreviewTabs(old=>{
@@ -2543,8 +2553,9 @@ function HomerApp() {
       return {...old,tabs:existing?old.tabs.map(tab=>tab.id===file.id?{...tab,sourceView:file.sourceView,trigger:origin,returnTo}:tab):[...old.tabs,{...file,trigger:origin,returnTo}],activeId:file.id};
     });setCanvasOpen(true);
   };
-  function showBrowser(page:BrowserPage,focus?:{key:string;id:string;history?:PreviewRequest},keepFileTab=false,returnTo?:string){
+  function showBrowser(page:BrowserPage,focus?:{key:string;id:string;history?:PreviewRequest},keepFileTab=false,returnTo?:string,trigger?:HTMLElement){
     if(page.threadId!==state.threadId)return;
+    if(trigger?.isConnected)canvasTrigger.current=trigger;
     const id=page.id;updatePreviewScope(true,id);if(!canvasOpen)captureAnchor();
     setAnnotationFocus(focus?{...focus,nonce:crypto.randomUUID()}:undefined);
     setPreviewTabs(old=>{
@@ -2554,7 +2565,7 @@ function HomerApp() {
         if(!keepFileTab&&source.kind==='message-file'&&'kind'in tab&&tab.kind==='message-file')return tab.messageId!==source.messageId||tab.destination!==source.destination;
         return true;
       });
-      return {...old,tabs:tabs.some(tab=>tab.id===id)?tabs.map(tab=>tab.id===id&&returnTo?{...tab,returnTo}:tab):[...tabs,{kind:'browser',id,title:page.title,page,returnTo}],activeId:id};
+      return {...old,tabs:tabs.some(tab=>tab.id===id)?tabs.map(tab=>tab.id===id&&(trigger||returnTo)?{...tab,...(trigger?{trigger,returnTo}:{returnTo})}:tab):[...tabs,{kind:'browser',id,title:page.title,page,trigger,returnTo}],activeId:id};
     });setCanvasOpen(true);
   }
   function openLocalFile(messageId:string,destination:string,title:string,trigger?:HTMLElement,annotation?:{key:string;id:string;history?:PreviewRequest},resource?:string,sourceView?:true){
@@ -2642,12 +2653,13 @@ function HomerApp() {
     if(source.kind==='message-file')openLocalFile(source.messageId,source.destination,source.title,undefined,undefined,source.resource,true);
     else if(source.kind==='attachment')openArtifact({...source,id:JSON.stringify([source.messageId,source.assetId,source.revision]),sourceView:true});
   }
-  function openBrowserReference(reference:PreviewRequest,id:string,history=false,known?:CanvasArtifact){
-    if(!window.homerBrowserPreview)return;
-    const focus={key:referenceKey(reference),id,...(history?{history:reference}:{})};
+  function openBrowserReference(reference:PreviewRequest,id?:string,history=false,trigger?:HTMLElement,known?:CanvasArtifact){
+    const native=!!window.homerBrowserPreview;
+    if(!native&&!(reference.kind==='text'&&reference.source.kind==='attachment'))return;
+    const focus=id===undefined?undefined:{key:referenceKey(reference),id,...(history?{history:reference}:{})};
     if(reference.kind!=='web'&&reference.source.kind==='message-file'){
       const {messageId,destination,title}=reference.source;
-      openLocalFile(messageId,destination,title,undefined,focus,reference.source.resource);
+      openLocalFile(messageId,destination,title,trigger,focus,reference.source.resource);
       return;
     }
     if(reference.source.kind==='attachment'){
@@ -2660,23 +2672,23 @@ function HomerApp() {
         void fetch(path).then(async response=>{
           if(!response.ok)throw Error('preview_source_unavailable');
           const origin=await response.json() as {files:CanvasArtifact[]};
-          if(current())openBrowserReference(reference,id,history,origin.files.find(matches)??{...source,id:JSON.stringify([source.messageId,source.assetId,source.revision])});
+          if(current())openBrowserReference(reference,id,history,trigger,origin.files.find(matches)??{...source,id:JSON.stringify([source.messageId,source.assetId,source.revision])});
         }).catch(()=>{if(current())setPageNotice('批注来源已不可用，原备注仍保留。');});
         return;
       }
       const destination=artifactOriginal(file);
-      if(destination&&reference.kind!=='text'){
+      if(native&&destination&&reference.kind!=='text'){
         const local={...reference,source:{kind:'message-file' as const,messageId:source.messageId,destination,title:source.title,...(reference.kind==='image'?{sha256:source.sha256}:{})}};
-        openBrowserReference(local,id,history);
+        openBrowserReference(local,id,history,trigger);
         return;
       }
-      if(reference.kind!=='web'){openArtifact(file,undefined,focus,reference.kind==='text');return;}
+      if(reference.kind!=='web'){openArtifact(file,trigger,focus,reference.kind==='text');return;}
     }
     if(reference.kind!=='web')return;
     const keepFileTab=reference.source.kind==='message-file'&&messageFileLineSuffix.test(decodeMessageLink(reference.source.destination)??'');
-    const show=(page:BrowserPage)=>showBrowser(page,focus,keepFileTab);
+    const show=(page:BrowserPage)=>showBrowser(page,focus,keepFileTab,taskOrigin(trigger),trigger);
     const existing=browser.pages.find(page=>page.id===reference.page?.id&&page.url===reference.page.url);
-    if(existing&&reference.source.kind!=='message-file'){claimPreviewOpen();show(existing);return;}
+    if(!history&&existing&&reference.source.kind!=='message-file'){claimPreviewOpen();show(existing);return;}
     requestBrowserPage(reference.source,show,reference.source.kind!=='message-file'&&reference.page?.url.startsWith('http')?reference.page.url:undefined);
   }
   const queueDrafts=(()=>{try{return Object.keys(sessionStorage).filter(key=>key.startsWith('homer-queue-edit:')).flatMap(key=>{const draft=storage.read<Pick<ConversationInput,'text'|'quote'|'quotes'|'resourceReference'|'resourceReferences'|'attachments'>>(key);return draft?[{key,...draft}]:[];});}catch{return [];}})();
@@ -2702,7 +2714,7 @@ function HomerApp() {
   const indicator=useMainProcessingIndicator(processing,processingInline,viewport,messageList);
   const featureTour = mobileView ? undefined : window.homerDesktopFeatureTour;
   const feedback = error || (!accountRequired&&!connected ? connectionError || (state.threadId ? "与荷马的连接暂时中断，正在自动重连。草稿已保留。" : "正在恢复主对话…") : "");
-  return <BrowserPreviewContext.Provider value={{openLink:openBrowserLink,openReference:openBrowserReference,openHtmlAttachment}}><QuoteNavigationContext.Provider value={quote=>locateMessage(quote.messageId,quote)}><TaskReferenceNavigationContext.Provider value={taskId=>setTaskLocation({taskId,threadId:state.threadId,readEpoch:state.history?.readEpoch})}><ScheduleNavigationContext.Provider value={connected?openScheduleDetail:undefined}><ArtifactsContext.Provider value={{files:artifacts,selectedId:canvasOpen?canvasArtifact?.id:undefined,open:openArtifact}}><AssistantRuntimeProvider runtime={runtime}><PreviewActionsContext.Provider value={{canQuote:()=>previewComposer.current?.canQuote()??false,openQuote:(snapshot,trigger)=>previewComposer.current?.openQuote(snapshot,trigger)??false,quoteNotice:message=>previewComposer.current?.quoteNotice(message),appendQuote:quote=>previewComposer.current?.appendQuote(quote)}}>
+  return <BrowserPreviewContext.Provider value={{openLink:openBrowserLink,openReference:openBrowserReference,openHtmlAttachment}}><QuoteNavigationContext.Provider value={quote=>locateMessage(quote.messageId,quote.whole===true?undefined:quote)}><TaskReferenceNavigationContext.Provider value={taskId=>setTaskLocation({taskId,threadId:state.threadId,readEpoch:state.history?.readEpoch})}><ScheduleNavigationContext.Provider value={connected?openScheduleDetail:undefined}><ArtifactsContext.Provider value={{files:artifacts,selectedId:canvasOpen?canvasArtifact?.id:undefined,open:openArtifact}}><AssistantRuntimeProvider runtime={runtime}><PreviewActionsContext.Provider value={{canQuote:()=>previewComposer.current?.canQuote()??false,openQuote:(snapshot,trigger)=>previewComposer.current?.openQuote(snapshot,trigger)??false,quoteNotice:message=>previewComposer.current?.quoteNotice(message),appendQuote:quote=>previewComposer.current?.appendQuote(quote)}}>
     <div className={canvasOpen?"app-shell canvas-open":"app-shell"} data-native-titlebar={nativeTitlebar||undefined} data-narrow-preview={narrowPreview||undefined}>
       {featureTour && <DesktopFeatureTour bridge={featureTour}
         ready={accountRequired || (connected && !!state.threadId && state.upgrade.phase === 'running')}
@@ -2758,7 +2770,7 @@ function HomerApp() {
             {activePages.current.interactions.cursor>0&&<button type="button" disabled={activePages.current.interactions.checking} onClick={()=>void readActivePage('interactions',0)}>返回待答首页</button>}
             {!state.features?.queueDispatch&&state.history?.moreQueue&&<button type="button" disabled={activePages.current.queue.checking} onClick={()=>loadMore('queue')}>还有待发送记录，查看下一页</button>}
             {state.history?.moreInteractions&&<button type="button" disabled={activePages.current.interactions.checking} onClick={()=>loadMore('interactions')}>还有待答事项，查看下一页</button>}
-            {queueDrafts.map(draft=><details className="queue-draft-recovery" key={draft.key}><summary>未提交的排队编辑草稿</summary><p style={{whiteSpace:'pre-wrap'}}>{draft.text}</p>{draftQuotes(draft).map((quote,i)=><blockquote key={i}><QuoteSource quote={quote} index={i}/>{quote.annotation&&<p>{quote.annotation}</p>}</blockquote>)}{referencesOf(draft).map(reference=><ResourceReferenceBlock key={referenceKey(reference)} reference={reference}/>)} {!!draft.attachments?.length&&<p>已保留 {draft.attachments.length} 个原附件引用；如另发消息，请重新添加文件。</p>}<button type="button" onClick={()=>setEditDraft({text:[draft.text,...draftQuotes(draft).map(quote=>quote.text+(quote.annotation?'\n批注：'+quote.annotation:''))].filter(Boolean).join('\n\n'),id:crypto.randomUUID()})}>{referencesOf(draft).length?'复制正文到输入草稿':'复制文字与引用到输入草稿'}</button></details>)}
+            {queueDrafts.map(draft=><details className="queue-draft-recovery" key={draft.key}><summary>未提交的排队编辑草稿</summary><p style={{whiteSpace:'pre-wrap'}}>{draft.text}</p><MessageQuotes quotes={draftQuotes(draft)}/>{referencesOf(draft).map(reference=><ResourceReferenceBlock key={referenceKey(reference)} reference={reference}/>)} {!!draft.attachments?.length&&<p>已保留 {draft.attachments.length} 个原附件引用；如另发消息，请重新添加文件。</p>}<button type="button" onClick={()=>setEditDraft({text:[draft.text,...draftQuotes(draft).map(quote=>quote.text+(quote.annotation?'\n批注：'+quote.annotation:''))].filter(Boolean).join('\n\n'),id:crypto.randomUUID()})}>{referencesOf(draft).length?'复制正文到输入草稿':'复制文字与引用到输入草稿'}</button></details>)}
             {questionDrafts.map(draft=><details className="queue-draft-recovery" key={draft.id}><summary>已保留的答复内容</summary><p>{draft.expired?'原问题已失效':'旧版问题状态需要核对'}；内容不会自动发送，接收情况以原请求回执为准。</p><p style={{whiteSpace:'pre-wrap'}}>{draft.text}</p><button type="button" onClick={()=>setEditDraft({text:draft.text,id:crypto.randomUUID()})}>复制到普通消息草稿</button></details>)}
             <div className="interaction-list">{state.interactions.map(item => <InteractionCard key={state.threadId+':'+item.id} verified={connected&&!activePages.current.interactions.checking} item={item} threadId={state.threadId} messages={state.messages} acceptedRequestIds={state.acceptedRequestIds??[]} onError={setError} onNotLive={interactionNotLive} onAnswer={item=>setAnswerTarget({...item,historyThreadId:state.threadId})} onReveal={card=>claimPosition()(()=>card.scrollIntoView({block:'nearest',behavior:'instant'}))} onShowPreview={window.homerBrowserPreview?id=>{const page=browser.pages.find(value=>value.id===id);if(page)showBrowser(page);else setPageNotice('原网页已关闭。');}:undefined} structuredAnswers={!!state.features?.nativeQuestionAnswers} />)}{state.elicitationInteractions?.map(item=>item.elicitation&&
               <McpElicitationCard key={state.threadId+':'+item.id} id={item.id} form={item.elicitation} workTitle={item.workTitle} claimed={item.elicitationClaimed} verified={connected}

@@ -119,9 +119,10 @@ function ImagePreview({
 type ImageZoomProps = PropsWithChildren<{
   src: string;
   alt?: string;
+  frame?: {width:number;height:number;content:React.ReactNode};
 }>;
 
-function ImageZoom({ src, alt = "图片预览", children }: ImageZoomProps) {
+function ImageZoom({ src, alt = "图片预览", children, frame }: ImageZoomProps) {
   const [isOpen, setIsOpen] = useState(false);
   const triggerRef = useRef<HTMLDivElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
@@ -207,7 +208,10 @@ function ImageZoom({ src, alt = "图片预览", children }: ImageZoomProps) {
             onClick={handleClose}
             aria-label="放大的图片"
           >
-            <img
+            {frame?<div className="aui-image-zoom-framed" style={{position:'relative',width:'min(90vw, '+(90*frame.width/frame.height)+'dvh)'}}>
+              <img data-slot="image-zoom-content" src={src} alt={alt} style={{width:'100%',height:'auto',display:'block'}}/>
+              {frame.content}
+            </div>:<img
               data-slot="image-zoom-content"
               src={src}
               alt={alt}
@@ -216,7 +220,7 @@ function ImageZoom({ src, alt = "图片预览", children }: ImageZoomProps) {
                 e.stopPropagation();
                 handleClose();
               }}
-            />
+            />}
             <button
               data-slot="image-zoom-close"
               ref={closeRef}

@@ -70,12 +70,13 @@ function RegionComment({popup,anno,pending,onDone,title,image,onSave,onRemove,ca
    finally{saving.current=false;setBusy(false);}
   }:undefined}/>;
 }
-type Props={preview?:boolean;initialEnabled?:boolean;readOnly?:boolean;url:string;title:string;actions?:HTMLElement;control:MutableRefObject<ImageAnnotationControl|null>;notes:readonly PreviewImageAnnotation[];onSave:(notes:PreviewImageAnnotation[],size:{width:number;height:number},isCurrent:()=>boolean)=>Promise<void>;onRemove:(id:string)=>void|Promise<void>;focusAnnotation?:string;focusRequest?:string;onLoadError?:()=>void};
-function Regions({preview=false,initialEnabled=true,readOnly=false,url,title,actions,control,notes,onSave,onRemove,focusAnnotation,focusRequest,onLoadError}:Props){
+type Props={readOnlyHighlight?:string;preview?:boolean;initialEnabled?:boolean;readOnly?:boolean;url:string;title:string;actions?:HTMLElement;control:MutableRefObject<ImageAnnotationControl|null>;notes:readonly PreviewImageAnnotation[];onSave:(notes:PreviewImageAnnotation[],size:{width:number;height:number},isCurrent:()=>boolean)=>Promise<void>;onRemove:(id:string)=>void|Promise<void>;focusAnnotation?:string;focusRequest?:string;onLoadError?:()=>void};
+function Regions({preview=false,initialEnabled=true,readOnly=false,url,title,actions,control,notes,onSave,onRemove,focusAnnotation,focusRequest,onLoadError,readOnlyHighlight}:Props){
  const anno=useAnnotator<Annotator>(),annotations=useAnnotations<NativeAnnotation>(),regions=saved(annotations);
  const image=useRef<HTMLImageElement>(null),stage=useRef<HTMLDivElement>(null),toggle=useRef<HTMLButtonElement>(null),pending=useRef<Pending|null>(null),mounted=useRef(true);
  const [drawingEnabled,setEnabled]=useState(initialEnabled),[dimensions,setDimensions]=useState({width:0,height:0});
  const enabled=!readOnly&&(!actions||drawingEnabled);
+ const highlighted=readOnly?notes.find(note=>note.id===readOnlyHighlight):undefined;
  const editing=useSelection<NativeAnnotation>().selected.length>0;
  const [keyboard,setKeyboard]=useState<{cursor:Point;start?:Point}|null>(null);
  const [hint,setHint]=useState(initialEnabled),[loadError,setLoadError]=useState(false);
@@ -186,6 +187,8 @@ function Regions({preview=false,initialEnabled=true,readOnly=false,url,title,act
   </svg>}
   {loadError&&!onLoadError&&<p role="alert">图片加载失败，可下载原图。</p>}
   <div className="image-region-labels" aria-label={`${regions.length} 个已保存区域`}>{dimensions.width>0&&regions.map((a,i)=>{const r=coordinates(a);return <span key={a.id} data-annotation-id={a.id} className="image-region-number annotation-marker" style={{left:`${r.x/dimensions.width*100}%`,top:`${r.y/dimensions.height*100}%`}} title={`区域 ${i+1} · ${note(a)}`}>{i+1}</span>;})}</div>
+  {highlighted&&dimensions.width>0&&<div className="image-history-highlight" data-annotation-id={highlighted.id} aria-hidden="true"
+   style={{left:100*highlighted.region.x/dimensions.width+'%',top:100*highlighted.region.y/dimensions.height+'%',width:100*highlighted.region.width/dimensions.width+'%',height:100*highlighted.region.height/dimensions.height+'%'}}/>}
   {enabled&&hint&&<div className="image-annotation-hint" role="status">{keyboard?'方向键移动，Enter 定角':'拖动选择区域进行批注'}</div>}
   {enabled&&!hint&&!actions&&<span className="image-annotation-status image-annotation-floating-status" role="status">批注中</span>}
   {enabled&&<ImageAnnotationPopup popup={popup}/>}

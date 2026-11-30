@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {DatabaseSync} from "node:sqlite";
 import {createHash} from "node:crypto";
 import {ConversationHistory, conversationInput} from "../src/web-history.js";
-import {prepareMessage} from "../ui/conversation-client.js";
+import {prepareMessage,restoreComposerDraft} from "../ui/conversation-client.js";
 
 // Requirement-derived synthetic content only. No provider/account/production DB.
 function fixture() {
@@ -73,7 +73,6 @@ test("multiple quotes and annotation edits determine pending request identity; l
 });
 
 test("refresh preserves edited/deleted quote drafts instead of reviving an older pending request; accepted identical drafts clear",async()=>{
-  const {restoreComposerDraft}=await import("../ui/conversation-client.js");
   const f=fixture();try{
     const pending={requestId:"draft-pending",text:"",quotes:f.quotes};
     const edited={text:"",quotes:[{...f.quotes[1]!,annotation:"刷新前已编辑"}]};
@@ -126,4 +125,28 @@ test('excerpt totals no longer use48000 while individual and combined comment li
   assert.throws(()=>conversationInput({...comments,quotes:[...comments.quotes,{...quote,annotation:'x'}]}),/invalid_quote/);
   assert.throws(()=>conversationInput({...comments,quotes:[{...quote,annotation:'x'.repeat(16001)}]}),/invalid_quote/);
  }finally{f.db.close();}
+});
+
+test("whole-message display metadata survives history without changing request identity",()=>{
+ const f=fixture();try{
+  const old={requestId:"whole-retry",text:"核对引用",quotes:f.quotes};
+  const next={...old,quotes:[{...f.quotes[0],whole:true as const},f.quotes[1]]};
+  const first=f.history.accept("thread-a",next);
+  assert.deepEqual(f.history.accept("thread-a",old),{...first,fresh:false});
+  assert.equal(f.history.list("thread-a").find(message=>message.role==="user")?.quotes?.[0].whole,true);
+  assert.equal(prepareMessage(next.text,old.quotes,next,()=> "new-request").requestId,next.requestId);
+  assert.throws(()=>f.history.accept("thread-a",{...old,quotes:[...old.quotes].reverse()}),/request_id_conflict/);
+ }finally{f.db.close();}
+});
+
+test("an accepted mixed-version draft ignores whole display metadata but preserves real edits",()=>{
+ const quote={messageId:"source",text:"原文",annotation:"原备注"};
+ const draft={requestId:"same-id",text:"原正文",quotes:[quote]};
+ const pending={...draft,quotes:[{...quote,whole:true as const}]};
+ assert.equal(restoreComposerDraft(draft,pending,true),undefined);
+ assert.equal(restoreComposerDraft(pending,draft,true),undefined);
+ const editedBody={...draft,text:"修改正文"};
+ const editedQuote={...draft,quotes:[{...quote,annotation:"修改备注"}]};
+ assert.deepEqual(restoreComposerDraft(editedBody,pending,true),editedBody);
+ assert.deepEqual(restoreComposerDraft(editedQuote,pending,true),editedQuote);
 });

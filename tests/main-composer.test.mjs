@@ -794,7 +794,7 @@ test('restored message quote appends while keeping the draft and annotation owne
  const tree=Actions({message:{id:'action-source',text:'**Visible** source'},write:async()=>{},busy:false,notice:'',onNotice(){}});
  const actions=nodes(tree).find(n=>n.type==='actions');
  assert.equal(typeof actions.props.onCopy,'function');assert.equal(typeof actions.props.onQuote,'function');actions.props.onQuote();f.render();
- assert.deepEqual(draftQuotesOf(f).map(({draftId,...q})=>q),[{messageId:'action-source',text:'Visible source',annotation:''}]);assert.equal(f.runtime.text,'Body');assert.deepEqual(f.annotationDraft.read().resourceReferences,[textReference]);f.close();
+ assert.deepEqual(draftQuotesOf(f).map(({draftId,...q})=>q),[{messageId:'action-source',text:'Visible source',whole:true,annotation:''}]);assert.equal(f.runtime.text,'Body');assert.deepEqual(f.annotationDraft.read().resourceReferences,[textReference]);f.close();
 });
 test('late original upload cannot recreate mixed annotations after the draft epoch ends',async()=>{
  const gate=deferred(),f=fixture({request:()=>gate.promise});await tick();f.render();f.preview().appendQuote(ordinaryQuote);f.render();f.render();

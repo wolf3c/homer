@@ -1,13 +1,14 @@
 import type {BrowserCaptureRegion} from '../src/browser-preview';
 import {ReferenceCard} from './reference-card';
 import {createContext,useContext,type ReactNode} from 'react';
-import {MessageCirclePlus,FileTextIcon,ImageIcon,GlobeIcon} from 'lucide-react';
+import {FileTextIcon,ImageIcon,GlobeIcon} from 'lucide-react';
 import {Button} from '@base-ui/react/button';
-import {QuoteBlock} from './vendor/assistant-ui/quote';
+import {LazyMedia,useImageLoads} from './lazy-media';
+import {ImageZoom} from './vendor/assistant-ui/image';
 import './image-reference.css';
 import {BrowserPreviewContext} from './browser-preview';
 import type {DraftImageReference,PreviewSource,ResourceReference,PreviewRequest,WindowAXNode,PreviewImageAnnotation} from '../src/preview-reference';
-import {isDraftImageReference,referenceKey,webSourceUrl} from '../src/preview-reference';
+import {isDraftImageReference,referenceKey} from '../src/preview-reference';
 
 export type WebPreviewSource=Extract<PreviewSource,{kind:'web'}>;
 export type {PreviewRequest} from '../src/preview-reference';
@@ -40,63 +41,77 @@ export function WindowAXExcerpt({ax,children}:{ax:WindowAXNode[];children?:React
   <p className="max-h-32 overflow-auto whitespace-pre-wrap break-words">{ax.map(({name,value})=>[name,value].filter(Boolean).join(' · ')).join('\n')}</p>
  </details>;
 }
-function imageNotes(reference:Extract<ResourceReference,{kind:'image'}>):PreviewImageAnnotation[]{
+export function imageNotes(reference:Extract<ResourceReference|PreviewRequest,{kind:'image'}>):PreviewImageAnnotation[]{
  if(reference.annotations)return reference.annotations;
  return [{id:'legacy',region:reference.region,comment:reference.comment}];
 }
 export function ImageReferenceRegions({width,height,notes}:{width:number;height:number;notes:readonly {id:string;number:number;region:PreviewImageAnnotation['region']}[]}){
  return <div className="image-reference-regions" aria-hidden="true">{notes.map(({id,number,region})=><div key={id} className="image-reference-region" style={{left:region.x/width*100+'%',top:region.y/height*100+'%',width:region.width/width*100+'%',height:region.height/height*100+'%'}}><span>{number}</span></div>)}</div>;
 }
-export function ResourceReferenceBlock({reference,children,hideScreenshotDetails,webAnnotationsReadOnly}:{reference:ResourceReference;children?:ReactNode;hideScreenshotDetails?:boolean;webAnnotationsReadOnly?:boolean}){
+type AnnotationRow={key:string;excerpt?:ReactNode;comment?:string;thumbnail?:ReactNode;action?:ReactNode};
+
+export function AnnotationCard({title,icon,open,top,rows,className}:{title:string;icon:ReactNode;open?:(trigger:HTMLElement)=>void;top?:ReactNode;rows:AnnotationRow[];className?:string}){
+ return <ReferenceCard as="section" className={['preview-reference web-annotation-reference',className].filter(Boolean).join(' ')} aria-label={title}>
+  <header className="web-annotation-source">{icon}<div className="web-annotation-title">
+   {open?<button type="button" className="annotation-source-action" onClick={event=>open(event.currentTarget)}>{title}</button>:title}
+  </div></header>
+  {top}
+  {rows.length>0&&<ol role="list">{rows.map(({key,excerpt,comment,thumbnail,action},i)=><li key={key}>
+   {rows.length>1&&<span className="web-annotation-index" aria-hidden="true">{i+1}</span>}
+   <div className="annotation-row">{thumbnail}<div className="annotation-row-text">
+    {excerpt&&<div className="web-annotation-element">{excerpt}</div>}
+    {comment&&<p className="web-annotation-comment">{comment}</p>}
+    {action}
+   </div></div>
+  </li>)}</ol>}
+ </ReferenceCard>;
+}
+
+export function ResourceReferenceBlock({reference,children,hideScreenshotDetails,webScreenshots}:{reference:ResourceReference;children?:ReactNode;hideScreenshotDetails?:boolean;webScreenshots?:ReadonlyMap<string,string>}){
  const browser=useContext(BrowserPreviewContext);
- const coordinates=(r:{x:number;y:number;width:number;height:number})=>`${Math.round(r.x)}, ${Math.round(r.y)} · ${Math.round(r.width)} × ${Math.round(r.height)}`;
+ const loads=useImageLoads(webScreenshots);
  const source=reference.source,title=source.kind==='draft-image'?'截图':source.title;
- if(webAnnotationsReadOnly&&reference.kind==='web'){
-  const {page,annotations}=reference;
-  const pageTitle=page?.title??title;
-  const host=(page?webSourceUrl(page.url)?.host:undefined)??('url' in source?webSourceUrl(source.url)?.host:undefined);
-  const multiple=annotations.length>1;
-  return <ReferenceCard as="section" className="preview-reference web-annotation-reference" aria-label={'网页批注 · '+pageTitle}>
-   <header className="web-annotation-source">
-    <GlobeIcon size={15} aria-hidden="true"/>
-    <div><div className="web-annotation-title">{pageTitle}</div>
-     {host&&host!==pageTitle&&<div className="web-annotation-host">{host}</div>}
-    </div>
-    {multiple&&<span className="web-annotation-count">{annotations.length} 条批注</span>}
-   </header>
-   <ol role="list">
-    {annotations.map(({id,element,comment},index)=><li key={id+':'+index}>
-     {multiple&&<span className="web-annotation-index" aria-hidden="true">{index+1}</span>}
-     <div><div className="web-annotation-element">{element}</div>
-      <p className="web-annotation-comment">{comment}</p>
-     </div>
-    </li>)}
-   </ol>
-  </ReferenceCard>;
+ const desktop=!!window.homerBrowserPreview;
+ function open(trigger:HTMLElement,id?:string){if(!isDraftImageReference(reference))browser.openReference(reference,id,true,trigger);}
+ if(reference.kind==='web'){
+  const pageTitle=reference.page?.title||title||'网页批注';
+  return <AnnotationCard title={pageTitle} className="web-annotation-card" icon={<GlobeIcon size={15} aria-hidden/>}
+   open={desktop?trigger=>open(trigger):undefined}
+   rows={reference.annotations.map(({id,element,comment,screenshot},index)=>{
+    const path=screenshot&&webScreenshots?.get(screenshot.assetId+'@'+screenshot.revision);
+    const frame=screenshot&&{width:screenshot.width,height:screenshot.height,
+     content:<ImageReferenceRegions width={screenshot.width} height={screenshot.height} notes={[{id,number:index+1,region:screenshot.region}]}/>};
+    return {key:id+':'+index,excerpt:<span className="annotation-clip">{element}</span>,comment,
+     thumbnail:path&&frame?<LazyMedia className="annotation-web-thumbnail" path={path} loads={loads} fallback={<></>}>
+      {url=><ImageZoom src={url} alt={'第 '+(index+1)+' 条批注截图'} frame={frame}><div className="annotation-web-frame">
+       <img src={url} alt="" width={frame.width} height={frame.height}/>{frame.content}
+      </div></ImageZoom>}
+     </LazyMedia>:undefined};
+   })}/>;
  }
- if(reference.kind==='image'&&imageNotes(reference).length){
+ if(reference.kind==='image'){
   const notes=imageNotes(reference);
   const screenshot=isDraftImageReference(reference);
-  return <ReferenceCard className="preview-reference image-reference" aria-label="图片批注">
-   <div className={'image-reference-layout'+(children?' has-image':'')}>
-    {children&&<div className="image-reference-image" style={{maxWidth:Math.min(reference.height>reference.width?220:320,360*reference.width/reference.height)}}>{children}<ImageReferenceRegions width={reference.width} height={reference.height} notes={notes.map((note,i)=>({...note,number:i+1}))}/></div>}
-    <ol className="image-reference-notes" aria-label="图片区域批注">{notes.map(note=><li key={note.id}>{note.comment.length>240||note.comment.split('\n').length>4?<details className="image-reference-long-comment"><summary>{note.comment.slice(0,60).trimEnd()}… <span>全文</span></summary><p className="image-reference-comment">{note.comment}</p></details>:<p className="image-reference-comment">{note.comment}</p>}</li>)}</ol>
-   </div>
-   {!isDraftImageReference(reference)&&(source.kind==='message-file'||source.kind==='attachment')&&window.homerBrowserPreview&&notes.map((note,i)=><Button key={note.id} type="button" className="annotation-chip-open" onClick={()=>browser.openReference(reference,note.id,true)}>打开批注 {i+1}</Button>)}
-   {!(hideScreenshotDetails&&screenshot)&&<><details className="image-reference-details"><summary>{screenshot?'截图来源与区域':'图片来源与区域'}</summary>
-    <QuoteBlock.Root><QuoteBlock.Icon/><QuoteBlock.Text className="image-reference-source">{'来源：'+title+'\n图片尺寸：'+reference.width+' × '+reference.height}</QuoteBlock.Text></QuoteBlock.Root>
-    <ol>{notes.map((note,i)=><li key={note.id}>区域 {i+1}：{coordinates(note.region)}</li>)}</ol>
-   </details>
-   {screenshot&&reference.ax&&<WindowAXExcerpt ax={reference.ax}/>}</>}
-  </ReferenceCard>;
+  if(screenshot&&!notes.length&&reference.ax)return <WindowAXExcerpt ax={reference.ax}/>;
+  const top=children&&<div className="annotation-top-image"><div className="image-reference-image" style={{maxWidth:Math.min(reference.height>reference.width?220:320,360*reference.width/reference.height)}}>
+   {children}<ImageReferenceRegions width={reference.width} height={reference.height} notes={notes.map((note,i)=>({...note,number:i+1}))}/>
+  </div></div>;
+  return <><AnnotationCard title={screenshot?'截图':'图片批注'} icon={<ImageIcon size={15} aria-hidden/>} className="image-reference"
+   top={top} rows={notes.map((note,i)=>({key:note.id,comment:note.comment,
+    action:desktop&&!screenshot?<Button type="button" className="annotation-source-action" onClick={event=>open(event.currentTarget,note.id)}>打开批注 {i+1}</Button>:undefined}))}/>
+   {screenshot&&!hideScreenshotDetails&&reference.ax&&<WindowAXExcerpt ax={reference.ax}/>}
+  </>;
  }
- const excerpt=reference.kind==='text'?reference.annotations?reference.annotations.map((note,i)=>`${i+1}. ${note.text}\n批注：${note.comment}`).join('\n\n'):reference.text:reference.kind==='image'?reference.annotations?reference.annotations.map((note,i)=>`${i+1}. 区域：${coordinates(note.region)}\n批注：${note.comment}`).join('\n\n'):`区域：${coordinates(reference.region)}\n${reference.comment}`:reference.annotations.map(note=>`${note.element}：${note.comment}`).join('\n');
- return <ReferenceCard className="preview-reference" aria-label="预览引用">
-  <span className="preview-reference-source" title={source.kind==='web'?source.url:title}>来源：{title}</span>
-  {excerpt&&<QuoteBlock.Root><MessageCirclePlus data-slot="quote-block-icon" className="text-muted-foreground/60 mt-0.5 size-3 shrink-0" aria-hidden/><QuoteBlock.Text className={reference.kind!=='web'&&reference.annotations?'resource-annotations-text':undefined}>{excerpt}</QuoteBlock.Text></QuoteBlock.Root>}
-  {(source.kind==='message-file'||source.kind==='attachment'&&window.homerBrowserPreview)&&reference.kind!=='image'&&(window.homerBrowserPreview
-   ?reference.annotations?.map((note,index)=><Button key={note.id} type="button" className="annotation-chip-open" onClick={()=>browser.openReference(reference,note.id,true)}>打开批注 {index+1}</Button>)
-   :<span className="preview-reference-source">原文件可在桌面打开。</span>)}
-  {isDraftImageReference(reference)&&reference.ax&&<WindowAXExcerpt ax={reference.ax}/>}
- </ReferenceCard>;
+ const canOpen=source.kind==='attachment'||desktop&&source.kind==='message-file';
+ return <AnnotationCard title={title||'文件批注'} icon={<FileTextIcon size={15} aria-hidden/>}
+  open={canOpen?trigger=>open(trigger):undefined}
+  top={!canOpen&&source.kind==='message-file'?<div className="annotation-source-hint">原文件可在桌面打开。</div>:undefined}
+  rows={reference.annotations?reference.annotations.map(note=>{
+   const content=<span className="annotation-clip">{note.text}</span>;
+   const anchor=note.anchor;
+   const path=anchor?.representation==='diff'?(anchor.newPath??anchor.oldPath):undefined;
+   return {key:note.id,comment:note.comment,excerpt:<>{path&&anchor?.representation==='diff'&&
+    <small>{path}{anchor.oldLine!==undefined?' · 旧 '+anchor.oldLine:''}{anchor.newLine!==undefined?' · 新 '+anchor.newLine:''}</small>}
+    {canOpen?<button type="button" className="annotation-excerpt-action" onClick={event=>open(event.currentTarget,note.id)}>{content}</button>:content}</>};
+  }):[{key:'excerpt',excerpt:<><small>文件摘录</small><span className="annotation-clip">{reference.text}</span></>}]}/>;
 }
