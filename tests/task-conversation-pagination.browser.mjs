@@ -200,7 +200,7 @@ try{
     await tab('合成翻页事项');
    }else{
     await click('.canvas-collapse');
-    await click('.conversation-header button[aria-label="预览"]');
+    await click('.conversation-header button[aria-controls="canvas-panel"]');
    }
    await exists('#task-message-'+unavailable);
    await pause(240);

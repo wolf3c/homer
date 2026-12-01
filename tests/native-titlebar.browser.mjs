@@ -118,7 +118,7 @@ try{
   await page.locator('#task-status-trigger').click();await page.locator('#task-status-panel').waitFor();
   await page.keyboard.press('Escape');await page.locator('#task-status-panel').waitFor({state:'hidden'});
   const tabsBefore=await page.getByRole('tab').count(),activeBefore=await page.locator('[role=tab][aria-selected=true]').getAttribute('aria-label');
-  const preview=page.getByRole('button',{name:'预览',exact:true});
+  const preview=page.getByRole('button',{name:/^预览，已打开 \d+ 个标签$/});
   await page.getByRole('button',{name:'收起预览',exact:true}).click();await page.locator('#canvas-panel').waitFor({state:'hidden'});
   await preview.click();await page.locator('#canvas-panel').waitFor();
   assert.equal(await page.getByRole('tab').count(),tabsBefore);assert.equal(await page.locator('[role=tab][aria-selected=true]').getAttribute('aria-label'),activeBefore);

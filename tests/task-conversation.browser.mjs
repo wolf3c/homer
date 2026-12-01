@@ -418,7 +418,7 @@ try{
     await click(original);
     await page.until(`window.firstOriginHighlight.playState==='idle' && document.querySelector(${JSON.stringify(bubble)})?.getAnimations().some(animation=>animation.id==='task-original')`,7000);
    }
-   if(width<700)await click('.conversation-header button[aria-label="预览"]');
+   if(width<700)await click('.conversation-header button[aria-controls="canvas-panel"]');
    await exists(panel);
    await click('.canvas-tab-close[aria-label="关闭'+archivedTitle+'"]');
    await click('.canvas-tab-close[aria-label="关闭合成事项 A"]');
@@ -613,7 +613,7 @@ try{
    await page.screenshot('task-origin-history-'+width+'.png');
    if(width<700){
     await page.command('Emulation.setTouchEmulationEnabled',{enabled:false});
-    await click('.conversation-header button[aria-label="预览"]');
+    await click('.conversation-header button[aria-controls="canvas-panel"]');
     await exists(draft);
    }
    check(await text(draft)==='事项 A 草稿','return to Preview keeps its draft');
