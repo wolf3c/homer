@@ -13,7 +13,7 @@
 **上位要求：** [正式产品自动更新要求](20-product-update-requirements.md)。版本／数据兼容、原身份恢复和故障恢复继续按该文档约束；本方案不将其九项能力标为完成。
 
 
-> 隔离候选采用 [2026-11-26 简化关闭与更新方案](desktop-update-on-quit-proposal.md#2026-11-26-已确定的方向)。MacUpdater 与 NsisUpdater 均后台下载，普通退出不安装。新 Mac 清单为 latest-arm64-mac.yml 和 latest-x64-mac.yml。下面保留已发行实现与历史验收记录，旧 JSON feed 和旧退出门禁仅描述历史。候选尚未通过签名原生安装验收。
+> 隔离候选采用 [2026-11-26 简化关闭与更新方案](desktop-update-on-quit-proposal.md#2026-11-26-已确定的方向)。MacUpdater 与 NsisUpdater 均后台下载，普通退出不安装。已发行 v0.1.26 的 Mac 仍从 GitHub Latest 读取 Squirrel JSON。新桌面候选为每个 Mac 架构同时提供原生 JSON 和 YAML，两份清单指向同一份签名 ZIP。双清单的生成、上传重试和回下载在合成环境验证，正式三平台草稿与 Mac 原生安装仍待验收。
 
 ## 1. 约束与平台范围
 
@@ -35,22 +35,24 @@ Windows ARM64、32 位、Linux 不纳入本次范围。不能以 Apple Silicon �
 
 本文维护客户端更新接点、原生清单和安全验收；GitHub 发行与下载地址规则见 [Releases 分发流程](../.codex/skills/homer-github-build/references/releases.md)。Yezi2 的 [桌面发行数据合同](../../yezi2/docs/homer/desktop-release-data-contract.md) 维护官网入口和旧官网 feed 的边界。跨仓链接按 Homer 与 Yezi2 同级检出解析。
 
-当前源码约定如下；地址变化本身不证明安装包或生产官网已经采用：
+各来源目前使用或预计使用的清单如下。Mac 两种清单都位于同一 GitHub Latest 下载目录。
 
 | 平台 | GitHub 来源 | 主进程更新器配置 |
 | --- | --- | --- |
-| darwin-arm64 | https://github.com/wolf3c/homer/releases/latest/download/RELEASES-darwin-arm64.json | url 为完整 JSON 地址，serverType: 'json' |
-| darwin-x64 | https://github.com/wolf3c/homer/releases/latest/download/RELEASES-darwin-x64.json | 同上，按 process.arch 选择 |
+| darwin-arm64，已发行 v0.1.26 | https://github.com/wolf3c/homer/releases/latest/download/RELEASES-darwin-arm64.json | Squirrel.Mac，完整 JSON 地址，`serverType: 'json'` |
+| darwin-x64，已发行 v0.1.26 | https://github.com/wolf3c/homer/releases/latest/download/RELEASES-darwin-x64.json | Squirrel.Mac，按 `process.arch` 选择 |
+| darwin-arm64，新候选 | https://github.com/wolf3c/homer/releases/latest/download/latest-arm64-mac.yml | MacUpdater generic，`channel: 'latest-arm64'` |
+| darwin-x64，新候选 | https://github.com/wolf3c/homer/releases/latest/download/latest-x64-mac.yml | MacUpdater generic，`channel: 'latest-x64'` |
 | win32-x64 | https://github.com/wolf3c/homer/releases/latest/download/latest.yml | generic 目录为 https://github.com/wolf3c/homer/releases/latest/download/，channel 为 latest；未签名模式需包内 verifyUpdateCodeSignature: false 且不含 publisherName |
 
 - **Homer：** 负责安装包、版本／身份／签名、生成清单、固定标签地址校验、GitHub Latest 选择、主进程检查、安全重启和客户端验收。
 - **Yezi2：** 三平台手动下载直接链接同一桌面 Latest；以“查看最新版本”链接展示发行详情，不再维护版本/build 副本，不查询 Release API。链接接入上线后，常规版本更新无需再修改、交接或部署官网。
 - **发行流程：** 冻结候选安装包和清单，先在隔离环境验证已启用平台的真实原生升级、该模式的完整性／签名校验、安全停止及数据保留。上传固定标签附件并完成完整摘要校验后，复用隔离夹具和临时 feed，以最终清单原文及最终固定标签 URL 验证原生更新器解析、拉取和校验；普通 HTTP 下载不能替代。草稿附件需鉴权时只在隔离夹具提供，或获准公开并保持旧 Latest 后验证最终公开地址；未经验证不切换 Latest。候选未变不重复全部业务验收，变化时重验受影响项。
-- **Latest 即更新放量：** 只允许包含全部公开平台安装包、Mac 两架构清单、Windows latest.yml、摘要和发行清单的桌面正式版占用 Latest；移动版和预发布版明确不设为 Latest。目标必须兼容全部已启用来源版本；数据不兼容、系统门槛变化或原生升级缺证据时保持原 Latest，只交付固定标签测试链接。符合条件并获准后才切换，随后核验匿名 Latest 重定向、清单原文与固定标签包的一致性。失败按授权恢复已验收旧 Latest；不覆盖附件或移动标签，回退不撤销已暂存更新，也不承诺自动降级。
+- **Latest 即更新放量：** 只允许包含全部公开平台安装包、Mac 两架构各自的旧 JSON 与新 YAML、Windows latest.yml、摘要和发行清单的桌面正式版占用 Latest；移动版和预发布版明确不设为 Latest。目标必须兼容全部已启用来源版本；数据不兼容、系统门槛变化或原生升级缺证据时保持原 Latest，只交付固定标签测试链接。符合条件并获准后才切换，随后核验匿名 Latest 重定向、清单原文与固定标签包的一致性。失败按授权恢复已验收旧 Latest；不覆盖附件或移动标签，回退不撤销已暂存更新，也不承诺自动降级。
 
-Mac 使用 Forge 的 currentRelease／releases／updateTo 原生结构；name 为纯公开版本，updateTo.url 指向同标签、同架构的不可变 ZIP。postMake 只保留本次版本记录、校验架构、改写实际 ZIP 地址并省略 notes。Windows 两种签名模式均使用 electron-builder 原生 latest.yml，files[].url 和兼容 path 指向同一固定标签的 Homer-windows-x64.exe，保留 SHA-512；非差分构建器未提供长度时，从已通过摘要复核的安装器补入实际长度，已提供但不一致则拒绝；草稿上传复用 windowsRelease() 校验生成器的实际安装包，再改写外层固定附件名。三平台完整草稿为 11 个附件，Windows 清单进入原 updateFeeds、SHA256SUMS 和云端完整下载校验；finalize 不解析 YAML 或安装项目依赖。两者都不手写占位数据，不引入自定义 JSON、手机 schema、update.electronjs.org 或二次下载协议。
+Mac 复用 Forge 生成的 currentRelease／releases／updateTo JSON，把唯一版本记录的 ZIP 地址改为同标签、同架构的固定附件名。新 MacUpdater YAML 的 files[0] 指向同一 ZIP，大小和 SHA-512 取自原包字节。Windows 两种签名模式均沿用 electron-builder 原生 latest.yml，files[].url 和 path 指向同标签的固定名 NSIS 安装器，保留大小及 SHA-512。新候选三平台完整草稿为 13 个附件，包括三个安装包、五份原生清单、三份平台清单、合并分发清单和 SHA256SUMS。三个安装包和五份原生清单进入摘要表，并由 finalize 完整回下载校验。相同来源及相同字节的上传可复用已有附件；旧的仅含 YAML 的平台清单无法并入该候选草稿。
 
-原生清单提供更新版本和下载位置；不解析 Release 标题或正文。公开版本须与 app.getVersion()、包内版本一致，Mac build 单调增加。GitHub Latest 重定向及缓存由 GitHub 管理，不承诺官网的 no-store 行为；发行核验须检查 HTTPS、实际 JSON 原文、架构、版本和最终固定标签 URL，下载期间 Latest 变化也须纳入原生专项。网络、404 或缓存异常保留失败状态，不回退到官网或其他平台。
+原生清单提供更新版本和下载位置；不解析 Release 标题或正文。公开版本须与 app.getVersion()、包内版本一致，Mac build 单调增加。GitHub Latest 重定向及缓存由 GitHub 管理，不承诺官网的 no-store 行为；发行核验须检查 HTTPS、两种 Mac 清单原文、架构、版本和最终固定标签 URL，下载期间 Latest 变化也须纳入原生专项。网络、404 或缓存异常保留失败状态，不回退到官网或其他平台。
 
 ### 旧客户端过渡
 

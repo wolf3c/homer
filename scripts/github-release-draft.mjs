@@ -82,10 +82,20 @@ export async function runReleaseDraft(mode,context,{fetch=globalThis.fetch,token
   const pkg={name,...await artifact(originalName)};uploads.push(pkg);
   const assets=[{platform:target,originalName,name,bytes:pkg.bytes,sha256:pkg.sha256,url:downloadBase+name,signature,minimumSystem:windows?'Windows 11':receipt.minimumMacOS,runId,attempt}],updateFeeds=[];
   if(!windows){
-   const feed={version,files:[{url:downloadBase+name,sha512:pkg.sha512,size:pkg.bytes}]};
+   const source=await artifact('RELEASES.json'),legacyFeed=JSON.parse(readFileSync(source.path,'utf8'));
+   const release=legacyFeed?.releases?.[0];
+   if(legacyFeed?.currentRelease!==version||!Array.isArray(legacyFeed.releases)||legacyFeed.releases.length!==1||release?.version!==version||release.updateTo?.version!==version)throw Error('release_update_feed_invalid');
+   const url=downloadBase+name;
+   legacyFeed.releases[0].updateTo.url=url;
+   const feed={version,files:[{url,sha512:pkg.sha512,size:pkg.bytes}]};
    // JSON is a valid YAML document for the generic electron-updater provider.
-   const {body,...info}=bufferAsset(`latest-${row.arch}-mac.yml`,json(feed));
-   uploads.push({...info,body});updateFeeds.push({arch:row.arch,...info,url:downloadBase+info.name});
+   for(const file of [
+    bufferAsset(`latest-${row.arch}-mac.yml`,json(feed)),
+    bufferAsset(`RELEASES-darwin-${row.arch}.json`,json(legacyFeed)),
+   ]){
+    const {body,...info}=file;
+    uploads.push(file);updateFeeds.push({arch:row.arch,...info,url:downloadBase+info.name});
+   }
   }else{
    const {load,dump}=(await import('js-yaml')).default,source=await artifact('latest.yml');
    const feed=windowsRelease(load(readFileSync(source.path,'utf8')),pkg.path,receipt,tag);
@@ -108,8 +118,11 @@ export async function runReleaseDraft(mode,context,{fetch=globalThis.fetch,token
   const manifests=[];
   for(const row of include){
    const part=parts.get(find(receiptName(row.target)).name);
-   if(part.assets?.length!==1||part.assets[0].platform!==row.target||part.updateFeeds?.length!==1)throw Error('release_manifest_identity_invalid');
-   const names=[`Homer-${row.platform==='darwin'?'mac':'windows'}-${row.arch}.${row.platform==='darwin'?'zip':'exe'}`,row.platform==='darwin'?`latest-${row.arch}-mac.yml`:'latest.yml'];
+   const mac=row.platform==='darwin';
+   if(part.assets?.length!==1||part.assets[0].platform!==row.target||part.updateFeeds?.length!==(mac?2:1))throw Error('release_manifest_identity_invalid');
+   const names=mac
+    ?[`Homer-mac-${row.arch}.zip`,`latest-${row.arch}-mac.yml`,`RELEASES-darwin-${row.arch}.json`]
+    :[`Homer-windows-${row.arch}.exe`,'latest.yml'];
    if(JSON.stringify([...part.assets,...part.updateFeeds].map(file=>file.name))!==JSON.stringify(names))throw Error('release_manifest_assets_invalid');
    manifests.push(part);
   }
@@ -120,9 +133,12 @@ export async function runReleaseDraft(mode,context,{fetch=globalThis.fetch,token
   uploads=[bufferAsset('SHA256SUMS',Buffer.from(files.map(file=>`${file.sha256}  ${file.name}\n`).join(''))),bufferAsset('release-manifest.json',json(manifest))];
  }
  for(const file of uploads){
+  const existing=remote.find(row=>row.name===file.name);
+  if(existing&&!sameFile(existing,file))throw Error('release_asset_conflict: '+file.name);
+ }
+ for(const file of uploads){
   await draft();
   let uploaded=remote.find(row=>row.name===file.name);
-  if(uploaded&&!sameFile(uploaded,file))throw Error('release_asset_conflict: '+file.name);
   if(!uploaded){
    uploaded=await request(`https://uploads.github.com/repos/${repository}/releases/${release.id}/assets?name=${encodeURIComponent(file.name)}`,{method:'POST',binary:true,body:file.path?createReadStream(file.path):file.body,bytes:file.bytes});remote.push(uploaded);
   }

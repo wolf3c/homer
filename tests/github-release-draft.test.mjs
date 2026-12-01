@@ -47,7 +47,12 @@ function fixture(t){
   return {directory,receiptPath,value};
  }
  const run=(mode,changes={},input={})=>runReleaseDraft(mode,{...context,...changes},{fetch,token:'synthetic',...input});
- return {run,receipt,files,calls,transport:fetch,published:()=>{release.draft=false;},wrongTag:()=>{tagSha='b'.repeat(40);},corrupt:()=>{corruptDownload=true;}};
+ function setAsset(name,body){
+  const asset=release.assets.find(file=>file.name===name);
+  Object.assign(asset,{size:body.length,digest:'sha256:'+digest(body)});files.set(name,body);
+ }
+ function removeAsset(name){files.delete(name);release.assets=release.assets.filter(file=>file.name!==name);}
+ return {run,receipt,files,calls,transport:fetch,setAsset,removeAsset,published:()=>{release.draft=false;},wrongTag:()=>{tagSha='b'.repeat(40);},corrupt:()=>{corruptDownload=true;}};
 }
 
 test('preflight is read only and rejects a moved tag before building',async t=>{
@@ -82,7 +87,7 @@ test('preflight refuses a partial upload without a provenance manifest',async t=
  assert.ok(!f.files.has('release-manifest.json'));
 });
 
-test('three targets upload unchanged packages and native feeds, then verify all eleven draft assets',async t=>{
+test('three targets upload unchanged packages and native feeds, then verify all thirteen draft assets',async t=>{
  const f=fixture(t);
  for(const target of ['macos-arm64','macos-x64','windows-x64'])await f.run('upload',{target},f.receipt(target));
  await f.run('finalize');
@@ -92,6 +97,11 @@ test('three targets upload unchanged packages and native feeds, then verify all 
  for(const row of manifest.assets){assert.equal(digest(f.files.get(row.name)),row.sha256);assert.equal(row.runId,context.runId);assert.equal(row.attempt,1);assert.ok(row.assetId>0);}
  for(const arch of ['arm64','x64']){
   const feed=yaml.load(f.files.get(`latest-${arch}-mac.yml`).toString()),zip=f.files.get(`Homer-mac-${arch}.zip`);
+  const legacy=JSON.parse(f.files.get(`RELEASES-darwin-${arch}.json`));
+  assert.equal(legacy.currentRelease,context.version);
+  assert.deepEqual(legacy.releases,[{version:context.version,updateTo:{
+   version:context.version,pub_date:'2026-11-05T00:00:00Z',url:feed.files[0].url,
+  }}]);
   assert.equal(feed.version,context.version);
   assert.deepEqual(feed.files,[{url:`https://github.com/wolf3c/homer/releases/download/v1.2.3/Homer-mac-${arch}.zip`,size:zip.length,sha512:createHash('sha512').update(zip).digest('base64')}]);
  }
@@ -99,9 +109,17 @@ test('three targets upload unchanged packages and native feeds, then verify all 
  assert.equal(windowsFeed.files[0].url,'https://github.com/wolf3c/homer/releases/download/v1.2.3/Homer-windows-x64.exe');
  assert.equal(windowsFeed.path,windowsFeed.files[0].url);assert.equal(windowsFeed.files[0].size,windowsBody.length);
  assert.equal(windowsFeed.files[0].sha512,createHash('sha512').update(windowsBody).digest('base64'));
- assert.equal(manifest.updateFeeds.length,3);assert.equal(f.files.size,11);
+ assert.deepEqual(manifest.updateFeeds.map(row=>row.name),[
+  'latest-arm64-mac.yml','RELEASES-darwin-arm64.json',
+  'latest-x64-mac.yml','RELEASES-darwin-x64.json','latest.yml',
+ ]);
+ assert.equal(f.files.size,13);
  for(const [name,data]of f.files)if(name.endsWith('.json'))assert.ok(!data.toString().includes('/private/runner'));
- assert.equal(f.files.get('SHA256SUMS').toString().trim().split('\n').length,6);
+ const checked=[...manifest.assets,...manifest.updateFeeds];
+ assert.equal(f.files.get('SHA256SUMS').toString(),checked.map(row=>`${digest(f.files.get(row.name))}  ${row.name}\n`).join(''));
+ const count=f.calls.length;
+ await f.run('finalize');
+ assert.ok(f.calls.slice(count).every(row=>row.method==='GET'));
  assert.ok(f.calls.every(row=>['GET','POST'].includes(row.method)),'no publish, replacement or deletion');
 });
 
@@ -113,9 +131,40 @@ test('a published release is rejected without writing or overwriting attachments
 
 test('identical uploads are reusable but changed bytes and mixed attempts cannot overwrite a draft',async t=>{
  const f=fixture(t),input=f.receipt('macos-arm64');await f.run('upload',{target:'macos-arm64'},input);
- const count=f.files.size;await f.run('upload',{target:'macos-arm64'},input);assert.equal(f.files.size,count);
+ const count=f.calls.length;await f.run('upload',{target:'macos-arm64'},input);
+ assert.ok(f.calls.slice(count).every(row=>row.method==='GET'));
  await assert.rejects(()=>f.run('upload',{target:'macos-arm64',attempt:2},input),/release_manifest_identity_invalid/);
  writeFileSync(input.value.artifacts[0].path,'changed');await assert.rejects(()=>f.run('upload',{target:'macos-arm64'},input),/release_receipt_hash_mismatch/);
+});
+
+for(const problem of ['missing','hash','version'])test('legacy Mac feed rejects '+problem+' before upload',async t=>{
+ const f=fixture(t),input=f.receipt('macos-arm64'),source=input.value.artifacts.find(file=>file.path.endsWith('/RELEASES.json'));
+ if(problem==='missing')input.value.artifacts=input.value.artifacts.filter(file=>file!==source);
+ else{
+  const feed=JSON.parse(readFileSync(source.path));
+  feed.releases[0].updateTo.version='1.2.2';
+  const body=JSON.stringify(feed);writeFileSync(source.path,body);
+  if(problem==='version'){source.bytes=Buffer.byteLength(body);source.sha256=digest(body);}
+ }
+ writeFileSync(input.receiptPath,JSON.stringify(input.value));
+ const error={missing:/release_receipt_artifact_missing/,hash:/release_receipt_hash_mismatch/,version:/release_update_feed_invalid/}[problem];
+ await assert.rejects(()=>f.run('upload',{target:'macos-arm64'},input),error);
+ assert.ok(f.calls.every(row=>row.method==='GET'));
+});
+
+test('existing manifest from a YAML-only draft blocks retrofitting before any upload',async t=>{
+ const f=fixture(t),target='macos-arm64',input=f.receipt(target);
+ const legacy='RELEASES-darwin-arm64.json',manifestName='release-manifest-macos-arm64.json';
+ await f.run('upload',{target},input);
+ const manifest=JSON.parse(f.files.get(manifestName));
+ manifest.updateFeeds=manifest.updateFeeds.filter(feed=>feed.name!==legacy);
+ f.setAsset(manifestName,Buffer.from(JSON.stringify(manifest,null,2)+'\n'));
+ f.removeAsset(legacy);
+ assert.ok(f.files.has(manifestName));
+ await assert.rejects(()=>f.run('finalize',{target}),/release_manifest_identity_invalid/);
+ const count=f.calls.length;
+ await assert.rejects(()=>f.run('upload',{target},input),/release_asset_conflict: release-manifest-macos-arm64.json/);
+ assert.ok(f.calls.slice(count).every(row=>row.method==='GET'));
 });
 
 test('receipt identity, signature and artifact directory are checked before any write',async t=>{
@@ -136,6 +185,20 @@ test('missing platforms or corrupted downloads leave the release in draft and no
  await assert.rejects(()=>f.run('finalize',{target:'macos-arm64',attempt:2}),/release_manifest_identity_invalid/);
  f.corrupt();await assert.rejects(()=>f.run('finalize',{target:'macos-arm64'}),/release_download_hash_mismatch/);
  assert.ok(!f.files.has('release-manifest.json'));
+});
+
+test('finalize rejects a feed outside the requested platform attachment names',async t=>{
+ const f=fixture(t),target='macos-arm64';
+ await f.run('upload',{target},f.receipt(target));
+ const transport=async(url,options)=>{
+  const response=await f.transport(url,options);
+  if(!new URL(url).pathname.endsWith('/releases/10/assets'))return response;
+  const assets=await response.json();
+  return new Response(JSON.stringify([...assets,{name:'RELEASES-darwin-x64.json'}]));
+ };
+ const count=f.calls.length;
+ await assert.rejects(()=>f.run('finalize',{target},{fetch:transport}),/release_unexpected_asset/);
+ assert.ok(f.calls.slice(count).every(row=>row.method==='GET'));
 });
 
 test('a single requested platform can finalize without unrelated packages',async t=>{
