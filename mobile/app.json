@@ -2,7 +2,7 @@
   "expo": {
     "name": "Homer",
     "slug": "homer-mobile",
-    "version": "0.1.1",
+    "version": "0.2.0",
     "orientation": "default",
     "userInterfaceStyle": "automatic",
     "ios": {
@@ -22,7 +22,7 @@
       "blockedPermissions": [
         "android.permission.RECORD_AUDIO"
       ],
-      "versionCode": 9,
+      "versionCode": 11,
       "adaptiveIcon": {
         "foregroundImage": "../assets/branding/mobile/android-adaptive.png",
         "backgroundColor": "#0645AD"
