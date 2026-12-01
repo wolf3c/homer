@@ -16,6 +16,11 @@ if(!windows&&!/^\d+\.\d+$/.test(minimumMacOS??''))throw Error('desktop_explicit_
 if(!websiteOrigin||!gatewayOrigin)throw Error('desktop_account_origins_required');
 const unsignedWindows=process.argv.includes('--unsigned-windows');
 const distribution=process.argv.includes('--distribution')?{identity:windows?process.env.HOMER_WINDOWS_CERT_SHA1:process.env.HOMER_MAC_SIGNING_IDENTITY,publisher:windows?process.env.HOMER_WINDOWS_PUBLISHER:undefined,keychainProfile:process.env.HOMER_NOTARY_KEYCHAIN_PROFILE,releaseTag:option('--release-tag'),...(unsignedWindows?{unsignedWindows:true}:{})}:undefined;
+const appleSilicon=process.platform==='darwin'&&arch==='arm64';
+const rtcCandidate=process.argv.includes('--with-mobile-rtc');
+if(rtcCandidate&&!appleSilicon)throw Error('desktop_mobile_rtc_platform_invalid');
+const buildMobileRtc=appleSilicon&&Boolean(distribution||rtcCandidate);
+if(buildMobileRtc&&Number(minimumMacOS.split('.')[0])<27)throw Error('desktop_mobile_rtc_minimum_macos_required');
 if(unsignedWindows&&(!windows||!distribution))throw Error('desktop_unsigned_windows_invalid');
 if(distribution&&(!unsignedWindows&&(!/^[0-9A-Fa-f]{40}$/.test(distribution.identity??'')||(!windows&&!distribution.keychainProfile)||(windows&&!/^CN=.+,/.test(distribution.publisher??'')))||!/^v?[0-9][A-Za-z0-9._-]*$/.test(distribution.releaseTag??'')||process.argv.includes('--prepare-candidate')||process.argv.includes('--local-working-tree')))throw Error('desktop_distribution_inputs_required');
 const requestedBuild=option('--build-number');
@@ -59,7 +64,7 @@ const homer=join(payload,'homer');
 for(const part of ['dist','prompts','assets','package.json','package-lock.json','.codex/skills'])cpSync(join(stage,part),join(homer,part),{recursive:true,filter:path=>path!==join(stage,'dist/update-review-page.js')});
 for(const name of ['dev.mjs','trusted-build.mjs','pinned-build.mjs','dev-ingress.mjs','desktop-runtime.mjs','desktop-profile.mjs','windows-security.mjs','macos-power.mjs','windows-power.mjs','desktop-wake.mjs']){mkdirSync(join(homer,'scripts'),{recursive:true});cpSync(join(stage,'scripts',name),join(homer,'scripts',name));}
 mkdirSync(join(homer,'packaging/windows'),{recursive:true});cpSync(join(stage,'packaging/windows/power-task.ps1'),join(homer,'packaging/windows/power-task.ps1'));
-const {dependencyIdentity,pinnedInventory}=await import(pathToFileURL(join(stage,'scripts/pinned-build.mjs')).href);
+const {dependencyIdentity,dependencyFilesHash,pinnedInventory}=await import(pathToFileURL(join(stage,'scripts/pinned-build.mjs')).href);
 let dependencyRoot=stage;
 if(windows){dependencyRoot=join(scratch,'windows-dependencies');mkdirSync(dependencyRoot);const product=JSON.parse(readFileSync(join(stage,'package.json')));product.dependencies.sharp=product.devDependencies.sharp;writeFileSync(join(dependencyRoot,'package.json'),JSON.stringify(product));cpSync(join(stage,'package-lock.json'),join(dependencyRoot,'package-lock.json'));symlinkSync(modules,join(dependencyRoot,'node_modules'),'junction');cpSync(join(dependencyRoot,'package.json'),join(homer,'package.json'));}
 const identity=dependencyIdentity(dependencyRoot),notices=[];
@@ -68,6 +73,19 @@ for(const pkg of identity.packages){
  const rel=relative(modules,pkg.path);if(rel.startsWith('..'))throw Error('desktop_external_dependency');
  cpSync(pkg.path,join(homer,'node_modules',rel),{recursive:true,dereference:false,filter:path=>path===pkg.path||!relative(pkg.path,path).split(/[\\/]/).includes('node_modules')});
  notices.push({name:pkg.name,version:pkg.version,license:JSON.parse(readFileSync(join(pkg.path,'package.json'))).license,contentsHash:pkg.filesHash,path:rel});
+}
+const mobileRtc=buildMobileRtc?await import(pathToFileURL(join(stage,'scripts/desktop-mobile-rtc.mjs')).href):undefined;
+if(mobileRtc){
+ const addon=join(homer,'node_modules',mobileRtc.desktopMobileRtcAddon);
+ const nativePackage=notices.find(pkg=>pkg.path===dirname(mobileRtc.desktopMobileRtcAddon));
+ if(!nativePackage||!lstatSync(addon).isFile())throw Error('desktop_mobile_rtc_dependency_missing');
+ const nativeBuild=join(scratch,'mobile-rtc-addon');
+ const proxyEnv=Object.fromEntries(Object.entries(process.env).filter(([name])=>/^(https?|all|no)_proxy$/i.test(name)));
+ execFileSync('/bin/bash',[join(stage,'scripts/build-mobile-rtc-addon.sh'),option('--rtc-openssl-root')??'/opt/homebrew/opt/openssl@3',nativeBuild],{
+  cwd:stage,stdio:'inherit',timeout:600000,env:{...proxyEnv,PATH:dirname(process.execPath)+':/opt/homebrew/bin:/usr/bin:/bin',HOME:join(scratch,'build-home'),TMPDIR:join(scratch,'build-tmp'),LANG:'en_US.UTF-8'},
+ });
+ cpSync(join(nativeBuild,'node_datachannel.node'),addon);
+ nativePackage.contentsHash=dependencyFilesHash(dirname(addon));
 }
 cpSync(join(dependencies.node,windows?'node.exe':'bin/node'),join(payload,windows?'node.exe':'node'));
 if(distribution&&!windows)execFileSync('/usr/bin/codesign',['--force','--sign',distribution.identity,'--timestamp=http://timestamp.apple.com/ts01','--options','runtime','--entitlements',join(stage,'packaging/electron/node-entitlements.plist'),join(payload,'node')],{stdio:'inherit'});
@@ -138,6 +156,12 @@ if(windows){
  if(distribution){const {load,dump}=(await import(pathToFileURL(join(modules,'js-yaml/index.js')).href)).default;const feed=join(output,'latest.yml'),native=load(readFileSync(feed,'utf8')),installer=artifacts.find(path=>path.endsWith('.exe'));writeFileSync(feed,dump(windowsRelease(native,installer,metadata,distribution.releaseTag)));artifacts.push(feed);}
 }
 if(JSON.stringify(JSON.parse(readFileSync(join(bundle,windows?'resources/desktop-manifest.json':'Contents/Resources/desktop-manifest.json'),'utf8')).account)!==JSON.stringify(account))throw Error('desktop_account_manifest_mismatch');
-const receipt={...metadata,provenance,bundle,signature:distribution?(windows?(unsignedWindows?'unsigned Windows; native acceptance unverified':'Authenticode NSIS; native acceptance unverified'):'Developer ID; notarized and stapled'):'ad-hoc local candidate; not Developer ID or notarized',artifacts:artifacts.map(path=>({path,bytes:statSync(path).size,sha256:hash(readFileSync(path))})),runtimePackages:identity.packages.length};
+let mobileRtcProof;
+if(mobileRtc){
+ const zip=artifacts.find(path=>path.endsWith('.zip'));
+ if(!zip)throw Error('desktop_mobile_rtc_archive_missing');
+ mobileRtcProof=mobileRtc.verifyDesktopMobileRtcArchive(zip,scratch,{notarized:Boolean(distribution)});
+}
+const receipt={...metadata,provenance,bundle,signature:distribution?(windows?(unsignedWindows?'unsigned Windows; native acceptance unverified':'Authenticode NSIS; native acceptance unverified'):'Developer ID; notarized and stapled'):'ad-hoc local candidate; not Developer ID or notarized',artifacts:artifacts.map(path=>({path,bytes:statSync(path).size,sha256:hash(readFileSync(path))})),runtimePackages:identity.packages.length,...(mobileRtcProof?{mobileRtc:mobileRtcProof}:{})};
 writeFileSync(join(scratch,'desktop-build-result.json'),JSON.stringify(receipt,null,2)+'\n');
 console.log(JSON.stringify(receipt,null,2));

@@ -129,3 +129,9 @@ Intel 版必须调整当前 `LSMinimumSystemVersion: 27.0`、Swift 编译目标�
 同日清理该保留目录中 `formal-macos-5` 的 Swift 模块缓存及 `formal-macos-4/5` 的 Node 编译缓存；其他构建材料与正式发行制品保留。
 
 没有重跑公网长测、完整全量回归、安装包签名/公证或真机覆盖升级；没有 push、修改官网入口、恢复上线或提交 App Store 审核。源码整合完成不等于新制品已经发行。
+
+## Apple Silicon 正式包的移动 RTC 核验
+
+macOS arm64 正式构建自动从锁定源码编译适配后的 `node-datachannel`，在 Forge 签名之前替换包内原生模块。Apple Silicon 的本机候选包可以用 `--with-mobile-rtc` 启用同一路径。Intel Mac 和 Windows 沿用锁定的上游模块。
+
+原生探针在候选收集阶段也受五秒截止时间约束。正式构建从 Forge 生成的最终 ZIP 解包，检查签名和公证票据，再用包内 Node 沿正式 ESM 入口加载 RTC，核对 `0.24.6+homer-ice-role` 标记及实际加载模块与签名后文件清单的 SHA-256。通过后才写入构建回执的 `mobileRtc`。手机禁用 UDP 后的首次配对及重连仍须用 TLS relay 单独验收。

@@ -18,6 +18,17 @@ export function pinnedInventory(directory){
  for(const name of ['dist','prompts','assets','package.json','package-lock.json',...(existsSync(join(directory,'scripts'))?['scripts']:[]),...(existsSync(join(directory,'.codex/skills'))?['.codex/skills']:[])])visit(name);
  return files;
 }
+export function dependencyFilesHash(path){
+ const files=[];
+ function collect(part){for(const entry of readdirSync(join(path,part)).sort()){
+  if(entry==='node_modules')continue;
+  const item=join(part,entry),stat=lstatSync(join(path,item));
+  if(stat.isSymbolicLink())throw Error('pinned_dependency_symlink_denied');
+  if(stat.isDirectory())collect(item);else if(stat.isFile())files.push([item,hash(readFileSync(join(path,item)))]);
+ }}
+ collect('');
+ return jsonHash(files);
+}
 export function dependencyIdentity(directory){
  const modules=realpathSync(join(directory,'node_modules'));
  const packages=[],seen=new Set(),lock=JSON.parse(readFileSync(join(directory,'package-lock.json'),'utf8'));
@@ -39,13 +50,7 @@ export function dependencyIdentity(directory){
   const metadata=JSON.parse(readFileSync(join(path,'package.json'),'utf8'));
   const relative=path.startsWith(modules+sep)?'node_modules/'+path.slice(modules.length+1).split(sep).join('/'):undefined;
   if(!relative||lock.packages?.[relative]?.version!==metadata.version)throw Error('pinned_dependency_lock_mismatch');
-  const files=[];
-  function collect(part){for(const entry of readdirSync(join(path,part)).sort()){
-   if(entry==='node_modules')continue;const item=join(part,entry),stat=lstatSync(join(path,item));
-   if(stat.isSymbolicLink())throw Error('pinned_dependency_symlink_denied');
-   if(stat.isDirectory())collect(item);else if(stat.isFile())files.push([item,hash(readFileSync(join(path,item)))]);
-  }}
-  collect('');packages.push({name,path,version:metadata.version,filesHash:jsonHash(files)});
+  packages.push({name,path,version:metadata.version,filesHash:dependencyFilesHash(path)});
   for(const dependency of Object.keys(metadata.dependencies??{}).sort())visit(dependency,path);
   for(const dependency of Object.keys(metadata.optionalDependencies??{}).sort())visit(dependency,path,true);
  }

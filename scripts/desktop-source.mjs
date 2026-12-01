@@ -13,7 +13,7 @@ export const DESKTOP_CANDIDATE_PATHS=[
  'packaging/windows/power-task.ps1','packaging/macos/PowerClient.swift','packaging/macos/PowerHelper.swift','packaging/macos/PowerShared.swift','packaging/macos/PowerEvents.swift','packaging/macos/app.homer.desktop.power.plist',
  'src/desktop-power.ts','ui/desktop-power-settings.tsx','ui/homer-styles.css','scripts/desktop-profile.d.mts',
  'src/mobile-turn.ts','src/mobile-gateway.ts','src/mobile-rtc.ts','src/mobile-devices.ts','src/mobile-relay.ts','src/mobile-signaling.ts','ui/mobile-devices.tsx','ui/mobile-connection.ts',
- 'scripts/prepare-desktop-dependencies.mjs','packaging/macos/WindowCapture.swift','packaging/macos/dependencies-lock.json','packaging/macos/codex-license/LICENSE','packaging/macos/codex-license/NOTICE',
+ 'scripts/prepare-desktop-dependencies.mjs','scripts/desktop-mobile-rtc.mjs','scripts/build-mobile-rtc-addon.sh','packaging/rtc/libjuice-ice-role.patch','packaging/rtc/check-ice-role.mjs','packaging/macos/WindowCapture.swift','packaging/macos/dependencies-lock.json','packaging/macos/codex-license/LICENSE','packaging/macos/codex-license/NOTICE',
  'package.json','package-lock.json','scripts/build-desktop.mjs','scripts/desktop-source.mjs','scripts/desktop-profile.mjs','src/web-server.ts',
  'scripts/desktop-runtime.mjs','scripts/dev-build.mjs','scripts/dev.mjs','scripts/dev-ingress.mjs','src/dev-host.ts',
  'src/member-models.ts','src/model-catalog.ts','assets/membership/models.json','assets/membership/member-model-defaults.json',
