@@ -449,6 +449,53 @@ test('task range refresh reads process headers in bounded batches before followi
  });
 });
 
+test('task ranges retain scanned endpoints and expire only beyond the refresh budget',async()=>{
+ const f=historyFixture(120);try{
+  const thread='synthetic-history',db=f.store.db;
+  f.store.setMeta('mainAgentId','main:synthetic');
+  const {taskId,version}=f.tasks.createTask({agentId:'main:synthetic',threadId:thread},
+   {operationId:'task-range-boundary',goal:'Task range',workingDirectory:process.cwd()});
+  const quote=JSON.stringify({taskReference:{taskId,version,title:'Task range'}});
+  // Leave holes for historical positions becoming readable after the first scan.
+  db.exec('UPDATE conversation_messages SET rowid=-10*rowid; UPDATE conversation_messages SET rowid=-rowid');
+  db.prepare("UPDATE conversation_messages SET quote=? WHERE id='user-0'").run(quote);
+  const bridge=bridgeFixture(f);
+  const read=(request:import('../src/web-history-pages.js').HistoryPageRequest)=>
+   bridge.history!.page({readEpoch:'synthetic-epoch',request:{...request,taskId}});
+  const start=await read({around:'user-0'}), original=await read({});
+  assert.equal(start.before,null);
+  const input=db.prepare('INSERT INTO conversation_inputs VALUES(?,?,?,?)');
+  const message=db.prepare("INSERT INTO conversation_messages(rowid,id,threadId,requestId,role,text,status,quote,createdAt) VALUES(?,?,?,?,'user','Historical input','completed',?,0)");
+  const insert=(position:number,id:string)=>{
+   input.run(id,thread,'synthetic-hash',id+'-reply');
+   message.run(position,id,thread,id,quote);
+  };
+  insert(1,'late-at-start');
+  assert.ok((await read({range:start.scope!.range})).messages.some(message=>message.id==='late-at-start'));
+  db.prepare("DELETE FROM conversation_messages WHERE id='late-at-start'").run();
+  // The original page scanned 120 units. Add 1, then 120, then 121 units inside it.
+  for(let added=1;added<=121;added++){
+   const offset=added-1;
+   insert(31+offset+Math.floor(offset/9),'late-'+added);
+   if(added===1||added===120){
+    const refreshed=await read({range:original.scope!.range});
+    assert.deepEqual(refreshed.scope,original.scope);
+    assert.equal(refreshed.messages.filter(message=>/^late-\d+$/.test(message.id)).length,added);
+   }
+  }
+  await assert.rejects(read({range:original.scope!.range}),/history_cursor_expired/);
+  db.prepare("DELETE FROM conversation_messages WHERE id IN ('late-119','late-120','late-121','node-119')").run();
+  const refreshed=await read({range:original.scope!.range});
+  assert.deepEqual(refreshed.scope,original.scope);
+  // A forward empty scan advances through unrelated units and eventually confirms the edge.
+  db.prepare("INSERT INTO conversation_messages(rowid,id,threadId,role,text,status,createdAt) VALUES(?,? ,?,'user','Other input','completed',0)").run(3601,'other',thread);
+  const appended=await read({after:refreshed.scope!.tail});
+  assert.deepEqual(appended.messages,[]);
+  assert.equal(appended.after,null);
+  assert.notEqual(appended.scope!.tail,refreshed.scope!.tail);
+ }finally{f.close();}
+});
+
 test('task ranges follow moved public finals and never derive resources for another task',async()=>{
  const f=historyFixture(9);try{
   const thread='synthetic-history',db=f.store.db;

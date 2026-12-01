@@ -62,6 +62,8 @@ const recoveryRows = `FROM agent_messages m JOIN agent_receipts r ON r.messageId
       WHERE p.key GLOB 'publicMainNode:v1:*' AND json_extract(p.value,'$.threadId')=${mainThread}
         AND json_extract(p.value,'$.sourceKind')='worker' AND json_extract(p.value,'$.state')='worked'
         AND json_extract(p.value,'$.status') IN ('failed','interrupted','unknown') AND source.value=m.id)`;
+export const INPUT_ID_BATCH_LIMIT=160;
+
 export type QueuedInput = {
   origin:'user';
   messageId: string;
@@ -170,7 +172,7 @@ export class MainInputs {
     return rows.map(row=>this.current(row,messages.get(row.threadId)?.get(this.payload(row).requestId)));
   }
   byRequestIds(ids:readonly string[]):QueuedInput[]{
-    if(ids.length>160)throw Error('input_ids_limit');
+    if(ids.length>INPUT_ID_BATCH_LIMIT)throw Error('input_ids_limit');
     if(!ids.length)return [];
     const rows=this.db.prepare(inputRows+` WHERE m.kind='user_input' AND m.recipientAgentId=? AND json_extract(m.payloadJson,'$.requestId') IN (${ids.map(()=>'?').join(',')}) ORDER BY m.seq`).all(this.agent,...ids) as Row[];
     const threads=new Map<string,string[]>();for(const row of rows){const list=threads.get(row.threadId)??[];list.push(this.payload(row).requestId);threads.set(row.threadId,list);}

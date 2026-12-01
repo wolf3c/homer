@@ -145,7 +145,7 @@ export function readTaskConversation(db:DatabaseSync,reader:WebHistoryPages,thre
  let messages:DisplayMessage[]=[];
  for(let attempt=0;;attempt++){
   const taskPublications=new Map<string,ConversationMessage>();
-  result=reader.read(thread,{limit:fixed?120:Math.min(limit,40),around},false,{lower,upper,forward,refresh:!!fixed,taskPublications});
+  result=reader.read(thread,{limit:fixed?240:Math.min(limit,40),around},false,{lower,upper,forward,refresh:!!fixed,taskPublications});
   const scan=result.scanned!;
   first=forward?(first??scan.first):(scan.first??first);
   last=forward?(scan.last??last):(last??scan.last);
@@ -163,11 +163,11 @@ export function readTaskConversation(db:DatabaseSync,reader:WebHistoryPages,thre
  }
  // Include the examined gaps, so a row which moves to a new position can
  // disappear from its old range and reappear on a subsequent forward read.
- const start=fixed?.lower??(forward&&after?decode(after).lower+1:!more&&!around?0:first??0);
+ const start=fixed?.lower??(forward&&after?decode(after).lower+1:!more?0:first??0);
  const end=fixed?.upper??(before?decode(before).upper-1:last??(after?decode(after).lower:0));
  const cursorEnd=Math.max(start,end);
  return {protocol:result.protocol,threadId:thread,revision:result.revision,
   messages,units:messages.map(m=>m.id),queue:[],orderWarning:undefined,before:!fixed&&!forward&&more&&first!==undefined?encode(first):null,
   after:forward&&more&&last!==undefined?encode(last):null,
-  scope:{taskId,range:encode(start,cursorEnd),tail:encode(last??Math.max(0,end))}};
+  scope:{taskId,range:encode(start,cursorEnd),tail:encode(fixed?.upper??last??Math.max(0,end))}};
 }

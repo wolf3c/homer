@@ -8,11 +8,12 @@ import {locateSourceQuote} from './message-source-selection';
 import './task-conversation.css';
 
 type Anchor={id?:string;offset:number;scrollTop?:number;bottom:boolean};
-type ReadMode='refresh'|'before'|'around'|'latest';
-const earlierThreshold=300, earlierReadLimit=3;
+type ReadMode='refresh'|'before'|'after'|'around'|'latest';
+type Direction='before'|'after';
+const edgeThreshold=300, scanLimit=3, wheelIdleMs=180;
 export type TaskConversationWindow={
  pages:HistoryPage[]; before:string|null; revision:number; details:boolean; detached?:boolean; task:OverviewTask;
- anchor?:Anchor; continueBefore?:boolean;
+ anchor?:Anchor; continueBefore?:boolean; recoveryRequired?:boolean;
 };
 type Props={
  cache:TaskConversationWindow; threadId:string; readEpoch:string; revision:number; connected:boolean; hostStateFrame:number;
@@ -34,9 +35,17 @@ function workerStatus(task:OverviewTask,worker:OverviewWorker,verified:boolean){
  if(run.status==='running'&&run.phase==='rpc_wait')return '等待中';
  return '状态待确认';
 }
-function capture(view:HTMLElement):Anchor{
- const top=view.getBoundingClientRect().top;
- const row=Array.from(view.querySelectorAll<HTMLElement>('[data-conversation-message]')).find(element=>element.getBoundingClientRect().bottom>top);
+function capture(view:HTMLElement,remaining?:ReadonlySet<string>):Anchor{
+ const {top,bottom}=view.getBoundingClientRect();
+ const rows=Array.from(view.querySelectorAll<HTMLElement>('[data-conversation-message]'));
+ const index=rows.findIndex(element=>element.getBoundingClientRect().bottom>top&&element.getBoundingClientRect().top<bottom);
+ let row:HTMLElement|undefined=index<0?undefined:rows[index];
+ if(row&&remaining&&!remaining.has(row.dataset.conversationMessage!)){
+  row=undefined;
+  for(let distance=1;distance<rows.length&&!row;distance++){
+   row=[rows[index+distance],rows[index-distance]].find(element=>element&&remaining.has(element.dataset.conversationMessage!));
+  }
+ }
  return {id:row?.dataset.conversationMessage,offset:row?row.getBoundingClientRect().top-top:view.scrollTop,scrollTop:view.scrollTop,bottom:view.scrollHeight-view.clientHeight-view.scrollTop<4};
 }
 
@@ -53,6 +62,8 @@ export function TaskConversation({cache,threadId,readEpoch,revision,connected,ho
  const [attempt,retry]=useState(0);
  const failedRevision=useRef<number|undefined>(undefined);
  const previousScrollTop=useRef(0),touchStartY=useRef<number|undefined>(undefined);
+ const lastWheel=useRef({at:-Infinity,direction:undefined as Direction|undefined});
+ const deliberateUp=useRef(false);
  const historyAction=useRef<HTMLButtonElement|null>(null), restoreActionFocus=useRef(false);
  const bindHistoryAction=useCallback((button:HTMLButtonElement|null)=>{
   if(!button&&historyAction.current===document.activeElement)restoreActionFocus.current=true;
@@ -112,84 +123,117 @@ export function TaskConversation({cache,threadId,readEpoch,revision,connected,ho
  function saveAnchor(){
   if(view.current)cache.anchor=capture(view.current);
  }
- function nearTop(){
+ function nearEdge(direction:Direction){
   const container=view.current;
-  return !!container&&container.clientHeight>0&&container.scrollTop<=earlierThreshold;
+  if(!container||container.clientHeight===0)return false;
+  const {scrollTop,scrollHeight,clientHeight}=container;
+  return (direction==='before'?scrollTop:scrollHeight-clientHeight-scrollTop)<=edgeThreshold;
  }
- function readEarlier(){
-  if(!cache.continueBefore&&!failedRead.current&&cache.before&&nearTop())scan('before',undefined,true);
+ function readEdge(direction:Direction,deliberate=false){
+  if(failedRead.current||cache.recoveryRequired||!nearEdge(direction))return;
+  if(direction==='before'&&cache.before&&(deliberate||!cache.continueBefore)){
+   deliberateUp.current=false;scan('before');
+  }
+  if(direction==='after'&&cache.detached)scan('after');
  }
  function onScroll(){
-  const top=view.current?.scrollTop??0, movingUp=top<previousScrollTop.current;
+  const top=view.current?.scrollTop??0, previous=previousScrollTop.current;
   previousScrollTop.current=top;
   saveAnchor();
-  if(movingUp)readEarlier();
+  if(top!==previous)readEdge(top<previous?'before':'after',top<previous&&deliberateUp.current);
  }
- function scan(mode:ReadMode,target?:{id:string;quote?:MessageQuote},automatic=false){
-  if(!connected||mode==='before'&&!cache.before)return;
+ function scan(mode:ReadMode,target?:{id:string;quote?:MessageQuote}){
+  const replacesWindow=mode==='latest'||mode==='around';
+  if(!connected||cache.recoveryRequired&&!replacesWindow||mode==='before'&&!cache.before||mode==='after'&&!cache.detached)return;
   const active=request.current;
   if(active){
-   if(active.mode!=='before'||(mode!=='around'&&mode!=='latest'))return;
+   if((active.mode!=='before'&&active.mode!=='after')||!replacesWindow)return;
    active.controller.abort();
   }
   failedRevision.current=undefined;
   const controller=new AbortController();request.current={controller,mode};failedRead.current=null;setReading(mode);setNotice('');
-  const signal=controller.signal;
-  const readPage=(query:HistoryPageRequest)=>read(query,signal);
+  const signal=controller.signal, startedRevision=latest.current.revision;
   const acceptedRevision=Math.max(cache.revision,...cache.pages.map(page=>page.revision));
-  const minimumRevision=()=>Math.max(acceptedRevision,latest.current.revision);
+  let readRevision:number|undefined;
+  const checkRevision=(value:number)=>{
+   if(value<Math.max(acceptedRevision,latest.current.revision)||readRevision!==undefined&&value!==readRevision)
+    throw Error('history_revision_changed');
+  };
+  const readPage=async(query:HistoryPageRequest)=>{
+   signal.throwIfAborted();
+   const page=await read(query,signal);
+   signal.throwIfAborted();
+   checkRevision(page.revision);readRevision=page.revision;
+   return page;
+  };
+  const expired=(error:unknown)=>error instanceof Error&&['history_cursor_expired','history_cursor_invalid'].includes(error.message);
   void (async()=>{
-   let pages:HistoryPage[], before=cache.before, continueBefore=cache.continueBefore;
-   if(mode==='around'&&target){
-    const page=await readPage({around:target.id});
-    pages=[page];before=page.before;continueBefore=false;
-   }else if(mode==='before'){
-    const older:HistoryPage[]=[], seen=new Set<string>();
-    for(let count=0;count<earlierReadLimit&&before;count++){
-     seen.add(before);
-     const page=await readPage({before});
-     if(signal.aborted)return;
-     if(page.revision<minimumRevision()){
-      if(cache.revision<latest.current.revision)return; // The newer snapshot will refresh the window.
-      throw Error('history_revision_changed');
+   let pages:HistoryPage[], before=cache.before, continueBefore=cache.continueBefore, detached=!!cache.detached;
+   let focus=target, recovered=false;
+   try{
+    if(mode==='around'&&target){
+     const page=await readPage({around:target.id});
+     pages=[page];before=page.before;continueBefore=false;detached=true;
+    }else if(mode==='latest'||!cache.pages.length){
+     const page=await readPage({});
+     pages=[page];before=page.before;continueBefore=false;detached=false;
+    }else if(mode==='before'){
+     const older:HistoryPage[]=[], seen=new Set<string>();
+     while(older.length<scanLimit&&before){
+      seen.add(before);
+      const page=await readPage({before});
+      before=page.before;
+      if(before&&seen.has(before))throw Error('history_cursor_invalid');
+      older.unshift(page);
+      if(page.messages.length)break;
      }
-     before=page.before;
-     if(before&&seen.has(before))throw Error('history_cursor_invalid');
-     older.unshift(page);
-     if(page.messages.length||automatic&&!nearTop())break;
+     continueBefore=!!before&&older.length===scanLimit&&!older[0].messages.length;
+     pages=[...older,...cache.pages];
+    }else{
+     pages=mode==='refresh'?[]:[...cache.pages];
+     if(mode==='refresh')for(const old of cache.pages)pages.push(await readPage({range:old.scope!.range}));
+     if(mode==='after'||!detached){
+      let after:string|null=pages.at(-1)!.scope!.tail;
+      const seen=new Set<string>();
+      while(after){
+       seen.add(after);
+       const page=await readPage({after});
+       if(page.scope!.tail!==after)pages.push(page);
+       if(page.after&&seen.has(page.after))throw Error('history_cursor_invalid');
+       after=page.after;
+       if(mode==='after'&&(page.messages.length||seen.size===scanLimit))break;
+      }
+      detached=!!after;
+     }
     }
-    continueBefore=!!before&&older.length===earlierReadLimit&&!older[0].messages.length;
-    pages=[...older,...cache.pages];
-   }else if(mode==='latest'||!cache.pages.length){
-    const page=await readPage({});pages=[page];before=page.before;continueBefore=false;
-   }else{
-    pages=[];
-    for(const old of cache.pages){
-     if(signal.aborted)return;
-     pages.push(await readPage({range:old.scope!.range}));
-    }
-    let after:string|null=cache.detached?null:cache.pages.at(-1)!.scope!.tail;
-    while(after&&!signal.aborted){
-     const page=await readPage({after});
-     if(page.scope!.tail!==after)pages.push(page);
-     if(page.after===after)throw Error('history_cursor_invalid');
-     after=page.after;
+   }catch(error){
+    if((mode!=='before'&&mode!=='after'&&mode!=='refresh')||!expired(error))throw error;
+    signal.throwIfAborted();
+    const id=view.current&&capture(view.current).id;
+    if(!id)throw Error('history_window_unavailable');
+    readRevision=undefined;
+    try{
+     const page=await readPage({around:id});
+     pages=[page];before=page.before;continueBefore=false;detached=true;
+     recovered=true;focus=undefined;
+    }catch(recoveryError){
+     if(recoveryError instanceof Error&&recoveryError.message==='history_revision_changed')throw recoveryError;
+     throw Error('history_window_unavailable');
     }
    }
-   if(signal.aborted)return;
-   const nextRevision=Math.max(...pages.map(page=>page.revision));
-   if(nextRevision<minimumRevision()||mode==='refresh'&&pages.some(page=>page.revision!==nextRevision)){
-    failedRevision.current=latest.current.revision;failedRead.current={mode,target};
-    setNotice('暂时无法读取稳定的历史，请重试。');return;
+   signal.throwIfAborted();
+   const nextRevision=readRevision!;
+   checkRevision(nextRevision);
+   if(!focus&&view.current){
+    const remaining=new Set(pages.flatMap(page=>page.messages.map(message=>message.id)));
+    const anchor=capture(view.current,remaining);
+    pendingAnchor.current={...anchor,bottom:mode==='refresh'&&!cache.detached&&!recovered&&anchor.bottom};
    }
-   if(mode!=='around'&&view.current){
-    const anchor=capture(view.current);
-    pendingAnchor.current={...anchor,bottom:mode==='before'?false:anchor.bottom};
-   }
-   if(target){pendingTarget.current=target;cache.detached=true;}
-   if(mode==='latest'){cache.detached=false;pendingAnchor.current={bottom:true,offset:0};}
-   cache.pages=pages;cache.before=before;cache.continueBefore=continueBefore;
-   cache.revision=mode==='before'?Math.min(...pages.map(page=>page.revision)):nextRevision;
+   if(focus)pendingTarget.current=focus;
+   if(replacesWindow)cache.recoveryRequired=false;
+   if(mode==='latest')pendingAnchor.current={bottom:true,offset:0};
+   cache.pages=pages;cache.before=before;cache.continueBefore=continueBefore;cache.detached=detached;
+   cache.revision=mode==='before'||mode==='after'?Math.min(...pages.map(page=>page.revision)):nextRevision;
    bump();
   })().catch(error=>{
    if(signal.aborted)return;
@@ -197,7 +241,11 @@ export function TaskConversation({cache,threadId,readEpoch,revision,connected,ho
    if(mode==='around'&&error.message==='history_message_not_found'){
     setNotice('原消息已不可读，引用摘录已保留。');return;
    }
-   failedRevision.current=revision;failedRead.current={mode,target};setNotice('暂时无法读取事项消息，请重试。');
+   failedRevision.current=startedRevision;
+   if((mode==='refresh'||mode==='before'||mode==='after')&&['history_window_unavailable','mobile_packet_size_limit'].includes(error.message)){
+    cache.recoveryRequired=true;bump();return;
+   }
+   failedRead.current={mode,target};setNotice('暂时无法读取事项消息，请重试。');
   }).finally(()=>{
    if(request.current?.controller!==controller)return;
    request.current=null;
@@ -205,6 +253,7 @@ export function TaskConversation({cache,threadId,readEpoch,revision,connected,ho
   });
  }
  useEffect(()=>{
+  if(cache.recoveryRequired)return;
   if(failedRevision.current!==revision&&!cache.details&&connected&&(!cache.pages.length||cache.revision<revision))scan('refresh');
  },[cache,read,revision,connected,attempt,frame,busy]);
  const ordered=new Map<string,HistoryPage['messages'][number]>();
@@ -213,7 +262,7 @@ export function TaskConversation({cache,threadId,readEpoch,revision,connected,ho
  const artifactMap=new Map(cache.pages.flatMap(page=>(page.artifacts??[]).filter(file=>owners.get(file.messageId)===page)).map(file=>[file.id,file]));
  const messages=[...ordered.values()];
  useEffect(()=>{
-  if(!cache.details&&!cache.detached&&cache.pages.length>0&&!messages.length)readEarlier();
+  if(!cache.details&&!cache.detached&&cache.pages.length>0&&!messages.length)readEdge('before');
  },[cache,read,connected,revision,frame,busy]);
  function focusSource(target:{id:string;quote?:MessageQuote}){
   const container=view.current,row=container&&messageRow(container,target.id);
@@ -243,17 +292,36 @@ export function TaskConversation({cache,threadId,readEpoch,revision,connected,ho
   if(view.current&&messageRow(view.current,id))focusSource({id,quote});
   else scan('around',{id,quote});
  }
- const loadingEarlier=reading==='before';
+ const paging=reading==='before'||reading==='after';
+ const historyNotice=notice||(cache.recoveryRequired?'当前历史范围无法读取，请返回最新。':'');
  const inReader=(target:EventTarget)=>view.current?.contains(target as Node);
  return <section className="task-conversation" data-task-conversation={taskId}
-  onWheelCapture={event=>{if(event.deltaY<0&&!event.ctrlKey&&inReader(event.target))readEarlier();}}
+  onWheelCapture={event=>{
+   if(!event.deltaY||event.ctrlKey||!inReader(event.target))return;
+   const direction=event.deltaY<0?'before':'after', previous=lastWheel.current;
+   lastWheel.current={at:event.timeStamp,direction};
+   if(direction==='after')deliberateUp.current=false;
+   else if(previous.direction!==direction||event.timeStamp-previous.at>wheelIdleMs)deliberateUp.current=!request.current;
+   readEdge(direction,deliberateUp.current);
+  }}
   onTouchStartCapture={event=>{touchStartY.current=inReader(event.target)&&event.touches.length===1?event.touches[0].clientY:undefined;}}
   onTouchMoveCapture={event=>{
    const start=touchStartY.current;
-   if(start!==undefined&&event.touches.length===1&&event.touches[0].clientY-start>8){touchStartY.current=undefined;readEarlier();}
+   if(start===undefined||event.touches.length!==1)return;
+   const delta=event.touches[0].clientY-start;
+   if(Math.abs(delta)>8){
+    touchStartY.current=undefined;deliberateUp.current=delta>0&&!request.current;
+    readEdge(delta>0?'before':'after',deliberateUp.current);
+   }
   }}
   onKeyDownCapture={event=>{
-   if(event.target===view.current&&(['ArrowUp','PageUp','Home'].includes(event.key)||event.key===' '&&event.shiftKey))readEarlier();
+   const target=event.target;
+   const message=target instanceof HTMLElement&&target.hasAttribute('data-conversation-message')&&inReader(target);
+   if(event.repeat||target!==view.current&&!message)return;
+   if(['ArrowUp','PageUp','Home'].includes(event.key)||event.key===' '&&event.shiftKey){
+    deliberateUp.current=!request.current;readEdge('before',deliberateUp.current);
+   }
+   if(['ArrowDown','PageDown','End'].includes(event.key)||event.key===' '&&!event.shiftKey){deliberateUp.current=false;readEdge('after');}
   }}>
   <header className="task-conversation-toolbar"><span>{details?'事项详情':'事项对话'}</span>
    <button type="button" onClick={()=>{
@@ -280,11 +348,11 @@ export function TaskConversation({cache,threadId,readEpoch,revision,connected,ho
   </div>:<>
    <div className="task-conversation-history">
     <span>仅显示可确认归属的消息，部分早期记录可能只在主对话中。</span>
-    {cache.continueBefore&&!failedRead.current&&<button type="button" ref={bindHistoryAction} aria-disabled={busy||!connected} onClick={()=>{if(!busy)scan('before');}}>继续查找</button>}
-    {cache.detached&&<button type="button" disabled={busy&&!loadingEarlier||!connected} onClick={()=>scan('latest')}>返回最新</button>}
+    {cache.continueBefore&&!cache.recoveryRequired&&!failedRead.current&&<button type="button" ref={bindHistoryAction} aria-disabled={busy||!connected} onClick={()=>{if(!busy)scan('before');}}>继续查找</button>}
+    {(cache.detached||cache.recoveryRequired)&&<button type="button" disabled={busy&&!paging||!connected} onClick={()=>scan('latest')}>返回最新</button>}
    </div>
-   {notice&&<div className="task-history-notice" role="status">{notice} {notice.startsWith('暂时')&&<button type="button" ref={bindHistoryAction} disabled={busy||!connected} onClick={()=>{if(failedRead.current)scan(failedRead.current.mode,failedRead.current.target);}}>重试</button>}</div>}
-   {loadingEarlier&&!!messages.length&&<p className="task-history-notice" role="status">正在读取更早消息…</p>}
+   {historyNotice&&<div className="task-history-notice" role="status">{historyNotice} {failedRead.current&&<button type="button" ref={bindHistoryAction} disabled={busy||!connected} onClick={()=>{if(failedRead.current)scan(failedRead.current.mode,failedRead.current.target);}}>重试</button>}</div>}
+   {paging&&!!messages.length&&<p className="task-history-notice" role="status">{reading==='before'?'正在读取更早消息…':'正在读取较新消息…'}</p>}
    {render({messages,artifacts:[...artifactMap.values()]},view,locate,task,refreshTask,onScroll,positionRows)}
    {!messages.length&&<p className="task-history-empty" role="status">{busy?'正在读取事项消息…':cache.before?'这段历史暂无匹配。':connected?'暂无可确认归属的消息。':'连接恢复后可读取事项消息。'}</p>}
   </>}

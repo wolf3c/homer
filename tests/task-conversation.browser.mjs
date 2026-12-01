@@ -628,11 +628,10 @@ try{
     const activate=async button=>{await page.evaluate(`${button}.focus()`);await key('Enter',13);};
     await page.until(`!!${continueSearch}`,7000);
     check(sparseCursors.length===3&&new Set(sparseCursors).size===3,'an empty first screen scans three distinct cursors then pauses');
-    await wheelUp();
     await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
-    check(sparseCursors.length===3,'the capped search awaits an explicit continuation');
+    check(sparseCursors.length===3,'the capped search waits for a new scroll or an explicit continuation');
     holdEarlier=true;
-    await activate(continueSearch);
+    await wheelUp();
     for(let attempt=0;!releaseEarlier&&attempt<70;attempt++)await new Promise(resolve=>setTimeout(resolve,30));
     assert.ok(releaseEarlier);
     const continuedFrom=sparseCursors.at(-1);

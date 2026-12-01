@@ -130,6 +130,8 @@ export function conversationInput(value: unknown): ConversationInput {
 
 // Private product history shares the service's existing SQLite connection.
 // It is neither engine context nor a diagnostic log. No browser owns this data.
+export const HISTORY_ID_BATCH_LIMIT=500;
+
 export class ConversationHistory {
   constructor(readonly db: DatabaseSync) {
     const messages = db.prepare("PRAGMA table_info(conversation_messages)").all();
@@ -176,7 +178,7 @@ export class ConversationHistory {
   // Exact scoped read; associations are fetched only for the requested identities.
   byIds(threadId:string, ids:readonly string[]):ConversationMessage[]{
     if(!ids.length)return [];
-    if(ids.length>500)throw Error('history_ids_limit');
+    if(ids.length>HISTORY_ID_BATCH_LIMIT)throw Error('history_ids_limit');
     const rows=this.db.prepare(`SELECT m.*,a.refsJson,f.value feedbackValue FROM json_each(?) wanted CROSS JOIN conversation_messages m ON m.id=wanted.value
       LEFT JOIN conversation_attachments a ON a.messageId=m.id
       LEFT JOIN conversation_feedback f ON f.messageId=m.id

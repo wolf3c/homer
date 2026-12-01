@@ -1,7 +1,7 @@
 import {DatabaseSync} from 'node:sqlite';
-import type {ConversationHistory,ConversationMessage} from './web-history.js';
+import {HISTORY_ID_BATCH_LIMIT,type ConversationHistory,type ConversationMessage} from './web-history.js';
 import {mainInputProcessingSql,PROCESS_HEADER_BATCH_LIMIT,type MainProcessHistory,type ProcessNode} from './main-process.js';
-import type {MainInputs} from './recursive-main-inputs.js';
+import {INPUT_ID_BATCH_LIMIT,type MainInputs,type QueuedInput} from './recursive-main-inputs.js';
 import {isScheduleId,scheduleTitle} from './schedule-display.js';
 import {projectConversation,isLinkTransferCandidate,remainingMessageLinks,type DisplayMessage,type ConversationBoundary} from './conversation-projection.js';
 import type {ChannelPlugin} from './channel-plugin.js';
@@ -240,7 +240,19 @@ export class WebHistoryPages{
   for(const node of nodeRows)if(node.requestId&&node.position!==null&&this.db.prepare("SELECT 1 FROM web_process_ids WHERE threadId=? AND requestId=? AND sourceKind='user' AND position IS NOT NULL AND position<? LIMIT 1").get(threadId,node.requestId,node.position))continuedNodes.add(node.id);
   const replies=[...new Set(nodeRows.flatMap(node=>node.replyId?[node.replyId]:[]))];
   for(const reply of replies)related.add(reply);
-  const history=this.history.byIds(threadId,[...related]),inbox=this.inputs.byRequestIds(requests);
+  // A refresh can fan out to more exact identities than the individual readers accept.
+  // Partition by rowid so concatenating batches preserves the original history order.
+  const relatedIds=related.size<=HISTORY_ID_BATCH_LIMIT?[...related]:this.db.prepare(`SELECT m.id
+   FROM json_each(?) wanted CROSS JOIN conversation_messages m ON m.id=wanted.value
+   WHERE m.threadId=? ORDER BY m.rowid`).all(JSON.stringify([...related]),threadId).map(row=>String(row.id));
+  const history:ConversationMessage[]=[],inbox:QueuedInput[]=[];
+  for(let offset=0;offset<relatedIds.length;offset+=HISTORY_ID_BATCH_LIMIT){
+   history.push(...this.history.byIds(threadId,relatedIds.slice(offset,offset+HISTORY_ID_BATCH_LIMIT)));
+  }
+  for(let offset=0;offset<requests.length;offset+=INPUT_ID_BATCH_LIMIT){
+   inbox.push(...this.inputs.byRequestIds(requests.slice(offset,offset+INPUT_ID_BATCH_LIMIT)));
+  }
+  if(requests.length>INPUT_ID_BATCH_LIMIT)inbox.sort((a,b)=>a.seq-b.seq);
   // Resolve the committed owner before choosing any node's body. Revocation
   // changes link visibility, but does not restore a transferred native body.
   const transferredNodes=new Set<string>();
