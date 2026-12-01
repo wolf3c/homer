@@ -122,7 +122,7 @@ try{
     {title:archivedTitle,target:{taskId:c,version:1},previewVerified:true},
     {title:archivedTitle,target:{taskId:secondTitleTask,version:1},previewVerified:true},
     {title:'证据不足的历史事项标题'.repeat(6),target:{taskId:'legacy',version:1}},
-   ]}:message.id===staticReply?{...message,taskSources:[{title:'合成事项 A',target:{taskId:a,version:1}}]}:message);
+   ]}:message.id==='node-9'?{...message,receipts:[{key:'legacy-update',kind:'task',status:'已更新',title:'旧历史事项更新',targetId:a}]}:message.id===staticReply?{...message,taskSources:[{title:'合成事项 A',target:{taskId:a,version:1}}]}:message);
    const stateWithTasks=f.bridge.history.state;
    f.bridge.history.state=async()=>{const state=await stateWithTasks();return {...state,messages:addTitles(state.messages)};};
    let denyOriginal=false,originalReads=0;
@@ -329,11 +329,24 @@ try{
     })()`),'three independently truncated titles share the actual bubble width');
    };
    await checkTitles('#message-'+messageC,2);
+   check(await page.evaluate(`(()=>{
+    const first=document.querySelector(${JSON.stringify(title(messageC))}),second=first.nextElementSibling;
+    const style=getComputedStyle(first.querySelector('span'));
+    return style.fontSize==='13px'&&style.fontWeight==='500'&&style.textDecorationLine==='none'&&
+     second.getBoundingClientRect().top-first.getBoundingClientRect().top===25;
+   })()`),'desktop titles match the approved 13px/500 typography and 25px pitch');
+   if(width===1440){
+    const point=await page.evaluate(`(()=>{const el=document.querySelector(${JSON.stringify(secondTitle)});el.scrollIntoView({block:'center'});const r=el.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2};})()`);
+    await page.command('Input.dispatchMouseEvent',{type:'mouseMoved',...point});
+    check(await page.evaluate(`getComputedStyle(document.querySelector(${JSON.stringify(secondTitle+' span')})).textDecorationLine==='underline'`),'hover uses the receipt underline style');
+    await page.command('Input.dispatchMouseEvent',{type:'mouseMoved',x:0,y:0});
+   }
    await page.screenshot('message-task-titles-'+width+'.png');
    if(width===390)await page.command('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:5});
    await focus(title(messageC));
    await key('Tab',9);
    await focused(secondTitle);
+   check(await page.evaluate(`getComputedStyle(document.querySelector(${JSON.stringify(secondTitle+' span')})).textDecorationLine==='underline'`),'the focused title has an underline');
    if(width===390){
     const point=await page.evaluate(`(()=>{const button=document.querySelector(${JSON.stringify(secondTitle)}),r=button.getBoundingClientRect();
      return {x:r.left+r.width/2,y:r.top+5,height:r.height};})()`);
@@ -559,6 +572,7 @@ try{
    }
    if(cancelledCursor)check(taskCursors.filter(cursor=>cursor===cancelledCursor).length===2,'source lookup abandons the pending page and upward navigation can retry its cursor');
    check(await page.evaluate(()=>!!document.querySelector('#task-message-node-9')),'older task history crosses scoped scans');
+   check(await page.evaluate(()=>!document.querySelector('#task-message-node-9 .message-created-tasks')),'older update-only receipts leave the original row without an empty container');
    const actualIds=await page.evaluate(()=>Array.from(document.querySelectorAll('.task-conversation [data-conversation-message]')).map(row=>row.dataset.conversationMessage));
    check(actualIds.length===new Set(actualIds).size,'older rows render once');
    const historicalOriginal='#task-message-user-9 .message-actions button[aria-label="在主对话查看"]';

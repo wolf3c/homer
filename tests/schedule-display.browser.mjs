@@ -41,11 +41,13 @@ try{
    if(holdList){const pending=holdList;holdList=undefined;onHeldList();await pending;}
    await route.fulfill({json});
   });
-  fixture.reset({features:{draftUpload:true,taskOverview:false,previewReferenceCollections:2,scheduleReference:1},artifacts:[artifact],messages:[{id:artifact.messageId,threadId:'composer-review',requestId:'synthetic-request',role:'assistant',text:'已按要求登记安排。后续如需调整，直接告诉我。',status:'completed',createdAt:1700000000000,receipts:[{key:'schedule-update',kind:'schedule',status:'已更新',title:'改名前的定时简报'.repeat(12),targetId:rows[0].scheduleId}],media:[{...artifact,filename:artifact.title,kind:'file',state:'ready',mime:'text/markdown',size:45}]}]});
+  fixture.reset({features:{draftUpload:true,taskOverview:false,previewReferenceCollections:2,scheduleReference:1},artifacts:[artifact],messages:[{id:artifact.messageId,threadId:'composer-review',requestId:'synthetic-request',role:'assistant',text:'已按要求登记安排。后续如需调整，直接告诉我。',status:'completed',createdAt:1700000000000,createdTasks:[{taskId:'task-created',title:'合成新建事项'}],receipts:[{key:'task-update',kind:'task',status:'已更新',title:'合成已更新事项',targetId:'task-updated'},{key:'task-accepted',kind:'task',status:'调整已受理',title:'合成已受理事项',targetId:'task-accepted'},{key:'schedule-update',kind:'schedule',status:'已更新',title:'改名前的定时简报'.repeat(12),targetId:rows[0].scheduleId}],media:[{...artifact,filename:artifact.title,kind:'file',state:'ready',mime:'text/markdown',size:45}]}]});
   await page.goto(fixture.url);const editor=page.locator('[contenteditable=true]');await editor.waitFor();await editor.fill('把这个改到每天上午十点。');
   const assistant=page.locator('#message-synthetic-reply');
   const receipt=assistant.getByRole('button',{name:/已更新，查看定时任务详情/});
   await receipt.waitFor();
+  assert.deepEqual(await assistant.locator('.message-created-task-label').allTextContents(),['已新建','调整已受理','已更新']);
+  assert.equal(await assistant.getByText('合成已更新事项',{exact:true}).count(),0);
   assert.match(await receipt.innerText(),/改名前的定时简报/);
   assert.ok(await receipt.locator('.lucide-corner-down-right').isVisible());
   assert.ok(await receipt.locator('.lucide-clock3').isVisible());

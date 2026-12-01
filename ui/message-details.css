@@ -30,6 +30,7 @@
 }
 .message-created-task-open :is(svg,.message-created-task-label){color:var(--muted);font-weight:400}
 .message-created-task-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.message-task-open:is(:hover,:focus-visible)>span,
 .message-created-task-open:is(:hover,:focus-visible) .message-created-task-name{text-decoration:underline;text-underline-offset:3px}
 @media(any-pointer:coarse){.message-created-task-open{min-height:44px}}
 @media(hover:hover) and (pointer:fine) and (not (any-pointer:coarse)){
