@@ -5,7 +5,8 @@ import {existsSync,linkSync,mkdirSync,readdirSync,renameSync,symlinkSync,writeFi
 import {dirname,join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {PAIRED_CHUNK_BYTES} from '../src/paired-transfer-contract.js';
-import {fixture} from './fixtures/worker-chat-host.js';
+import {fixture,until} from './fixtures/worker-chat-host.js';
+import {openTaskWorker} from './fixtures/open-task-worker.js';
 import {commitSyntheticMessage} from './fixtures/synthetic-message.js';
 
 const digest=(bytes:Buffer)=>createHash('sha256').update(bytes).digest('hex');
@@ -24,7 +25,7 @@ test('paired file reads require the visible source, preserve attachment identity
   assert.equal(f.app.readPairedFile(source).identity,'current');
   assert.throws(()=>f.app.readPairedFile({...source,messageId:'hidden'}),/scope|not_found/);
   assert.throws(()=>f.app.readPairedFile({...source,messageId:'running'}),/scope/);
-  assert.throws(()=>f.app.readPairedFile({...source,destination:pathToFileURL(hidden).href}),/artifact_path_denied/);
+  assert.equal(Buffer.from(f.app.readPairedFile({...source,destination:pathToFileURL(hidden).href}).data,'base64').toString(),'outside');
   f.app.config.nativeCodexHome=join(f.app.config.workspace,'protected-home');
   mkdirSync(f.app.config.nativeCodexHome);
   const protectedPath=join(f.app.config.nativeCodexHome,'protected.txt'),protectedLink=pathToFileURL(protectedPath).href;
@@ -45,6 +46,53 @@ test('paired file reads require the visible source, preserve attachment identity
   assert.throws(()=>f.app.readAttachment(selector),/media_local_original_requires_desktop/);
   f.app.history.revokeMessage(threadId,'visible');
   assert.throws(()=>f.app.readPairedFile(source),/scope/);
+ }finally{await f.close();}
+});
+
+test('a published Worker file outside its task directory opens and saves on a paired device',async()=>{
+ const f=fixture(),owner={deviceId:'device-a',connectionId:'first'};
+ try{
+  const {workspace}=f.app.config,directory=join(dirname(workspace),'report');
+  const path=join(directory,'report.html'),destination=pathToFileURL(path).href;
+  const markdown=pathToFileURL(join(directory,'report.md')).href;
+  const bytes=Buffer.from('<!doctype html><link rel="stylesheet" href="theme.css">');
+  const reply=`[Report](${destination}) [Notes](${markdown})`;
+  mkdirSync(directory);
+  writeFileSync(path,bytes);
+  writeFileSync(join(directory,'theme.css'),'body { color: green; }');
+  writeFileSync(join(directory,'report.md'),'![Image](pixel.png)');
+  writeFileSync(join(directory,'pixel.png'),Buffer.from([137,80,78,71,13,10,26,10]));
+  f.setScript(async(main,input)=>{
+   if(input==='Publish the report')await openTaskWorker(main,'Publish the report');
+   if(input.includes('"kind":"worker_reply"'))return {status:'completed',text:reply,messages:[{itemId:'published',phase:'final_answer',text:reply}]};
+   return {status:'completed',text:'',messages:[]};
+  });
+  await f.app.start();
+  await f.app.message('Publish the report','publish-paired-file');
+  const worker=()=>f.engines.find(engine=>engine.options.role==='worker'&&engine.finish);
+  await until(()=>!!worker());
+  worker()!.finish!({status:'completed',text:reply});
+  await f.app.idle();
+  const threadId=f.app.store.meta('mainThread')!;
+  const message=f.app.history.list(threadId).find(entry=>entry.audience==='user'&&entry.text===reply)!;
+  assert.ok(message.operationKey?.startsWith('worker-final:'));
+  assert.equal(f.app.tasks.version(message.taskId!,message.taskVersion!).workingDirectory,workspace);
+  const source={threadId,messageId:message.id,destination},readEpoch=f.app.webReadEpoch;
+  assert.deepEqual(f.app.readMessageFile(source,true).bytes,bytes);
+  assert.deepEqual(Buffer.from(f.app.readPairedFile(source).data,'base64'),bytes);
+  const resource=f.app.readPairedFile({...source,readEpoch,resource:'theme.css'});
+  assert.equal(Buffer.from(resource.data,'base64').toString(),'body { color: green; }');
+  assert.throws(()=>f.app.readPairedFile({...source,destination:markdown,resource:'pixel.png'}),/artifact_path_denied/);
+
+  const id=randomUUID();
+  f.app.pairedTransfer(owner,{action:'download',id,source});
+  const part=f.app.pairedTransfer(owner,{action:'chunk',id,offset:0});
+  assert.deepEqual(Buffer.from((part as {data:string}).data,'base64'),bytes);
+  assert.deepEqual(f.app.pairedTransfer(owner,{action:'finish',id}),{sha256:digest(bytes)});
+  f.app.pairedTransfer(owner,{action:'download',id,source});
+  f.app.history.revokeMessage(threadId,message.id);
+  assert.throws(()=>f.app.readPairedFile(source),/scope/);
+  assert.throws(()=>f.app.pairedTransfer(owner,{action:'chunk',id,offset:0}),/scope/);
  }finally{await f.close();}
 });
 

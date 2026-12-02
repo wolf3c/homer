@@ -2599,8 +2599,7 @@ export class Homer {
     const target=this.messageFileTarget(raw);
     const path=target?.path;
     if(!path)throw Error('message_file_path_unsupported');
-    let root:string|undefined;
-    if(inlineImage||paired){
+    const scopedRoot=()=>{
       const event=paired&&message.process?.sourceEventId
         ?this.store.db.prepare('SELECT taskId,taskVersion FROM agent_messages WHERE id=?').get(message.process.sourceEventId)
         :undefined;
@@ -2608,10 +2607,12 @@ export class Homer {
       const version=original.taskVersion??(typeof event?.taskVersion==='number'?event.taskVersion:null);
       if(paired&&!taskId&&message.process&&message.process.sourceKind!=='user')throw Error('artifact_path_denied');
       if(paired&&taskId&&!version)throw Error('artifact_path_denied');
-      root=taskId&&version?this.tasks.version(taskId,version).workingDirectory??(paired?undefined:this.config.workspace):this.config.workspace;
+      const root=taskId&&version?this.tasks.version(taskId,version).workingDirectory??(paired?undefined:this.config.workspace):this.config.workspace;
       if((!root||!inside(root,path))&&!this.nativeGeneratedImagePath(path))throw Error('artifact_path_denied');
-    }
-    return {path,target,threadId,destination:raw,messageId,root};
+      return root;
+    };
+    if(inlineImage)scopedRoot();
+    return {path,target,threadId,destination:raw,messageId,scopedRoot};
   }
   private pairedFile(value:unknown):{
     stat:ReturnType<Homer['localAttachmentStat']>;
@@ -2650,9 +2651,10 @@ export class Homer {
     return this.withMessageFilePath(source.path!, (path,suffix)=>{
       const stat=this.localAttachmentStat(path,true);
       if(resource!==undefined){
-        if(!source.root)throw Error('artifact_path_denied');
         if(this.isHtmlPreviewPath(stat.path))return {stat:this.localPreviewResource(stat.path,resource,undefined,true).stat,htmlResource:true};
-        return {stat:this.pairedMarkdownResource(stat.path,resource,source.root),image:true};
+        const root=source.scopedRoot?.();
+        if(!root)throw Error('artifact_path_denied');
+        return {stat:this.pairedMarkdownResource(stat.path,resource,root),image:true};
       }
       return {stat,image:inlineImage,png:this.nativeGeneratedImagePath(stat.path),
         sourceLine:inlineImage?undefined:this.messageFileSourceLine(suffix??(process.platform==='win32'?source.target?.suffix:undefined))};
