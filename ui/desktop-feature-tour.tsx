@@ -23,8 +23,7 @@ const scenes = [
   {
     asset: 'annotation',
     title: '批注让表达更直接更准确',
-    description: '截取浏览器窗口，拖出矩形并写下批注。点发送后，截图飞向 Homer。他敬礼说「收到！」，然后拔剑向前冲，表示开始行动。',
-    concept: true,
+    description: '截取当前窗口，两次圈选并填写批注，再把带编号的截图和要求发给荷马。',
   },
   {
     asset: 'mobile',
@@ -86,16 +85,23 @@ function FeatureTourSlides({onDismiss}: {onDismiss: () => void}) {
   useEffect(() => { setPlaying(!reducedMotion); }, [reducedMotion]);
 
   const scene = scenes[index]!;
+  const annotation = scene.asset === 'annotation';
+  const assetBase = `${import.meta.env.BASE_URL}assets/`;
   const last = index === scenes.length - 1;
   const playbackLabel = playing ? '暂停动图' : '播放动图';
 
   return <>
-    <figure className="desktop-feature-tour-slide">
+    <figure className="desktop-feature-tour-slide" data-recording={annotation || undefined}>
       <figcaption><Dialog.Title className="desktop-feature-tour-title" aria-live="polite">{scene.title}</Dialog.Title></figcaption>
-      <img key={index} className="desktop-feature-tour-image" data-motion={playing && !reducedMotion || undefined}
-        width={1200} height={614} alt={scene.description}
-        src={`${import.meta.env.BASE_URL}assets/desktop-feature-tour-v1-${scene.asset}.${playing ? 'gif' : 'png'}`} />
-      {scene.concept && <span className="desktop-feature-tour-concept">体验示意</span>}
+      {annotation && playing
+        ? <video key={index} className="desktop-feature-tour-image"
+            width={1600} height={898} aria-label={scene.description} autoPlay muted loop playsInline
+            poster={assetBase + 'screenshot-annotation-real-poster.webp'}
+            src={assetBase + 'screenshot-annotation-real.mp4'} onError={() => setPlaying(false)} />
+        : <img key={index} className="desktop-feature-tour-image" data-motion={playing && !reducedMotion || undefined}
+            width={1200} height={614} alt={scene.description}
+            src={assetBase + (annotation ? 'screenshot-annotation-real-poster.webp'
+              : `desktop-feature-tour-v1-${scene.asset}.${playing ? 'gif' : 'png'}`)} />}
     </figure>
     <button type="button" className="desktop-feature-tour-playback" aria-label={playbackLabel} title={playbackLabel}
       data-paused={!playing || undefined} onClick={() => setPlaying(value => !value)} />

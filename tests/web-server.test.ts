@@ -20,6 +20,20 @@ test('desktop annotation GIF is served as a local image asset',async()=>{
   assert.ok(Buffer.from(await response.arrayBuffer()).equals(await readFile(new URL(asset,uiDirectory))));
  }finally{await web.close();}
 });
+test('desktop tour annotation recording and poster are served as local media',async()=>{
+ const uiDirectory=new URL('../ui/public/',import.meta.url);
+ const version='a'.repeat(64);
+ const bridge:WebBridge={submit:async()=>{},respond:async()=>{}};
+ const web=await createWebServer({bridge,port:0,getAssets:requested=>requested===version?{uiDirectory:fileURLToPath(uiDirectory)}:{}});
+ try{
+  for (const [asset, mime] of [['assets/screenshot-annotation-real.mp4', 'video/mp4'], ['assets/screenshot-annotation-real-poster.webp', 'image/webp']]) {
+   const response=await fetch(web.url+`/ui/${version}/${asset}`);
+   assert.equal(response.status,200);
+   assert.equal(response.headers.get('content-type'),mime);
+   assert.ok(Buffer.from(await response.arrayBuffer()).equals(await readFile(new URL(asset,uiDirectory))));
+  }
+ }finally{await web.close();}
+});
 test('execution route reads the exact task and run without a redundant root selector',async()=>{
  const calls:unknown[]=[];
  const bridge={taskOverview:{execution:async(selector:unknown,before:unknown)=>{calls.push({selector,before});return {items:[]};},call:async()=>({})}} as unknown as WebBridge;
