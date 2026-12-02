@@ -1,3 +1,4 @@
+import {Monitor,Moon,Sun} from 'lucide-react';
 import {useId,useLayoutEffect,useRef,useSyncExternalStore} from 'react';
 
 type Theme='light'|'dark';
@@ -81,7 +82,7 @@ async function save(preference:Preference){
  }
 }
 
-const options=[['light','浅色'],['dark','深色'],['system','跟随系统']] as const;
+const options=[['light','浅色',Sun],['dark','深色',Moon],['system','跟随系统',Monitor]] as const;
 export function AppearanceSettings({hideHeading=false}:{hideHeading?:boolean}={}){
  const {appearance,pending,error}=useSyncExternalStore(subscribe,()=>state);
  const name=useId(),previousFocus=useRef<HTMLInputElement|null>(null);
@@ -93,14 +94,14 @@ export function AppearanceSettings({hideHeading=false}:{hideHeading?:boolean}={}
  },[pending]);
  return <fieldset className="appearance-settings" disabled={pending||!appearance} aria-busy={pending}>
   <legend className={hideHeading?'sr-only':undefined}>外观</legend>
-  <div className="appearance-options">
-   {options.map(([value,text])=><label key={value}>
+  <div className="settings-list">
+   {options.map(([value,text,Icon])=><label className="settings-row" key={value}>
+    <Icon size={18} aria-hidden/><span className="settings-row-label">{text}</span>
     <input type="radio" name={name} checked={appearance?.preference===value} onChange={event=>{
      const input=event.currentTarget;
      previousFocus.current=document.activeElement===input?input:null;
      void save(value);
     }}/>
-    {text}
    </label>)}
   </div>
   {error&&<p role="alert">无法保存外观设置，请重试。</p>}

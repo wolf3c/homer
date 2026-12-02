@@ -237,18 +237,41 @@ test('screenshot settings reuse the tour GIF and show the static guide when moti
  assert.ok(!gif());assert.ok(still());assert.ok(!button(d,'播放示意动图'));
 }));
 
-test('chat apps show only nonzero binding counts beside their names',async()=>withDom(async d=>{
+test('chat apps show multiple actionable bindings without counts in the channel headings',async()=>withDom(async d=>{
  const bindings=['first_bot','second_bot'].map(label=>({adapterId:'telegram',accountKey:label,label,state:'ready',failed:0,unknown:0}));
  window.homerDesktopChatApps={state:async()=>({bindings,pending:[],busy:false,stopped:false,readError:false})};
  await d.render(React.createElement(get().DesktopSettings));
  await d.click(button(d,'设置'));
  await d.click(button(d,'连接聊天应用'));
  const headings=d.all().filter(n=>n.tagName==='H3');
- assert.deepEqual(headings.map(n=>n.textContent.trim()),['微信','Telegram 2 个绑定','钉钉']);
- const count=headings[1].lastChild;
- assert.equal(count.firstChild.textContent,'2');
- assert.equal(count.lastChild.getAttribute('class'),'sr-only');
+ assert.deepEqual(headings.map(n=>n.textContent.trim()),['微信','Telegram','钉钉']);
+ const rows=d.all().filter(n=>n.tagName==='BUTTON'&&n.getAttribute('class')==='settings-row chat-apps-row');
+ assert.deepEqual(rows.map(n=>n.firstChild.firstChild.textContent),['first_bot','second_bot']);
+ assert.ok(button(d,'添加Telegram'));
  assert.equal(d.all().filter(n=>n.getAttribute('aria-label')==='如何关闭 Telegram 群隐私模式').length,1);
+}));
+
+test('confirming a channel removal moves focus before disabling the button and restores it to Add',async()=>withDom(async d=>{
+ const adapterId='telegram',accountKey='fixture';
+ let bindings=[{adapterId,accountKey,label:accountKey,state:'ready',failed:0,unknown:0}],result,focusDuringRemove;
+ window.homerDesktopChatApps={
+  state:async()=>({bindings,result,busy:false,stopped:false,readError:false}),
+  remove:async({channel,id})=>{
+   focusDuringRemove=d.doc.activeElement?.textContent;
+   bindings=[];
+   result={channel,id,saved:true,applied:true};
+  },
+ };
+ d.doc.getElementById=id=>d.find(n=>n.getAttribute('id')===id);
+ await d.render(React.createElement(get().DesktopSettings));
+ await d.click(button(d,'设置'));await d.click(button(d,'连接聊天应用'));
+ await d.click(d.find(n=>n.tagName==='BUTTON'&&n.textContent.startsWith(accountKey)));
+ await d.click(button(d,'解除绑定'));
+ const confirm=button(d,'确认解绑');
+ confirm.focus();
+ await d.click(confirm);
+ assert.equal(focusDuringRemove,'绑定详情');
+ assert.equal(d.doc.activeElement,button(d,'添加Telegram'));
 }));
 
 test('settings entry opens the approved dialog and two columns; close and thread change unmount pending reads',async()=>withDom(async d=>{
@@ -860,7 +883,9 @@ test('chat app connection reads update list and details, serialize with manual c
  assert.equal(checks,1);assert.equal(d.all().filter(n=>n.getAttribute('data-state')==='checking').length,2);
  await tick(1_999);assert.equal(healthReads,0);
  await tick(1);assert.equal(healthReads,1);assert.equal(d.all().filter(n=>n.getAttribute('data-state')==='ready').length,2);
- await d.click(button(d,'查看'));
+ const binding=d.find(n=>n.tagName==='BUTTON'&&n.textContent.startsWith('fixture'));
+ d.doc.getElementById=id=>d.find(n=>n.getAttribute('id')===id);
+ await d.click(binding);
  connections=healthRows('offline');await tick(10_000);
  assert.match(d.container.textContent,/暂时无法连接/);assert.match(d.container.textContent,/1 条发送失败/);
  fail=true;await tick(10_000);assert.match(d.container.textContent,/状态未确认/);
@@ -868,6 +893,7 @@ test('chat app connection reads update list and details, serialize with manual c
  fail=false;connections=healthRows('ready');await hide(false);await tick(0);
  assert.equal(healthReads,4);assert.match(d.container.textContent,/已连接/);
  await d.click(button(d,'返回聊天应用'));
+ assert.equal(d.doc.activeElement?.getAttribute('id'),binding.getAttribute('id'));
  gate=pending();await tick(10_000);assert.equal(healthReads,5);
  snapshot=full('reauthorize');
  await d.click(button(d,'重新检查'));await tick(20_000);assert.equal(checks,1);assert.equal(healthReads,5);
@@ -886,7 +912,7 @@ test('chat apps recover an accepted WeChat scan after a lost start acknowledgeme
  window.homerDesktopChatApps={state:async()=>{reads++;return state;},cancel:async()=>{},start:async input=>{
   starts++;state={...state,flow:{id:input.id,channel:'wechat',phase:'scan',qr:'data:image/png;base64,c3ludGhldGlj'}};throw Error('synthetic_ack_lost');
  }};
- await d.render(React.createElement(get().DesktopSettings));await d.click(button(d,'设置'));await d.click(button(d,'连接聊天应用'));await d.click(button(d,'扫码添加'));
+ await d.render(React.createElement(get().DesktopSettings));await d.click(button(d,'设置'));await d.click(button(d,'连接聊天应用'));await d.click(button(d,'添加微信'));
  assert.ok(d.find(n=>n.tagName==='IMG'&&n.getAttribute('alt')==='微信扫码授权二维码'));
  const before=reads;await act(async()=>{await new Promise(resolve=>setTimeout(resolve,550));});
  assert.ok(reads>before);assert.equal(starts,1);
@@ -899,7 +925,7 @@ test('chat apps recover a lost WeChat start ACK after a prior applied result wit
  window.homerDesktopChatApps={state:async()=>{reads++;return channels.state([]);},cancel:async input=>channels.manage('cancel',input),start:async input=>{
   starts++;submitted=input.id;channels.manage('start',input);throw Error('synthetic_ack_lost');
  }};
- await d.render(React.createElement(get().DesktopSettings));await d.click(button(d,'设置'));await d.click(button(d,'连接聊天应用'));await d.click(button(d,'扫码添加'));
+ await d.render(React.createElement(get().DesktopSettings));await d.click(button(d,'设置'));await d.click(button(d,'连接聊天应用'));await d.click(button(d,'添加微信'));
  const qr=()=>d.find(n=>n.tagName==='IMG'&&n.getAttribute('alt')==='微信扫码授权二维码');
  for(let i=0;i<15&&!qr();i++)await act(async()=>{await new Promise(resolve=>setTimeout(resolve,100));});
  assert.ok(qr());assert.equal(channels.snapshot().flow?.id,submitted);assert.equal(channels.snapshot().result,undefined);

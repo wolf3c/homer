@@ -1,6 +1,6 @@
-import {useEffect,useRef,useState,type FormEvent} from 'react';
+import {useEffect,useId,useRef,useState,type FormEvent} from 'react';
 import {Popover} from '@base-ui/react/popover';
-import {ArrowLeft,CircleAlert,Info,Plus} from 'lucide-react';
+import {ArrowLeft,ChevronRight,CircleAlert,Info,Plus} from 'lucide-react';
 import wechatLogo from '../assets/branding/chat-apps/wechat.png';
 import telegramLogo from '../assets/branding/chat-apps/telegram.svg';
 import dingtalkLogo from '../assets/branding/chat-apps/dingtalk.png';
@@ -59,7 +59,11 @@ export function DesktopChatApps(){
   const [healthError,setHealthError]=useState(false);
   const alive=useRef(false),flowId=useRef<string|undefined>(undefined),request=useRef(0),mutating=useRef(false);
   const heading=useRef<HTMLHeadingElement>(null);
+  const focusOrigin=useRef<{channel:DesktopChannel;key?:string}|undefined>(undefined);
+  const id=useId();
+  const entryId=(channel:DesktopChannel,key?:string)=>id+channel+(key===undefined?'':'-'+encodeURIComponent(key));
   const mounted=()=>alive.current;
+  const busy=pending||applying||!!state?.busy;
 
   async function read(refresh:boolean){
     const id=++request.current;
@@ -173,7 +177,17 @@ export function DesktopChatApps(){
     return ()=>{disposed=true;clearTimeout(timer);document.removeEventListener('visibilitychange',visibility);};
   },[hasHealth,watchingOperation,pending,form,bridge]);
 
-  useEffect(()=>{heading.current?.focus();},[selected,form]);
+  useEffect(()=>{if(selected||form)heading.current?.focus();},[selected,form]);
+
+  useEffect(()=>{
+    const origin=focusOrigin.current;
+    if(selected||form||!origin)return;
+    if(busy)return;
+    focusOrigin.current=undefined;
+    const entry=document.getElementById(entryId(origin.channel,origin.key)) as HTMLButtonElement|null;
+    const add=document.getElementById(entryId(origin.channel)) as HTMLButtonElement|null;
+    (entry&&!entry.disabled?entry:add&&!add.disabled?add:heading.current)?.focus();
+  },[selected,form,busy,id]);
 
   async function act(run:()=>Promise<unknown>,failure='操作未能完成，请重新检查后重试。'){
     if(mutating.current)return;
@@ -220,7 +234,6 @@ export function DesktopChatApps(){
     return value;
   }
 
-  const busy=pending||applying||!!state?.busy;
   const rows=(channel:DesktopChannel)=>(state?.bindings??[]).filter(row=>row.adapterId===channel);
   const row=selected&&rows(selected.channel).find(binding=>binding.accountKey===selected.key);
   const label=(channel:DesktopChannel,binding:ChannelStatus)=>channel==='telegram'&&binding.label!==binding.accountKey?'@'+binding.label:binding.label;
@@ -230,8 +243,8 @@ export function DesktopChatApps(){
   };
 
   return <div className="chat-apps" aria-busy={busy}>
-    {(row||form)&&<button className="chat-apps-quiet" type="button" onClick={back} disabled={busy}><ArrowLeft size={16}/>返回聊天应用</button>}
-    <header className="chat-apps-heading">
+    <header className={row||form?'chat-apps-detail-heading':'chat-apps-heading'}>
+      {(row||form)&&<button className="chat-apps-quiet chat-apps-back" type="button" onClick={back} disabled={busy}><ArrowLeft size={16} aria-hidden/>返回聊天应用</button>}
       <h2 ref={heading} tabIndex={-1}>{form?form.target?'重新授权 '+names[form.channel]:form.channel==='wechat'?'绑定微信':form.channel==='dingtalk'?'添加钉钉机器人':'添加 Telegram Bot':row?'绑定详情':'连接聊天应用'}</h2>
       {!form&&!row&&<button className="chat-apps-quiet" type="button" disabled={busy} onClick={()=>{setNotice('');void read(true);}}>重新检查</button>}
     </header>
@@ -317,9 +330,13 @@ export function DesktopChatApps(){
         <p>应用后，这个入口停止收发。其他绑定和荷马会话记录会保留。</p>
         <div className="chat-apps-actions">
           <button type="button" onClick={()=>setRemove(false)} disabled={busy}>取消</button>
-          <button className="chat-apps-danger" type="button" disabled={busy} onClick={()=>void act(async()=>{
-            const id=crypto.randomUUID();flowId.current=id;setApplying(true);await bridge.remove({...selected,id});setRemove(false);setSelected(undefined);
-          })}>确认解绑</button>
+          <button className="chat-apps-danger" type="button" disabled={busy} onClick={()=>{
+            // Keep focus inside the dialog when the confirmation button disappears.
+            heading.current?.focus();
+            void act(async()=>{
+              const id=crypto.randomUUID();flowId.current=id;setApplying(true);await bridge.remove({...selected,id});setRemove(false);setSelected(undefined);
+            });
+          }}>确认解绑</button>
         </div>
       </section>}
     </div>:<>
@@ -329,9 +346,14 @@ export function DesktopChatApps(){
       {(['wechat','telegram','dingtalk'] as const).map(channel=>{
         const bindings=rows(channel);
         return <section className="chat-apps-group" key={channel}>
-          <header className="chat-apps-heading">
-            <h3><img className="chat-apps-logo" src={logos[channel]} alt="" width={20} height={20}/>{names[channel]} {bindings.length>0&&<span>{bindings.length}<span className="sr-only"> 个绑定</span></span>}</h3>
-            <button type="button" disabled={busy||!state||state.stopped||!!state.result?.error} onClick={()=>channel==='wechat'?void begin(channel):setForm({channel})}><Plus size={16}/>{channel==='wechat'?'扫码添加':channel==='dingtalk'?'添加机器人':'添加 Bot'}</button>
+          <header className="chat-apps-heading chat-apps-group-heading">
+            <h3><img className="chat-apps-logo" src={logos[channel]} alt="" width={18} height={18}/>{names[channel]}</h3>
+            <button className="chat-apps-add" id={entryId(channel)} type="button" aria-label={'添加'+names[channel]} title={'添加'+names[channel]}
+              disabled={busy||!state||state.stopped||!!state.result?.error} onClick={()=>{
+                focusOrigin.current={channel};
+                if(channel==='wechat')void begin(channel);
+                else setForm({channel});
+              }}><Plus size={16} aria-hidden/>添加</button>
           </header>
           {channel==='telegram'&&<p>
             Telegram Bot 可加入群聊，成员可随时 @ 它（需关闭群隐私模式）{' '}
@@ -355,11 +377,11 @@ export function DesktopChatApps(){
           <div className="chat-apps-list">
             {bindings.map(binding=>{
               const target={channel,key:binding.accountKey};
-              return <div className="chat-apps-row" key={binding.accountKey}>
-                <div><strong>{label(channel,binding)}</strong><p>{binding.failed||binding.unknown?binding.failed+' 条发送失败 · '+binding.unknown+' 条结果待确认':'私聊入口'}</p></div>
-                {pill(binding)}
-                <button className="chat-apps-quiet" type="button" onClick={()=>setSelected(target)} disabled={busy}>查看</button>
-              </div>;
+              return <button className="settings-row chat-apps-row" id={entryId(channel,binding.accountKey)} key={binding.accountKey} type="button"
+                disabled={busy} onClick={()=>{focusOrigin.current=target;setSelected(target);}}>
+                <span className="settings-row-label"><strong>{label(channel,binding)}</strong><small>{binding.failed||binding.unknown?binding.failed+' 条发送失败 · '+binding.unknown+' 条结果待确认':'私聊入口'}</small></span>
+                {pill(binding)}<ChevronRight size={16} aria-hidden/>
+              </button>;
             })}
             {!bindings.length&&<p className="chat-apps-empty">{!state?'正在读取连接…':state.readError?'绑定状态未确认。':'尚未添加绑定。'}</p>}
           </div>

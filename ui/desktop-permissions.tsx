@@ -13,7 +13,7 @@ import {Dialog} from '@base-ui/react/dialog';
 import {Tabs} from '@base-ui/react/tabs';
 import {Button} from '@base-ui/react/button';
 import {useMediaQuery} from '@mantine/hooks';
-import {Settings,Bell,X,ArrowLeft,ShieldCheck,UserRound,Smartphone,Link2,Scan,RotateCcw,Pause,Play,Info,ChevronRight,Zap,Check,Power} from 'lucide-react';
+import {Settings,Bell,ExternalLink,Palette,X,ArrowLeft,ShieldCheck,UserRound,Smartphone,Link2,Scan,RotateCcw,Pause,Play,Info,ChevronRight,Zap,Check,Power} from 'lucide-react';
 import {Menu} from '@base-ui/react/menu';
 import {ModelSelectorRoot,ModelSelectorTrigger,ModelSelectorValue,ModelSelectorContent,ModelSelectorList,ModelSelectorEffort} from './vendor/assistant-ui/model-selector';
 import {CHATGPT_MODEL_ERRORS,chatgptModelError,validateChatGPTModel,validateChatGPTSelection,type ChatGPTModelConfig,type ModelRole,type ModelRowEdit,type NativeModelSettings} from '../src/model-config';
@@ -48,11 +48,13 @@ function DesktopNotificationSettings(){
  }
  return <div className="desktop-permissions">
   <p className="permission-intro">通知可能显示回复正文。可在系统通知设置中隐藏预览。通知权限和勿扰由系统控制。</p>
-  <div className="desktop-permission-actions"><Button type="button" onClick={()=>void bridge.openSystemSettings().catch(()=>setError('未能打开系统通知设置。'))}>打开系统通知设置</Button></div>
-  {([['message','Homer 有新消息'],['attention','需要我关注']] as const).map(([key,label])=><section key={key}>
-   <div className="desktop-permission-heading"><h3>{label}</h3><Button type="button" role="switch" aria-label={label} aria-checked={value?.[key]??false}
-    className="desktop-power-switch" disabled={!value||busy} focusableWhenDisabled onClick={()=>void update(key,!value?.[key])}><span aria-hidden="true"/></Button></div>
-  </section>)}
+  <div className="settings-list" role="group" aria-label="应用通知">
+   {([['message','Homer 有新消息'],['attention','需要我关注']] as const).map(([key,label])=><div className="settings-row notification-setting" key={key}>
+    <span className="settings-row-label">{label}</span><Button type="button" role="switch" aria-label={label} aria-checked={value?.[key]??false}
+     className="desktop-power-switch" disabled={!value||busy} focusableWhenDisabled onClick={()=>void update(key,!value?.[key])}><span aria-hidden="true"/></Button>
+   </div>)}
+   <Button className="settings-row" type="button" onClick={()=>void bridge.openSystemSettings().catch(()=>setError('未能打开系统通知设置，请重试。'))}><span className="settings-row-label">打开系统通知设置</span><ExternalLink size={16} aria-hidden/></Button>
+  </div>
   {error&&<p role="status">{error}</p>}
   {openFocusSettings&&<aside className="desktop-notification-focus-note" role="note" aria-label="专注模式说明">
    <p>如果想在专注模式下收到 Homer 通知，可以在常用的专注模式里允许 Homer。</p>
@@ -111,7 +113,7 @@ export function DesktopSettings({ref,onVisibilityChange,onCaptureRecordingChange
       {captureAvailable&&<Tabs.Tab value="capture" ref={panel==='capture'?tab:undefined}><Scan size={18} aria-hidden/>快捷批注</Tabs.Tab>}
       {window.homerDesktopPower&&<Tabs.Tab value="power" ref={panel==='power'?tab:undefined}><Power size={18} aria-hidden/>电源与唤醒</Tabs.Tab>}
       {window.homerDesktopNotifications&&<Tabs.Tab value="notifications" ref={panel==='notifications'?tab:undefined}><Bell size={18} aria-hidden/>通知</Tabs.Tab>}
-      {appearanceAvailable&&<Tabs.Tab value="appearance" ref={panel==='appearance'?tab:undefined}>外观</Tabs.Tab>}
+      {appearanceAvailable&&<Tabs.Tab value="appearance" ref={panel==='appearance'?tab:undefined}><Palette size={18} aria-hidden/>外观</Tabs.Tab>}
       <Tabs.Tab value="mobile" ref={panel==='mobile'?tab:undefined}><Smartphone size={18}/>移动设备</Tabs.Tab>
       {window.homerDesktopChatApps&&<Tabs.Tab value="chat-apps" ref={panel==='chat-apps'?tab:undefined}><Link2 size={18}/>连接聊天应用</Tabs.Tab>}
       {aboutLink&&<Tabs.Tab value="about" ref={panel==='about'?tab:undefined}><Info size={18} aria-hidden/>关于</Tabs.Tab>}
