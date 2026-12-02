@@ -4,6 +4,7 @@
   "private": true,
   "main": "index.js",
   "scripts": {
+    "prebuild:ui": "npm --prefix .. run check:deps --workspace=homer-web",
     "postinstall": "node patch-webview-main-frame.mjs",
     "start": "expo start",
     "android": "expo run:android",
