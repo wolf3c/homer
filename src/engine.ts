@@ -676,6 +676,17 @@ export class CodexEngine extends EventEmitter implements EngineLike {
         ?{permissions:effective.config.default_permissions}
         :permissionLayer?.config.sandbox_mode!=null?{sandbox:effective.config.sandbox_mode}:{}),
     }:{};
+    let workspaceBaseUrl:string|undefined;
+    if(this.historyBridge){
+      try{
+        const account=await this.request('account/read',{refreshToken:false},AbortSignal.any([preparationSignal,AbortSignal.timeout(12000)]));
+        const routing=account.workspaceRouting;
+        if(account.account?.type==='chatgpt'&&routing?.backendOrigin==='https://chatgpt.com'&&routing.accountRoutingOverride==='NO_CONSTRAINT'&&
+           typeof routing.chatgptAccountId==='string'&&routing.chatgptAccountId.length&&isCurrent()){
+          workspaceBaseUrl=this.historyBridge.enableDefaultWorkspace(routing.chatgptAccountId);
+        }
+      }catch{/* Unconfirmed routing continues on the existing compatibility path. */}
+    }
     const params = {
       model: this.config.model,
       modelProvider:this.config.baseUrl?'homer':'openai',
@@ -688,7 +699,7 @@ export class CodexEngine extends EventEmitter implements EngineLike {
       runtimeWorkspaceRoots: [this.options.cwd],
       developerInstructions: this.options.instructions,
       environments: this.options.nativeTools?[{environmentId:"local",cwd:this.options.cwd,runtimeWorkspaceRoots:[this.options.cwd,...(this.options.nativeTools==="main"?[this.config.workspace]:[])]}]:[],
-      config: { "skills.config": effective.config?.skills?.config??[], mcp_servers: {
+      config: { ...(workspaceBaseUrl?{openai_base_url:workspaceBaseUrl}:{}),"skills.config": effective.config?.skills?.config??[], mcp_servers: {
         ...(interactionMcp ? { homer_interactions: interactionMcp } : {}),
       }, ...memorySettings,
         ...(enableAsyncCompaction?{
@@ -722,6 +733,7 @@ export class CodexEngine extends EventEmitter implements EngineLike {
     if(!isCurrent())throw Error('native_thread_owner_changed');
     // A provider fork inherits the parent's permissions unless explicitly replaced.
     if(forked&&!desktopAutoReview)Object.assign(params,{approvalsReviewer:effective.config.approvals_reviewer??'user',approvalPolicy:effective.config.approval_policy??'on-request'});
+    if(forked)bindings!.beginFork(logical!,parentId!,this.config.baseUrl?'homer':'openai',isCurrent);
     const response=await this.nativeRequest(forked?'thread/fork':logical?'thread/resume':'thread/start',
       logical?{...params,threadId:parentId,...(forked?{deferGoalContinuation:true}:{}),excludeTurns:true}:{...params,dynamicTools:this.options.tools});
     if(desktopAutoReview&&(response.approvalsReviewer!==approvalsReviewer||(approvalPolicy!==undefined&&JSON.stringify(response.approvalPolicy)!==JSON.stringify(approvalPolicy))))throw Error('engine_approval_config_mismatch');

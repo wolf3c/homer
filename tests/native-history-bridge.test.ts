@@ -1,9 +1,9 @@
 import {test,type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import {createServer,connect} from 'node:net';
-import {createServer as httpServer} from 'node:http';
+import {createServer as httpServer,request as httpRequest} from 'node:http';
 import {once} from 'node:events';
-import {MockAgent} from 'undici';
+import {Agent,MockAgent} from 'undici';
 import WebSocket,{WebSocketServer} from 'ws';
 import {HttpsProxyAgent} from 'https-proxy-agent';
 import {SocksProxyAgent} from 'socks-proxy-agent';
@@ -21,7 +21,7 @@ test('foreign plaintext reasoning is projected without changing stored history o
  assert.deepEqual(bridgeModule.nativeHistoryInput([{type:'reasoning',summary:[{type:'summary_text',text:'summary'}],content:[{type:'reasoning_text',text:'reasoning'}]}])[0].content,[{type:'output_text',text:'summary'},{type:'output_text',text:'reasoning'}]);
  assert.throws(()=>bridgeModule.nativeHistoryInput([{type:'reasoning',content:[{type:'unknown'}]}]),/engine_history_input_invalid/);
 });
-test('loopback bridge forwards only native endpoints, streams unchanged, and has no replay',async()=>{
+test('loopback bridge forwards native responses, streams unchanged, and has no replay',async()=>{
  assert.ok(bridgeModule,'native request history projection is required');
  const dispatcher=new MockAgent();Object.assign(dispatcher,{destroy:()=>dispatcher.close()});dispatcher.disableNetConnect();
  const pool=dispatcher.get('https://chatgpt.com');let seen:any;
@@ -32,38 +32,23 @@ test('loopback bridge forwards only native endpoints, streams unchanged, and has
  pool.intercept({path:'/backend-api/codex/responses',method:'POST'}).reply(400,'{"error":{"code":"synthetic_rejection"}}',{'headers':{'content-type':'application/json'}});
  pool.intercept({path:'/backend-api/codex/models?client_version=0.163.0',method:'GET'}).reply(302,'redirect', {headers:{location:'https://example.invalid/credential-trap'}});
  const bridge=await bridgeModule.nativeHistoryBridge({},dispatcher);
+ const base=bridge.enableDefaultWorkspace('synthetic-account');
+ const auth={authorization:'Bearer synthetic-only','chatgpt-account-id':'synthetic-account'};
  try{
-  const catalog=await fetch(bridge.baseUrl+'/models?client_version=0.163.0',{headers:{authorization:'Bearer synthetic-test-only'},redirect:'manual'});assert.equal(catalog.status,302);
-  const init={method:'POST',headers:{'content-type':'application/json',authorization:'Bearer synthetic-test-only'},body:JSON.stringify({model:'gpt-6.1-sol',input:[{type:'reasoning',content:[{type:'reasoning_text',text:'synthetic'}],encrypted_content:'stub'}]})};
-  const response=await fetch(bridge.baseUrl+'/responses',init);assert.equal(response.status,200);assert.equal(await response.text(),'data: synthetic-stream\n\n');assert.equal(seen.model,'gpt-6.1-sol');
-  assert.equal((await fetch(bridge.baseUrl+'/responses',init)).status,400);
-  assert.equal((await fetch(bridge.baseUrl+'/responses',init)).status,502); // No upstream replay or extra intercepted requests.
-  assert.equal((await fetch(bridge.baseUrl+'/responses')).status,426);
-  assert.equal((await fetch(bridge.baseUrl+'/../unknown')).status,404);
-  assert.equal((await fetch(bridge.baseUrl+'/responses',{method:'POST',headers:{origin:'https://example.invalid'},body:'{}'})).status,403);
-  assert.equal((await fetch(bridge.baseUrl+'/responses',{method:'POST',headers:{authorization:'Bearer synthetic-test-only'},body:'invalid json'})).status,400);
+  const catalog=await fetch(base+'/models?client_version=0.163.0',{headers:auth,redirect:'manual'});assert.equal(catalog.status,302);assert.equal(catalog.headers.get('location'),null);
+  const init={method:'POST',headers:{'content-type':'application/json',...auth},body:JSON.stringify({model:'gpt-6.1-sol',input:[{type:'reasoning',content:[{type:'reasoning_text',text:'synthetic'}],encrypted_content:'stub'}]})};
+  const response=await fetch(base+'/responses',init);assert.equal(response.status,200);assert.equal(await response.text(),'data: synthetic-stream\n\n');assert.equal(seen.model,'gpt-6.1-sol');
+  assert.equal((await fetch(base+'/responses',init)).status,400);
+  assert.equal((await fetch(base+'/responses',init)).status,502); // No upstream replay or extra intercepted requests.
+  assert.equal((await fetch(bridge.baseUrl+'/responses',{headers:init.headers})).status,426);
+  assert.equal((await fetch(base+'/../unknown',{headers:auth})).status,404);
+  assert.equal((await fetch(base+'/responses',{method:'POST',headers:{origin:'https://example.invalid'},body:'{}'})).status,403);
+  assert.equal((await fetch(base+'/responses',{method:'POST',headers:auth,body:'invalid json'})).status,400);
  }finally{await bridge.close();}
- await assert.rejects(fetch(bridge.baseUrl+'/responses'));
+ await assert.rejects(fetch(base+'/responses'));
 });
 
-for(const [route,body,status,reply] of [
- ['/images/generations','{ "prompt": "paint a blue whale", "model": "gpt-image-2" }',200,'{"created":1,"data":[{"b64_json":"cG5n"}]}'],
- ['/images/edits','{ "prompt": "add a red hat", "images": [{"image_url":"data:image/png;base64,Zm9v"}] }',429,'{"error":{"code":"synthetic_limit"}}'],
-] as const)test(`native bridge forwards POST ${route} with unchanged payload and upstream status`,async t=>{
- const dispatcher=new MockAgent();Object.assign(dispatcher,{destroy:()=>dispatcher.close()});dispatcher.disableNetConnect();
- const headers={authorization:'Bearer synthetic-test-only','content-type':'application/json','x-codex-turn-id':'synthetic-turn'};
- dispatcher.get('https://chatgpt.com').intercept({path:'/backend-api/codex'+route,method:'POST',body:received=>String(received)===body,headers})
-  .reply(status,reply,{headers:{'content-type':'application/json','x-codex-imagegen-request-id':'synthetic-image-request'}});
- const bridge=await bridgeModule.nativeHistoryBridge({},dispatcher);
- t.after(()=>bridge.close());
- const response=await fetch(bridge.baseUrl+route,{method:'POST',headers,body});
- assert.equal(response.status,status);
- assert.equal(response.headers.get('x-codex-imagegen-request-id'),'synthetic-image-request');
- assert.equal(await response.text(),reply);
- dispatcher.assertNoPendingInterceptors();
-});
-
-test('native image bridge rejects other routes and callers and does not replay a lost response',async t=>{
+test('native bridge rejects out-of-scope routes and callers and does not replay a lost response',async t=>{
  const dispatcher=new MockAgent({enableCallHistory:true});Object.assign(dispatcher,{destroy:()=>dispatcher.close()});dispatcher.disableNetConnect();
  dispatcher.get('https://chatgpt.com').intercept({path:'/backend-api/codex/images/generations',method:'POST'})
   .replyWithError(Error('synthetic connection lost')).persist();
@@ -72,14 +57,81 @@ test('native image bridge rejects other routes and callers and does not replay a
  const headers={authorization:'Bearer synthetic-test-only'};
  const post={method:'POST',headers,body:'{"prompt":"synthetic"}'};
  const path=bridge.baseUrl+'/images/generations';
- for(const url of [bridge.baseUrl+'/images/another',path+'?unexpected=true'])assert.equal((await fetch(url,post)).status,404);
- assert.equal((await fetch(path,{headers})).status,404);
+ assert.equal((await fetch(bridge.baseUrl+'/alpha/search',post)).status,404);
+ assert.equal((await fetch(bridge.baseUrl+'/backend-api/codex/images/generations',post)).status,401);
+ assert.equal((await fetch(bridge.baseUrl+'/%2Foutside',post)).status,404);
  assert.equal((await fetch(path,{...post,headers:{}})).status,401);
  assert.equal((await fetch(path,{...post,headers:{...headers,origin:'https://example.invalid'}})).status,403);
- assert.equal((await fetch(path,{...post,headers:{...headers,'content-encoding':'gzip'}})).status,415);
+ assert.equal((await fetch(bridge.baseUrl+'/responses',{...post,headers:{...headers,'content-encoding':'gzip'}})).status,415);
  assert.equal(dispatcher.getCallHistory()!.calls().length,0);
  assert.equal((await fetch(path,post)).status,502);
  assert.equal(dispatcher.getCallHistory()!.calls().length,1);
+});
+
+test('unlisted native HTTP methods and request bytes share the fixed upstream',{timeout:5000},async t=>{
+ const received:{path:string|undefined;method:string|undefined;body:Buffer}[]=[];
+ let started!:()=>void,cancelled!:()=>void;
+ const uploadStarted=new Promise<void>(r=>started=r),uploadCancelled=new Promise<void>(r=>cancelled=r);
+ const upstream=httpServer(async(req,res)=>{
+  if(req.url==='/backend-api/codex/future-upload'){
+   req.once('data',started);req.once('aborted',cancelled);req.resume();return;
+  }
+  if(req.url==='/backend-api/codex/early-limit'){
+   assert.equal(req.headers.expect,undefined);
+   req.once('data',()=>res.writeHead(429,{'x-request-id':'early-limit','connection':'close'}).end('synthetic limit'));
+   req.resume();return;
+  }
+  const chunks=[];for await(const chunk of req)chunks.push(chunk);
+  const body=Buffer.concat(chunks);
+  received.push({path:req.url,method:req.method,body});
+  assert.equal(req.headers['chatgpt-account-id'],'synthetic-account');
+  res.writeHead(req.url?.endsWith('/images/edits')?429:200,{'x-request-id':'synthetic-id'}).end(body);
+ });
+ await new Promise<void>(r=>upstream.listen(0,'127.0.0.1',r));
+ const dispatcher=new Agent({connect(options,callback){
+  assert.equal(options.hostname,'chatgpt.com');
+  const socket=connect((upstream.address() as any).port,'127.0.0.1');
+  socket.once('connect',()=>callback(null,socket));
+  socket.once('error',error=>callback(error,null));
+ }});
+ const bridge=await bridgeModule.nativeHistoryBridge({},dispatcher);
+ t.after(async()=>{await bridge.close();upstream.closeAllConnections();await new Promise<void>(r=>upstream.close(()=>r()));});
+ const base=bridge.enableDefaultWorkspace('synthetic-account');
+ const headers={authorization:'Bearer synthetic-only','chatgpt-account-id':'synthetic-account'};
+ assert.equal((await fetch(base+'/alpha/search',{method:'POST',headers:{...headers,'chatgpt-account-id':'other'}})).status,401);
+ assert.equal((await fetch(base+'/%2fescape',{method:'POST',headers})).status,404);
+ for(const [method,path,body] of [
+  ['POST','/alpha/search?key=a%2Fb&key=c+z',Buffer.from(' { "query": "synthetic" } ')],
+  ['POST','/memories/trace_summarize',Buffer.from('{}')],
+  ['POST','/realtime/calls',Buffer.from([0,255,3])],
+  ['PUT','/future-endpoint',Buffer.from([0,9,255])],
+  ['GET','/responses',Buffer.alloc(0)],
+  ['POST','/images/generations',Buffer.from(' { "prompt": "synthetic" } ')],
+  ['POST','/images/edits',Buffer.from('{ "images": [] }')],
+ ] as const){
+  const result=await fetch(base+path,{method,headers,...(method==='GET'?{}:{body})});
+  assert.equal(result.status,path==='/images/edits'?429:200);assert.equal(result.headers.get('x-request-id'),'synthetic-id');
+  assert.deepEqual(Buffer.from(await result.arrayBuffer()),body);
+  assert.deepEqual(received.at(-1),{method,path:'/backend-api/codex'+path,body});
+ }
+ const nominated=await new Promise<number|undefined>((resolve,reject)=>{
+  const req=httpRequest(base+'/alpha/search',{method:'POST',headers:{...headers,connection:'chatgpt-account-id'}},res=>{res.resume();res.once('end',()=>resolve(res.statusCode));});
+  req.once('error',reject);req.end();
+ });
+ assert.equal(nominated,401);
+ const early=await new Promise<{status:number|undefined;body:string}>((resolve,reject)=>{
+  const req=httpRequest(base+'/early-limit',{method:'POST',headers:{...headers,expect:'100-continue'}},async res=>{
+   let body='';for await(const chunk of res)body+=chunk;
+   resolve({status:res.statusCode,body});
+   req.destroy();
+  });
+  req.on('error',reject);req.once('continue',()=>req.write('partial upload'));req.flushHeaders();
+ });
+ assert.deepEqual(early,{status:429,body:'synthetic limit'});
+ const upload=httpRequest(base+'/future-upload',{method:'POST',headers});
+ upload.on('error',()=>{});t.after(()=>upload.destroy());
+ upload.write('synthetic partial body');await uploadStarted;
+ upload.destroy();await uploadCancelled;
 });
 
 for(const protocol of ['http','socks5'])test(`native history forwarding retains ${protocol} ALL_PROXY without direct fallback`,async()=>{
@@ -109,10 +161,10 @@ async function socketFixture(t:TestContext,options:{status?:number;wait?:Promise
  const handshakes:any[]=[],messages:any[]=[],peers:WebSocket[]=[];
  sockets.on('headers',headers=>headers.push('x-codex-turn-state: synthetic-turn-state'));
  server.on('upgrade',async(req,socket,head)=>{
-  handshakes.push(req.headers);await options.wait;
+  handshakes.push({...req.headers,path:req.url});await options.wait;
   if(socket.destroyed)return;
   if(options.status){socket.end(`HTTP/1.1 ${options.status} Rejected\r\nContent-Type: application/json\r\nRetry-After: 3\r\nConnection: close\r\n\r\n{"error":{"code":"synthetic_rejection"}}`);return;}
-  sockets.handleUpgrade(req,socket,head,peer=>{peers.push(peer);peer.on('error',()=>{});peer.on('message',(data,binary)=>{messages.push({text:data.toString(),binary});peer.send(data.toString(),{binary:false});});});
+  sockets.handleUpgrade(req,socket,head,peer=>{peers.push(peer);peer.on('error',()=>{});peer.on('message',(data,binary)=>{messages.push({text:data.toString(),binary});peer.send(data,{binary});});});
  });
  await new Promise<void>(r=>server.listen(0,'127.0.0.1',r));
  t.mock.method(HttpsProxyAgent.prototype,'connect',async(_req:unknown,options:any)=>{
@@ -127,8 +179,8 @@ async function socketFixture(t:TestContext,options:{status?:number;wait?:Promise
  });
  const bridge=await bridgeModule.nativeHistoryBridge({HTTPS_PROXY:options.socks??'http://127.0.0.1:9',...(options.bypass?{NO_PROXY:'.chatgpt.com:443'}:{})},dispatcher);
  const clients:WebSocket[]=[];
- function client(path='/responses',headers:Record<string,string>={authorization:'Bearer synthetic-only'},protocols:string[]=[]){
-  const ws=new WebSocket(bridge.baseUrl.replace('http:','ws:')+path,protocols,{headers,perMessageDeflate:false});ws.on('error',()=>{});clients.push(ws);return ws;
+ function client(path='/responses',headers:Record<string,string>={authorization:'Bearer synthetic-only'},protocols:string[]=[],base=bridge.baseUrl){
+  const ws=new WebSocket(base.replace('http:','ws:')+path,protocols,{headers,perMessageDeflate:false});ws.on('error',()=>{});clients.push(ws);return ws;
  }
  t.after(async()=>{for(const ws of clients)ws.terminate();await bridge.close();for(const ws of peers)ws.terminate();sockets.close();server.closeAllConnections();await new Promise<void>(r=>server.close(()=>r()));});
  return {server,bridge,client,handshakes,messages,peers};
@@ -151,6 +203,22 @@ test('WebSocket preserves handshake metadata, fragmented text, prewarm and incre
  const inbound=once(ws,'message');f.peers[0]!.send('{"type":"response.',{fin:false});f.peers[0]!.send('completed"}',{fin:true});assert.equal((await inbound)[0].toString(),'{"type":"response.completed"}');
 });
 
+test('non-Responses WebSocket preserves query, text and binary messages',async t=>{
+ const f=await socketFixture(t),base=f.bridge.enableDefaultWorkspace('synthetic-account');
+ const ws=f.client('/realtime?call_id=rtc%2Bfixtures',{authorization:'Bearer synthetic-only','chatgpt-account-id':'synthetic-account'},[],base);
+ await once(ws,'open');
+ assert.equal(f.handshakes[0].path,'/backend-api/codex/realtime?call_id=rtc%2Bfixtures');
+ for(const payload of ['non JSON',Buffer.from([0,255,2])]){
+  const received=once(ws,'message');ws.send(payload);
+  const [body,binary]=await received;
+  assert.deepEqual(body,Buffer.from(payload));assert.equal(binary,Buffer.isBuffer(payload));
+ }
+ const closed=once(ws,'close');
+ f.peers[0]!.close(1000,'synthetic complete');
+ const [code,reason]=await closed;
+ assert.equal(code,1000);assert.equal(reason.toString(),'synthetic complete');
+});
+
 test('WebSocket waits for the real upstream upgrade and cancels pending handshakes',{timeout:5000},async t=>{
  let release!:()=>void;const wait=new Promise<void>(r=>release=r),f=await socketFixture(t,{wait});
  const ws=f.client();let opened=false;ws.on('open',()=>opened=true);
@@ -167,7 +235,7 @@ for(const status of [401,403,426,429,502,503])test(`WebSocket preserves upstream
 
 test('WebSocket rejects unsafe routes and caller headers before contacting upstream',async t=>{
  const f=await socketFixture(t);
- for(const [path,headers,status] of [['/responses?unexpected=1',{authorization:'Bearer synthetic-only'},404],['/models',{authorization:'Bearer synthetic-only'},404],['/responses',{},401],['/responses',{authorization:'Bearer synthetic-only',origin:'https://example.invalid'},403],['/responses',{authorization:'Bearer synthetic-only',host:'example.invalid'},401]] as const){
+ for(const [path,headers,status] of [['/%2Foutside',{authorization:'Bearer synthetic-only'},404],['/responses',{},401],['/responses',{authorization:'Bearer synthetic-only',origin:'https://example.invalid'},403],['/responses',{authorization:'Bearer synthetic-only',host:'example.invalid'},401]] as const){
   const ws=f.client(path,headers),rejected=new Promise<number|undefined>(r=>ws.on('unexpected-response',(_req,res)=>{res.resume();r(res.statusCode);}));assert.equal(await rejected,status);ws.terminate();
  }
  assert.equal(f.handshakes.length,0);

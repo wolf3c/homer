@@ -918,6 +918,14 @@ node --import ./tests/fixtures/synthetic-home.mjs --import tsx --test tests/nati
 
 以固定版 Codex `0.171.0-alpha.7` 的官方 [合成 ChatGPT 登录](https://github.com/openai/codex/blob/rust-v0.171.0-alpha.7/codex-rs/app-server/tests/common/auth_fixtures.rs) 和 [Code Mode 图片夹具](https://github.com/openai/codex/blob/rust-v0.171.0-alpha.7/codex-rs/app-server/tests/suite/v2/imagegen_extension.rs#L1012) 为基础，在独立 HOME／CODEX_HOME 启动 App Server。用合成 WebSocket 426 触发 HTTP，`openai_base_url` 指向回环历史桥，测试 dispatcher 禁止外连。生成和附图编辑各发出一次 POST，合成 PNG 与原生完成项落盘字节、Homer 引擎接收和合成消息原件读取一致。模拟上游丢回包时，Codex 收到桥返回的 502 后重试，共发出 5 次请求，图片项最终失败且无文件。真实套餐、工作区路由及安装版界面未验。
 
+## 2026-12-02 固定前缀转接与工作区门禁
+
+用随包 Codex `0.171.0-alpha.7`、合成 ChatGPT 身份、两处本地 TLS origin 和一个回环桥对照默认及受管工作区。两类工作区各运行原生直连、原有根地址及带前缀的回环 Base URL。默认三组均不带 override。受管直连到所选 origin 并带 `x-openai-account-routing-override: us`，两条回环路径均丢失该决策。相同 App Server 的 `account/read` 可返回选定路由。原生线程级覆盖在默认工作区冷恢复原 ID 及会员跨源 fork 均生效。同一隔离线程先恢复到通用前缀，再改为受管样本冷恢复时，回到原路径。
+
+桥的定向合同覆盖搜索、记忆、实时、图片和任意同前缀方法，核对请求字节、查询、账号头、响应状态、请求 ID、HTTP 上传取消、SSE 关闭、WebSocket 握手取消和二进制帧。初次拒绝和非默认账号在合成接线中保持原路径。固定引擎会追随可见的跨 origin 307 并重新 POST。通用桥保留 307 回执且去掉 `Location` 后，预期目的地外的请求为零，原生引擎仍可按其自身策略重试原请求。搜索、记忆、实时的产品功能入口、真实工作区及安装版仍待验。
+
+fork 回执验证覆盖标记持久化后关闭数据库、子线程已落盘但 ACK 丢失、收到异常 ACK、绑定发布失败回滚，以及成功发布时原子清除。丢回执场景下，冷启动未重发 fork、未开轮，原绑定仍能在原 provider 恢复。固定版 `thread/list` 对同父双子线程的父 ID 返回空，逐个 `thread/read` 可补齐父关系，但没有证明 RPC 归属的关联字段。自动认领仍不具备证据。
+
 ## 2026-11-26 历史兼容代理固定引擎复核
 
 使用 macOS arm64 Homer 0.1.26（build 314，包源码 `a5462d518590`）随包 Codex **0.171.0-alpha.7**，引擎 SHA-256 `4e37dbc4dcad2aa285e1d246823e0466ea62171a8dbd6d1684d77e9da3abcb2e` 与清单一致。Node 22.22.0，独立 HOME、CODEX_HOME、工作目录和临时目录，使用合成凭据及回环 Responses。桥的回环上游由测试接管，HTTP dispatcher 禁止真实网络。未读取日常账号和会话，未调用真实模型。

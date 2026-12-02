@@ -9,6 +9,7 @@ export type NativeThreadTurn={logicalId:string;nativeId:string;turnId:string};
 type WorkerEffectOwner=Pick<NativeThreadTurn,'nativeId'|'turnId'>;
 export type WorkerEffect=NativeThreadTurn&{itemId:string;status:string;ownerNativeId?:string;ownerTurnId?:string};
 const headKey=(id:string)=>'nativeThreadHead:v1:'+id;
+const forkKey=(id:string)=>'nativeThreadForkPending:v1:'+id;
 const recordKey=(id:string)=>'nativeThreadBinding:v1:'+id;
 const turnKey=(id:string,turn:string)=>'nativeThreadTurn:v1:'+JSON.stringify([id,turn]);
 const effectPrefix=(id:string)=>'nativeWorkerEffect:v1:'+JSON.stringify(id)+':';
@@ -50,6 +51,17 @@ export class NativeThreadBindings{
   if(head===undefined){if(this.store.meta(recordKey(logicalId))!==undefined)return invalid();return undefined;}
   const current=this.segment(head);if(!current||current.logicalId!==logicalId)return invalid();return current;
  }
+ beginFork(logicalId:string,parentNativeId:string,provider:NativeThreadBinding['provider'],isCurrent:()=>boolean):void{
+  this.store.transaction(()=>{
+   assertOwner(isCurrent);
+   const current=this.current(logicalId);
+   if(!current||current.nativeId!==parentNativeId||current.provider===provider)throw Error('native_thread_binding_conflict');
+   const key=forkKey(logicalId);
+   if(this.store.meta(key)!==undefined)throw Error('native_thread_fork_unconfirmed');
+   this.store.setMeta(key,JSON.stringify({parentNativeId,provider}));
+   assertOwner(isCurrent);
+  });
+ }
  publish(logicalId:string,expectedNativeId:string,next:Omit<NativeThreadBinding,'logicalId'>,isCurrent:()=>boolean):void{
   if(!validId(logicalId)||!validId(expectedNativeId)||!next||typeof next!=='object'||Object.keys(next).length!==3)return invalid();
   const proposed=binding({logicalId,...next});
@@ -63,8 +75,11 @@ export class NativeThreadBindings{
     if(!current){if(proposed.nativeId!==logicalId||proposed.parentNativeId!==null)return invalid();}
     else if(proposed.nativeId===logicalId||proposed.parentNativeId!==expectedNativeId)return invalid();
     if(existing)throw Error('native_thread_binding_conflict');
+    const pending=this.store.meta(forkKey(logicalId));
+    if(pending!==undefined&&pending!==JSON.stringify({parentNativeId:expectedNativeId,provider:proposed.provider}))throw Error('native_thread_fork_unconfirmed');
     this.store.db.prepare('INSERT INTO meta(key,value) VALUES(?,?)').run(recordKey(proposed.nativeId),JSON.stringify(proposed));
     this.store.setMeta(headKey(logicalId),proposed.nativeId);
+    if(pending!==undefined)this.store.db.prepare('DELETE FROM meta WHERE key=?').run(forkKey(logicalId));
    }
    assertOwner(isCurrent);
   });

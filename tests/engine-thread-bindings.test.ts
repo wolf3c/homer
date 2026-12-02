@@ -10,7 +10,7 @@ import{Store}from'../src/store.js';
 import{NativeThreadBindings}from'../src/native-thread-bindings.js';
 import type{Config}from'../src/config.js';
 const logical='binding-root',child='binding-child';
-type Call={method:string;threadId?:string;mode?:string};
+type Call={method:string;threadId?:string;mode?:string;basePath?:string};
 function fixture(t:TestContext,{mode='disabled',state={}}:{mode?:'enabled'|'disabled';state?:Record<string,unknown>}={}){
  const parent=resolve('.codex/scratch/engine-thread-bindings');mkdirSync(parent,{recursive:true});
  const root=realpathSync(mkdtempSync(join(parent,'case-'))),home=join(root,'codex');
@@ -25,17 +25,19 @@ function fixture(t:TestContext,{mode='disabled',state={}}:{mode?:'enabled'|'disa
  const create=(role:'main'|'worker'='worker',options:Partial<EngineOptions>={})=>{const engine=new CodexEngine(config,{role,threadId:logical,cwd:config.workspace,readRoots:[],instructions:'Synthetic binding protocol.',tools:[],nativeThreads:bindings,...options},async()=>{throw Error('unexpected_model_tool');});engines.push(engine);return engine;};
  const rows=()=>{const db=new DatabaseSync(nativePath,{readOnly:true});try{return db.prepare('SELECT * FROM threads ORDER BY id').all();}finally{db.close();}};
  const parentRow=()=>rows().find(value=>value.id===logical);
- const original=parentRow(),meta=()=>JSON.stringify(store.db.prepare('SELECT key,value FROM meta ORDER BY key').all()),originalMeta=meta();
+ const forkKey='nativeThreadForkPending:v1:'+logical;
+ const original=parentRow(),meta=()=>JSON.stringify(store.db.prepare('SELECT key,value FROM meta WHERE key<>? ORDER BY key').all(forkKey)),originalMeta=meta();
+ const forkPending=()=>store.meta(forkKey)!==undefined;
  const calls=():Call[]=>existsSync(join(home,'calls.jsonl'))?readFileSync(join(home,'calls.jsonl'),'utf8').trim().split('\n').filter(Boolean).map(line=>JSON.parse(line)):[];
- const unchanged=()=>{assert.equal(bindings.current(logical)?.nativeId,logical);assert.equal(bindings.segment(child),undefined);assert.equal(meta(),originalMeta);assert.deepEqual(parentRow(),original);assert.equal(calls().filter(value=>value.method==='turn/start').length,0);};
+ const unchanged=(expectedPending=false)=>{assert.equal(forkPending(),expectedPending);assert.equal(bindings.current(logical)?.nativeId,logical);assert.equal(bindings.segment(child),undefined);assert.equal(meta(),originalMeta);assert.deepEqual(parentRow(),original);assert.equal(calls().filter(value=>value.method==='turn/start').length,0);};
  t.after(async()=>{let stopped=true;for(const engine of engines)if(!await engine.close())stopped=false;store.close();if(stopped)rmSync(root,{recursive:true,force:true});assert.equal(stopped,true,'synthetic peer must stop before deleting private native state');});
- return{home,config,bindings,create,rows,parentRow,original,calls,unchanged,release:()=>writeFileSync(join(home,'release-fork'),'1')};
+ return{home,config,bindings,create,rows,parentRow,original,calls,unchanged,forkPending,release:()=>writeFileSync(join(home,'release-fork'),'1')};
 }
 async function pending(home:string){for(let attempt=0;attempt<300;attempt++){if(existsSync(join(home,'fork-pending')))return;await new Promise(resolve=>setTimeout(resolve,5));}throw Error('synthetic_fork_marker_timeout');}
 
 for(const role of['main','worker'] as const)for(const mode of['enabled','disabled'] as const)test(role+' provider fork preserves native '+mode+' mode and stable logical identity across cold resume',async t=>{
  const f=fixture(t,{mode}),engine=f.create(role);
- assert.equal(await engine.start(),logical);assert.equal(engine.threadId,logical);assert.equal(engine.nativeThreadId,child);
+ assert.equal(await engine.start(),logical);assert.equal(engine.threadId,logical);assert.equal(engine.nativeThreadId,child);assert.equal(f.forkPending(),false);
  assert.deepEqual(f.bindings.current(logical),{logicalId:logical,nativeId:child,provider:'homer',parentNativeId:logical});
  assert.deepEqual(f.parentRow(),f.original);assert.equal(f.rows().find(value=>value.id===child)?.memory_mode,mode);assert.equal(f.rows().find(value=>value.id===child)?.history,f.original?.history);
  assert.equal(f.calls().filter(value=>value.method==='turn/start').length,0);assert.deepEqual(f.calls().filter(value=>value.method==='thread/memoryMode/set'),[{method:'thread/memoryMode/set',threadId:child,mode}]);
@@ -56,20 +58,52 @@ for(const revoke of['owner','can-fork','source-config'])test('a delayed fork ACK
  const engine=f.create('worker',{isCurrent:()=>current,canFork:()=>canFork});const started=engine.start();const rejected=assert.rejects(started,/native_thread_owner_changed/);
  await pending(f.home);assert.ok(f.rows().some(value=>value.id===child),'native fork must exist while its receipt is held');assert.equal(f.bindings.current(logical)?.nativeId,logical);
  if(revoke==='owner')current=false;else if(revoke==='can-fork')canFork=false;else f.config.baseUrl='http://127.0.0.1:10/v1';
- f.release();await rejected;f.unchanged();assert.equal(f.calls().filter(value=>value.method==='thread/memoryMode/set').length,0);
+ f.release();await rejected;f.unchanged(true);assert.equal(f.calls().filter(value=>value.method==='thread/memoryMode/set').length,0);
 });
 
 test('close cancels a pending fork receipt without publishing its native child',async t=>{
  const f=fixture(t,{state:{holdFork:true}}),engine=f.create();const rejected=assert.rejects(engine.start(),/engine_closed|engine_disconnected/);
- await pending(f.home);assert.ok(f.rows().some(value=>value.id===child),'native fork must exist before cancellation');assert.equal(await engine.close(),true);f.release();await rejected;f.unchanged();
+ await pending(f.home);assert.ok(f.rows().some(value=>value.id===child),'native fork must exist before cancellation');assert.equal(await engine.close(),true);f.release();await rejected;f.unchanged(true);
+});
+
+test('lost native fork receipt keeps original binding and blocks a second fork on cold startup',async t=>{
+ const f=fixture(t,{state:{holdFork:true}}),engine=f.create();
+ const rejected=assert.rejects(engine.start(),/engine_closed|engine_disconnected/);
+ await pending(f.home);
+ assert.ok(f.rows().some(row=>row.id===child));assert.equal(f.forkPending(),true);
+ assert.equal(await engine.close(),true);
+ await rejected;
+ assert.equal(f.bindings.current(logical)?.nativeId,logical);
+ await assert.rejects(f.create('main').start(),/^Error: native_thread_fork_unconfirmed$/);
+ assert.equal(f.calls().filter(call=>call.method==='thread/fork').length,1);
+ assert.equal(f.calls().filter(call=>call.method==='turn/start').length,0);
+ assert.equal(f.bindings.segment(child),undefined);
+ f.config.baseUrl=undefined;
+ assert.equal(await f.create('main').start(),logical);
+ assert.equal(f.calls().findLast(call=>call.method==='thread/resume')?.threadId,logical);
+ assert.equal(f.forkPending(),true);
+});
+
+for(const routing of ['default','managed','other-origin','missing','error'] as const)test('cold Codex resume uses the generic bridge only for a verified default workspace: '+routing,async t=>{
+ const workspaceRouting=routing==='missing'?undefined:{
+  chatgptAccountId:'synthetic-workspace',
+  backendOrigin:routing==='other-origin'?'https://workspace.example.invalid':'https://chatgpt.com',
+  accountRoutingOverride:routing==='managed'?'us':'NO_CONSTRAINT'
+ };
+ const f=fixture(t,{state:{account:routing==='error'?'error':{account:{type:'chatgpt'},workspaceRouting}}});
+ Object.assign(f.config,{desktopModelSource:'codex',pauseOldDesktopWork:true,desktopResources:{bundleRoot:f.config.workspace,manifestSha256:'0'.repeat(64)}});
+ assert.equal(await f.create('main').start(),logical);
+ assert.equal(f.calls().filter(call=>call.method==='account/read').length,1);
+ assert.equal(f.calls().find(call=>call.method==='thread/resume')?.basePath,routing==='default'?'/backend-api/codex':'/');
+ assert.equal(f.calls().filter(call=>call.method==='thread/fork').length,0);
 });
 
 for(const fault of['thread-provider','top-provider','parent','same-id','missing-id','empty-id'])test('malformed native fork evidence is fenced before publication: '+fault,async t=>{
- const f=fixture(t,{state:{fault}}),engine=f.create();await assert.rejects(engine.start(),/engine_native_provider_mismatch|engine_resume_thread_mismatch|native_memory_thread_invalid/);f.unchanged();
+ const f=fixture(t,{state:{fault}}),engine=f.create();await assert.rejects(engine.start(),/engine_native_provider_mismatch|engine_resume_thread_mismatch|native_memory_thread_invalid/);f.unchanged(true);
 });
 
 for(const projection of['missing','invalid','ignored'])test('fork mode projection '+projection+' cannot publish a native segment',async t=>{
- const f=fixture(t,{state:{projection}}),engine=f.create();await assert.rejects(engine.start(),/native_memory_mode_missing|native_memory_mode_invalid|native_memory_mode_mismatch/);f.unchanged();
+ const f=fixture(t,{state:{projection}}),engine=f.create();await assert.rejects(engine.start(),/native_memory_mode_missing|native_memory_mode_invalid|native_memory_mode_mismatch/);f.unchanged(true);
 });
 
 for(const source of['missing','invalid'])test('source memory projection '+source+' prevents native fork even when native thread metadata exists',async t=>{

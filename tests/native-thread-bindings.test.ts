@@ -70,6 +70,24 @@ test('head write failure rolls back the new lineage record',t=>{
  assert.equal(snapshot(store),before);assert.equal(bindings.current(logical)?.nativeId,logical);
 });
 
+test('unconfirmed fork survives reopening and failed publication, and clears with its confirmed binding',t=>{
+ const parent=resolve('.codex/scratch/native-thread-bindings-unit');mkdirSync(parent,{recursive:true});
+ const directory=mkdtempSync(join(parent,'case-')),path=join(directory,'state.sqlite');
+ let store=new Store(path),bindings=new module.NativeThreadBindings(store);
+ t.after(()=>{store.close();rmSync(directory,{recursive:true,force:true});});
+ bindings.publish(logical,logical,root,()=>true);
+ bindings.beginFork(logical,logical,'homer',()=>true);
+ store.close();store=new Store(path);bindings=new module.NativeThreadBindings(store);
+ assert.throws(()=>bindings.beginFork(logical,logical,'homer',()=>true),/native_thread_fork_unconfirmed/);
+ assert.equal(bindings.current(logical)?.nativeId,logical);
+ const before=snapshot(store);let checks=0;
+ assert.throws(()=>bindings.publish(logical,logical,child,()=>++checks===1),/native_thread_owner_changed/);
+ assert.equal(snapshot(store),before);
+ bindings.publish(logical,logical,child,()=>true);
+ assert.equal(bindings.current(logical)?.nativeId,child.nativeId);
+ assert.doesNotThrow(()=>bindings.beginFork(logical,child.nativeId,'openai',()=>true));
+});
+
 test('legacy forks require observed root registration and cannot invent a parent provider',t=>{
  const {store,bindings}=fixture(t);const before=snapshot(store);
  assert.throws(()=>bindings.publish(logical,logical,child,()=>true),/native_thread_binding_invalid/);

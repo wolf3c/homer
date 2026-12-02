@@ -1,13 +1,24 @@
 import {createServer,STATUS_CODES,type IncomingMessage} from 'node:http';
-import {Transform} from 'node:stream';
+import {PassThrough,Transform} from 'node:stream';
 import {pipeline} from 'node:stream/promises';
 import {Agent,ProxyAgent,Socks5ProxyAgent,request,type Dispatcher} from 'undici';
 import WebSocket,{WebSocketServer,createWebSocketStream} from 'ws';
 import {HttpsProxyAgent} from 'https-proxy-agent';
 import {SocksProxyAgent} from 'socks-proxy-agent';
 
+const upstreamBase='https://chatgpt.com';
+const prefix='/backend-api/codex';
+const responsesPath=prefix+'/responses';
+
+function upstreamTarget(raw:string|undefined,generic:boolean){
+ const path=raw?.split('?',1)[0];
+ if(!raw||!path?.startsWith(generic?prefix+'/':'/')||path.startsWith('//')||/[\\#]|%2f|%5c/i.test(path)||raw.includes('#'))return;
+ const target=new URL(upstreamBase+(generic?'':prefix)+raw);
+ if(target.pathname===(generic?'':prefix)+path)return target;
+}
+
 const maxBytes=64*1024*1024;
-const hopHeaders=['host','connection','keep-alive','transfer-encoding','te','trailer','upgrade','proxy-authorization','proxy-authenticate','content-length'];
+const hopHeaders=['host','connection','keep-alive','transfer-encoding','te','trailer','upgrade','proxy-authorization','proxy-authenticate'];
 function forwardedHeaders(headers:IncomingMessage['headers'],websocket=false){
  const forwarded={...headers};
  const omitted=[...hopHeaders,...String(headers.connection??'').split(',').map(name=>name.trim().toLowerCase())];
@@ -31,52 +42,72 @@ export async function nativeHistoryBridge(proxy:NodeJS.ProcessEnv,dispatcher?:Di
   const host=match[1]!.replace(/^\*?\./,'');return host==='*'||host==='chatgpt.com'||'chatgpt.com'.endsWith('.'+host);
  });
  const client=dispatcher??(bypass||!proxyUrl?new Agent():/^socks5?h?:/.test(proxyUrl)?new Socks5ProxyAgent(proxyUrl.replace(/^socks5h:/,'socks5:')):new ProxyAgent(proxyUrl));
- const cleanup=new Set<()=>void>();let closing:Promise<void>|undefined;
+ const cleanup=new Set<()=>void>();let closing:Promise<void>|undefined,genericAccount:string|undefined;
  const socketOptions={perMessageDeflate:false,maxPayload:maxBytes,closeTimeout:1000};
  const sockets=new WebSocketServer({...socketOptions,noServer:true});
- function denied(req:IncomingMessage){
+ function denied(req:IncomingMessage,generic:boolean,headers:IncomingMessage['headers']){
   if(req.headers.origin||req.headers['sec-fetch-site'])return 403;
-  if(req.headers.host!=='127.0.0.1:'+String((server.address() as any).port)||!/^Bearer \S+$/.test(req.headers.authorization??''))return 401;
+  if(generic&&(!genericAccount||headers['chatgpt-account-id']!==genericAccount))return 401;
+  if(req.headers.host!=='127.0.0.1:'+String((server.address() as any).port)||!/^Bearer \S+$/.test((generic?headers:req.headers).authorization??''))return 401;
  }
  const server=createServer(async(req,res)=>{
   const abort=new AbortController();res.once('close',()=>abort.abort());
+  let upload:PassThrough|undefined;
   try{
-   const url=new URL(req.url??'/','http://127.0.0.1');
-   const responses=req.method==='POST'&&url.pathname==='/responses'&&!url.search;
-   const image=req.method==='POST'&&(req.url==='/images/generations'||req.url==='/images/edits');
-   const models=req.method==='GET'&&url.pathname==='/models'&&[...url.searchParams.keys()].every(key=>key==='client_version');
+   const generic=req.url?.startsWith(prefix+'/')===true;
+   const target=upstreamTarget(req.url,generic);
    if(req.headers.origin||req.headers['sec-fetch-site']){res.writeHead(403).end();return;}
-   if(!responses&&!image&&!models){res.writeHead(req.method==='GET'&&url.pathname==='/responses'?426:404).end();return;}
-   const failure=denied(req);if(failure){res.writeHead(failure).end();return;}
+   if(!target){res.writeHead(404).end();return;}
+   if(!generic&&target.pathname===responsesPath&&req.method==='GET'){res.writeHead(426).end();return;}
+   const project=req.method==='POST'&&target.pathname===responsesPath&&(generic||!target.search);
+   const legacyImage=!generic&&req.method==='POST'&&(req.url==='/images/generations'||req.url==='/images/edits');
+   const legacyModels=req.method==='GET'&&target.pathname===prefix+'/models'&&[...target.searchParams.keys()].every(key=>key==='client_version');
+   if(!generic&&!project&&!legacyImage&&!legacyModels){res.writeHead(404).end();return;}
+   const headers=forwardedHeaders(req.headers);
+   const failure=denied(req,generic,headers);if(failure){res.writeHead(failure).end();return;}
    let body:string|Buffer|undefined;
-   if(responses||image){
+   if(project||legacyImage){
+    delete headers['content-length'];
     if(req.headers['content-encoding']){res.writeHead(415).end();return;}
     const chunks:Buffer[]=[];let size=0;
     for await(const chunk of req){size+=chunk.length;if(size>maxBytes){res.writeHead(413).end();return;}chunks.push(chunk);}
     body=Buffer.concat(chunks);
-    if(responses){
+    if(project){
      try{const data=JSON.parse(body.toString('utf8'));if(!Array.isArray(data.input))throw Error();data.input=nativeHistoryInput(data.input);body=JSON.stringify(data);}catch{res.writeHead(400).end();return;}
     }
    }
-   const headers=forwardedHeaders(req.headers);
-   const upstream=await request('https://chatgpt.com/backend-api/codex'+url.pathname+url.search,{
-    method:models?'GET':'POST',headers,body,dispatcher:client,signal:abort.signal,bodyTimeout:0,
+   if(generic){
+    delete headers.expect; // Node handles 100 Continue on this hop.
+    if(body===undefined&&(req.headers['transfer-encoding']||Number(req.headers['content-length'])>0)){
+     req.on('error',()=>abort.abort());
+     upload=req.pipe(new PassThrough());
+    }
+   }
+   const upstream=await request(target,{
+    method:req.method as Dispatcher.HttpMethod,headers,body:upload??body,dispatcher:client,signal:abort.signal,bodyTimeout:0,
    });
-   const responseHeaders={...upstream.headers};delete responseHeaders['transfer-encoding'];delete responseHeaders.connection;
+   const responseHeaders=forwardedHeaders(upstream.headers);
+   if(generic&&upstream.statusCode>=300&&upstream.statusCode<400)delete responseHeaders.location;
    res.writeHead(upstream.statusCode,responseHeaders);await pipeline(upstream.body,res);
   }catch{if(res.headersSent)res.destroy();else res.writeHead(502).end();}
+  finally{if(upload){req.unpipe(upload);upload.destroy();req.resume();}}
  });
  server.on('upgrade',(req,socket,head)=>{
+  const generic=req.url?.startsWith(prefix+'/')===true;
   socket.on('error',()=>socket.destroy());
   let answered=false;
   function reject(status:number,headers:IncomingMessage['headers']={}){
    if(socket.destroyed||answered)return;answered=true;
    const lines=[`HTTP/1.1 ${status} ${STATUS_CODES[status]??'Rejected'}`,'Connection: close'];
-   for(const [name,value]of Object.entries(forwardedHeaders(headers,true)))if(value!==undefined)for(const item of Array.isArray(value)?value:[value])lines.push(name+': '+item);
+   const responseHeaders=forwardedHeaders(headers,true);
+   if(generic&&status>=300&&status<400)delete responseHeaders.location;
+   for(const [name,value]of Object.entries(responseHeaders))if(value!==undefined)for(const item of Array.isArray(value)?value:[value])lines.push(name+': '+item);
    socket.write(lines.join('\r\n')+'\r\n\r\n');
   }
-  const failure=denied(req)??(closing?503:req.method!=='GET'||req.url!=='/responses'?404:undefined);
-  if(failure){reject(failure);socket.end(()=>socket.destroy());return;}
+  const target=upstreamTarget(req.url,generic);
+  const forwarded=forwardedHeaders(req.headers,true);
+  const failure=denied(req,generic,forwarded)??(closing?503:req.method!=='GET'||!target||!generic&&req.url!=='/responses'?404:undefined);
+  if(failure||!target){reject(failure??404);socket.end(()=>socket.destroy());return;}
   const abort=new AbortController();
   // shortcut: pending SOCKS negotiation drains within the library's 30s limit; use a cancellable connector if immediate teardown is needed.
   const agent=bypass||!proxyUrl?undefined:/^socks5?h?:/.test(proxyUrl)?new SocksProxyAgent(proxyUrl.replace(/^socks5:/,'socks5h:')):new HttpsProxyAgent(proxyUrl,{signal:abort.signal});
@@ -88,8 +119,9 @@ export async function nativeHistoryBridge(proxy:NodeJS.ProcessEnv,dispatcher?:Di
   cleanup.add(dispose);socket.once('close',dispose);
   try{
    const protocols=req.headers['sec-websocket-protocol']?.split(',').map(value=>value.trim())??[];
-   const options={...socketOptions,headers:forwardedHeaders(req.headers,true) as Record<string,string>,agent,followRedirects:false,signal:abort.signal};
-   upstream=new WebSocket('wss://chatgpt.com/backend-api/codex/responses',protocols,options);
+   const options={...socketOptions,headers:forwarded as Record<string,string>,agent,followRedirects:false,signal:abort.signal};
+   target.protocol='wss:';
+   upstream=new WebSocket(target,protocols,options);
    upstream.on('error',()=>{if(!downstream&&!disposed){reject(502);socket.end(()=>socket.destroy());}else dispose();});
    upstream.on('unexpected-response',(_request,res)=>{
     response=res;reject(res.statusCode??502,res.headers);socket.once('finish',()=>socket.destroy());
@@ -111,6 +143,11 @@ export async function nativeHistoryBridge(proxy:NodeJS.ProcessEnv,dispatcher?:Di
      downstream=peer;peer.once('close',dispose);
      const streamOptions={decodeStrings:false,readableObjectMode:true,readableHighWaterMark:1};
      const local=createWebSocketStream(peer,streamOptions),remote=createWebSocketStream(upstream!,streamOptions);
+     if(target.pathname!==responsesPath){
+      void pipeline(local,remote).catch(()=>{});
+      void pipeline(remote,local).catch(()=>{});
+      return;
+     }
      const project=new Transform({readableObjectMode:true,writableObjectMode:true,highWaterMark:1,decodeStrings:false,transform(message,_encoding,done){
       try{
        if(typeof message!=='string')throw Error('engine_history_message_invalid');
@@ -126,7 +163,11 @@ export async function nativeHistoryBridge(proxy:NodeJS.ProcessEnv,dispatcher?:Di
   }catch{reject(502);socket.end(()=>socket.destroy());abort.abort();agent?.destroy();}
  });
  try{await new Promise<void>((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});}catch{sockets.close();await client.destroy();throw Error('engine_history_bridge_start_failed');}
- return {baseUrl:'http://127.0.0.1:'+String((server.address() as any).port),close:()=>closing??=(async()=>{
+ const baseUrl='http://127.0.0.1:'+String((server.address() as any).port);
+ return {baseUrl,enableDefaultWorkspace(accountId:string){
+  genericAccount=accountId;
+  return baseUrl+prefix;
+ },close:()=>closing??=(async()=>{
   for(const dispose of cleanup)dispose();sockets.close();
   server.closeAllConnections();await Promise.all([new Promise<void>(resolve=>server.close(()=>resolve())),client.destroy()]);
  })()};

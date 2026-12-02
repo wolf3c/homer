@@ -203,6 +203,14 @@ HTTP／HTTPS 代理使用直接依赖 `https-proxy-agent@7.0.6`，SOCKS 使用 `
 
 固定 Codex `0.171.0-alpha.7` 合成验证了内建工具、生成和编辑的出站请求、完成项、PNG 落盘和 Homer 消息读取。丢回包时，Codex 原生客户端在该样本中共发起 5 次请求。真实套餐、安装版和撤桥后的候选引擎直连仍待验。 [定向验收](../testing.md#2026-12-02-历史桥原生图片请求) · [实现](../../src/native-history-bridge.ts)
 
+### 默认 ChatGPT 工作区的固定前缀转接（2026-12-02）
+
+恢复 ChatGPT 会话时，从同一 App Server 的 `account/read` 读取原生路由。仅 `backendOrigin=https://chatgpt.com`、`accountRoutingOverride=NO_CONSTRAINT` 且账号 ID 已确认时，给原生恢复或跨源 fork 设置带 `/backend-api/codex` 前缀的线程级 Base URL。桥对这个前缀校验逐跳头过滤后的账号头，保留 Responses 的历史转换，普通 HTTP/SSE 和 WebSocket 共用固定上游转发。桥移除通用转接的 3xx `Location`，保留状态和正文，避免原生客户端重定向到前缀以外。每次冷启动重新读取路由，查不到结果或受管工作区沿既有桥接方式。新建 ChatGPT 会话、原生 `chatgpt_base_url` 和 Homer 会员连接沿用原入口。 [实现](../../src/native-history-bridge.ts)
+
+跨 provider fork 前在现有绑定元数据记录逻辑线程的父 ID 和目标 provider。收到并核对原生 ACK 后，绑定发布与清除标记在同一事务内完成。若进程退出或回执不足，旧绑定及标记保留，下一次跨源启动报告 `native_thread_fork_unconfirmed`。原 provider 可继续沿原 ID 恢复。人工核对使用已有原生只读接口及宿主回执，现有查询无法把同父同 provider 的未归属子线程关联到特定 RPC，证据不足时保留阻塞。标记只覆盖由此版本派发的 fork。回退前先核对未决标记，旧版本无法保全该门禁。本期无需新增表或自动认领入口。
+
+固定引擎回环表明，受管样本的原生直连发往所选 origin 并带 `us`，已有根地址桥和带前缀地址均未继承该决策。本期通用转接限默认工作区。账号路由切换覆盖冷启动，真实套餐、热切换、受管路由保全及安装版仍待验。 [验证记录](../testing.md#2026-12-02-固定前缀转接与工作区门禁)
+
 ### 历史兼容代理复核（2026-11-26）
 
 **保留当前桥接条件。** Homer 0.1.26（build 314）随包 Codex 0.171.0-alpha.7 已能同来源原 ID 恢复、跨来源 fork 并继承历史。切回 OpenAI 时，原生请求仍携带会员来源的明文 `reasoning.content`。按历史拒绝规则构造的回环上游对直连返回 HTTP 400。同一历史经桥转换为助手消息后续聊成功。这一差异也出现在未分支的旧式混合历史样本。实验经过、出站断言及未验范围见[固定引擎复核记录](../testing.md#2026-11-26-历史兼容代理固定引擎复核)。
