@@ -1,0 +1,20 @@
+.message-bookmark{
+  position:absolute;z-index:1;inset-block-start:-22px;inset-inline-end:0;
+  display:grid;place-items:center;width:44px;height:44px;padding:0;border:0;
+  background:transparent;color:var(--muted);cursor:pointer
+}
+.message-bookmark svg{width:17px;height:17px}
+.message-bookmark:is(:hover,:focus-visible,[aria-pressed=true]){color:var(--ink)}
+.message-bookmark[aria-disabled=true]{cursor:default;opacity:.55}
+@media(hover:hover) and (pointer:fine) and (not (any-pointer:coarse)){
+  .message-bookmark:not([aria-pressed=true]){opacity:0;pointer-events:none}
+  .message-bubble-row:is(:hover,:focus-within) .message-bookmark,.message:focus-visible .message-bookmark{opacity:1;pointer-events:auto}
+}
+.favorite-history{min-height:0;flex:1;overflow:auto}
+.favorite-history .messages{padding-block-start:8px}
+.favorite-history .messages .message{margin-block-end:22px}
+.favorite-history-note{padding:12px 16px;color:var(--muted);font-size:13px}
+.favorite-revoked{position:relative;margin:16px 10px;padding:12px 36px 12px 12px;color:var(--muted);border:1px solid var(--line);border-radius:10px}
+.favorite-revoked .message-bookmark{inset-block-start:0;inset-inline-end:0}
+.favorite-more,.favorite-history-note button{min-height:44px;padding-inline:12px;color:var(--ink);background:var(--soft)}
+.favorite-more{display:block;margin:8px auto}

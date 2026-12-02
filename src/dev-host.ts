@@ -280,6 +280,9 @@ async function receive(raw: unknown) {
       const bridge = homerWebBridge(app,{draftUpload:webUploadProtocol});
       let value: unknown;
       if(m.method==='history.state')value=await bridge.history!.state();
+      else if(m.method==='favorites.status')value=await bridge.favorites!.status(m.input);
+      else if(m.method==='favorites.page')value=await bridge.favorites!.page(m.input);
+      else if(m.method==='favorites.set')value=await bridge.favorites!.set(m.input);
       else if(m.method==='schedules.read')value=await bridge.schedules!(m.input);
       else if(m.method==='history.page')value=await bridge.history!.page(m.input);
       else if(m.method==='history.process')value=await bridge.history!.process(m.input);

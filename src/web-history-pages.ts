@@ -4,9 +4,19 @@ import {mainInputProcessingSql,PROCESS_HEADER_BATCH_LIMIT,type MainProcessHistor
 import {INPUT_ID_BATCH_LIMIT,type MainInputs,type QueuedInput} from './recursive-main-inputs.js';
 import {isScheduleId,scheduleTitle} from './schedule-display.js';
 import {projectConversation,isLinkTransferCandidate,remainingMessageLinks,type DisplayMessage,type ConversationBoundary} from './conversation-projection.js';
+import type {FavoriteCursor} from './web-contract.js';
 import type {ChannelPlugin} from './channel-plugin.js';
-export type HistoryPageRequest={limit?:number;before?:string;after?:string;around?:string;taskId?:string;range?:string};
+export type HistoryPageRequest={limit?:number;before?:string;after?:string;around?:string;taskId?:string;range?:string;favoriteOrigin?:true};
 type Identity={id:string;threadId:string;messageId:string;replyId:string|null;requestId:string|null;sourceKind:string;position:number|null};
+// A user row can be projected immediately before its first process. Retained
+// assistant rows keep their own position. Other replies resolve to their owner.
+const displayPosition=`CASE WHEN m.role='user' THEN coalesce(
+ (SELECT p.position FROM web_process_ids p WHERE p.threadId=m.threadId AND p.requestId=m.requestId
+   AND p.sourceKind='user' AND p.position IS NOT NULL ORDER BY p.position LIMIT 1),m.rowid)
+ ELSE coalesce((SELECT f.position FROM web_formal_ids f WHERE f.threadId=m.threadId AND f.id=m.id),
+   (SELECT p.position FROM web_process_ids p WHERE p.threadId=m.threadId AND p.messageId=m.id AND p.position IS NOT NULL LIMIT 1),
+   (SELECT p.position FROM web_process_ids p WHERE p.threadId=m.threadId AND p.replyId=m.id AND p.position IS NOT NULL ORDER BY p.position DESC LIMIT 1),m.rowid) END`;
+type FavoriteCandidate=FavoriteCursor&{revokedAt:number|null;favorite:0|1};
 const processPrefix='publicMainNode:v1:';
 const marks=(ids:readonly unknown[])=>ids.map(()=>'?').join(',');
 // Fields consumed by readTaskOverview, excluding streaming and accounting data.
@@ -81,8 +91,8 @@ export class WebHistoryPages{
     CREATE TEMP TABLE IF NOT EXISTS web_dirty_tasks(taskId TEXT PRIMARY KEY);
     CREATE TEMP TABLE IF NOT EXISTS web_active_inputs(messageId TEXT PRIMARY KEY,seq INTEGER);
     CREATE INDEX IF NOT EXISTS temp.web_active_order ON web_active_inputs(seq);
-    CREATE TEMP TABLE IF NOT EXISTS web_read_revision(id INTEGER PRIMARY KEY,revision INTEGER,taskOverviewRevision INTEGER);
-    INSERT OR IGNORE INTO web_read_revision VALUES(1,0,0);`);
+    CREATE TEMP TABLE IF NOT EXISTS web_read_revision(id INTEGER PRIMARY KEY,revision INTEGER,taskOverviewRevision INTEGER,favoriteVisibilityRevision INTEGER);
+    INSERT OR IGNORE INTO web_read_revision VALUES(1,0,0,0);`);
   for(const table of [...Object.keys(overviewFields) as (keyof typeof overviewFields)[],'meta' as const]){
    if(!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table))continue;
    const row=(ref:string)=>table==='meta'?overviewMeta(ref):overviewRow(table,ref);
@@ -119,7 +129,7 @@ export class WebHistoryPages{
     ${refreshLegacy(`SELECT ${ref}.id UNION SELECT replyId FROM web_process_ids WHERE messageId=${ref}.id`)}
     ${refreshFormal(`SELECT ${ref}.id UNION SELECT replyId FROM web_process_ids WHERE messageId=${ref}.id`)}
     ${refreshFormal(front(`coalesce(${ref}.requestId,(SELECT requestId FROM web_process_ids WHERE messageId=${ref}.id))`))}
-    UPDATE web_read_revision SET revision=revision+1;END;`);
+    UPDATE web_read_revision SET revision=revision+1${event==='DELETE'?',favoriteVisibilityRevision=favoriteVisibilityRevision+1':event==='UPDATE'?',favoriteVisibilityRevision=favoriteVisibilityRevision+(old.revokedAt IS NOT new.revokedAt)':''};END;`);
    for(const table of ['tasks','runs'])execute(`CREATE TEMP TRIGGER IF NOT EXISTS web_dirty_${table}_${event.toLowerCase()} AFTER ${event} ON main.${table} BEGIN
     INSERT INTO web_dirty_tasks SELECT ${ref}.${table==='tasks'?'id':'taskId'} WHERE ${ref}.${table==='tasks'?'id':'taskId'} IS NOT NULL AND NOT EXISTS(SELECT 1 FROM web_dirty_tasks WHERE taskId=${ref}.${table==='tasks'?'id':'taskId'});UPDATE web_read_revision SET revision=revision+1;END;`);
   }
@@ -174,6 +184,7 @@ export class WebHistoryPages{
   }catch(error){execute('ROLLBACK TO web_history_reader_initialize;RELEASE web_history_reader_initialize');throw error;}
  }
  get revision(){return Number(this.db.prepare('SELECT revision FROM web_read_revision WHERE id=1').get()!.revision);}
+ get favoriteVisibilityRevision(){return Number(this.db.prepare('SELECT favoriteVisibilityRevision FROM web_read_revision WHERE id=1').get()!.favoriteVisibilityRevision);}
  get taskOverviewRevision(){return Number(this.db.prepare('SELECT taskOverviewRevision FROM web_read_revision WHERE id=1').get()!.taskOverviewRevision);}
  private cursor(threadId:string,anchor:string){return Buffer.from(JSON.stringify({v:1,threadId,anchor})).toString('base64url');}
  private position(threadId:string,id:string){
@@ -188,7 +199,7 @@ export class WebHistoryPages{
  }
  // Indexed identity relations let the original owner expose boundary facts.
  // A local page is never asked to infer that outside records do not exist.
- read(threadId:string,request:HistoryPageRequest={},details=false,bounds?:{lower?:number;upper?:number;forward?:boolean;refresh?:boolean;taskPublications?:Map<string,ConversationMessage>}){
+ read(threadId:string,request:HistoryPageRequest={},details=false,bounds?:{lower?:number;upper?:number;forward?:boolean;refresh?:boolean;taskPublications?:Map<string,ConversationMessage>;positions?:readonly number[]}){
   const limit=request.limit??40;
   if(!Number.isSafeInteger(limit)||limit<1||limit>(bounds?.refresh?240:80))throw Error('history_limit_invalid');
   if([request.before,request.after,request.around].filter(x=>x!==undefined).length>1)throw Error('history_direction_invalid');
@@ -196,13 +207,9 @@ export class WebHistoryPages{
   if(request.before)position=this.anchor(threadId,request.before);
   if(request.after)position=this.anchor(threadId,request.after);
   if(request.around){
-   const original=this.db.prepare('SELECT id,role,requestId FROM conversation_messages WHERE threadId=? AND id=?').get(threadId,request.around);if(!original)throw Error('history_message_not_found');
-   const retained=original.role==='assistant'&&this.db.prepare('SELECT 1 FROM web_formal_ids WHERE threadId=? AND id=?').get(threadId,String(original.id));
-   const owner=original.role==='user'
-    ?this.db.prepare("SELECT messageId FROM web_process_ids WHERE threadId=? AND requestId=? AND sourceKind='user' AND position IS NOT NULL ORDER BY position LIMIT 1").get(threadId,original.requestId??null)
-    :retained?undefined:this.db.prepare('SELECT messageId FROM web_process_ids WHERE threadId=? AND messageId=? AND position IS NOT NULL LIMIT 1').get(threadId,String(original.id))
-      ??this.db.prepare('SELECT messageId FROM web_process_ids WHERE threadId=? AND replyId=? AND position IS NOT NULL ORDER BY position DESC LIMIT 1').get(threadId,String(original.id));
-   position=this.position(threadId,owner?String(owner.messageId):String(original.id));inclusive=true;
+   const target=this.db.prepare(`SELECT ${displayPosition} position FROM conversation_messages m WHERE m.threadId=? AND m.id=?`).get(threadId,request.around);
+   if(!target)throw Error('history_message_not_found');
+   position=Number(target.position);inclusive=true;
   }
   const forward=!!(request.after||bounds?.forward);
   const direction=forward?'ASC':'DESC',comparison=forward?'>':inclusive?'<=':'<';
@@ -212,6 +219,10 @@ export class WebHistoryPages{
   if(position!==undefined){clauses.push('AND u.position'+comparison+'?');bindings.push(position);}
   if(bounds?.lower!==undefined){clauses.push('AND u.position>=?');bindings.push(bounds.lower);}
   if(bounds?.upper!==undefined){clauses.push('AND u.position<=?');bindings.push(bounds.upper);}
+  if(bounds?.positions){
+   clauses.push('AND u.position IN (SELECT value FROM json_each(?))');
+   bindings.push(JSON.stringify(bounds.positions));
+  }
   const sql=`SELECT u.id,u.position,m.requestId FROM web_formal_ids u JOIN conversation_messages m ON m.id=u.id WHERE u.threadId=? ${clauses.join(' ')} ORDER BY u.position ${direction} LIMIT ?`;
   bindings.push(limit+1);
   const found=this.db.prepare(sql).all(...bindings) as {id:string;position:number;requestId:string|null}[];
@@ -299,6 +310,31 @@ export class WebHistoryPages{
    ...(bounds?{scanned:{first:first?.position,last:last?.position,more}}:{}),
    before:first&&(request.after||more)?this.cursor(threadId,first.id):null,
    after:last&&(request.before||inclusive||request.after&&more)?this.cursor(threadId,last.id):null};
+ }
+ favoriteCandidates(threadId:string,selector:{ids:readonly string[]}|{after?:FavoriteCursor}){
+  if('ids'in selector)return this.db.prepare(`SELECT m.id messageId,${displayPosition} position, m.role,m.revokedAt,f.messageId IS NOT NULL favorite
+    FROM json_each(?) wanted CROSS JOIN conversation_messages m ON m.id=wanted.value
+    LEFT JOIN conversation_favorites f ON f.messageId=m.id WHERE m.threadId=?`).all(JSON.stringify(selector.ids),threadId) as FavoriteCandidate[];
+  const after=selector.after;
+  return this.db.prepare(`WITH favorites AS (
+    SELECT m.id messageId,${displayPosition} position,m.role,m.revokedAt,1 favorite
+    FROM conversation_favorites f CROSS JOIN conversation_messages m ON m.id=f.messageId WHERE m.threadId=?
+   ) SELECT * FROM favorites ${after?"WHERE (position,role='assistant',messageId)>(?,?,?)":''}
+   ORDER BY position,role='assistant',messageId LIMIT 41`).all(threadId,...(after?[after.position,Number(after.role==='assistant'),after.messageId]:[])) as FavoriteCandidate[];
+ }
+ favoriteProjection(threadId:string,candidates:readonly FavoriteCandidate[]){
+  const positions=[...new Set(candidates.map(row=>row.position))];
+  if(!positions.length)return [];
+  const {messages}=this.read(threadId,{limit:positions.length},false,{positions});
+  const sources=[...new Set(messages.flatMap(message=>message.sourceMessageId?[message.sourceMessageId]:[]))];
+  if(!sources.length)return messages;
+  const readable=new Set(this.db.prepare(`SELECT m.id FROM json_each(?) wanted CROSS JOIN conversation_messages m ON m.id=wanted.value
+    WHERE m.threadId=? AND m.revokedAt IS NULL`).all(JSON.stringify(sources),threadId).map(row=>String(row.id)));
+  return messages.map(message=>{
+   if(!message.sourceMessageId||readable.has(message.sourceMessageId))return message;
+   const {sourceMessageId,sourceLabel,source,...visible}=message;
+   return visible;
+  });
  }
  private scheduleSources(threadId:string,nodes:readonly ProcessNode[]){
   const sources=new Map<string,NonNullable<DisplayMessage['scheduledSource']>>();

@@ -39,6 +39,7 @@
     display:grid;grid-template-columns:minmax(0,auto) var(--actions-width);column-gap:6px;width:fit-content;max-width:100%
   }
   .message-bubble-row[data-single-line]{--actions-width:74px}
+  .message-bubble-row[data-single-line]:has(.task-message-origin-action){--actions-width:112px}
   .message-bubble-row:has(>.message-created-tasks)>.message-actions{grid-column:2;grid-row:1}
   .message-bubble-row:has(>.assistant-message-bubble)>.message-created-tasks{grid-column:1;grid-row:2}
   .user-message>.message-bubble-row:has(>.message-actions){grid-template-columns:var(--actions-width) minmax(0,auto)}

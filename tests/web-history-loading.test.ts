@@ -1,3 +1,4 @@
+import {createWebChat} from '../src/web-chat.js';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {historyFixture,updateSyntheticPublicText} from './web-history-loading-fixture.js';
@@ -603,5 +604,91 @@ test('cross-page request publication filters only matching URLs and preserves le
   assert.deepEqual(ids(main().messages,'node-1'),all);
   assert.equal(main().messages.find(row=>row.id==='node-1')?.finalAnswers,undefined);
   assert.ok(main().revision>task.revision);
+ }finally{f.close();}
+});
+
+test('message favorites share the host, follow projected order, and redact revoked rows',async()=>{
+ const f=historyFixture(3);try{
+  f.store.db.exec("UPDATE conversation_messages SET rowid=-1 WHERE id='user-2'");
+  const bridge=bridgeFixture(f),desktop=createWebChat(bridge),paired=createWebChat(bridge);
+  const scope={threadId:'synthetic-history',readEpoch:'synthetic-epoch'};
+  const status=()=>paired('favorites.status',{...scope,ids:['user-0','node-0','reply-0','other']});
+  updateSyntheticPublicText(f,'node-0','持久原生答复');
+  const set=(messageId:string,favorite=true)=>desktop('favorites.set',{...scope,messageId,favorite});
+  assert.deepEqual(await status(),{'user-0':false,'node-0':false});
+  await set('user-2');await set('node-0');await set('user-0');await set('user-0');
+  assert.deepEqual(await status(),{'user-0':true,'node-0':true});
+  await assert.rejects(set('reply-0'),/favorite_message_unavailable/);
+  assert.deepEqual(await set('reply-0',false),await set('other',false));
+  await assert.rejects(paired('favorites.page',{...scope,readEpoch:'stale'}),/history_epoch_changed/);
+  await assert.rejects(paired('favorites.page',{...scope,threadId:'other'}),/favorite_scope_changed/);
+  const list=()=>paired('favorites.page',scope);
+  const page=await list() as import('../src/web-contract.js').FavoritePage;
+  assert.deepEqual(page.items.map(item=>item.messageId),['user-0','node-0','user-2']);
+  assert.equal(page.items[1]?.message?.finalAnswers?.[0]?.text,'持久原生答复');
+  assert.ok((await bridge.history!.page({readEpoch:scope.readEpoch,request:{around:'node-0',favoriteOrigin:true}})).messages.some(message=>message.id==='node-0'));
+  assert.equal((await bridge.history!.state()).favoriteVisibilityRevision,0);
+  f.history.revokeMessage(scope.threadId,'node-0');
+  assert.equal((await bridge.history!.state()).favoriteVisibilityRevision,1);
+  await assert.rejects(bridge.history!.page({readEpoch:scope.readEpoch,request:{around:'node-0',favoriteOrigin:true}}),/favorite_message_unavailable/);
+  assert.deepEqual((await list() as typeof page).items[1],{messageId:'node-0'});
+  assert.deepEqual(await status(),{'user-0':true});
+  await set('node-0',false);
+  f.store.db.prepare('DELETE FROM conversation_messages WHERE id=?').run('user-0');
+  assert.equal((await bridge.history!.state()).favoriteVisibilityRevision,2);
+  assert.deepEqual((await list() as typeof page).items.map(item=>item.messageId),['user-2']);
+  assert.deepEqual(f.store.db.prepare('SELECT messageId FROM conversation_favorites').all().map(row=>row.messageId),['user-2']);
+ }finally{f.close();}
+});
+
+
+test('old conversation databases gain an empty favorites table and retain paginated favorites after reopening',async()=>{
+ const root=resolve('.codex/scratch/history-message-attachments');
+ mkdirSync(root,{recursive:true});
+ const directory=mkdtempSync(resolve(root,'favorites-'));
+ const path=resolve(directory,'history.sqlite'),scope={threadId:'synthetic-history',readEpoch:'synthetic-epoch'};
+ try{
+  const old=historyFixture(42,160,false,path);
+  old.store.db.exec('DROP TABLE conversation_favorites');
+  old.close();
+  const upgraded=historyFixture(0,160,false,path);
+  try{
+   const favorites=bridgeFixture(upgraded).favorites!;
+   assert.deepEqual((await favorites.page(scope)).items,[]);
+   for(let n=41;n>=0;n--)await favorites.set({...scope,messageId:'user-'+n,favorite:true});
+   updateSyntheticPublicText(upgraded,'node-39','同一显示位置的答复');
+   await favorites.set({...scope,messageId:'node-39',favorite:true});
+  }finally{upgraded.close();}
+  const restarted=historyFixture(0,160,false,path);
+  try{
+   const favorites=bridgeFixture(restarted).favorites!,first=await favorites.page(scope);
+   assert.deepEqual(first.items.map(item=>item.messageId),Array.from({length:40},(_,index)=>'user-'+index));
+   assert.ok(first.after);
+   const second=await favorites.page({...scope,after:first.after});
+   assert.deepEqual(second.items.map(item=>item.messageId),['node-39','user-40','user-41']);
+   assert.equal(second.after,null);
+  }finally{restarted.close();}
+ }finally{rmSync(directory,{recursive:true,force:true});}
+});
+
+test('favorites redact an independently revoked continuation source',async()=>{
+ const f=historyFixture(2),threadId='synthetic-history';try{
+  const id='continuation',turnId='continuation-turn';
+  f.processes.start({id,threadId,sourceKind:'user',sourceMessageIds:[],messageId:id,replyMessageId:'reply-0'},turnId);
+  f.history.record(id,threadId,'','running');
+  f.processes.agent(id,{turnId,itemId:'final',phase:'final_answer',text:'独立保留的答复',completed:true});
+  f.processes.finish(id,'completed','continuation-ended');
+  const scope={threadId,readEpoch:'synthetic-epoch'},bridge=bridgeFixture(f),favorites=bridge.favorites!;
+  await favorites.set({...scope,messageId:id,favorite:true});
+  const initial=(await favorites.page(scope)).items[0]?.message;
+  assert.equal(initial?.sourceMessageId,'user-0');
+  assert.match(initial?.sourceLabel??'',/合成问题 0/);
+  f.history.revokeMessage(threadId,'user-0');
+  const message=(await favorites.page(scope)).items[0]?.message;
+  assert.equal(message?.sourceMessageId,undefined);
+  assert.equal(message?.sourceLabel,undefined);
+  assert.equal(message?.source,undefined);
+  assert.equal(message?.finalAnswers?.[0]?.text,'独立保留的答复');
+  assert.equal((await bridge.history!.state()).favoriteVisibilityRevision,1);
  }finally{f.close();}
 });

@@ -147,6 +147,7 @@ export class ConversationHistory {
       CREATE INDEX IF NOT EXISTS conversation_task_message ON conversation_messages(threadId,taskId) WHERE taskId IS NOT NULL;
       CREATE UNIQUE INDEX IF NOT EXISTS conversation_message_operation ON conversation_messages(operationKey) WHERE operationKey IS NOT NULL;
       CREATE TABLE IF NOT EXISTS conversation_attachments(messageId TEXT PRIMARY KEY REFERENCES conversation_messages(id),refsJson TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS conversation_favorites(messageId TEXT PRIMARY KEY NOT NULL REFERENCES conversation_messages(id) ON DELETE CASCADE);
       CREATE TABLE IF NOT EXISTS conversation_feedback(messageId TEXT PRIMARY KEY REFERENCES conversation_messages(id),value TEXT CHECK(value IN ('up','down')),updatedAt INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS conversation_tools(messageId TEXT NOT NULL REFERENCES conversation_messages(id),id TEXT NOT NULL,label TEXT NOT NULL,status TEXT NOT NULL,PRIMARY KEY(messageId,id));
       COMMIT;`);

@@ -18,7 +18,7 @@ import {AnnotationCommentForm} from './annotation-comment-form';
 import {createAnnotationDraft,useAnnotationDraft,annotationValidationReferences,withoutDraftImage,type AnnotationDraft,type AnnotationDraftState} from './annotation-draft';
 import {previewIntentTooLong} from '../src/user-intent';
 import {Group,Panel,Separator} from 'react-resizable-panels';
-import {Clock3,CornerDownRight,ListTodoIcon,MessageCirclePlus,PanelRightIcon} from 'lucide-react';
+import {Bookmark,Clock3,CornerDownRight,ListTodoIcon,MessageCirclePlus,PanelRightIcon} from 'lucide-react';
 import {isDraftImageReference,parseResourceReference,parseResourceReferences,referenceKey,referencesOf,webScreenshotIds,type DraftImageReference,type PreviewImageAnnotation,type ResourceReference,type WindowAXNode} from '../src/preview-reference';
 import {PreviewActionsContext,ResourceReferenceBlock,AnnotationCard,AnnotationChips,type PreviewComposer,type PreviewRequest} from './preview-reference';
 import {TaskStatusPopover} from './task-status';
@@ -72,6 +72,7 @@ import { MessageBubble,MessageDetails,TaskMessageOriginContext,hasRuntimeMessage
 import { ProcessMessageContent,InactiveInteractionNotes,processStartFailure } from './process-nodes';
 import {projectProcessMessage,useProcessParts,isAnswerPart,type ActivityPresentation} from './process-message';
 import {confirmedTerminal} from './process-presentation';
+import {FavoriteBookmark,FavoriteMessageScope,FavoritesProvider,FavoriteStatusContext,useFavoritePage,useFavorites} from './message-favorites';
 import {isVisibleConversationMessage} from './chat-date';
 import {MessageTimestamps,MessageDaySeparator,MessageTimestamp} from './message-timestamps';
 import { Highlight } from "./markdown-code";
@@ -239,7 +240,7 @@ function ArtifactFiles({files}:{files:WebArtifact[]}){
   return <FileList files={files} label="本条答复的成果文件" selectedId={selectedId} controlsId="canvas-panel" onOpen={(file,trigger)=>open(file,trigger)}/>;
 }
 type PositionClaim=()=>((write:()=>void)=>boolean);
-type TaskMessageOrigin={generation:number;source?:HTMLElement;onUnavailable:()=>void};
+type TaskMessageOrigin={generation:number;source?:HTMLElement;onUnavailable:()=>void;favorite?:true};
 const MessageIdPrefixContext=createContext('message-');
 const QuoteNavigationContext=createContext<(quote:MessageQuote)=>void>(()=>{});
 function QuoteSource({quote,index}:{quote:MessageQuote;index:number}){
@@ -1701,6 +1702,71 @@ function runtimeConversationMessage(message:WebState['messages'][number],notes?:
     ...(message.role === "assistant" ? { status: message.status === "running" ? { type: "running" as const } : message.status === "completed" ? { type: "complete" as const, reason: "stop" as const } : { type: "incomplete" as const, reason: message.process?.status === "unknown" ? "other" as const : message.status === "interrupted" ? "cancelled" as const : "error" as const } } : {}),
  };}
 
+function useMessageOrigin(view:React.RefObject<HTMLDivElement|null>,original:(id:string,source:HTMLElement,onUnavailable:()=>void)=>Promise<void>|void){
+ const [status,setStatus]=useState<{text:string;pendingId?:string}>();
+ const attempt=useRef<{id:string;pending:boolean}>(null);
+ function open(id:string){
+  if(!view.current||attempt.current?.pending&&attempt.current.id===id)return;
+  const current={id,pending:true};
+  attempt.current=current;
+  setStatus(undefined);
+  const request=original(id,view.current,()=>{
+   if(attempt.current===current)setStatus({text:'暂时无法在主对话查看这条消息。'});
+  });
+  if(!request){current.pending=false;return;}
+  setStatus({text:'正在查找原消息…',pendingId:id});
+  void request.finally(()=>{
+   current.pending=false;
+   if(attempt.current===current)setStatus(value=>value?.pendingId?undefined:value);
+  });
+ }
+ return {status,actions:{open,pendingId:status?.pendingId}};
+}
+
+function FavoriteReader({original,openFile,openLink}:{original:TaskReaderProps['original'];openFile:TaskReaderProps['openFile'];openLink:TaskReaderProps['openLink']}){
+ const {page,error,busy,connected,notice,load}=useFavoritePage();
+ const view=useRef<HTMLDivElement>(null),origin=useMessageOrigin(view,original);
+ const messages=useMemo(()=>page?.items.flatMap(item=>item.message?[item.message]:[])??[],[page]);
+ const messageMap=useMemo(()=>new Map(messages.map(message=>[message.id,message])),[messages]);
+ const status=useMemo(()=>Object.fromEntries(messages.map(message=>[message.id,true])),[messages]);
+ const rows=useMemo(()=>messages.map(message=>runtimeConversationMessage(message)),[messages]);
+ const browser=useContext(BrowserPreviewContext),resources=page?.artifacts??[];
+ const runtime=useExternalStoreRuntime({messages:rows,convertMessage:useCallback((message:ThreadMessageLike)=>message,[]),onNew:async()=>{}});
+ return <AssistantRuntimeProvider runtime={runtime}><MessageIdPrefixContext.Provider value="favorite-message-">
+  <ProcessMessagesContext.Provider value={messageMap}><ArtifactsContext.Provider value={{files:resources,open:openFile}}>
+   <BrowserPreviewContext.Provider value={{...browser,openLink:(href,trigger)=>openLink(href,trigger,resources)}}>
+   <FavoriteStatusContext.Provider value={{values:status,verified:true}}><TaskMessageOriginContext.Provider value={origin.actions}>
+    <div className="thread-viewport favorite-history" ref={view} tabIndex={0} role="region" aria-label="收藏消息"
+     onClick={event=>{
+      const link=(event.target as Element).closest<HTMLAnchorElement>('a[href^="#message-"]');
+      if(link){event.preventDefault();origin.actions.open(decodeURIComponent(link.hash.slice(9)));}
+     }}>
+     {(origin.status||notice)&&<p className="task-history-notice task-origin-status" role="status">{origin.status?.text??notice}</p>}
+     {!connected?<p className="favorite-history-note" role="status">连接后重新核对收藏。</p>:<>
+      {error&&<p className="favorite-history-note" role="status">收藏未能读取。 <button type="button" onClick={()=>void load(page?.after??undefined)}>重试</button></p>}
+      {busy&&!page&&<p className="favorite-history-note" role="status">正在读取收藏…</p>}
+      {page&&!page.items.length&&!page.after&&<p className="favorite-history-note">暂无收藏消息。</p>}
+      {page&&<div className="messages"><MessageTimestamps messages={messages}><FavoriteRows items={page.items}/></MessageTimestamps></div>}
+      {page?.after&&!error&&<button type="button" className="favorite-more" disabled={busy} onClick={()=>void load(page.after!)}>加载更多收藏</button>}
+     </>}
+    </div>
+   </TaskMessageOriginContext.Provider></FavoriteStatusContext.Provider>
+   </BrowserPreviewContext.Provider>
+  </ArtifactsContext.Provider></ProcessMessagesContext.Provider>
+ </MessageIdPrefixContext.Provider></AssistantRuntimeProvider>;
+}
+
+function FavoriteRows({items}:{items:import('../src/web-contract').FavoritePage['items']}){
+ const messages=useAuiState(state=>state.thread.messages);
+ const indices=new Map(messages.map((message,index)=>[message.id,index]));
+ return items.map(({messageId,message})=>{
+  if(!message)return <div className="favorite-revoked" key={messageId}>原消息已撤回<FavoriteBookmark messageId={messageId} unavailable/></div>;
+  const index=indices.get(messageId);
+  if(index===undefined)return null;
+  return <div key={messageId}><ThreadPrimitive.MessageByIndex index={index} components={{UserMessage,AssistantMessage}}/></div>;
+ });
+}
+
 type TaskReaderProps={
   page:Pick<import('../src/web-history-pages').HistoryPage,'messages'|'artifacts'>;view:React.RefObject<HTMLDivElement|null>;
   locate:(id:string,quote?:MessageQuote)=>void; original:(id:string,source:HTMLElement,onUnavailable:()=>void)=>Promise<void>|void;task:OverviewTask;
@@ -1715,23 +1781,7 @@ function TaskReader({page,view,locate,original,task,state,connected,onSend,submi
  const annotationDraft=useMemo(()=>createAnnotationDraft(),[]);
  const focus=useRef<((atEnd?:boolean)=>void)|null>(null);
  const composer=useRef<PreviewComposer|null>(null);
- const [originStatus,setOriginStatus]=useState<{text:string;pendingId?:string}>();
- const originAttempt=useRef<{id:string;pending:boolean}>(null);
- function openOrigin(id:string){
-  if(!view.current||(originAttempt.current?.pending&&originAttempt.current.id===id))return;
-  const attempt={id,pending:true};
-  originAttempt.current=attempt;
-  setOriginStatus(undefined);
-  const request=original(id,view.current,()=>{
-   if(originAttempt.current===attempt)setOriginStatus({text:'暂时无法在主对话查看这条消息。'});
-  });
-  if(!request){attempt.pending=false;return;}
-  setOriginStatus({text:'正在查找原消息…',pendingId:id});
-  void request.finally(()=>{
-   attempt.pending=false;
-   if(originAttempt.current===attempt)setOriginStatus(status=>status?.pendingId?undefined:status);
-  });
- }
+ const origin=useMessageOrigin(view,original);
  const browser=useContext(BrowserPreviewContext);
  const resources=page.artifacts??[];
  const messageMap=useMemo(()=>new Map(page.messages.map(m=>[m.id,m])),[page.messages]);
@@ -1745,11 +1795,11 @@ function TaskReader({page,view,locate,original,task,state,connected,onSend,submi
   <BrowserPreviewContext.Provider value={localPreview}><PreviewActionsContext.Provider value={{
    canQuote:()=>composer.current?.canQuote()??false,openQuote:(snapshot,trigger)=>composer.current?.openQuote(snapshot,trigger)??false,
    quoteNotice:message=>composer.current?.quoteNotice(message),appendQuote:quote=>composer.current?.appendQuote(quote)}}>
-   {originStatus&&<p className="task-history-notice task-origin-status" role="status">{originStatus.text}</p>}
+   {origin.status&&<p className="task-history-notice task-origin-status" role="status">{origin.status.text}</p>}
    <div className="thread-viewport" ref={view} tabIndex={0} role="region" aria-label="事项消息" onScroll={onScroll}
     onClick={event=>{const link=(event.target as Element).closest<HTMLAnchorElement>('a[href^="#message-"]');if(link){event.preventDefault();locate(decodeURIComponent(link.hash.slice(9)));}}}>
     <div className="messages"><MessageTimestamps messages={page.messages}>
-     <TaskMessageOriginContext.Provider value={{open:openOrigin,pendingId:originStatus?.pendingId}}><TaskMessageRows onRows={onRows}/></TaskMessageOriginContext.Provider>
+     <FavoriteMessageScope messages={page.messages}><TaskMessageOriginContext.Provider value={origin.actions}><TaskMessageRows onRows={onRows}/></TaskMessageOriginContext.Provider></FavoriteMessageScope>
     </MessageTimestamps></div>
    </div>
    <MainComposer state={state} connected={connected} onSend={onSend}
@@ -2046,7 +2096,7 @@ function HomerApp() {
     if(pageBusy&&direction!=='around')return;const cache=history.current,epoch=cache.epoch,position=direction==='around'?id:cache.before;if(!position)return;
     const commit=positionCommit??claimPosition(),viewNavigation=navigation.current,read=++pageRead.current;setPageBusy(true);setPageNotice('');
     try{
-      const page=await post('/api/history/page',{readEpoch:epoch,request:{[direction]:position}});
+      const page=await post('/api/history/page',{readEpoch:epoch,request:{[direction]:position,...(origin?.favorite?{favoriteOrigin:true}:{})}});
       if(viewNavigation!==navigation.current||origin&&!currentOrigin(origin))return;
       const pins=readingPins();
       if(direction==='around'){
@@ -2100,11 +2150,12 @@ function HomerApp() {
   }
   function locateMessage(id:string,quote?:MessageQuote,origin?:TaskMessageOrigin){
     const commit=claimPosition();
-    if(history.current.messages.some(message=>message.id===id)){reader.current.pending={kind:'around',scope:positionScope(),navigation:navigation.current,user:userScroll.current,id,quote,origin};setState(old=>({...old}));}
+    if(!origin?.favorite&&history.current.messages.some(message=>message.id===id)){reader.current.pending={kind:'around',scope:positionScope(),navigation:navigation.current,user:userScroll.current,id,quote,origin};setState(old=>({...old}));}
     else return loadPage('around',id,quote,commit,false,origin);
   }
 
   const [connected, setConnected] = useState(false);
+  const favorites=useFavorites(state.features?.messageFavorites&&state.history?{threadId:state.threadId,readEpoch:state.history.readEpoch}:undefined,connected,state.favoriteVisibilityRevision);
   useEffect(()=>{if(!connected)setScheduleSelection(undefined);},[connected]);
   const [notificationTarget,setNotificationTarget]=useState<DesktopNotice>();
   const latestNotificationTarget=useRef<DesktopNotice|undefined>(undefined);
@@ -2435,6 +2486,10 @@ function HomerApp() {
   });
   virtualizer.shouldAdjustScrollPositionOnItemSizeChange=(item,_delta,instance)=>{const index=rows.findIndex(row=>row.id===anchor.current?.id);return index>=0?item.index<index:item.end<=(instance.scrollOffset??0);};
   const virtualRows=virtualizer.getVirtualItems();
+  const favoriteRows=virtualRows.flatMap(({index})=>{
+    const message=runtimeMessages[rows[index]?.index]?.metadata.custom.original as WebState['messages'][number]|undefined;
+    return message?[message]:[];
+  });
   useLayoutEffect(()=>{
     const pending=reader.current.pending,view=viewport.current;
     if(!view||view.clientHeight<=0||!pending)return;
@@ -2588,6 +2643,14 @@ function HomerApp() {
     canvasTrigger.current=trigger;updatePreviewScope(true,'schedules');setAnnotationFocus(undefined);if(!canvasOpen)captureAnchor();
     setPreviewTabs(old=>({...old,tabs:old.tabs.some(tab=>tab.id==='schedules')?old.tabs:[...old.tabs,{id:'schedules',kind:'schedules',title:'定时任务',trigger}],activeId:'schedules'}));setCanvasOpen(true);
   };
+  function openFavorites(trigger:HTMLElement){
+    claimPreviewOpen();
+    if(canvasOpen&&previewTabs.activeId==='favorites')favorites.refresh();
+    canvasTrigger.current=trigger;updatePreviewScope(true,'favorites');setAnnotationFocus(undefined);
+    if(!canvasOpen)captureAnchor();
+    setPreviewTabs(old=>({...old,tabs:old.tabs.some(tab=>tab.id==='favorites')?old.tabs:[...old.tabs,{id:'favorites',kind:'favorites',title:'收藏',trigger}],activeId:'favorites'}));
+    setCanvasOpen(true);
+  }
   function requestBrowserPage(source:Parameters<typeof openBrowserPreview>[1],show:(page:BrowserPage)=>void,url?:string,onError?:(error:Error)=>void){
     const current=claimPreviewOpen();
     void openBrowserPreview(state.threadId,source,url,false)
@@ -2808,7 +2871,7 @@ function HomerApp() {
   },[]);
   useEffect(()=>{if(pairedFile&&state.features?.pairedTransfer===1)probePairedBridge();},[pairedFile,state.features?.pairedTransfer]);
   const pairedTransfer=pairedFile&&nativeFileBridge&&state.features?.pairedTransfer===1;
-  return <BrowserPreviewContext.Provider value={{pairedFile,pairedTransfer,pairedHtmlAvailable:pairedFile&&nativeFileBridge&&state.features?.pairedHtml===1,pairedHtmlReadEpoch:pairedFile&&state.features?.pairedHtml===1?state.history?.readEpoch:undefined,openLink:openBrowserLink,openReference:openBrowserReference,openHtmlAttachment}}><QuoteNavigationContext.Provider value={quote=>locateMessage(quote.messageId,quote.whole===true?undefined:quote)}><TaskReferenceNavigationContext.Provider value={taskId=>setTaskLocation({taskId,threadId:state.threadId,readEpoch:state.history?.readEpoch})}><ScheduleNavigationContext.Provider value={connected?openScheduleDetail:undefined}><ArtifactsContext.Provider value={{files:artifacts,selectedId:canvasOpen?canvasArtifact?.id:undefined,open:openArtifact}}><AssistantRuntimeProvider runtime={runtime}><PreviewActionsContext.Provider value={{canQuote:()=>previewComposer.current?.canQuote()??false,openQuote:(snapshot,trigger)=>previewComposer.current?.openQuote(snapshot,trigger)??false,quoteNotice:message=>previewComposer.current?.quoteNotice(message),appendQuote:quote=>previewComposer.current?.appendQuote(quote)}}>
+  return <FavoritesProvider value={favorites}><BrowserPreviewContext.Provider value={{pairedFile,pairedTransfer,pairedHtmlAvailable:pairedFile&&nativeFileBridge&&state.features?.pairedHtml===1,pairedHtmlReadEpoch:pairedFile&&state.features?.pairedHtml===1?state.history?.readEpoch:undefined,openLink:openBrowserLink,openReference:openBrowserReference,openHtmlAttachment}}><QuoteNavigationContext.Provider value={quote=>locateMessage(quote.messageId,quote.whole===true?undefined:quote)}><TaskReferenceNavigationContext.Provider value={taskId=>setTaskLocation({taskId,threadId:state.threadId,readEpoch:state.history?.readEpoch})}><ScheduleNavigationContext.Provider value={connected?openScheduleDetail:undefined}><ArtifactsContext.Provider value={{files:artifacts,selectedId:canvasOpen?canvasArtifact?.id:undefined,open:openArtifact}}><AssistantRuntimeProvider runtime={runtime}><PreviewActionsContext.Provider value={{canQuote:()=>previewComposer.current?.canQuote()??false,openQuote:(snapshot,trigger)=>previewComposer.current?.openQuote(snapshot,trigger)??false,quoteNotice:message=>previewComposer.current?.quoteNotice(message),appendQuote:quote=>previewComposer.current?.appendQuote(quote)}}>
     <div className={canvasOpen?"app-shell canvas-open":"app-shell"} data-native-titlebar={nativeTitlebar||undefined} data-narrow-preview={narrowPreview||undefined}>
       {featureTour && <DesktopFeatureTour bridge={featureTour}
         ready={accountRequired || (connected && !!state.threadId && state.upgrade.phase === 'running')}
@@ -2816,10 +2879,10 @@ function HomerApp() {
         returnFocus={() => (accountRequired
           ? viewport.current?.querySelector<HTMLButtonElement>('.desktop-account-onboarding .primary-button:enabled')
           : viewport.current?.closest('main')?.querySelector<HTMLElement>('.composer-input [contenteditable="true"]')) ?? viewport.current} />}
-      <Group className="preview-layout" elementRef={setPreviewLayout} orientation="horizontal" disabled={narrowPreview} defaultLayout={{conversation:50,preview:50}}><Panel id="conversation" className="preview-main-panel" minSize={narrowPreview?'0px':statusDocked?'501px':nativeTitlebar?'241px':'201px'}><div className="conversation-panel">
+      <Group className="preview-layout" elementRef={setPreviewLayout} orientation="horizontal" disabled={narrowPreview} defaultLayout={{conversation:50,preview:50}}><Panel id="conversation" className="preview-main-panel" minSize={narrowPreview?'0px':statusDocked?'501px':nativeTitlebar?(state.features?.messageFavorites?'287px':'241px'):(state.features?.messageFavorites?'225px':'201px')}><div className="conversation-panel">
         <header className="conversation-header">
           <span className="header-name"><img src={homerLogo64} srcSet={`${homerLogo64} 64w, ${homerLogo256} 256w`} sizes="24px" alt="荷马" width={24} height={24} style={{borderRadius:0,objectFit:"contain"}} /><span className="header-brand-label" aria-hidden>荷马</span></span>
-          <div className="header-actions">{mobileView?<MobileSettings startFeedback={startFeedback}/>:<DesktopSettings desktopUpdate={window.homerDesktopUpdate?.check?desktopUpdate:null} onDesktopUpdate={desktopUpdateIntent} startFeedback={startFeedback} key={state.threadId} ref={accountSettings} onVisibilityChange={setSettingsOpen} onCaptureRecordingChange={setCaptureShortcutRecording}/>}{state.features?.taskOverview&&<TaskStatusPopover state={state} activeTaskId={canvasOpen&&activePreviewTab&&'kind'in activePreviewTab&&activePreviewTab.kind==='task'?activePreviewTab.task.id:undefined} wide={!narrowPreview} pinned={statusPinned} onPinnedChange={setStatusPinned} previewModal={narrowPreview&&canvasOpen} location={taskLocation} onLocated={()=>setTaskLocation(current=>current===taskLocation?undefined:current)} onReference={state.features.taskReference&&connected?value=>previewComposer.current?.selectTask(value)??false:undefined} refreshKey={hostStateFrame.current} connected={connected} asideContainer={statusContainer} onBeforeLayoutChange={captureAnchor} onOpen={state.features.taskConversation?(task,trigger)=>void openTaskConversation(task.id,trigger,task):undefined}/>}<button type="button" aria-label="定时任务" title="定时任务" disabled={!state.history} onClick={event=>openSchedules(event.currentTarget)}><Clock3 size={18}/></button><button type="button" hidden={canvasOpen} aria-expanded={false} aria-controls="canvas-panel" onClick={event=>{canvasTrigger.current=event.currentTarget;updatePreviewScope(true,activePreviewTab?.id??null);captureAnchor();setCanvasOpen(true);}} aria-label={previewCount?`预览，已打开 ${previewCount} 个标签`:'预览'} title="预览">
+          <div className="header-actions">{mobileView?<MobileSettings startFeedback={startFeedback}/>:<DesktopSettings desktopUpdate={window.homerDesktopUpdate?.check?desktopUpdate:null} onDesktopUpdate={desktopUpdateIntent} startFeedback={startFeedback} key={state.threadId} ref={accountSettings} onVisibilityChange={setSettingsOpen} onCaptureRecordingChange={setCaptureShortcutRecording}/>}{state.features?.taskOverview&&<TaskStatusPopover state={state} activeTaskId={canvasOpen&&activePreviewTab&&'kind'in activePreviewTab&&activePreviewTab.kind==='task'?activePreviewTab.task.id:undefined} wide={!narrowPreview} pinned={statusPinned} onPinnedChange={setStatusPinned} previewModal={narrowPreview&&canvasOpen} location={taskLocation} onLocated={()=>setTaskLocation(current=>current===taskLocation?undefined:current)} onReference={state.features.taskReference&&connected?value=>previewComposer.current?.selectTask(value)??false:undefined} refreshKey={hostStateFrame.current} connected={connected} asideContainer={statusContainer} onBeforeLayoutChange={captureAnchor} onOpen={state.features.taskConversation?(task,trigger)=>void openTaskConversation(task.id,trigger,task):undefined}/>}{state.features?.messageFavorites&&<button type="button" aria-label="收藏" title="收藏" aria-expanded={canvasOpen&&activePreviewTab?.id==='favorites'} onClick={event=>openFavorites(event.currentTarget)}><Bookmark aria-hidden fill={canvasOpen&&activePreviewTab?.id==='favorites'?'currentColor':'none'}/></button>}<button type="button" aria-label="定时任务" title="定时任务" disabled={!state.history} onClick={event=>openSchedules(event.currentTarget)}><Clock3 size={18}/></button><button type="button" hidden={canvasOpen} aria-expanded={false} aria-controls="canvas-panel" onClick={event=>{canvasTrigger.current=event.currentTarget;updatePreviewScope(true,activePreviewTab?.id??null);captureAnchor();setCanvasOpen(true);}} aria-label={previewCount?`预览，已打开 ${previewCount} 个标签`:'预览'} title="预览">
             <PanelRightIcon size={18}/>{previewCount>0&&<span className="status-entry-count" aria-hidden="true">{previewCount>99?'99+':previewCount}</span>}
           </button></div>
         </header>
@@ -2841,6 +2904,7 @@ function HomerApp() {
               {history.current.stale&&<span role="status">较早记录可能已有更新。</span>}
               {history.current.inactiveMore&&<span role="status">本页还有失效交互记录未加载；旧提问和授权回调均不可继续提交，请从原事项核对。</span>}
               {pageNotice&&<p role="status">{pageNotice}</p>}
+              {favorites.notice&&!(canvasOpen&&activePreviewTab?.id==='favorites')&&<p role="status">{favorites.notice}</p>}
             </nav>}
 
             {accountRequired&&<DesktopAccount onboarding/>}
@@ -2851,14 +2915,14 @@ function HomerApp() {
                 {['帮我整理一份资料','和我一起规划一件事','帮我核对一份结果'].map(example => <button key={example} type="button" onClick={() => {setEditDraft({text:example,id:crypto.randomUUID(),source:'welcome'});focusEditor.current?.();}}>{example}</button>)}
               </div>
             </div></ThreadPrimitive.Empty>}
-            <div className="messages" ref={messageList}><TaskPreviewNavigationContext.Provider value={canOpenTask?openTaskConversation:undefined}><MessageTimestamps messages={state.messages}>
+            <div className="messages" ref={messageList}><TaskPreviewNavigationContext.Provider value={canOpenTask?openTaskConversation:undefined}><MessageTimestamps messages={state.messages}><FavoriteMessageScope messages={favoriteRows}>
               {virtualRows.map((row,i)=><Fragment key={row.key}>
                 <div aria-hidden="true" style={{height:Math.max(0,row.start-(virtualRows[i-1]?.end??listTop))}}/>
                 <div data-index={row.index} data-processing-tail={processingInline&&row.index===rows.length-1||undefined}
                   data-continues-task={rows[row.index].continuesTask||undefined} ref={element=>{if(!element||element.querySelector('[data-conversation-message]'))virtualizer.measureElement(element);}} style={{display:'flow-root'}}><VirtualMessage id={rows[row.index].id} index={rows[row.index].index} measure={virtualizer.measureElement}/></div>
               </Fragment>)}
               <div aria-hidden="true" style={{height:Math.max(0,virtualizer.getTotalSize()-((virtualRows.at(-1)?.end??listTop)-listTop))}}/>
-            </MessageTimestamps></TaskPreviewNavigationContext.Provider>
+            </FavoriteMessageScope></MessageTimestamps></TaskPreviewNavigationContext.Provider>
               {processingInline&&<div className="processing-inline" ref={indicator.marker} aria-hidden="true"><span>AI 正在处理</span></div>}
             </div>
             {(['queue','interactions'] as const).map(kind=>(kind!=='queue'||!state.features?.queueDispatch)&&activePages.current[kind].checking&&<p key={kind} role="status">{kind==='queue'?'待发送页':'待答页'}正在核对；编辑草稿保留，提交暂不可用。<button type="button" disabled={!activePages.current[kind].needsRead} onClick={()=>void readActivePage(kind)}>重新核对</button></p>)}
@@ -2904,14 +2968,15 @@ function HomerApp() {
         onOriginal={original} render={(page,view,locate,task,refresh,onScroll,onRows)=><TaskReceiptNavigationContext.Provider value={canOpenTask?openTaskConversation:undefined}><TaskReader key={task.id} page={page} view={view} locate={locate}
          original={(id,source,onUnavailable)=>locateMessage(id,undefined,{generation:previewScope.current.generation,source,onUnavailable})} task={task} state={state}
          connected={connected} onSend={sendInput} submitScoped={(input,scope)=>scopedSend.current?.send(input,scope)} checkScoped={()=>scopedSend.current?.check()} taskUploads={uploads} scopeReceipts={scopeReceipts} refresh={refresh} onScroll={onScroll} onRows={onRows} openFile={openArtifact} openLink={openBrowserLink}/></TaskReceiptNavigationContext.Provider>}/>;
-      }} scheduleContent={connected&&state.history?<ScheduledMessages key={state.history.readEpoch} threadId={state.threadId} readEpoch={state.history.readEpoch} refreshKey={hostStateFrame.current} onDetails={openScheduleDetail} onExample={example=>{
+      }} favoriteContent={<FavoriteReader openFile={openArtifact} openLink={openBrowserLink} original={(id,source,onUnavailable)=>
+        locateMessage(id,undefined,{generation:previewScope.current.generation,source,onUnavailable,favorite:true})}/>} scheduleContent={connected&&state.history?<ScheduledMessages key={state.history.readEpoch} threadId={state.threadId} readEpoch={state.history.readEpoch} refreshKey={hostStateFrame.current} onDetails={openScheduleDetail} onExample={example=>{
         const composer=previewComposer.current;
         if(!composer)return '暂时无法输入，请稍后重试。';
         return composer.insertScheduleExample(example,narrowPreview?()=>{canvasTrigger.current=null;closeCanvas();}:undefined);
       }} onReference={value=>{if(previewComposer.current?.selectSchedule(value)&&narrowPreview){canvasTrigger.current=null;closeCanvas();}}}/>:<p role="status" className="schedule-note">{connectionError||"正在连接荷马…"}</p>} artifact={canvasArtifact} onSelectArtifact={selectArtifact} onCloseArtifact={closeArtifact} isCurrent={isCurrentPreview} onOpenLink={openDocumentLink} onSourceView={openBrowserSource} annotationFocus={annotationFocus} onLocationApproval={id=>{if(narrowPreview)closeCanvas();void readActivePage('interactions',activePages.current.interactions.cursor,id).then(found=>{if(found===true)setInteractionFocus(id);else setPageNotice('原请求已处理或失效。');});}} onClose={closeCanvas} returnFocusTo={()=>canvasTrigger.current??false} onReference={addPreviewReference} referencesEnabled={!!state.features?.previewReferenceCollections}/></Panel></>}</Group>
     </div>
     {connected&&state.history&&<ScheduleDetail threadId={state.threadId} readEpoch={state.history.readEpoch} refreshKey={hostStateFrame.current} scheduleId={scheduleSelection?.readEpoch===state.history.readEpoch?scheduleSelection?.id:undefined} onClose={()=>setScheduleSelection(undefined)} finalFocus={()=>scheduleTrigger.current?.isConnected?scheduleTrigger.current:document.querySelector<HTMLElement>('.canvas-tab[aria-selected=true], .header-actions button[aria-label="定时任务"]')}/>}
-  </PreviewActionsContext.Provider></AssistantRuntimeProvider></ArtifactsContext.Provider></ScheduleNavigationContext.Provider></TaskReferenceNavigationContext.Provider></QuoteNavigationContext.Provider></BrowserPreviewContext.Provider>;
+  </PreviewActionsContext.Provider></AssistantRuntimeProvider></ArtifactsContext.Provider></ScheduleNavigationContext.Provider></TaskReferenceNavigationContext.Provider></QuoteNavigationContext.Provider></BrowserPreviewContext.Provider></FavoritesProvider>;
 }
 const mount=()=>createRoot(document.getElementById("homer-root")!).render(<HomerApp />);
 const appearance=initializeAppearance();

@@ -26,9 +26,6 @@
 }
 .task-history-notice,.task-history-empty{padding:4px 16px;margin:0}
 .task-conversation .message{margin-bottom:4px}
-@media(hover:hover) and (pointer:fine) and (not (any-pointer:coarse)){
- .task-conversation .message-bubble-row[data-single-line]:has(.task-message-origin-action){--actions-width:112px}
-}
 @media(max-width:800px){
  .task-conversation-history{flex-wrap:wrap;gap:0}
  .task-conversation :is(.task-conversation-toolbar,.task-conversation-history) button{min-height:44px}

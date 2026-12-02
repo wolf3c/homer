@@ -10,6 +10,19 @@ export function createWebChat(bridge:WebBridge){
  return async(op:string,input:any={}):Promise<unknown>=>{
   if(op==='preview.open'){if(!bridge.openPreview)throw Error('preview_unavailable');return bridge.openPreview(input);}
   if(['messages.submit','messages.edit','messages.interrupt'].includes(op)&&Buffer.byteLength(JSON.stringify(input))>96*1024)throw Error('request_too_large');
+  if(op.startsWith('favorites.')){
+   if(!bridge.favorites)throw Error('favorites_unavailable');
+   if(!id(input?.threadId)||!id(input.readEpoch))throw Error('favorite_request_invalid');
+   if(op==='favorites.status'&&Array.isArray(input.ids)&&input.ids.length<=80&&input.ids.every(id))
+     return boundedRead(()=>bridge.favorites!.status(input));
+   if(op==='favorites.page'){
+     const a=input.after;
+     if(a===undefined||a&&Number.isSafeInteger(a.position)&&a.position>=1&&['user','assistant'].includes(a.role)&&id(a.messageId))
+       return boundedRead(()=>bridge.favorites!.page(input));
+   }
+   if(op==='favorites.set'&&id(input.messageId)&&typeof input.favorite==='boolean')return bridge.favorites.set(input);
+   throw Error('favorite_request_invalid');
+  }
   if(op==='schedules.read'){if(!bridge.schedules)throw Error('schedule_unavailable');return boundedRead(()=>bridge.schedules!(input));}
   if(op==='history.state'){if(!bridge.history)throw Error('history_protocol_required');return boundedRead(()=>bridge.history!.state());}
   if(op==='media.upload'){
@@ -86,7 +99,7 @@ export function createWebChat(bridge:WebBridge){
     if(!input||typeof input!=='object'||Array.isArray(input))throw Error('history_request_invalid');
     if(path==='/api/history/page'){
       const r=input.request;
-      if(typeof input.readEpoch!=='string'||input.readEpoch.length>100||!r||typeof r!=='object'||Array.isArray(r)||Object.keys(r).some(key=>!['limit','before','after','around','taskId','range'].includes(key))||r.taskId!==undefined&&!id(r.taskId)||r.range!==undefined&&(!r.taskId||typeof r.range!=='string'||r.range.length>600)||['before','after','around'].some(key=>r[key]!==undefined&&(typeof r[key]!=='string'||r[key].length>600)))throw Error('history_request_invalid');
+      if(typeof input.readEpoch!=='string'||input.readEpoch.length>100||!r||typeof r!=='object'||Array.isArray(r)||Object.keys(r).some(key=>!['limit','before','after','around','taskId','range','favoriteOrigin'].includes(key))||r.favoriteOrigin!==undefined&&(r.favoriteOrigin!==true||!r.around||r.taskId!==undefined)||r.taskId!==undefined&&!id(r.taskId)||r.range!==undefined&&(!r.taskId||typeof r.range!=='string'||r.range.length>600)||['before','after','around'].some(key=>r[key]!==undefined&&(typeof r[key]!=='string'||r[key].length>600)))throw Error('history_request_invalid');
       return (await boundedRead(()=>bridge.history!.page(input)));
     }
     if(path==='/api/history/process'||path==='/api/history/resolve'){

@@ -1,4 +1,4 @@
-import type {WebInteraction,WebState} from './web-contract.js';
+import type {WebInteraction,WebState,WebSendScope} from './web-contract.js';
 import {projectAuthorization} from './main-native-approvals.js';
 import {readTaskConversation} from './task-conversation.js';
 import {taskSourceRequestsSql} from './recursive-tasks.js';
@@ -7,6 +7,7 @@ import {conversationUserText} from './user-intent.js';
 import type {DatabaseSync} from 'node:sqlite';
 import {activityOutcomes,publicActivityName} from './activity-facts.js';
 import {hasMessageBody} from './message-quote.js';
+import type {WebHistoryPages} from './web-history-pages.js';
 import type {DisplayMessage,TaskMessageSource} from './conversation-projection.js';
 
 export function withCreatedTasks(db:DatabaseSync,messages:readonly DisplayMessage[],threadId:string):DisplayMessage[]{
@@ -458,6 +459,33 @@ export function homerWebBridge(app: Homer,{draftUpload=true}:{draftUpload?:boole
   const addReceipts=(messages:DisplayMessage[],thread:string,taskId?:string)=>withMessageReceipts(app.store.db,
     withCreatedTasks(app.store.db,messages,thread),thread,ref=>app.visibleScheduleSource(ref),taskId);
   const epoch=(value:string)=>{if(value!==app.webReadEpoch)throw Error('history_epoch_changed');};
+  const withMedia=(message:DisplayMessage)=>({...message,
+    ...(message.attachments?{media:message.attachments.map(ref=>app.media.view(ref))}:{}),
+    ...(message.source?.attachments?{source:{...message.source,media:message.source.attachments.map(ref=>app.media.view(ref))}}:{})});
+  const mainMessages=(messages:DisplayMessage[],thread:string)=>{
+    const db=app.store.db;
+    return withInteractionResponses(db,addReceipts(withFollowupTaskSources(db,withTaskSources(db,messages,thread),thread),thread),thread);
+  };
+  const favoriteScope=({threadId,readEpoch}:WebSendScope)=>{
+    epoch(readEpoch);
+    if(!threadId||threadId!==app.store.meta('mainThread'))throw Error('favorite_scope_changed');
+    return threadId;
+  };
+  const favoriteMessages=(threadId:string,candidates:ReturnType<WebHistoryPages['favoriteCandidates']>)=>{
+    const messages=withInteractionResponses(app.store.db,pageReader().favoriteProjection(threadId,candidates),threadId);
+    const byId=new Map(messages.map(message=>[message.id,message]));
+    return candidates.flatMap<{messageId:string;favorite:0|1;message?:DisplayMessage}>(row=>{
+      const message=byId.get(row.messageId);
+      if(!message)return [];
+      if(row.revokedAt!=null)return [{...row,message:undefined}];
+      if(message.revokedAt!=null||message.status!=='completed'||message.interaction||
+        message.role==='assistant'&&!hasMessageBody(message)&&!message.source&&!files([message]).some(file=>!file.destination))return [];
+      return [{...row,message}];
+    });
+  };
+  const favoriteStatus=(threadId:string,ids:string[])=>Object.fromEntries(
+    favoriteMessages(threadId,pageReader().favoriteCandidates(threadId,{ids:[...new Set(ids)]}))
+      .flatMap(row=>row.message?[[row.messageId,Boolean(row.favorite)]]:[]));
   // Worker events already contain their immutable, explicitly public snapshot.
   const page=(request:import('./web-history-pages.js').HistoryPageRequest={})=>{
     const result=pageReader().read(app.store.meta('mainThread')!,request);
@@ -474,9 +502,7 @@ export function homerWebBridge(app: Homer,{draftUpload=true}:{draftUpload?:boole
       if(!process&&!user)return [];
       return [{id:item.id,kind:item.kind,state:item.state as 'cancelled'|'expired',...(item.code?{code:item.code}:{}),sourceRequestId:item.authority.sourceRequestId,...(process?{processId:process.id}:{messageId:user!.id})}];
     });
-    const db=app.store.db,thread=result.threadId;
-    const messages=addReceipts(withFollowupTaskSources(db,withTaskSources(db,result.messages,thread),thread),thread);
-    return {...result,artifacts,inactiveInteractions,inactiveMore,messages:withInteractionResponses(db,messages,thread).map(message=>({...message,...(message.process?{process:message.process}:{}),...(message.attachments?{media:message.attachments.map(ref=>app.media.view(ref))}:{}),...(message.source?.attachments?{source:{...message.source,media:message.source.attachments.map(ref=>app.media.view(ref))}}:{})}))};
+    return {...result,artifacts,inactiveInteractions,inactiveMore,messages:mainMessages(result.messages,result.threadId).map(withMedia)};
   };
   const queuePage=(after=0)=>{const page=pageReader().queuePage(after);return {...page,items:page.items.map(item=>({...item,user:{...item.user,...(item.user.attachments?{media:item.user.attachments.map(ref=>app.media.view(ref))}:{})}}))};};
   const interactionPage=(after=0)=>{
@@ -487,10 +513,43 @@ export function homerWebBridge(app: Homer,{draftUpload=true}:{draftUpload?:boole
     return {items:selected.map(({id})=>app.interactions.inspect(String(id))).map(item=>({id:item.id,runId:item.runId,kind:item.kind,workTitle:String(facts.get(item.id)?.title??(item.runId.startsWith('main-native:worker-native:')?'后台原生请求':item.runId.startsWith('main-native:')?'主对话':'后台工作')),sourceRequestId:item.authority.sourceRequestId,...(facts.get(item.id)?.sourceMessageId?{sourceMessageId:String(facts.get(item.id)!.sourceMessageId)}:{}),...(item.source==='ask_main'&&item.kind==='question'&&item.details.userOptions?{options:businessOptions(item.details.userOptions)}:{}),question:item.userQuestion??'请补充完成这项工作所需的信息。',reason:item.escalationReason,...(item.kind==='authorization'&&item.details.approval?{approval:projectAuthorization(item.details)}:{}),...(item.details.method==='mcpServer/elicitation/request'&&(item.details.params as any)?._meta?.codex_approval_kind==='mcp_tool_call'?{canCancel:true as const}:{}),questions:item.runId.startsWith('main-native:')?projectQuestions(item.kind,item.details):undefined})),after:rows.length>80?Number(selected.at(-1)!.position):null};
   };
   return {
+    favorites:{
+      status:async input=>favoriteStatus(favoriteScope(input),input.ids),
+      page:async input=>{
+        const threadId=favoriteScope(input),rows=pageReader().favoriteCandidates(threadId,{after:input.after});
+        const candidates=rows.slice(0,40),last=candidates.at(-1);
+        const visible=favoriteMessages(threadId,candidates),messages=mainMessages(visible.flatMap(row=>row.message?[row.message]:[]),threadId);
+        const byId=new Map(messages.map(message=>[message.id,withMedia(message)]));
+        return {
+          items:visible.map(({messageId})=>({messageId,...(byId.has(messageId)?{message:byId.get(messageId)!}:{})})),
+          artifacts:files(messages),
+          after:rows.length>40&&last?{position:last.position,role:last.role,messageId:last.messageId}:null,
+        };
+      },
+      set:async input=>{
+        const threadId=favoriteScope(input),{messageId,favorite}=input,db=app.store.db;
+        if(!favorite){
+          db.prepare('DELETE FROM conversation_favorites WHERE messageId=(SELECT id FROM conversation_messages WHERE id=? AND threadId=?)').run(messageId,threadId);
+          return {favorite};
+        }
+        const reader=pageReader();
+        return app.store.transaction(()=>{
+          const [row]=reader.favoriteCandidates(threadId,{ids:[messageId]});
+          if(!row||!favoriteMessages(threadId,[row])[0]?.message)throw Error('favorite_message_unavailable');
+          db.prepare('INSERT OR IGNORE INTO conversation_favorites(messageId) VALUES(?)').run(messageId);
+          return {favorite};
+        });
+      },
+    },
     history:{
       page:async input=>{
         epoch(input.readEpoch);
-        if(!input.request.taskId)return page(input.request);
+        if(!input.request.taskId){
+          const {favoriteOrigin,around}=input.request;
+          if(favoriteOrigin&&(!around||!Object.hasOwn(favoriteStatus(app.store.meta('mainThread')!,[around]),around)))
+            throw Error('favorite_message_unavailable');
+          return page(input.request);
+        }
         const db=app.store.db,thread=app.store.meta('mainThread')!;
         const result=readTaskConversation(db,pageReader(),thread,input.readEpoch,input.request,{
           responses:requests=>verifiedInteractionResponses(db,requests,thread).filter(row=>!['pending_user','pending_main'].includes(row.state)),
@@ -588,7 +647,7 @@ export function homerWebBridge(app: Homer,{draftUpload=true}:{draftUpload?:boole
           if(receipt)activity.finalText=app.liveReceiptText(receipt);
         }
         return {...current,threadId,messages:recent.messages,queue:queue.items,artifacts,inactiveInteractions,work:[],interactions,elicitationInteractions,elicitationReceipt,conversationView:CONVERSATION_VIEW,acceptedRequestIds:[],processNodes:[],taskOverviewRevision:pageReader().taskOverviewRevision,
-        queueDispatch:app.inputs.dispatchSummary(),runningTaskIds:app.runningTaskIds?.(),features:{pairedFile:1,pairedHtml:1,pairedTransfer:1,draftUpload,taskOverview:true,taskRecentOrder:1,taskConversation:1,taskArchive:1,taskReference:1,scheduleReference:1,workerEventCards:1,queueDispatch:1,queueSources:1,nativeQuestionAnswers:1,previewReferences:1,previewReferenceCollections:2},upgrade:{phase:'running'},
+        favoriteVisibilityRevision:pageReader().favoriteVisibilityRevision,queueDispatch:app.inputs.dispatchSummary(),runningTaskIds:app.runningTaskIds?.(),features:{messageFavorites:1,pairedFile:1,pairedHtml:1,pairedTransfer:1,draftUpload,taskOverview:true,taskRecentOrder:1,taskConversation:1,taskArchive:1,taskReference:1,scheduleReference:1,workerEventCards:1,queueDispatch:1,queueSources:1,nativeQuestionAnswers:1,previewReferences:1,previewReferenceCollections:2},upgrade:{phase:'running'},
         history:{protocol:3,readEpoch:app.webReadEpoch,page:pageInfo,moreQueue:queue.after,moreInteractions:pending.after}};
         };
         return app.receptionTimings?app.receptionTimings.measure('state_history',build):build();

@@ -4,6 +4,7 @@ import {useAuiState} from '@assistant-ui/react';
 import {useComposerInputFocus} from './homer-composer-input';
 import type { ConversationMessage } from '../src/web-history';
 import './message-details.css';
+import {FavoriteBookmark} from './message-favorites';
 import {MessageSquareReply} from 'lucide-react';
 import {useActionBarCopy} from '@assistant-ui/core/react';
 import {hasMessageBody,previewQuoteText,sourceQuote,sourceMessageText} from '../src/message-quote';
@@ -39,7 +40,7 @@ export function MessageBubble({side,messageId,fitTitle,children}:{
       message.style.removeProperty('--message-bubble-width');
     };
   },[fitTitle]);
-  return <div ref={ref} className={side+'-message-bubble'}>{children}<MessageTimestamp messageId={messageId}/></div>;
+  return <div ref={ref} className={side+'-message-bubble'}>{children}<FavoriteBookmark messageId={messageId}/><MessageTimestamp messageId={messageId}/></div>;
 }
 
 const desktopActions='(hover:hover) and (pointer:fine) and (not (any-pointer:coarse))';
@@ -55,7 +56,7 @@ export function MessageDetails({ message, runtime = false, children, afterBubble
     const row=rowRef.current, list=row?.closest('.messages');
     if(!row||!list)return;
     const bubble=row.firstElementChild;
-    const body=bubble&&[...bubble.children].filter(child=>!child.matches('time, .message-attachments:empty'));
+    const body=bubble&&[...bubble.children].filter(child=>!child.matches('time, .message-bookmark, .message-attachments:empty'));
     const markdown=body?.length===1&&body[0].matches('[data-aui-quote-selectable]')&&body[0].querySelectorAll('.markdown');
     const paragraph=markdown&&markdown.length===1&&markdown[0].children.length===1&&markdown[0].firstElementChild;
     if(!hasBody||!paragraph||!paragraph.matches('p')){

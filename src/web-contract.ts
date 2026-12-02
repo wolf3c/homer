@@ -4,6 +4,8 @@ export const CONVERSATION_VIEW = 5;
 // One mapping for the existing chat callers and the two transports.
 export const WEB_CHAT_POST:Readonly<Record<string,{op:string;status:number}>>={
   '/api/preview/open':{op:'preview.open',status:200},
+  '/api/favorites/status':{op:'favorites.status',status:200},'/api/favorites/page':{op:'favorites.page',status:200},
+  '/api/favorites/set':{op:'favorites.set',status:200},
   '/api/schedules/read':{op:'schedules.read',status:200},
   '/api/tasks/archive':{op:'tasks.archive',status:200},
   '/api/history/page':{op:'history.page',status:200},'/api/history/process':{op:'history.process',status:200},
@@ -44,6 +46,9 @@ import type {MainGeneration} from './service.js';
 import type {NativeTokenUsage} from './native-usage.js';
 
 export type WebSendScope={threadId:string;readEpoch:string};
+export type FavoriteCursor={position:number;role:'user'|'assistant';messageId:string};
+export type FavoriteStatus=Record<string,boolean>;
+export type FavoritePage={items:{messageId:string;message?:WebState['messages'][number]}[];artifacts:WebArtifact[];after:FavoriteCursor|null};
 export type ActiveReadVersion={threadId:string;readEpoch:string;revision:number};
 export type ActiveReadResult<T>=ActiveReadVersion&{items:T[];after:number|null};
 type QueueUser=import('./web-history.js').ConversationMessage&{media?:import('./media-store.js').MediaView[]};
@@ -60,6 +65,7 @@ export type InactiveInteraction = {code?:string;id:string;kind:"question"|"autho
 export type WebState = {
   observedAtMs?:number;
   taskOverviewRevision?:number;
+  favoriteVisibilityRevision?:number;
   history?:{protocol:3;readEpoch:string;page:Omit<import('./web-history-pages.js').HistoryPage,'messages'|'queue'>;moreQueue:number|null;moreInteractions:number|null};
   inactiveInteractions?:InactiveInteraction[];
   elicitationInteractions?:WebInteraction[];
@@ -72,7 +78,7 @@ export type WebState = {
   // Current host observation only; never reconstruct it from legacy message text.
   modelFailure?:{messageId:string;code:'engine_quota_insufficient'|'engine_rate_limited'|'engine_authentication_failed'|'engine_account_status_unconfirmed'|'engine_model_unavailable'|'main_turn_failed';source?:'codex'|'website'};
   processNodes?: import('./main-process.js').ProcessNode[];
-  features?:{pairedFile?:1;pairedHtml?:1;pairedTransfer?:1;draftUpload?:boolean;taskOverview?:boolean;taskRecentOrder?:1;taskConversation?:1;taskArchive?:1;taskReference?:1;scheduleReference?:1;workerExecution?:1;workerEventCards?:1;queueDispatch?:1;queueSources?:1;nativeQuestionAnswers?:1;previewReferences?:1;previewReferenceCollections?:1|2};
+  features?:{messageFavorites?:1;pairedFile?:1;pairedHtml?:1;pairedTransfer?:1;draftUpload?:boolean;taskOverview?:boolean;taskRecentOrder?:1;taskConversation?:1;taskArchive?:1;taskReference?:1;scheduleReference?:1;workerExecution?:1;workerEventCards?:1;queueDispatch?:1;queueSources?:1;nativeQuestionAnswers?:1;previewReferences?:1;previewReferenceCollections?:1|2};
   runningTaskIds?:string[];
   threadId: string; messages: import('./conversation-projection.js').DisplayMessage[]; isRunning: boolean; activeMessageId: string | null;
   queue?: (QueuedInput & Partial<import('./conversation-projection.js').DisplayQueueInput>)[];generation?:MainGeneration|null;
@@ -91,6 +97,11 @@ export type WebBridge = {
   readPairedFile?(input:unknown):PairedFileBytes|Promise<PairedFileBytes>;
   readMessageFile?(input:unknown):MessageFileBytes|Promise<MessageFileBytes>;
   messageFileInfo?(input:unknown,operation:import('./browser-preview.js').MessageFileOperation):Promise<unknown>;
+  favorites?:{
+    status(input:WebSendScope&{ids:string[]}):Promise<FavoriteStatus>;
+    page(input:WebSendScope&{after?:FavoriteCursor}):Promise<FavoritePage>;
+    set(input:WebSendScope&{messageId:string;favorite:boolean}):Promise<{favorite:boolean}>;
+  };
   schedules?(input:import('./schedule-display.js').ScheduleReadRequest):Promise<import('./schedule-display.js').ScheduleReadResult>;
   history?:{
     state():Promise<WebState>;
