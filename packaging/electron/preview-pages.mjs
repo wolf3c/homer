@@ -74,10 +74,10 @@ motion.addEventListener('change',hideHint);
 }
 
 export function registerPreviewScheme(){protocol.registerSchemesAsPrivileged([{scheme:'homer-preview',privileges:{standard:true,secure:true,supportFetchAPI:true}}]);}
-export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,uiCaller,fetchAttachment,fetchMessageFile,actOnMessageFile,readLocalHtml,readLocalHtmlResource,checkPreviewResourcePath,fileCanOpen=()=>false,permissionFile,permissionEvent}){
+export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,uiCaller,fetchAttachment,fetchAttachmentOriginal,fetchMessageFile,actOnMessageFile,readLocalFile,readLocalFileResource,resolvePreviewFileLink,checkPreviewResourcePath,fileCanOpen=()=>false,permissionFile,permissionEvent}){
  const pages=new Map(),pending=new Map();let selected,cover,layoutFrame,layoutRevision=0;
  const locked=p=>!!p.lockTurn;
- const canUseLocalHtml=(p,actor)=>!p.localHtml||p.agentAssigned&&!!actor.requestId&&p.claimRequest===actor.requestId;
+ const canUseLocalHtml=(p,actor)=>p.source.kind!=='message-file'||!p.directFile||p.agentAssigned&&!!actor.requestId&&p.claimRequest===actor.requestId;
  async function openFile(path,expected){
   if(!fileCanOpen(path))throw Error('preview_file_open_unsupported');
   const fd=openSync(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
@@ -121,7 +121,7 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
  const localSource=source=>source.kind==='message-file'||source.kind==='attachment';
  const localHtmlPolicy="default-src homer-preview: http: https: data: blob:; script-src 'unsafe-inline' 'unsafe-eval' homer-preview: http: https: data: blob:; style-src 'unsafe-inline' homer-preview: http: https:; connect-src http: https: ws: wss:; frame-src about: blob: http: https:; sandbox allow-scripts allow-forms";
  const preferences={session:browserSession,preload,sandbox:true,contextIsolation:true,nodeIntegration:false,webviewTag:false,backgroundThrottling:false};
- const publicPage=p=>({id:p.id,threadId:p.threadId,owner:p.owner,url:p.view.webContents.getURL(),title:(p.fileError?p.source.title:p.view.webContents.getTitle()||p.source.title).slice(0,500),document:p.document,control:p.control,locked:locked(p),agentAssigned:!!p.agentAssigned,source:p.source,loading:!!p.loading,...(p.localHtml?{localHtml:true}:{}),...(p.resource?{resource:p.resource}:{}),...(p.hasOriginal||p.localHtml?.info?{hasOriginal:true}:{}),...(p.error?{error:p.error}:{}),...(p.fileError?{fileError:p.fileError}:{}),...(p.locationDenied?{locationDenied:true}:{}),...(p.locationApproval?{locationApproval:p.locationApproval}:{})});
+ const publicPage=p=>({id:p.id,threadId:p.threadId,owner:p.owner,url:p.view.webContents.getURL(),title:(p.fileError||p.directFile?.reader?p.source.title:p.view.webContents.getTitle()||p.source.title).slice(0,500),document:p.document,control:p.control,locked:locked(p),agentAssigned:!!p.agentAssigned,source:p.source,loading:!!p.loading,...(p.directFile?{directFile:true}:{}),...(p.directFile?.reader?{fileReader:true}:{}),...(p.resource?{resource:p.resource}:{}),...(p.hasOriginal||p.directFile?.info?{hasOriginal:true}:{}),...(p.error?{error:p.error}:{}),...(p.fileError?{fileError:p.fileError}:{}),...(p.locationDenied?{locationDenied:true}:{}),...(p.locationApproval?{locationApproval:p.locationApproval}:{})});
  const changed=()=>{const w=window();if(w&&!w.isDestroyed())w.webContents.send('homer:preview:changed');};
  const page=id=>{const p=pages.get(id);if(!p||p.closed||p.view.webContents.isDestroyed())throw Error('preview_page_unavailable');return p;};
  const sendState=p=>p.view.webContents.send('homer:preview:annotation-state',{document:p.document,active:false,revision:0,epoch:0,notes:[],...p.annotations});
@@ -201,15 +201,15 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
   },15000);})]);}
   finally{clearTimeout(timer);}
  }
- function close(id){const p=pages.get(id);if(!p)return;p.closed=true;p.localHtml?.abort?.abort();settle(p,'preview_page_unavailable');if(selected===id)selected=undefined;const w=window();if(w&&!w.isDestroyed())w.contentView.removeChildView(p.view);if(!p.view.webContents.isDestroyed())p.view.webContents.close();pages.delete(id);updateCover();changed();}
+ function close(id){const p=pages.get(id);if(!p)return;p.closed=true;p.directFile?.abort?.abort();settle(p,'preview_page_unavailable');if(selected===id)selected=undefined;const w=window();if(w&&!w.isDestroyed())w.contentView.removeChildView(p.view);if(!p.view.webContents.isDestroyed())p.view.webContents.close();pages.delete(id);updateCover();changed();}
  function present(id,bounds){
   if(!bounds){if(selected===id){page(id).view.setVisible(false);selected=undefined;updateCover();}return;}
   const p=page(id),w=window();if(!w||w.isDestroyed())throw Error('preview_unavailable');
   const area=w.getContentBounds(),scale=w.webContents.getZoomFactor();const x=Math.max(0,Math.round(bounds.x*scale)),y=Math.max(0,Math.round(bounds.y*scale));
   const width=Math.max(0,Math.min(area.width-x,Math.round(bounds.width*scale))),height=Math.max(0,Math.min(area.height-y,Math.round(bounds.height*scale)));
   if(!width||!height)return present(id,null);
-  for(const other of pages.values())other.view.setVisible(other===p&&!(p.localHtml&&p.fileError));
-  p.view.setBounds({x,y,width,height});selected=id;updateCover();
+  for(const other of pages.values())other.view.setVisible(other===p&&!(p.directFile&&(p.fileError||p.directFile.reader)));
+  p.view.setBounds({x,y,width,height});selected=id;p.fileReadId=undefined;updateCover();
  }
  function make({threadId,owner,source,url},options={}){
   const id='page-'+randomUUID();
@@ -223,12 +223,12 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
   const area=window().getContentBounds();view.setBounds({x:0,y:0,width:Math.max(320,area.width),height:Math.max(240,area.height)});view.setVisible(false);
   view.webContents.on('did-start-navigation',details=>{if(details.isMainFrame&&!details.isSameDocument){p.document++;p.loading=true;p.runtime=undefined;p.annotations=undefined;settle(p,'preview_document_changed');changed();}});
   view.webContents.on('did-finish-load',()=>{
-   if(p.localHtml)return;
+   if(p.directFile)return;
    p.loading=false;if(!p.resultUnknown)p.error=undefined;changed();
   });
-  view.webContents.on('did-navigate-in-page',(_event,_url,isMainFrame)=>{if(isMainFrame){if(p.localHtml?.fileDocument===p.document)p.localHtml.fileDocument=p.document+1;p.document++;p.annotations=undefined;settle(p,'preview_document_changed');if(p.runtime)sendState(p);changed();}});
+  view.webContents.on('did-navigate-in-page',(_event,_url,isMainFrame)=>{if(isMainFrame){if(p.directFile?.fileDocument===p.document)p.directFile.fileDocument=p.document+1;p.document++;p.annotations=undefined;settle(p,'preview_document_changed');if(p.runtime)sendState(p);changed();}});
   view.webContents.on('page-title-updated',()=>changed());
-  view.webContents.on('did-fail-load',(_,code,description,_url,isMainFrame)=>{if(!p.localHtml&&isMainFrame&&code!==-3){p.loading=false;if(!p.resultUnknown)p.error=description;changed();}});
+  view.webContents.on('did-fail-load',(_,code,description,_url,isMainFrame)=>{if(!p.directFile&&isMainFrame&&code!==-3){p.loading=false;if(!p.resultUnknown)p.error=description;changed();}});
   view.webContents.on('render-process-gone',()=>{if(!p.resultUnknown)p.error='网页进程已退出，请核对未完成操作后重新加载。';void release(p,true);settle(p,'preview_page_unavailable');changed();});
   view.webContents.once('destroyed',()=>close(id));
   view.webContents.setWindowOpenHandler(({url})=>{
@@ -250,14 +250,14 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
   });
   changed();return p;
  }
- if(readLocalHtml)localSession.webRequest.onBeforeRequest({urls:['homer-preview://*/*']},(details,respond)=>{
+ if(readLocalFile)localSession.webRequest.onBeforeRequest({urls:['homer-preview://*/*']},(details,respond)=>{
   try{
    const address=new URL(details.url),p=pages.get(address.hostname);
    const source=[...pages.values()].find(page=>page.view.webContents.id===details.webContentsId);
-   if(!p?.localHtml&&!source?.localHtml)return respond({});
-   const root='homer-preview://'+p?.id+'/local/index.html';
+   if(!p?.directFile&&!source?.directFile)return respond({});
+   const root=p&&directAddress(p);
    const main=details.frame&&details.frame===p?.view.webContents.mainFrame;
-   respond({cancel:!p?.localHtml||source!==p||!main||
+   respond({cancel:!p?.directFile||source!==p||!main||
     (details.resourceType==='mainFrame'?details.url!==root:details.frame.url.split('#')[0]!==root)});
   }catch{respond({cancel:true});}
  });
@@ -269,10 +269,10 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
     if(!url.pathname.startsWith('/local/')||request.method!=='GET')return new Response(null,{status:403});
     const root='/local/'+(s.resource??'index.html');
     const document=p.document;
-    if(p.localHtml){
-     const resource=url.pathname===root?undefined:posix.relative('/local',url.pathname);
-     if(!p.localHtml.file)return new Response(null,{status:404});
-     const file=resource===undefined?p.localHtml.file:await localRead(p.localHtml.abort.signal,signal=>readLocalHtmlResource(p.localHtml.file.path,resource,signal));
+    if(p.directFile){
+     const resource=url.pathname===root?undefined:posix.relative(posix.dirname(root),url.pathname);
+     if(!p.directFile.file||p.directFile.reader)return new Response(null,{status:404});
+     const file=resource===undefined?p.directFile.file:await localRead(p.directFile.abort.signal,signal=>readLocalFileResource(p.directFile.file.path,resource,checkPreviewResourcePath,signal));
      if(p.closed||document!==p.document)return new Response(null,{status:410});
      return new Response(new Uint8Array(file.bytes),{headers:{'Content-Type':file.mime,'Cache-Control':'no-store',...(file.mime.startsWith('text/html')?{'Content-Security-Policy':localHtmlPolicy}:{})}});
     }
@@ -292,6 +292,12 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
    if(s.kind!=='attachment'||!url.pathname.startsWith('/attachment/')||request.method!=='GET')throw Error('preview_source_mismatch');
    const root=!p.resource&&url.pathname==='/attachment/index.html';
    const document=p.document;
+   if(root&&p.directFile){
+    if(!p.directFile.file||p.directFile.reader)return new Response(null,{status:404});
+    return new Response(new Uint8Array(p.directFile.file.bytes),{headers:{
+     'Content-Type':p.directFile.file.mime,'Cache-Control':'no-store','Content-Security-Policy':localHtmlPolicy,
+    }});
+   }
    const response=await fetchAttachment(s,root?undefined:posix.relative('/attachment',url.pathname));
    if(p.document===document&&url.pathname==='/attachment/'+(p.resource??'index.html')){
     const hasOriginal=response.ok&&(!!p.resource||response.headers.get('X-Homer-Artifact-Original')==='1'
@@ -351,6 +357,7 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
     const path=p.source.kind==='message-file'?'/local/'+(p.source.resource??'index.html'):'/attachment/'+(p.resource??'index.html');
     if(p.view.webContents.getURL().split('#')[0]!=='homer-preview://'+p.id+path)return false;
     if(p.resource&&!/^(?:https?:|file:|\/(?![\\/])|[a-z]:(?:[\\/]|%5c))/i.test(href))return false;
+    p.userLink={href,document:p.document,expires:Date.now()+10000};
     window().webContents.send('homer:preview:link',{page:publicPage(p),href});
     return true;
    }catch{return false;}
@@ -379,7 +386,7 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
  });
  function currentMorePage(threadId,stamp){
   const p=page(stamp?.pageId);
-  if(p.id!==selected||p.threadId!==threadId||p.document!==stamp.document||p.loading||p.error&&!(p.localHtml?.info&&p.fileError))
+  if(p.id!==selected||p.threadId!==threadId||p.document!==stamp.document||p.loading||p.error&&!(p.directFile?.info&&p.fileError))
    throw Error('preview_document_changed');
   return p;
  }
@@ -405,17 +412,20 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
    try{await shell.openExternal(address);}catch{throw Error('preview_system_open_failed');}
    return {requested:true};
   }
-  if(!['open','reveal','download'].includes(action)||p&&!(p.localHtml?.info&&p.fileError)&&!atFileDocument(p,action!=='download'))throw Error('preview_document_changed');
+  if(!['open','reveal','download'].includes(action)||p&&!(p.directFile?.info&&p.fileError)&&!atFileDocument(p,action!=='download'))throw Error('preview_document_changed');
   const source=p?.source;
-  if(p?.localHtml){
-   const file=p.localHtml.info;
+  if(p?.directFile&&p.source.kind==='message-file'){
+   const file=p.directFile.info;
    if(!file||action==='download')throw Error('preview_system_action_unavailable');
-   const actual=lstatSync(file.path);
-   if(realpathSync.native(file.path)!==file.path||!actual.isFile()||actual.nlink!==1||actual.dev!==file.dev||actual.ino!==file.ino)
-    throw Error('artifact_path_denied');
-   if(action==='open'){checkPreviewResourcePath(file.path);return openFile(file.path,actual);}
-   shell.showItemInFolder(file.path);
-   return {requested:true};
+   return localSystemAction(action,file);
+  }
+  if(input.localIdentity){
+   if(!readLocalFile||p||action==='download')throw Error('preview_system_action_unavailable');
+   let file;
+   await localRead(undefined,signal=>localFile(input.file,signal,info=>{file=info;},true));
+   guard();
+   if(!file||file.dev!==input.localIdentity.dev||file.ino!==input.localIdentity.ino)throw Error('artifact_path_denied');
+   return localSystemAction(action,file);
   }
   if(source?.kind==='message-file'||!p&&input.file){
    if(action==='download'||!actOnMessageFile)throw Error('preview_system_action_unavailable');
@@ -442,67 +452,222 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
   guard();
   return {download:{filename:attachment.title,mime:response.headers.get('Content-Type')??'',bytes}};
  });
- function readFailure(error){return /^[a-z_]{1,70}$/.test(error?.message??'')?error.message:'preview_unavailable';}
+ async function localSystemAction(action,file){
+  const actual=lstatSync(file.path);
+  if(realpathSync.native(file.path)!==file.path||!actual.isFile()||actual.nlink!==1||actual.dev!==file.dev||actual.ino!==file.ino)
+   throw Error('artifact_path_denied');
+  if(action==='open'){checkPreviewResourcePath(file.path);return openFile(file.path,actual);}
+  shell.showItemInFolder(file.path);
+  return {requested:true};
+ }
+ function readFailure(error){
+  if(error?.name==='TimeoutError')return 'preview_file_timeout';
+  return /^[a-z_]{1,70}$/.test(error?.message??'')?error.message:'preview_unavailable';
+ }
  async function localRead(signal,read){
-  const deadline=AbortSignal.any([signal,AbortSignal.timeout(10000)]);
+  const timeout=AbortSignal.timeout(10000),deadline=signal?AbortSignal.any([signal,timeout]):timeout;
   deadline.throwIfAborted();
   let abort;
-  try{return await Promise.race([read(deadline),new Promise((_,reject)=>{
+  const canceled=new Promise((_,reject)=>{
    abort=()=>reject(deadline.reason);deadline.addEventListener('abort',abort,{once:true});
-  })]);}finally{deadline.removeEventListener('abort',abort);}
+  });
+  try{return await Promise.race([read(deadline),canceled]);}finally{deadline.removeEventListener('abort',abort);}
  }
- async function loadLocalHtml(p){
-  const local=p.localHtml;
+ async function localFile(input,signal,onInfo,infoOnly=false){
+  if(typeof input?.destination!=='string'||!input.destination||input.destination.length>16000||
+     input.resource!==undefined&&(typeof input.resource!=='string'||input.resource.length>16000))
+   throw Error('message_file_path_unsupported');
+  const destination=input.destination.startsWith('/api/media/')&&fetchAttachmentOriginal
+   ?await fetchAttachmentOriginal(input.destination,input.messageId,signal):input.destination;
+  if(input.resource===undefined)return readLocalFile(destination,()=>{},signal,onInfo,infoOnly);
+  return readLocalFile(destination,()=>{},signal,undefined,true).then(parent=>
+   readLocalFileResource(parent.path,input.resource,checkPreviewResourcePath,signal,onInfo,infoOnly));
+ }
+ function readerFile(file,info){
+  const metadata=info&&{filename:basename(info.path),size:info.size,dev:info.dev,ino:info.ino};
+  return {...(metadata?{info:metadata}:{}),...(file?{filename:file.filename,mime:file.mime,sourceLine:file.sourceLine,
+   bytes:new Uint8Array(file.bytes),sha256:file.sha256}: {})};
+ }
+ function directAddress(p){
+  return 'homer-preview://'+p.id+(p.source.kind==='attachment'?'/attachment/index.html':'/local/'+(p.source.resource??'index.html'));
+ }
+ async function fixedFile(source,signal){
+  if(typeof source.assetId!=='string'||!Number.isSafeInteger(source.revision)||source.revision<1||
+     typeof source.sha256!=='string'||!/^[a-f0-9]{64}$/.test(source.sha256))
+   throw Error('preview_source_mismatch');
+  const response=await fetchAttachment(source,undefined,signal);
+  if(!response.ok){
+   const result=await response.json().catch(()=>null);
+   throw Error(typeof result?.error==='string'?result.error:'preview_source_mismatch');
+  }
+  if(response.headers.get('X-Homer-Artifact-Hash')!==source.sha256)throw Error('preview_source_mismatch');
+  const bytes=Buffer.from(await response.arrayBuffer());
+  if(createHash('sha256').update(bytes).digest('hex')!==source.sha256)throw Error('preview_source_mismatch');
+  const filename=response.headers.get('Content-Disposition')?.match(/filename\*=UTF-8''([^;]+)/i)?.[1];
+  return {filename:filename?decodeURIComponent(filename):source.title,mime:response.headers.get('Content-Type')??'application/octet-stream',
+   bytes,sha256:source.sha256};
+ }
+ async function loadDirectPage(p,initial){
+  const local=p.directFile;
   local.abort?.abort();
   const controller=new AbortController();
-  local.abort=controller;local.info=undefined;
-  p.loading=true;p.error=undefined;changed();
+  local.abort=controller;local.info=initial?.info;local.file=undefined;local.fileDocument=undefined;
+  p.loading=true;p.error=undefined;p.fileError=undefined;changed();
   try{
-   const file=await localRead(controller.signal,signal=>readLocalHtml(p.source.destination,signal,info=>{if(!signal.aborted)local.info=info;}));
+   const file=initial?.file??await localRead(controller.signal,signal=>p.source.kind==='attachment'?fixedFile(p.source,signal):
+    localFile(p.source,signal,info=>{if(!signal.aborted)local.info=info;}));
    if(controller.signal.aborted||p.closed)return;
-   local.file=file;local.fileDocument=undefined;
-   p.fileError=undefined;
-   await p.view.webContents.loadURL('homer-preview://'+p.id+'/local/index.html');
+   local.file=file;
+   local.reader=!file.mime.startsWith('text/html');
+   if(local.reader){
+    p.view.webContents.stop();
+    p.view.setVisible(false);
+    p.document++;
+    p.annotations=undefined;
+    settle(p,'preview_document_changed');
+   }else{
+    await p.view.webContents.loadURL(directAddress(p));
+   }
    if(!controller.signal.aborted&&!p.closed){
     local.fileDocument=p.document;p.loading=false;changed();
    }
   }catch(error){
    if(!controller.signal.aborted&&!p.closed){
-    local.file=undefined;
-    p.fileError=error?.name==='TimeoutError'?'preview_file_timeout':readFailure(error);
-    p.error=({preview_file_timeout:'本地文件读取超时，请重试。',artifact_missing:'找不到本地文件。恢复原路径后可以重试。',
+    local.file=undefined;local.reader=false;
+    p.fileError=readFailure(error);
+    p.error=p.source.kind==='attachment'?'此文件的交付版本不可用，可重新加载核对。':({preview_file_timeout:'本地文件读取超时，请重试。',artifact_missing:'找不到本地文件。恢复原路径后可以重试。',
       artifact_path_denied:'本地文件访问受限。',artifact_changed:'文件在读取时发生变化，请重试。',
-      file_type_or_size_denied:'只能预览不超过 50 MiB 的普通文件。',file_preview_unsupported:'此文件无法作为 HTML 预览。',
+      file_type_or_size_denied:'只能预览不超过 50 MiB 的普通文件。',file_preview_unsupported:'此文件暂不支持预览。',
       message_file_path_unsupported:'当前系统不支持此本地文件路径。'})[p.fileError]??'本地文件读取失败，请重试。';
     p.loading=false;p.view.setVisible(false);changed();
    }
   }
  }
- if(readLocalHtml){
-  ipcMain.handle('homer:preview:open-local-html',async(event,{threadId,messageId,destination,title}={})=>{
-   if(!uiCaller(event)||![threadId,messageId,destination].every(value=>typeof value==='string'&&value)||destination.length>16000)
-    throw Error('preview_sender_denied');
-   let p=[...pages.values()].find(item=>item.localHtml&&item.threadId===threadId&&item.source.messageId===messageId&&item.source.destination===destination);
-   if(!p){
-    const label=typeof title==='string'&&title?title.slice(0,500):basename(destination);
-    p=make({threadId,owner:'main:'+threadId,source:{kind:'message-file',messageId,destination,title:label}});
-    p.localHtml={};
-   }
-   if(!locked(p)&&!p.inFlight)void loadLocalHtml(p);
-   return publicPage(p);
+ const fileReads=new Map();
+ if(readLocalFile){
+  ipcMain.handle('homer:preview:cancel-file',(event,id)=>{
+   if(!uiCaller(event)||typeof id!=='string'||!id)throw Error('preview_sender_denied');
+   fileReads.get(id)?.abort();
+   const created=[...pages.values()].find(p=>p.fileReadId===id);
+   if(created&&selected!==created.id)close(created.id);
   });
-  ipcMain.handle('homer:preview:local-html-source',(event,input)=>{
+  ipcMain.handle('homer:preview:file',async(event,input)=>{
    if(!uiCaller(event))throw Error('preview_sender_denied');
-   const p=page(input?.pageId);
-   if(p.threadId!==input.threadId||!p.localHtml)throw Error('preview_scope_denied');
-   if(p.loading||p.document!==input.document||p.localHtml.fileDocument!==p.document)return {error:'preview_document_changed'};
-   const file=p.localHtml.file;
-   return file?{text:file.bytes.toString('utf8'),filename:file.filename}:{error:p.fileError??'preview_unavailable'};
+   if(input?.page){
+    const p=page(input.page.pageId),local=p.directFile;
+    if(p.threadId!==input.threadId||!local)throw Error('preview_scope_denied');
+    if(p.loading||p.document!==input.page.document||local.fileDocument!==p.document)return {error:'preview_document_changed'};
+    return readerFile(local.file,local.info);
+   }
+   const {threadId,source,sourceView,readId,navigation}=input??{};
+   if(typeof threadId!=='string'||!threadId||!['message-file','attachment'].includes(source?.kind)||
+      typeof source.messageId!=='string'||!source.messageId||
+      readId!==undefined&&(typeof readId!=='string'||readId.length>100||fileReads.has(readId)))
+    throw Error('preview_scope_denied');
+   if(navigation){
+    const parent=page(navigation.pageId),target=parent.fileLinkTarget;
+    if(parent.threadId!==threadId||parent.document!==navigation.document||parent.control!=='user'||
+       target?.ticket!==navigation.ticket||!target||target.expires<Date.now()||source.kind!=='message-file'||
+       target.messageId!==source.messageId||target.destination!==source.destination||target.resource!==source.resource)
+     throw Error('preview_user_action_required');
+    parent.fileLinkTarget=undefined;
+   }
+   let info;
+   const controller=readId===undefined?undefined:new AbortController();
+   if(controller)fileReads.set(readId,controller);
+   try{
+    const sameSource=item=>item.directFile&&!item.directFile.unloaded&&item.threadId===threadId&&item.source.kind===source.kind&&item.source.messageId===source.messageId&&(
+     source.kind==='attachment'?item.source.assetId===source.assetId&&item.source.revision===source.revision&&item.source.sha256===source.sha256:
+      item.source.destination===source.destination&&item.source.resource===source.resource);
+    const existing=!sourceView&&[...pages.values()].find(sameSource);
+    if(existing){
+     existing.fileReadId=undefined;
+     if(!existing.loading&&!locked(existing)&&!existing.inFlight)void loadDirectPage(existing);
+     return {page:publicPage(existing)};
+    }
+    const file=await localRead(controller?.signal,signal=>source.kind==='attachment'?fixedFile(source,signal):
+     localFile(source,signal,value=>{if(!signal.aborted)info=value;}));
+    controller?.signal.throwIfAborted();
+    if(!uiCaller(event))throw Error('preview_sender_denied');
+    if(file.mime.startsWith('text/html')&&(!(sourceView||file.sourceLine)||readId)){
+     const existing=[...pages.values()].find(sameSource);
+     if(existing&&!sourceView&&!file.sourceLine){existing.fileReadId=undefined;return {page:publicPage(existing)};}
+     const title=typeof source.title==='string'&&source.title?source.title.slice(0,500):file.filename;
+     const target=source.kind==='attachment'?
+      {kind:source.kind,messageId:source.messageId,assetId:source.assetId,revision:source.revision,sha256:source.sha256,title}:
+      {kind:source.kind,messageId:source.messageId,destination:source.destination,title,...(source.resource?{resource:source.resource}:{})};
+     const p=make({threadId,owner:'main:'+threadId,source:target});
+     p.fileReadId=readId;
+     if(sourceView||file.sourceLine){
+      p.directFile={file,info,unloaded:true};
+      return {...readerFile(file,info),htmlPageId:p.id};
+     }
+     p.directFile={};
+     void loadDirectPage(p,{file,info});
+     return {page:publicPage(p)};
+    }
+    return readerFile(file,info);
+   }catch(error){return {...readerFile(undefined,info),error:readFailure(error)};}
+   finally{if(controller)fileReads.delete(readId);}
   });
  }
+ function currentLinkPage(threadId,stamp){
+  const p=page(stamp.pageId);
+  if(p.id!==selected||p.threadId!==threadId||p.document!==stamp.document||p.control!=='user'||!atFileDocument(p,true))
+   throw Error('preview_document_changed');
+  return p;
+ }
+ function consumeUserLink(p,href){
+  const link=p.userLink;
+  p.userLink=undefined;
+  if(!link||link.href!==href||link.document!==p.document||link.expires<Date.now())throw Error('preview_user_action_required');
+ }
+ if(resolvePreviewFileLink)ipcMain.handle('homer:preview:file-link',async(event,{threadId,source,page:stamp,href,destinations}={})=>{
+  if(!uiCaller(event)||source?.kind!=='message-file'||typeof href!=='string'||href.length>16000||
+     !Array.isArray(destinations)||destinations.length>200||!destinations.every(value=>typeof value==='string'&&value.length<=16000))
+   throw Error('preview_sender_denied');
+  const origin=stamp&&currentLinkPage(threadId,stamp);
+  if(origin&&(!origin.directFile?.file||
+     origin.source.destination!==source.destination||origin.source.messageId!==source.messageId||origin.source.resource!==source.resource))
+   throw Error('preview_document_changed');
+  if(origin)consumeUserLink(origin,href);
+  const base=origin?.directFile.file??await localRead(undefined,signal=>localFile(source,signal,undefined,true));
+  if(!uiCaller(event))throw Error('preview_sender_denied');
+  const target=resolvePreviewFileLink(base.path,href,destinations,!!origin);
+  if(target.resource&&source.resource){
+   target.resource=posix.join(posix.dirname(source.resource),target.resource);
+  }
+  const result={...target,messageId:source.messageId,destination:target.destination??source.destination};
+  if(!origin)return result;
+  const ticket=randomUUID();
+  origin.fileLinkTarget={...result,ticket,expires:Date.now()+10000};
+  return {...result,navigation:{pageId:origin.id,document:origin.document,ticket}};
+ });
+ ipcMain.handle('homer:preview:open-web',(event,{threadId,source,url,origin}={})=>{
+  if(!uiCaller(event)||typeof threadId!=='string'||!threadId||!['web','browser'].includes(source?.kind)||
+     typeof source.title!=='string'||typeof source.url!=='string'||typeof (url??source.url)!=='string'||(url??source.url).length>16000)
+   throw Error('preview_sender_denied');
+  function address(value){
+   const parsed=new URL(value);
+   if(!['http:','https:'].includes(parsed.protocol)||parsed.username||parsed.password)throw Error('preview_url_invalid');
+   return parsed.href;
+  }
+  const start=address(source.url),target=address(url??start);
+  if(origin){
+   const parent=currentLinkPage(threadId,origin);
+   if(address(origin.href)!==target)throw Error('preview_user_action_required');
+   consumeUserLink(parent,origin.href);
+  }
+  const {kind,title,messageId,requestId,sourceId}=source;
+  return execute({threadId,owner:'main:'+threadId},'open',{
+   source:{kind,title:title.slice(0,500),url:start,...(typeof messageId==='string'?{messageId}:{}),
+    ...(kind==='browser'&&typeof requestId==='string'?{requestId}:{}),...(kind==='web'&&typeof sourceId==='string'?{sourceId}:{})},
+   url:target,user:true,show:false
+  });
+ });
  for(const method of ['list','present','control','annotations','reply','location-grants','revoke-location'])ipcMain.handle('homer:preview:'+method,async(event,input)=>{
   if(!uiCaller(event))throw Error('preview_sender_denied');
-  if(method==='list')return [...pages.values()].filter(p=>p.threadId===input).map(publicPage);
+  if(method==='list')return [...pages.values()].filter(p=>p.threadId===input&&!p.directFile?.unloaded).map(publicPage);
   if(method==='location-grants')return [...grants].sort();
   if(method==='revoke-location'){if(grants.has(input))saveGrant(input,false);return [...grants].sort();}
   const p=page(input?.pageId);if(method!=='reply'&&p.threadId!==input.threadId)throw Error('preview_scope_denied');
@@ -515,6 +680,13 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
   }
   if(method==='control'){
    const a=input.action;
+   if(a==='render'){
+    if(!p.directFile?.unloaded||p.closed||locked(p))throw Error('preview_document_changed');
+    const {file,info}=p.directFile;
+    p.directFile.unloaded=false;p.fileReadId=undefined;
+    void loadDirectPage(p,{file,info});
+    return publicPage(p);
+   }
    if(locked(p)){
     if(a!=='close'||!p.pendingTimedOutWrite)throw Error('preview_user_control');
     const lock=p.lockTurn;
@@ -526,7 +698,7 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
    if(a==='takeover'){p.control='user';await p.inFlight?.catch(()=>{});}
    else if(a==='back'&&p.view.webContents.navigationHistory.canGoBack())p.view.webContents.navigationHistory.goBack();
    else if(a==='forward'&&p.view.webContents.navigationHistory.canGoForward())p.view.webContents.navigationHistory.goForward();
-   else if(a==='reload'){if(p.localHtml)void loadLocalHtml(p);else p.view.webContents.reload();}
+   else if(a==='reload'){if(p.directFile)void loadDirectPage(p);else p.view.webContents.reload();}
    else if(!['back','forward'].includes(a))throw Error('preview_action_denied');
    changed();return;
   }
@@ -539,7 +711,7 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
   if(input.state.document===p.document)p.annotations=input.state;
   call.resolve(input.state.document===p.document?{...input.state,changeId:input.changeId}:{changeId:input.changeId,error:'preview_document_changed'});
  });
- return {async execute(actor,action,input){
+ async function execute(actor,action,input){
   const turn=actor.turnId;
   if(action==='reveal-file'||action==='open-file'){
    if(typeof input.path!=='string'||!isAbsolute(input.path))throw Error('preview_system_action_unavailable');
@@ -580,10 +752,10 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
     if(input.claim?.url===p.view.webContents.getURL()&&actor.requestId&&p.claimRequest!==actor.requestId){if(p.inFlight||locked(p)||p.manualTurn===turn)throw Error('preview_page_busy');expirePermissions(p);p.agentAssigned=true;p.claimRequest=actor.requestId;p.owner=actor.owner;p.control='user';p.readTurn=undefined;p.taskPaused=false;p.annotations={...p.annotations,active:false};sendState(p);changed();}
     if(p.owner!==actor.owner||!canUseLocalHtml(p,actor))throw Error('preview_scope_denied');return publicPage(p);}
    if(localSource(input.source)&&input.url)throw Error('preview_action_denied');
-   const existing=[...pages.values()].find(p=>(input.user||!p.localHtml)&&p.threadId===actor.threadId&&p.owner===actor.owner&&p.resource===input.resource&&Object.keys(p.source).length===Object.keys(input.source).length&&Object.keys(p.source).every(key=>p.source[key]===input.source[key])&&(!input.url||input.url===p.openingUrl||input.url===p.view.webContents.getURL()));
+   const existing=[...pages.values()].find(p=>(input.user||!p.directFile)&&p.threadId===actor.threadId&&p.owner===actor.owner&&p.resource===input.resource&&Object.keys(p.source).length===Object.keys(input.source).length&&Object.keys(p.source).every(key=>p.source[key]===input.source[key])&&(!input.url||input.url===p.openingUrl||input.url===p.view.webContents.getURL()));
    if(existing){
     if(input.user&&input.source.kind==='message-file'&&!existing.loading&&!locked(existing)&&!existing.inFlight){
-     if(existing.localHtml)void loadLocalHtml(existing);else existing.view.webContents.reload();
+     if(existing.directFile)void loadDirectPage(existing);else existing.view.webContents.reload();
     }
     return publicPage(existing);
    }
@@ -617,6 +789,7 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
    }
    window().webContents.send('homer:preview:show',publicPage(p));return publicPage(p);
   }
+  if(p.directFile?.reader&&['read','act','screenshot'].includes(action))throw Error('file_preview_unsupported');
   if(p.loading){if(action==='read')return{...publicPage(p),content:'页面正在加载，请稍后重新读取。',offset:0,total:0,truncated:false};if(action==='act')throw Error('preview_page_loading');}
   const permissionPending=[...permissions.values()].some(request=>request.page===p);
   if(permissionPending&&!['read','screenshot','close'].includes(action))throw Error('preview_user_control');
@@ -653,9 +826,11 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
    }
    return result;
   }),write,turn);
- },expirePermissions(){for(const request of permissions.values())finishPermission(request,false,true);},
+ }
+ return {execute,expirePermissions(){for(const request of permissions.values())finishPermission(request,false,true);},
  releaseAll(){for(const p of pages.values())if(locked(p))void release(p,true);},
  close(){
+  for(const controller of fileReads.values())controller.abort();
   for(const id of [...pages.keys()])close(id);
   if(cover&&!cover.webContents.isDestroyed())cover.webContents.close();
   browserSession.protocol.unhandle('homer-preview');

@@ -12,13 +12,14 @@ import {withDom,React,descendants} from './helpers/process-dom.mjs';
 // this does not verify browser layout or actual image decoding.
 const source=readFileSync(new URL('../ui/homer-app.tsx',import.meta.url),'utf8');
 const result=buildSync({stdin:{contents:[
- 'import {useState,useCallback,useContext,useEffect} from "react";',
+ 'import {useState,useCallback,useContext,useEffect,useRef,useSyncExternalStore} from "react";',
  'import {BrowserPreviewContext} from "./browser-preview";',
  'import {ReferenceCard} from "./reference-card";',
  'import {LazyMedia} from "./lazy-media";',
  'import {ImageRoot,ImageZoom,ImagePreview} from "./vendor/assistant-ui/image";',
  'import {FileRoot,FileIconDisplay,FileName,FileSize,FileDownload} from "./vendor/assistant-ui/file";',
  'import {mobileDownloadNotice,MOBILE_DOWNLOAD_LIMIT_NOTICE,saveBlob} from "./file-download";',
+ 'import {mobileFileSaveReady,subscribePairedBridge} from "./mobile-file-transfer";',
  'import {connectionFetch as fetch} from "./web-connection-client";',
  source.slice(source.indexOf('function ResourceDownload('),source.indexOf('function MediaAttachments(')),
  'export {MediaAttachment,BrowserPreviewContext};',

@@ -1995,10 +1995,11 @@ test('preload exposes fixed Promise methods and allowlisted settings tokens in t
   await notifications.set('attention',false);
   assert.deepEqual(calls.at(-1),['homer:notification','set','attention',false]);
   const browser=exposed.find(([name])=>name==='homerBrowserPreview')[1];
-  assert.deepEqual(Object.keys(browser),['platform','openLocalHtml','localHtmlSource','more','onNativePointer','list','present','control','annotations','reply','locationGrants','revokeLocation','onChanged','onAnnotation','onShow','onLink']);
-  await assert.rejects(browser.openLocalHtml({threadId:'thread',messageId:'message',destination:'/tmp/file.html'}),/preview_user_action_required/);
-  await browser.localHtmlSource({threadId:'thread',pageId:'fixture',document:1});
-  assert.deepEqual(calls.at(-1),['homer:preview:local-html-source',{threadId:'thread',pageId:'fixture',document:1}]);
+  assert.deepEqual(Object.keys(browser),['platform','file','cancelFile','fileLink','openWeb','more','onNativePointer','list','present','control','annotations','reply','locationGrants','revokeLocation','onChanged','onAnnotation','onShow','onLink']);
+  await assert.rejects(browser.file({threadId:'thread',source:{kind:'message-file',messageId:'message',destination:'/tmp/file.html'}}),/preview_user_action_required/);
+  await assert.rejects(browser.openWeb({threadId:'thread',source:{kind:'browser',url:'https://example.invalid',title:'Example'}}),/preview_user_action_required/);
+  await browser.file({threadId:'thread',page:{pageId:'fixture',document:1}});
+  assert.deepEqual(calls.at(-1),['homer:preview:file',{threadId:'thread',page:{pageId:'fixture',document:1}}]);
   await assert.rejects(browser.more({action:'browser'}),/preview_user_action_required/);
   userActivation.isActive=true;await browser.more({action:'browser'});
   assert.deepEqual(calls.at(-1),['homer:preview:more',{action:'browser'}]);

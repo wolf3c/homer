@@ -1,13 +1,15 @@
 import {isUtf8} from 'node:buffer';
+import {createHash} from 'node:crypto';
+import {isPatchFile} from './preview-text.js';
 import {constants} from 'node:fs';
 import {lstat,open,realpath} from 'node:fs/promises';
 import {basename,dirname,isAbsolute,normalize,relative,sep} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {MEDIA_POLICY,detectMedia} from './media-policy.js';
-import {decodeMessageLink,isMessageFileLink} from './message-links.js';
+import {decodeMessageLink,isMessageFileLink,messageFileLineSuffix} from './message-links.js';
 
-type LocalFileInfo={path:string;dev:number;ino:number};
-async function readOriginal(path:string,check:(path:string)=>void,signal?:AbortSignal,onInfo?:(info:LocalFileInfo)=>void){
+type LocalFileInfo={path:string;dev:number;ino:number;size:number};
+async function readOriginal(path:string,check:(path:string)=>void,signal?:AbortSignal,onInfo?:(info:LocalFileInfo)=>void,infoOnly=false){
   try{
     signal?.throwIfAborted();
     const canonical=await realpath(path);
@@ -16,7 +18,8 @@ async function readOriginal(path:string,check:(path:string)=>void,signal?:AbortS
     check(canonical);
     const expected=await lstat(canonical);
     if(!expected.isFile()||expected.nlink!==1)throw Error('file_type_or_size_denied');
-    onInfo?.({path:canonical,dev:expected.dev,ino:expected.ino});
+    onInfo?.({path:canonical,dev:expected.dev,ino:expected.ino,size:expected.size});
+    if(infoOnly)return {path:canonical,filename:basename(canonical),bytes:Buffer.alloc(0)};
     if(expected.size>MEDIA_POLICY.fileBytes)throw Error('file_type_or_size_denied');
     signal?.throwIfAborted();
     const file=await open(canonical,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
@@ -26,7 +29,15 @@ async function readOriginal(path:string,check:(path:string)=>void,signal?:AbortS
         throw Error('artifact_path_denied');
       if(before.size>MEDIA_POLICY.fileBytes)throw Error('file_type_or_size_denied');
       const bytes=Buffer.allocUnsafe(before.size);
-      for(let offset=0;offset<bytes.length;){
+      let offset=0;
+      if(before.size){
+        const {bytesRead}=await file.read(bytes,0,Math.min(512,bytes.length),0);
+        if(!bytesRead)throw Error('artifact_changed');
+        offset=bytesRead;
+        const sample=bytes.subarray(0,offset),mime=detectMedia(sample);
+        if(mime==='application/zip'||mime==='application/octet-stream'&&sample.includes(0)&&!/\.(woff2?|ttf|otf)$/i.test(canonical))throw Error('file_preview_unsupported');
+      }
+      while(offset<bytes.length){
         signal?.throwIfAborted();
         const {bytesRead}=await file.read(bytes,offset,bytes.length-offset,offset);
         if(!bytesRead)throw Error('artifact_changed');
@@ -49,30 +60,70 @@ async function readOriginal(path:string,check:(path:string)=>void,signal?:AbortS
 const htmlMime='text/html; charset=utf-8';
 const textBytes=(bytes:Buffer)=>!bytes.includes(0)&&isUtf8(bytes);
 
-export async function readLocalHtml(destination:string,signal?:AbortSignal,onInfo?:(info:LocalFileInfo)=>void){
-  const explicit=/^file:/i.test(destination);
-  if(!isMessageFileLink(destination)||(explicit&&(!/^file:\/\/\/(?![\\/])/i.test(destination)||/[?#]/.test(destination))))
-    throw Error('message_file_path_unsupported');
-  let path=decodeMessageLink(explicit?destination.slice(7):destination);
-  if(!path||/[\x00-\x1f\x7f]/.test(path))throw Error('message_file_path_unsupported');
-  if(process.platform==='win32'){
-    path=normalize(path.replace(/^\/(?=[a-z]:[\\/])/i,''));
-    if(!/^[a-z]:[\\/]/i.test(path)||path.slice(2).includes(':'))throw Error('message_file_path_unsupported');
-  }
-  if(!isAbsolute(path)||!(/\.html?$/i.test(path)))throw Error('message_file_path_unsupported');
-  const file=await readOriginal(path,()=>{},signal,onInfo);
-  if(detectMedia(file.bytes)!=='application/octet-stream'||!textBytes(file.bytes))throw Error('file_preview_unsupported');
-  return {...file,mime:htmlMime};
+export function previewSourceLine(suffix:RegExpMatchArray|undefined|null){
+  if(!suffix)return;
+  const [,line,column,end]=suffix;
+  const valid=(value:string|undefined)=>value===undefined||Number.isSafeInteger(Number(value))&&Number(value)>0;
+  if(!valid(line)||!valid(column)||!valid(end)||end!==undefined&&Number(end)<Number(line))return;
+  return end!==undefined?`${Number(line)}-${Number(end)}`:column!==undefined?`${Number(line)}:${Number(column)}`:String(Number(line));
 }
 
-export async function readLocalHtmlResource(original:string,resource:string,check:(path:string)=>void,signal?:AbortSignal){
+export function previewLocalTarget(raw:string){
+  const explicit=/^file:/i.test(raw);
+  if(explicit&&(!/^file:\/\/\/(?![\\/])/i.test(raw)||/[?#]/.test(raw)))return;
+  let path=decodeMessageLink(explicit?raw.slice(7):raw);
+  if(!path||/[\x00-\x1f\x7f]/.test(path))return;
+  const matched=path.match(messageFileLineSuffix);
+  const suffix=matched?.[3]!==undefined&&!previewSourceLine(matched)?null:matched;
+  if(process.platform==='win32'){
+    path=(suffix?path.slice(0,suffix.index):path).replace(/^\/(?=[a-z]:[\\/])/i,'');
+    if(!/^[a-z]:[\\/]/i.test(path)||path.slice(2).includes(':'))return;
+    path=normalize(path);
+  }else if(!/^\/(?![\\/])/.test(path))return;
+  return {path,suffix,withoutLine:suffix?(process.platform==='win32'?path:path.slice(0,suffix.index)):undefined};
+}
+
+export function previewFileMime(bytes:Buffer,filename:string,messageLink=true){
+  const detected=detectMedia(bytes);
+  if(detected!=='application/octet-stream')return detected;
+  if(!isUtf8(bytes)||messageLink&&!textBytes(bytes))return detected;
+  if(/\.html?$/i.test(filename))return htmlMime;
+  if(/\.css$/i.test(filename))return 'text/css';
+  if(/\.[cm]?js$/i.test(filename))return 'application/javascript';
+  if(/\.md$/i.test(filename)||messageLink&&/\.markdown$/i.test(filename))return 'text/markdown';
+  return /\.(txt|csv|json)$/i.test(filename)||messageLink?'text/plain':detected;
+}
+
+export async function readLocalFile(destination:string,check:(path:string)=>void,signal?:AbortSignal,onInfo?:(info:LocalFileInfo)=>void,infoOnly=false){
+  const target=isMessageFileLink(destination)&&previewLocalTarget(destination);
+  if(!target)throw Error('message_file_path_unsupported');
+  let file,sourceLine=process.platform==='win32'?previewSourceLine(target.suffix):undefined;
+  try{file=await readOriginal(target.path,check,signal,onInfo,infoOnly);}
+  catch(error){
+    if(process.platform==='win32'||!target.withoutLine||!(error instanceof Error)||error.message!=='artifact_missing')throw error;
+    file=await readOriginal(target.withoutLine,check,signal,onInfo,infoOnly);
+    sourceLine=previewSourceLine(target.suffix);
+  }
+  let mime=previewFileMime(file.bytes,file.filename);
+  if(mime.startsWith('text/html')||mime==='text/plain'&&!file.filename.includes('.')){
+    const head=file.bytes.toString().trimStart().replace(/^(?:<!--[^]*?-->\s*)+/,'');
+    const markup=/^(?:<!doctype\s+html\b|<[a-z][a-z\d:-]*(?:[\s/>]))/i.test(head);
+    if(markup&&(mime.startsWith('text/html')||!file.filename.includes('.')))mime=htmlMime;
+    else if(!markup&&mime.startsWith('text/html'))mime='text/plain';
+  }
+  if(!infoOnly&&(mime==='application/octet-stream'||mime==='application/zip'))throw Error('file_preview_unsupported');
+  return {...file,mime,sourceLine,sha256:!infoOnly&&isPatchFile(file.filename,mime)?createHash('sha256').update(file.bytes).digest('hex'):undefined};
+}
+
+export async function readLocalFileResource(original:string,resource:string,check:(path:string)=>void,signal?:AbortSignal,onInfo?:(info:LocalFileInfo)=>void,infoOnly=false){
   if(!resource||/^(?:[a-z][a-z\d+.-]*:|[\\/]|[?#])/i.test(resource))throw Error('artifact_path_denied');
   const root=dirname(original);
   const file=await readOriginal(fileURLToPath(new URL(resource,pathToFileURL(original))),path=>{
     const rel=relative(root,path);
     if(!rel||rel==='..'||rel.startsWith('..'+sep)||isAbsolute(rel))throw Error('artifact_path_denied');
     check(path);
-  },signal);
+  },signal,onInfo,infoOnly);
+  if(infoOnly)return {...file,mime:'application/octet-stream'};
   const detected=detectMedia(file.bytes);
   if(detected.startsWith('image/'))return {...file,mime:detected};
   if(/\.(woff2?|ttf|otf)$/i.test(file.filename))return {...file,mime:'application/octet-stream'};
@@ -82,4 +133,30 @@ export async function readLocalHtmlResource(original:string,resource:string,chec
     if(/\.html?$/i.test(file.filename))return {...file,mime:htmlMime};
   }
   throw Error('media_preview_unavailable');
+}
+
+export function resolvePreviewFileLink(base:string,href:string,destinations:readonly string[],allowResource:boolean){
+  const absolute=isMessageFileLink(href)?previewLocalTarget(href):undefined;
+  const exact=absolute&&destinations.find(destination=>decodeMessageLink(destination)===decodeMessageLink(href));
+  if(exact)return {destination:exact,title:basename(absolute.withoutLine??absolute.path)};
+  let target=absolute?.path;
+  if(!target){
+    if(!href||/^(?:[a-z][a-z\d+.-]*:|[\\/]|[?#])/i.test(href))throw Error('artifact_path_denied');
+    const url=new URL(href,pathToFileURL(base));
+    if(url.search)throw Error('artifact_path_denied');
+    target=fileURLToPath(url);
+  }
+  const named=destinations.find(destination=>{
+    const linked=previewLocalTarget(destination);
+    if(!linked)return false;
+    if(absolute?.suffix)return (linked.withoutLine??linked.path)===(absolute.withoutLine??absolute.path)&&previewSourceLine(linked.suffix)===previewSourceLine(absolute.suffix);
+    return linked.path===target||linked.withoutLine===target;
+  });
+  if(named)return {destination:named,title:basename(target)};
+  if(!absolute&&allowResource){
+    const resource=relative(dirname(base),target);
+    if(resource&&resource!=='..'&&!resource.startsWith('..'+sep)&&!isAbsolute(resource))
+      return {resource:resource.split(sep).map(encodeURIComponent).join('/'),title:basename(target)};
+  }
+  throw Error('message_file_scope_denied');
 }

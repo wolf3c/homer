@@ -18,7 +18,7 @@ import {CHATGPT_MODEL_DEFAULTS,chatgptModelConfig,chatgptModelError,modelRowEdit
 import {processIdentity,leaseOwnerGone} from '../homer/dist/processes.js';
 import {webMediaRoute} from '../homer/dist/web-contract.js';
 import {previewFileCanOpen} from '../homer/dist/browser-preview.js';
-import {readLocalHtml,readLocalHtmlResource} from '../homer/dist/preview-local-html.js';
+import {readLocalFile,readLocalFileResource,resolvePreviewFileLink} from '../homer/dist/preview-local-html.js';
 import {WEB_UPLOAD_BYTES} from '../homer/dist/web-upload.js';
 import {MEDIA_POLICY,detectMedia,imageDimensions} from '../homer/dist/media-policy.js';
 import {parseWindowAX,previewImageAnnotations} from '../homer/dist/preview-reference.js';
@@ -1246,8 +1246,7 @@ function createWindow(){
  const contents=window.webContents;
  if(!browserPreview)browserPreview=createBrowserPreview({window:()=>window,runtimeDirectory:join(resources,'homer/dist/browser-preview'),preload:join(fileURLToPath(new URL('.',import.meta.url)),'preview-content-preload.cjs'),ipcMain,uiCaller:event=>permissionCaller(event,event.senderFrame),
  permissionFile:join(app.getPath('userData'),'preview-location.json'),
- fileCanOpen:previewFileCanOpen,readLocalHtml,checkPreviewResourcePath,
- readLocalHtmlResource:(path,resource,signal)=>readLocalHtmlResource(path,resource,checkPreviewResourcePath,signal),
+ fileCanOpen:previewFileCanOpen,readLocalFile,readLocalFileResource,resolvePreviewFileLink,checkPreviewResourcePath,
  actOnMessageFile:async(action,input)=>{
   const response=await fetch(origin+'/api/preview/message-file/'+action,{method:'POST',
    headers:{'X-Homer-Desktop-Access':desktopAccessToken,Origin:origin,'Content-Type':'application/json'},body:JSON.stringify(input)});
@@ -1256,9 +1255,20 @@ function createWindow(){
   return result;
  },
  permissionEvent:input=>{if(!child?.stdin?.writable||closed||quitPending)return false;child.stdin.write(JSON.stringify({kind:'browser_permission',input})+'\n');return true;},
- fetchMessageFile:(threadId,{messageId,destination},resource,path)=>fetch(origin+(path?'/api/preview/agent-file':'/api/preview/message-file'),{method:'POST',headers:{'X-Homer-Desktop-Access':desktopAccessToken,Origin:origin,'Content-Type':'application/json'},body:JSON.stringify(path?{path,resource}:{threadId,messageId,destination,resource})}),fetchAttachment:(source,resource)=>{
+ fetchAttachmentOriginal:async(destination,messageId,signal)=>{
+  const route=webMediaRoute('GET',new URL(destination,origin));
+  if(!route||route.attachment.messageId!==messageId||route.action||route.resource||route.preview)
+   throw Error('preview_source_mismatch');
+  const path='/api/media/'+[messageId,route.attachment.assetId,route.attachment.revision].map(encodeURIComponent).join('/')+'/origin';
+  const response=await fetch(origin+path,{signal,headers:{'X-Homer-Desktop-Access':desktopAccessToken,Origin:origin}});
+  const result=await response.json();
+  if(!response.ok||typeof result.originalPath!=='string'||!isAbsolute(result.originalPath))
+   throw Error(typeof result.error==='string'?result.error:'artifact_source_unavailable');
+  return pathToFileURL(result.originalPath).href;
+ },
+ fetchMessageFile:(threadId,{messageId,destination},resource,path)=>fetch(origin+(path?'/api/preview/agent-file':'/api/preview/message-file'),{method:'POST',headers:{'X-Homer-Desktop-Access':desktopAccessToken,Origin:origin,'Content-Type':'application/json'},body:JSON.stringify(path?{path,resource}:{threadId,messageId,destination,resource})}),fetchAttachment:(source,resource,signal)=>{
   const path='/api/media/'+[source.messageId,source.assetId,source.revision].map(encodeURIComponent).join('/')+(resource?'/resource/'+encodeURIComponent(resource):'');
-  return fetch(origin+path,{headers:{'X-Homer-Desktop-Access':desktopAccessToken,Origin:origin}});
+  return fetch(origin+path,{signal,headers:{'X-Homer-Desktop-Access':desktopAccessToken,Origin:origin}});
  }});
  // Main-process-only credential: never available to page JS, previews or other origins.
  contents.session.webRequest.onBeforeSendHeaders((details,callback)=>{

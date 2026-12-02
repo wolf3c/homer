@@ -164,7 +164,7 @@ export async function createWebServer({ bridge, port = 4780, uiDirectory, logoPa
     if(request.method==='GET'&&media){
       const {attachment,action,preview,resource}=media;
       if(!bridge.media)throw Error('media_unavailable');
-      if(action==='origin'&&bridge.media.origin)return json(response,200,await bridge.media.origin(attachment));
+      if(action==='origin'&&bridge.media.origin)return json(response,200,await bridge.media.origin({...attachment,...(desktopAccess?{includeOriginal:true}:{})}));
       if(action)return json(response,404,{error:'not_found'});
       const file=await bridge.media.read({...attachment,...(preview?{preview}:{}),...(resource!==undefined?{resource}:{}),
         ...(desktopAccess?{includeOriginal:true}:{})});

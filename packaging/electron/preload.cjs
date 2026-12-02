@@ -1,17 +1,23 @@
 const {contextBridge,ipcRenderer,webUtils}=require('electron');
 
 if(process.isMainFrame===true){
- let activatedHtml;
+ let activatedTarget;
  document.addEventListener('click',event=>{
-  const link=event.target instanceof Element?event.target.closest('a[data-homer-local-html]'):null;
-  const messageId=link?.closest('[data-conversation-message]')?.dataset.conversationMessage;
-  activatedHtml=undefined;
-  if(!messageId||!event.isTrusted||event.button!==0||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;
-  const activation={messageId,destination:link.dataset.homerLocalHtml};
-  activatedHtml=activation;
-  setTimeout(()=>{if(activatedHtml===activation)activatedHtml=undefined;},0);
+  if(!event.isTrusted||event.button!==0||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;
+  activatedTarget=undefined;
+  const trigger=event.target instanceof Element?event.target.closest('[data-preview-target]'):null;
+  if(!trigger)return;
+  const messageId=trigger.dataset.previewMessage??trigger.closest('[data-conversation-message]')?.dataset.conversationMessage;
+  const raw=trigger.dataset.previewTarget;
+  const destination=raw&&/^https?:/i.test(raw)&&trigger.tagName==='A'?trigger.href:raw;
+  const target={messageId,destination};
+  activatedTarget=target;
+  setTimeout(()=>{if(activatedTarget===target)activatedTarget=undefined;},5000);
  },true);
-
+ function userTarget(source,target){
+  return navigator.userActivation.isActive&&!!activatedTarget&&
+   activatedTarget.messageId===(source?.messageId??source?.requestId)&&activatedTarget.destination===target;
+ }
  contextBridge.exposeInMainWorld('homerElicitationLink',{
   confirm:(ticket,address)=>navigator.userActivation.isActive
    ?ipcRenderer.invoke('homer:elicitation-link','confirm',ticket,address):Promise.resolve(false),
@@ -19,18 +25,31 @@ if(process.isMainFrame===true){
  });
  contextBridge.exposeInMainWorld('homerBrowserPreview',{
   platform:process.platform,
-  openLocalHtml:({threadId,messageId,destination,title})=>{
-   const activation=activatedHtml;
-   if(!navigator.userActivation.isActive||activation?.messageId!==messageId||activation?.destination!==destination)
+  file:input=>{
+   const active=userTarget(input?.source,input?.source?.destination);
+   if(!active&&!input?.page&&!input?.navigation&&input?.source?.kind!=='attachment')
     return Promise.reject(new Error('preview_user_action_required'));
-   activatedHtml=undefined;
-   return ipcRenderer.invoke('homer:preview:open-local-html',{threadId,messageId,destination,title});
+   return ipcRenderer.invoke('homer:preview:file',active?{...input,navigation:undefined}:input);
   },
-  localHtmlSource:input=>ipcRenderer.invoke('homer:preview:local-html-source',input),
+  cancelFile:id=>ipcRenderer.invoke('homer:preview:cancel-file',id),
+  fileLink:input=>{
+   if(input?.page)return ipcRenderer.invoke('homer:preview:file-link',input);
+   if(!userTarget(input?.source,input?.href))return Promise.reject(new Error('preview_user_action_required'));
+   const activation=activatedTarget;
+   return ipcRenderer.invoke('homer:preview:file-link',input).then(result=>{
+    if(activatedTarget===activation&&result?.destination){
+     activation.messageId=result.messageId;activation.destination=result.destination;
+    }
+    return result;
+   });
+  },
+  openWeb:input=>input?.origin||userTarget(input?.source,input?.url??input?.source?.url)
+   ?ipcRenderer.invoke('homer:preview:open-web',input):Promise.reject(new Error('preview_user_action_required')),
   more:input=>navigator.userActivation.isActive
    ?ipcRenderer.invoke('homer:preview:more',input):Promise.reject(new Error('preview_user_action_required')),
   onNativePointer:callback=>{const listener=(_event,id)=>callback(id);ipcRenderer.on('homer:preview:native-pointer',listener);return()=>ipcRenderer.removeListener('homer:preview:native-pointer',listener);},
-  ...Object.fromEntries(['list','present','control','annotations','reply'].map(name=>[name,input=>ipcRenderer.invoke('homer:preview:'+name,input)])),
+  ...Object.fromEntries(['list','present','control','annotations','reply'].map(name=>[name,input=>name==='control'&&input?.action==='render'&&!navigator.userActivation.isActive
+   ?Promise.reject(new Error('preview_user_action_required')):ipcRenderer.invoke('homer:preview:'+name,input)])),
   locationGrants:()=>ipcRenderer.invoke('homer:preview:location-grants'),
   revokeLocation:key=>ipcRenderer.invoke('homer:preview:revoke-location',key),
   onChanged:callback=>{const listener=()=>callback();ipcRenderer.on('homer:preview:changed',listener);return()=>ipcRenderer.removeListener('homer:preview:changed',listener);},

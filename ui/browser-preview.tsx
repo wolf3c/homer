@@ -1,5 +1,5 @@
 import{createContext,useEffect,useId,useLayoutEffect,useRef,useState}from'react';
-import type{BrowserPage,BrowserPreviewBridge,BrowserAnnotationState,BrowserAnnotationChange,BrowserCaptureRegion,PreviewLinkResult}from'../src/browser-preview';
+import type{BrowserPage,BrowserPreviewBridge,BrowserAnnotationState,BrowserAnnotationChange,BrowserCaptureRegion,PreviewLinkResult,PreviewWebOrigin}from'../src/browser-preview';
 import{referenceKey,referencesOf,type PreviewSource,type PreviewRequest,type PreviewAnnotation}from'../src/preview-reference';
 import{useAnnotationDraft,type AnnotationDraft}from'./annotation-draft';
 import{connectionFetch}from'./web-connection-client';
@@ -11,11 +11,19 @@ import{AnnotationButton}from'./annotation-button';
 import{attachmentMoreItems,attachmentResourceItems,localMoreItems,PreviewMoreMenu,runPreviewMore,type PreviewMoreItem}from'./preview-more';
 declare global{interface Window{homerBrowserPreview?:BrowserPreviewBridge;}}
 export const BrowserPreviewContext=createContext<{openLink:(url:string,trigger:HTMLAnchorElement)=>boolean;openReference:(reference:PreviewRequest,id?:string,history?:boolean,trigger?:HTMLElement)=>void;pairedFile?:boolean;pairedHtmlAvailable?:boolean;pairedHtmlReadEpoch?:string;pairedTransfer?:boolean;openHtmlAttachment?:(messageId:string,asset:import('../src/media-store.js').MediaView,trigger:HTMLElement)=>void}>({openLink:()=>false,openReference:()=>{}});
+export function previewTargetProps(source:PreviewSource,target?:string){
+ const destination=target??(source.kind==='message-file'?source.destination:
+  source.kind==='attachment'?'/api/media/'+[source.messageId,source.assetId,source.revision].map(encodeURIComponent).join('/'):source.url);
+ return {'data-preview-target':destination,'data-preview-message':source.messageId??(source.kind==='browser'?source.requestId:undefined)};
+}
 async function requestPreview<T>(threadId:string,source:PreviewSource,target:{url?:string;href?:string;show?:false}):Promise<T>{
  const response=await connectionFetch('/api/preview/open',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({threadId,source,...target})});
  const result=await response.json();if(!response.ok)throw Error(result.error??'网页打开未确认，请重试。');return result;
 }
-export const openBrowserPreview=(threadId:string,source:PreviewSource,url?:string,show?:false)=>requestPreview<BrowserPage>(threadId,source,{url,show});
+export const openBrowserPreview=(threadId:string,source:PreviewSource,url?:string,show?:false,origin?:PreviewWebOrigin)=>
+ ['web','browser'].includes(source.kind)&&window.homerBrowserPreview?.openWeb
+ ?window.homerBrowserPreview.openWeb({threadId,source:source as Extract<PreviewSource,{kind:'web'|'browser'}>,url,origin})
+ :requestPreview<BrowserPage>(threadId,source,{url,show});
 export const openPreviewLink=(threadId:string,source:PreviewSource,href:string)=>requestPreview<PreviewLinkResult>(threadId,source,{href});
 export function useBrowserPages(threadId:string){
  const [pages,setPages]=useState<BrowserPage[]>([]),[error,setError]=useState('');
@@ -71,7 +79,7 @@ export function BrowserPreview({page,annotationDraft,onReference,enabled:referen
    })();
   });return off;
  },[page.id,key,annotationDraft]);
- const fileUnavailable=!!page.localHtml&&!!page.fileError;
+ const fileUnavailable=!!page.directFile&&!!page.fileError;
  useLayoutEffect(()=>{
   const bridge=window.homerBrowserPreview,node=viewport.current;if(!bridge||!node)return;
   let frame=0,disposed=false;

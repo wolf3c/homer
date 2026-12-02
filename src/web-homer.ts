@@ -359,7 +359,7 @@ export function withTaskSources(db:DatabaseSync,messages:readonly DisplayMessage
 import {withMessageReceipts} from './message-receipts.js';
 import { readTaskOverview, readTaskDetail, readTaskSummary } from './task-overview.js';
 import { businessOptions,projectQuestions } from './question-schema.js';
-import {attachmentSourcePath,revealAttachmentFile} from './artifact-reveal.js';
+import {revealAttachmentFile} from './artifact-reveal.js';
 import type { Homer } from "./service.js";
 import { CONVERSATION_VIEW,type WebBridge,type DispatchQueuePage,type WebArtifact,type MessageAttachment,type WebApproval } from "./web-contract.js";
 
@@ -440,7 +440,7 @@ export function homerWebBridge(app: Homer,{draftUpload=true}:{draftUpload?:boole
       const asset=app.media.asset(ref);
       if(!app.media.originalAvailable(asset)||!asset.hash)return [];
       return [{...ref,id:JSON.stringify([message.id,ref.assetId,ref.revision]),messageId:message.id,
-        title:asset.filename,sha256:asset.hash,size:asset.size,...(attachmentSourcePath(app.store.db,asset,true)?{localOriginal:true as const}:{}),...(destinations[index]?{destination:destinations[index]}:{})}];
+        title:asset.filename,sha256:asset.hash,size:asset.size,...(asset.sourcePath?{localOriginal:true as const}:{}),...(destinations[index]?{destination:destinations[index]}:{})}];
     });
   });
   const taskFiles=(id:string)=>{
@@ -450,10 +450,10 @@ export function homerWebBridge(app: Homer,{draftUpload=true}:{draftUpload?:boole
       ORDER BY m.rowid DESC LIMIT 81`).all(thread,id);
     return {artifacts:files(app.history.byIds(thread,rows.slice(0,80).map(row=>String(row.id)))),moreArtifacts:rows.length>80};
   };
-  const origin=async(input:MessageAttachment)=>{
+  const origin=async(input:MessageAttachment&{includeOriginal?:boolean})=>{
     const message=app.attachmentMessage(input);
-    if(!attachmentSourcePath(app.store.db,app.media.asset(input),true))app.media.readAttachment(input);
-    return {message,files:files([message])};
+    const asset=app.media.asset(input);
+    return {message,files:files([message]),...(input.includeOriginal&&asset.sourcePath&&app.media.originalAvailable(asset)?{originalPath:asset.sourcePath}:{})};
   };
   const pageReader=()=>app.webHistoryPages();
   const addReceipts=(messages:DisplayMessage[],thread:string,taskId?:string)=>withMessageReceipts(app.store.db,

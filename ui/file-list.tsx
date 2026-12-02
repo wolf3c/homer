@@ -3,7 +3,7 @@ import {useId} from 'react';
 import {FileRoot,FileIconDisplay,FileName} from './vendor/assistant-ui/file';
 
 /** A stable file identity and its full, human-readable filename. */
-export type FileListItem = {id:string;title:string};
+export type FileListItem = {id:string;title:string;messageId?:string;assetId?:string;revision?:number;localOriginal?:true};
 export type FileListProps<T extends FileListItem> = {
   files:readonly T[];
   label:string;
@@ -31,9 +31,11 @@ export function FileList<T extends FileListItem>({files,label,onOpen,selectedId,
   return <ul data-slot="file-list" className="file-list m-0 flex min-w-0 max-w-full list-none flex-col gap-2 p-0" aria-label={label}>
     {files.map((file,index)=>{
       const appearance=fileAppearance(file.title),typeId=descriptionId+'-'+index;
+      const destination=file.localOriginal&&file.messageId&&file.assetId&&file.revision
+        ?'/api/media/'+[file.messageId,file.assetId,file.revision].map(encodeURIComponent).join('/'):undefined;
       return <ReferenceCard as="li" key={file.id} className="min-w-0">
         <button type="button" className="file-list-open w-full border-0 bg-transparent p-0 text-start" aria-label={'预览 '+file.title} aria-describedby={typeId}
-          aria-controls={controlsId} aria-expanded={controlsId?selectedId===file.id:undefined}
+          data-preview-target={destination} data-preview-message={file.messageId} aria-controls={controlsId} aria-expanded={controlsId?selectedId===file.id:undefined}
           aria-current={selectedId===file.id?'true':undefined} onClick={event=>onOpen(file,event.currentTarget)}>
           <FileRoot className="w-full min-w-0 min-h-11">
             <FileIconDisplay mimeType={appearance.mimeType}/>

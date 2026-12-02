@@ -1,3 +1,4 @@
+import {previewFileMime,previewLocalTarget,previewSourceLine} from './preview-local-html.js';
 import {PairedTransfers,openPairedFile,checkPairedFile,readPairedChunk,writePairedChunk,PAIRED_CHUNK_BYTES,type PairedTransferOwner} from './paired-transfer.js';
 import {PAIRED_UPLOAD_BYTES} from './paired-transfer-contract.js';
 import {MOBILE_PACKET_BYTES} from './mobile-channel.js';
@@ -11,7 +12,7 @@ import {isUtf8} from 'node:buffer';
 import {isDraftImageReference,resourceReferenceText,referencesOf,type ResourceReference} from './preview-reference.js';
 import {nativeAnswerItems} from './conversation-projection.js';
 import {previewQuoteText} from './message-quote.js';
-import {decodeMessageLink,externalFileMessage,isMessageFileLink,matchesMessageWebLink,messageAttachmentDestination,messageFileDestination,messageFileDestinations,messageFileLineSuffix,messageLinks,notificationPreviewText} from './message-links.js';
+import {externalFileMessage,isMessageFileLink,matchesMessageWebLink,messageAttachmentDestination,messageFileDestination,messageFileDestinations,messageFileLineSuffix,messageLinks,notificationPreviewText} from './message-links.js';
 import {withInteractionResponses} from './web-homer.js';
 import {publicActivityName,type PublicActivity} from './activity-facts.js';
 import {WebHistoryPages} from './web-history-pages.js';
@@ -41,7 +42,7 @@ import {readScheduleDisplay,scheduleTitle,type ScheduleReadRequest} from './sche
 import {Schedules,SCHEDULE_TOOLS} from './schedules.js';
 import {ScheduleTools,type ScheduleSource} from './schedule-tools.js';
 import {HostToolCalls} from './host-tool-calls.js';
-import { join,isAbsolute,dirname,basename,normalize,relative,sep } from "node:path";
+import { join,isAbsolute,dirname,basename,relative,sep } from "node:path";
 import { fileURLToPath,pathToFileURL } from "node:url";
 import { accessSync,constants,realpathSync,existsSync,statSync,lstatSync,closeSync,readSync,fsyncSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
@@ -573,10 +574,7 @@ export class Homer {
       }
       if(readSync(fd,Buffer.allocUnsafe(1),0,1,null))throw Error('artifact_changed');
       checkPairedFile(file);
-      const detected=detectMedia(bytes),filename=basename(path);
-      const mime=detected==='application/octet-stream'&&isUtf8(bytes)&&(!messageLink||!bytes.includes(0))
-        ? /\.html?$/i.test(filename)?'text/html; charset=utf-8':/\.css$/i.test(filename)?'text/css':/\.[cm]?js$/i.test(filename)?'application/javascript':/\.md$/i.test(filename)||messageLink&&/\.markdown$/i.test(filename)?'text/markdown':/\.(txt|csv|json)$/i.test(filename)||messageLink?'text/plain':detected
-        :detected;
+      const filename=basename(path),mime=previewFileMime(bytes,filename,messageLink);
       if(messageLink&&(mime==='application/octet-stream'||mime==='application/zip'))throw Error('file_preview_unsupported');
       const kind=mime.startsWith('image/')?'image':mime.startsWith('audio/')?'voice':mime.startsWith('video/')?'video':'file';
       return {filename,mime,kind,bytes} as const;
@@ -2558,13 +2556,6 @@ export class Homer {
     return {filename:asset.filename,mime,data:bytes.toString('base64'),sha256:asset.hash!,
       ...(input.includeOriginal&&attachmentSourcePath(this.store.db,asset)?{hasOriginal:true}:{})};
   }
-  private messageFileSourceLine(suffix:RegExpMatchArray|undefined|null){
-    if(!suffix)return;
-    const [,line,column,end]=suffix;
-    const valid=(value:string|undefined)=>value===undefined||Number.isSafeInteger(Number(value))&&Number(value)>0;
-    if(!valid(line)||!valid(column)||!valid(end)||end!==undefined&&Number(end)<Number(line))return;
-    return end!==undefined?`${Number(line)}-${Number(end)}`:column!==undefined?`${Number(line)}:${Number(column)}`:String(Number(line));
-  }
   private resolveMessageFile(value:unknown,inlineImage=false,matchPath?:string,paired=false){
     const input=object(value),threadId=string(input.threadId,100),destination=string(input.destination,16000);
     let messageId=string(input.messageId,100);
@@ -2622,7 +2613,7 @@ export class Homer {
       if(matchPath)return {threadId,messageId};
       throw Error('message_file_scope_denied');
     }
-    const target=this.messageFileTarget(raw);
+    const target=previewLocalTarget(raw);
     const path=target?.path;
     if(!path)throw Error('message_file_path_unsupported');
     const scopedRoot=()=>{
@@ -2683,7 +2674,7 @@ export class Homer {
         return {stat:this.pairedMarkdownResource(stat.path,resource,root),image:true};
       }
       return {stat,image:inlineImage,png:this.nativeGeneratedImagePath(stat.path),
-        sourceLine:inlineImage?undefined:this.messageFileSourceLine(suffix??(process.platform==='win32'?source.target?.suffix:undefined))};
+        sourceLine:inlineImage?undefined:previewSourceLine(suffix??(process.platform==='win32'?source.target?.suffix:undefined))};
     });
   }
   private pairedMarkdownResource(original:string,resource:string,root:string){
@@ -2837,7 +2828,7 @@ export class Homer {
       }
       const file=this.readLocalAttachment(path,true,inlineImage,desktopFile&&!inlineImage);
       return {...(messageAttachmentDestination(source.destination??'')&&file.mime==='text/plain'&&/^\s*(?:<!doctype\s+html\b|<html[\s>])/i.test(file.bytes.subarray(0,512).toString())?this.htmlOriginal(file):file),
-        sourceLine:inlineImage?undefined:this.messageFileSourceLine(suffix??(process.platform==='win32'?source.target?.suffix:undefined))};
+        sourceLine:inlineImage?undefined:previewSourceLine(suffix??(process.platform==='win32'?source.target?.suffix:undefined))};
     });
     if(inlineImage&&(!inlineImageMimes.has(result.mime)||this.nativeGeneratedImagePath(source.path!)&&result.mime!=='image/png'))throw Error('file_preview_unsupported');
     if(!inlineImage&&isPatchFile(result.filename,result.mime.split(';')[0]!))
@@ -2912,25 +2903,11 @@ export class Homer {
     try{return read(path);}
     catch(error){
       const suffix=process.platform==='win32'?null:path.match(messageFileLineSuffix);
-      if(!(error instanceof Error)||error.message!=='artifact_missing'||!suffix||suffix[3]!==undefined&&!this.messageFileSourceLine(suffix))throw error;
+      if(!(error instanceof Error)||error.message!=='artifact_missing'||!suffix||suffix[3]!==undefined&&!previewSourceLine(suffix))throw error;
       return read(path.slice(0,suffix.index),suffix);
     }
   }
-  private messageFilePath(raw:string){return this.messageFileTarget(raw)?.path;}
-  private messageFileTarget(raw:string){
-    const explicit=/^file:/i.test(raw);
-    if(explicit&&(!/^file:\/\/\/(?![\\/])/i.test(raw)||/[?#]/.test(raw)))return;
-    let path=decodeMessageLink(explicit?raw.slice(7):raw);
-    if(!path||/[\x00-\x1f\x7f]/.test(path))return;
-    const matched=path.match(messageFileLineSuffix);
-    const suffix=matched?.[3]!==undefined&&!this.messageFileSourceLine(matched)?null:matched;
-    if(process.platform==='win32'){
-      path=(suffix?path.slice(0,suffix.index):path).replace(/^\/(?=[a-z]:[\\/])/i,'');
-      if(!/^[a-z]:[\\/]/i.test(path)||path.slice(2).includes(':'))return;
-      path=normalize(path);
-    }else if(!/^\/(?![\\/])/.test(path))return;
-    return {path,suffix,withoutLine:suffix?(process.platform==='win32'?path:path.slice(0,suffix.index)):undefined};
-  }
+  private messageFilePath(raw:string){return previewLocalTarget(raw)?.path;}
   revealAttachment(input:AttachmentRef&{messageId:string}){
     this.attachmentMessage(input);
     return attachmentRevealTarget(this.store.db,this.media.asset(input),path=>this.localAttachmentStat(path));
