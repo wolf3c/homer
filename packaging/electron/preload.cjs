@@ -1,6 +1,17 @@
 const {contextBridge,ipcRenderer,webUtils}=require('electron');
 
 if(process.isMainFrame===true){
+ let activatedHtml;
+ document.addEventListener('click',event=>{
+  const link=event.target instanceof Element?event.target.closest('a[data-homer-local-html]'):null;
+  const messageId=link?.closest('[data-conversation-message]')?.dataset.conversationMessage;
+  activatedHtml=undefined;
+  if(!messageId||!event.isTrusted||event.button!==0||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;
+  const activation={messageId,destination:link.dataset.homerLocalHtml};
+  activatedHtml=activation;
+  setTimeout(()=>{if(activatedHtml===activation)activatedHtml=undefined;},0);
+ },true);
+
  contextBridge.exposeInMainWorld('homerElicitationLink',{
   confirm:(ticket,address)=>navigator.userActivation.isActive
    ?ipcRenderer.invoke('homer:elicitation-link','confirm',ticket,address):Promise.resolve(false),
@@ -8,6 +19,14 @@ if(process.isMainFrame===true){
  });
  contextBridge.exposeInMainWorld('homerBrowserPreview',{
   platform:process.platform,
+  openLocalHtml:({threadId,messageId,destination,title})=>{
+   const activation=activatedHtml;
+   if(!navigator.userActivation.isActive||activation?.messageId!==messageId||activation?.destination!==destination)
+    return Promise.reject(new Error('preview_user_action_required'));
+   activatedHtml=undefined;
+   return ipcRenderer.invoke('homer:preview:open-local-html',{threadId,messageId,destination,title});
+  },
+  localHtmlSource:input=>ipcRenderer.invoke('homer:preview:local-html-source',input),
   more:input=>navigator.userActivation.isActive
    ?ipcRenderer.invoke('homer:preview:more',input):Promise.reject(new Error('preview_user_action_required')),
   onNativePointer:callback=>{const listener=(_event,id)=>callback(id);ipcRenderer.on('homer:preview:native-pointer',listener);return()=>ipcRenderer.removeListener('homer:preview:native-pointer',listener);},

@@ -17,6 +17,7 @@ import{previewFileCanOpen}from'../src/browser-preview.ts';
 const require=createRequire(import.meta.url);
 const ui=process.env.HOMER_PREVIEW_UI,runtime=process.env.HOMER_PREVIEW_RUNTIME,evidence=process.env.HOMER_PREVIEW_EVIDENCE;
 if(!ui||!runtime||!evidence)throw Error('preview_electron_requires_explicit_ui_runtime_evidence');
+test('desktop message HTML opens and refreshes without its gateway',{timeout:60000},runLocalOfflinePreview);
 test('desktop Preview links enforce source authority and preserve foreground ownership', {timeout:60000},()=>runPreview(true));
 test('native HTML modal annotation preserves its draft and uses the real Composer', {timeout:60000},()=>runPreview(false,true));
 test('real Preview UI, service provenance, Worker MCP and native page content close the synthetic loop', {timeout:120000},()=>runPreview(false));
@@ -48,7 +49,9 @@ async function runPreview(linksOnly,modalOnly=false,linesOnly=false,moreOnly=fal
   });await new Promise(r=>site.listen(0,'127.0.0.1',r));const url='http://127.0.0.1:'+site.address().port;
   const preload=await readFile('packaging/electron/preload.cjs','utf8');
   const bridge=name=>preload.match(new RegExp(" contextBridge\\.exposeInMainWorld\\('"+name+"',\\{[\\s\\S]*?\\n \\}\\);"))[0];
-  await writeFile(join(scratch,'preload.cjs'),"const{contextBridge,ipcRenderer,webUtils}=require('electron');\n"+bridge('homerBrowserPreview')+(linksOnly?'\n'+bridge('homerDesktopFiles'):''));
+  const legacyBridge="const{contextBridge:nativeBridge,ipcRenderer,webUtils}=require('electron');\n"
+   +"const contextBridge={exposeInMainWorld(name,api){delete api.openLocalHtml;delete api.localHtmlSource;nativeBridge.exposeInMainWorld(name,api);}};\n";
+  await writeFile(join(scratch,'preload.cjs'),legacyBridge+bridge('homerBrowserPreview')+(linksOnly?'\n'+bridge('homerDesktopFiles'):''));
   await writeFile(join(scratch,'main.cjs'),`const{app,BrowserWindow,ipcMain,shell}=require('electron');app.setPath('userData',${JSON.stringify(join(scratch,'profile'))});
   globalThis.revealRequests=[];shell.showItemInFolder=path=>globalThis.revealRequests.push(path);
   globalThis.openRequests=[];globalThis.browserRequests=[];globalThis.failOpen=false;
@@ -1629,4 +1632,107 @@ async function runPreview(linksOnly,modalOnly=false,linesOnly=false,moreOnly=fal
   await writeFile(join(out,'product-report.json'),JSON.stringify({status:'passed',checks,versions,errors,exit,boundary:'Actual source UI/service/MCP/native page modules with synthetic engines; test harness forwards browser transport through Electron inspector. Production stdio transport, installed app, real Codex/LLM, Windows, IME and real login remain separately verified or unverified.'},null,2));
  }catch(error){const pages=[];if(electron)for(const [i,page]of electron.context().pages().entries()){pages.push({url:page.url(),text:await page.locator('body').innerText().catch(()=>'' )});await page.screenshot({path:join(out,'failure-'+i+'.png')}).catch(()=>{});}await writeFile(join(out,'product-failure.json'),JSON.stringify({message:error.stack,checks,errors,pages},null,2));throw error;}
  finally{clearTimeout(watchdog);claimRelease?.();if(electron&&!electronClosed)await electron.close();if(web)await web.close();await f.close();if(site)await new Promise(r=>site.close(r));await rm(scratch,{recursive:true,force:true});}
+}
+
+async function runLocalOfflinePreview(){
+ const scratch=await mkdtemp('/private/tmp/homer-preview-local-');
+ const f=fixture();
+ let electron,web,watchdog,releaseFrame,watchdogFired=false;
+ const oldFrame=createServer((_request,response)=>{releaseFrame=()=>{if(!response.writableEnded)response.end('Old frame');};});
+ try{
+  await new Promise(resolve=>oldFrame.listen(0,'127.0.0.1',resolve));
+  await f.app.start();
+  const threadId=f.app.store.meta('mainThread'),file=join(scratch,'direct.html'),css=join(scratch,'style.css');
+  await mkdir(join(scratch,'nested'));
+  await writeFile(css,'@import "nested/color.css";');
+  await writeFile(join(scratch,'nested/color.css'),'h1 { color: rgb(1, 2, 3) }');
+  const html=title=>'<!doctype html><title>'+title+'</title><link rel="stylesheet" href="style.css"><h1>Local fixture</h1>';
+  await writeFile(file,html('First original'));
+  f.app.history.record('direct-html-fixture',threadId,'[离线原件]('+pathToFileURL(file).href+')');
+  const token='d'.repeat(64),bridge=homerWebBridge(f.app);
+  web=await createWebServer({bridge,port:0,uiDirectory:resolve(ui),desktopAccessToken:token});
+  const address=web.url;
+  await writeFile(join(scratch,'main.cjs'),`const{app,BrowserWindow,ipcMain}=require('electron');
+app.setPath('userData',${JSON.stringify(join(scratch,'profile'))});
+(async()=>{
+ const{registerPreviewScheme,createBrowserPreview}=await import(${JSON.stringify(pathToFileURL(resolve('packaging/electron/preview-pages.mjs')).href)});
+ const{readLocalHtml,readLocalHtmlResource}=await import(${JSON.stringify(pathToFileURL(resolve('dist/preview-local-html.js')).href)});
+ registerPreviewScheme();await app.whenReady();
+ const window=new BrowserWindow({width:1280,height:900,webPreferences:{preload:${JSON.stringify(resolve('packaging/electron/preload.cjs'))},contextIsolation:true,sandbox:true}});
+ window.webContents.session.webRequest.onBeforeSendHeaders({urls:[${JSON.stringify(address+'/api/*')}]},(d,done)=>done({requestHeaders:{...d.requestHeaders,'X-Homer-Desktop-Access':${JSON.stringify(token)}}}));
+ globalThis.reads=0;globalThis.resourceReads=0;globalThis.testWindow=window;
+ const preview=createBrowserPreview({window:()=>window,runtimeDirectory:${JSON.stringify(resolve(runtime))},preload:${JSON.stringify(resolve('packaging/electron/preview-content-preload.cjs'))},ipcMain,
+ uiCaller:event=>event.sender===window.webContents&&event.senderFrame===window.webContents.mainFrame,
+ readLocalHtml:(...args)=>{globalThis.reads++;return readLocalHtml(...args);},
+ readLocalHtmlResource:(path,resource,signal)=>{globalThis.resourceReads++;return readLocalHtmlResource(path,resource,()=>{},signal);}});
+ globalThis.testPreview=preview;
+ app.on('before-quit',()=>preview.close());
+ await window.loadURL(${JSON.stringify(address)});
+})().catch(error=>{console.error(error);app.exit(1)});`);
+  electron=await _electron.launch({executablePath:require('electron'),args:[join(scratch,'main.cjs')],
+   env:{PATH:process.env.PATH,HOME:scratch,TMPDIR:scratch},timeout:30000});
+  const exit=new Promise(resolve=>electron.process().once('exit',(code,signal)=>resolve({code,signal})));
+  watchdog=setTimeout(()=>{watchdogFired=true;electron.process().kill('SIGKILL');},45000);
+  const host=await electron.firstWindow(),link=host.getByRole('link',{name:'离线原件'});
+  await link.waitFor();
+  await host.waitForFunction(async id=>{const response=await fetch('/api/history/state');return response.ok&&(await response.json()).threadId===id;},threadId);
+  await link.evaluate(anchor=>anchor.click());
+  assert.equal(await electron.evaluate(()=>globalThis.reads),0,'script activation cannot open a file');
+  await web.close();web=undefined;
+  await link.click();
+  function view(title){
+   return electron.evaluate(async(_,title)=>{
+    const contents=globalThis.testWindow.contentView.children.find(child=>child.webContents?.getTitle()===title)?.webContents;
+    return contents&&await contents.executeJavaScript("getComputedStyle(document.querySelector('h1')).color");
+   },title);
+  }
+  await until(async()=>await view('First original')==='rgb(1, 2, 3)');
+  assert.equal(await electron.evaluate(()=>globalThis.reads),1);
+  assert.equal(await electron.evaluate(()=>globalThis.resourceReads),2);
+  const [opened]=await host.evaluate(thread=>window.homerBrowserPreview.list(thread),threadId);
+  assert.equal(await electron.evaluate(async(_,{threadId,pageId})=>{
+   try{await globalThis.testPreview.execute({threadId,owner:'main:'+threadId},'read',{pageId,offset:0,length:80});return 'allowed';}
+   catch(error){return error.message;}
+  },{threadId,pageId:opened.id}),'preview_scope_denied');
+  await writeFile(file,html('Second original'));
+  await host.getByRole('button',{name:'查看源码'}).click();
+  await host.locator('[data-preview-text]').getByText('First original',{exact:false}).first().waitFor();
+  assert.equal(await electron.evaluate(()=>globalThis.reads),1,'source uses original loaded bytes');
+  await host.getByRole('tab',{name:/First original/}).click();
+  await host.getByRole('button',{name:'重新加载'}).click();
+  await until(async()=>await view('Second original')==='rgb(1, 2, 3)');
+  assert.equal(await electron.evaluate(()=>globalThis.reads),2,'refresh rereads the file exactly once');
+  const stale=await host.evaluate(input=>window.homerBrowserPreview.localHtmlSource(input),{threadId,pageId:opened.id,document:opened.document});
+  assert.equal(stale.error,'preview_document_changed');
+  await writeFile(file,Buffer.from([0,1,2]));
+  await host.getByRole('button',{name:'重新加载'}).click();
+  await host.getByRole('alert').filter({hasText:'此文件无法作为 HTML 预览'}).waitFor();
+  await host.getByRole('button',{name:'更多',exact:true}).click();
+  await host.getByRole('menuitem',{name:/在\s*(Finder|文件资源管理器|文件夹)\s*中显示/}).waitFor();
+  await host.keyboard.press('Escape');
+  await writeFile(file,html('Delayed original')+'<iframe src="http://127.0.0.1:'+oldFrame.address().port+'"></iframe>');
+  await host.getByRole('button',{name:'重新加载'}).click();
+  await until(()=>!!releaseFrame);
+  await rm(file);
+  await host.getByRole('button',{name:'重新加载'}).click();
+  const missing=host.getByRole('alert').filter({hasText:'找不到本地文件'});
+  await missing.waitFor();
+  releaseFrame();
+  await until(()=>electron.evaluate(()=>globalThis.testWindow.contentView.children
+   .some(child=>child.webContents?.getTitle()==='Delayed original'&&!child.webContents.isLoading())));
+  assert.equal(await missing.isVisible(),true,'old navigation cannot erase a newer file failure');
+  await writeFile(file,html('Keyboard original'));
+  await link.press('Enter');
+  await until(async()=>await view('Keyboard original')==='rgb(1, 2, 3)');
+  await electron.close();electron=undefined;
+  assert.deepEqual(await exit,{code:0,signal:null});
+  assert.equal(watchdogFired,false);
+ }finally{
+  clearTimeout(watchdog);
+  releaseFrame?.();oldFrame.closeAllConnections();await new Promise(resolve=>oldFrame.close(resolve));
+  if(electron)await electron.close();
+  if(web)await web.close();
+  await f.close();
+  await rm(scratch,{recursive:true,force:true});
+ }
 }

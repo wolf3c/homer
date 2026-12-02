@@ -90,6 +90,7 @@ async function fixture(args=['Homer','--test-profile','/synthetic/profile'],open
  }};
  modules['../homer/dist/preview-reference.js']=await import('../src/preview-reference.ts');
  modules['../homer/dist/browser-preview.js']=await import('../src/browser-preview.ts');
+ modules['../homer/dist/preview-local-html.js']=await import('../src/preview-local-html.ts');
  modules['./preview-pages.mjs']={registerPreviewScheme(){},createBrowserPreview(){return{close(){},expirePermissions(){},releaseAll(){},async execute(...args){if(native.previewExecute)return native.previewExecute(...args);throw Error('preview_unavailable');}};}};
  Object.assign(modules['../homer/scripts/desktop-profile.mjs'],{
   readMainComposerDraft:root=>native.mainDraft?.read(root),
@@ -834,7 +835,7 @@ const accountEvent=f=>({sender:f.windows[0].webContents,senderFrame:f.windows[0]
 const accountCall=(f,name,...args)=>f.handlers.get('homer:account:'+name)(accountEvent(f),...args);
 test('real account preload forwards one complete role payload and keeps other account methods zero-argument',async()=>{
  const exposed={},calls=[];
- vm.runInNewContext(readFileSync('packaging/electron/preload.cjs','utf8'),{process:{isMainFrame:true},require:()=>({contextBridge:{exposeInMainWorld:(name,value)=>exposed[name]=value},ipcRenderer:{invoke:async(...args)=>{calls.push(args);return {supported:true};},on(){},removeListener(){}}})});
+ vm.runInNewContext(readFileSync('packaging/electron/preload.cjs','utf8'),{document:{addEventListener(){}},process:{isMainFrame:true},require:()=>({contextBridge:{exposeInMainWorld:(name,value)=>exposed[name]=value},ipcRenderer:{invoke:async(...args)=>{calls.push(args);return {supported:true};},on(){},removeListener(){}}})});
  const api=exposed.homerDesktopAccount,roles={main:{model:'synthetic-main',effort:'high',serviceTier:null},worker:{model:'synthetic-worker',effort:'low',serviceTier:'priority'}};
  await api.applyCodex(roles);assert.deepEqual(calls.at(-1),['homer:account:applyCodex',roles]);
  await api.applyCodex();assert.deepEqual(calls.at(-1),['homer:account:applyCodex']);
@@ -1290,7 +1291,7 @@ test('a failed preference save cannot apply unsaved power changes',async()=>{
 });
 test('desktop power preload forwards fixed actions without exposing Electron events',async()=>{
  const exposed={},calls=[],listeners=new Map();
- vm.runInNewContext(readFileSync('packaging/electron/preload.cjs','utf8'),{process:{isMainFrame:true},require:()=>({contextBridge:{exposeInMainWorld:(name,api)=>exposed[name]=api},ipcRenderer:{invoke:async(...args)=>{calls.push(args);},on:(name,listener)=>listeners.set(name,listener),removeListener:(name,listener)=>{assert.equal(listeners.get(name),listener);listeners.delete(name);}}})});
+ vm.runInNewContext(readFileSync('packaging/electron/preload.cjs','utf8'),{document:{addEventListener(){}},process:{isMainFrame:true},require:()=>({contextBridge:{exposeInMainWorld:(name,api)=>exposed[name]=api},ipcRenderer:{invoke:async(...args)=>{calls.push(args);},on:(name,listener)=>listeners.set(name,listener),removeListener:(name,listener)=>{assert.equal(listeners.get(name),listener);listeners.delete(name);}}})});
  const api=exposed.homerDesktopPower;assert.ok(api);
  await api.state();await api.update({keepAwake:true});await api.authorize();
  assert.deepEqual(calls,[['homer:power:state'],['homer:power:update',{keepAwake:true}],['homer:power:authorize']]);
@@ -1411,7 +1412,7 @@ for(const state of ['detached','frame destroyed','contents destroyed','query','f
  await assert.rejects(()=>settingsReady(f,w,true),/desktop_settings_forbidden/);assert.equal(w.settingsMessages.length,0);
 });
 test('update preload exposes only zero-argument actions and removable event-free notifications',async()=>{
- const exposed={},calls=[],listeners=new Map();vm.runInNewContext(readFileSync('packaging/electron/preload.cjs','utf8'),{process:{isMainFrame:true},require:()=>({contextBridge:{exposeInMainWorld:(name,value)=>exposed[name]=value},ipcRenderer:{invoke:async(...args)=>{calls.push(args);return null;},on:(channel,fn)=>listeners.set(channel,fn),removeListener:(channel,fn)=>{assert.equal(listeners.get(channel),fn);listeners.delete(channel);}}})});
+ const exposed={},calls=[],listeners=new Map();vm.runInNewContext(readFileSync('packaging/electron/preload.cjs','utf8'),{document:{addEventListener(){}},process:{isMainFrame:true},require:()=>({contextBridge:{exposeInMainWorld:(name,value)=>exposed[name]=value},ipcRenderer:{invoke:async(...args)=>{calls.push(args);return null;},on:(channel,fn)=>listeners.set(channel,fn),removeListener:(channel,fn)=>{assert.equal(listeners.get(channel),fn);listeners.delete(channel);}}})});
  const api=exposed.homerDesktopUpdate;assert.deepEqual(Object.keys(api),['state','check','dismiss','restart','onChange']);let received;
  const off=api.onChange((...args)=>{received=args;});listeners.get('homer:update:changed')({sender:'private'},'ignored');assert.deepEqual(received,[]);off();off();assert.equal(listeners.size,0);assert.throws(()=>api.onChange(null),/desktop_update_callback/);
  for(const method of ['state','check','dismiss','restart']){await api[method]();await assert.rejects(api[method]('forbidden-url'),/desktop_permissions_arguments/);}
@@ -1451,7 +1452,7 @@ test('desktop appearance starts from the profile, persists before publishing and
 
 test('settings preload subscribes before readiness, strips IPC event and disposes exactly its listener',async()=>{
  const listeners=new Map(),calls=[],exposed={};const source=readFileSync('packaging/electron/preload.cjs','utf8');
- vm.runInNewContext(source,{process:{isMainFrame:true},require:()=>({contextBridge:{exposeInMainWorld:(name,api)=>exposed[name]=api},ipcRenderer:{on:(channel,listener)=>listeners.set(channel,listener),removeListener:(channel,listener)=>{assert.equal(listeners.get(channel),listener);listeners.delete(channel);},invoke:async(...args)=>{calls.push(args);assert.ok(listeners.has('homer:settings:open')||args[1]===false);}}})});
+ vm.runInNewContext(source,{document:{addEventListener(){}},process:{isMainFrame:true},require:()=>({contextBridge:{exposeInMainWorld:(name,api)=>exposed[name]=api},ipcRenderer:{on:(channel,listener)=>listeners.set(channel,listener),removeListener:(channel,listener)=>{assert.equal(listeners.get(channel),listener);listeners.delete(channel);},invoke:async(...args)=>{calls.push(args);assert.ok(listeners.has('homer:settings:open')||args[1]===false);}}})});
  assert.ok(exposed.homerDesktopSettings);const received=[];const off=exposed.homerDesktopSettings.onOpen((...args)=>received.push(args));assert.deepEqual(calls,[['homer:settings:ready',true]]);
  const listener=listeners.get('homer:settings:open');listener({sender:'private'},'ignored');listener({sender:'private'},'permissions');assert.deepEqual(received,[[],['permissions']]);
  await exposed.homerDesktopSettings.getVersion();assert.deepEqual(calls.at(-1),['homer:settings:version']);
@@ -1844,7 +1845,7 @@ test('capture preload exposes readiness and result subscription only on supporte
  const source=readFileSync('packaging/electron/preload.cjs','utf8');
  for(const [platform,isMainFrame] of [['darwin',true],['darwin',false],['win32',true],['win32',false],['linux',true]]){
   const exposed={},calls=[],listeners=new Map();
-  vm.runInNewContext(source,{process:{platform,isMainFrame},require:()=>({contextBridge:{exposeInMainWorld:(name,api)=>exposed[name]=api},ipcRenderer:{
+  vm.runInNewContext(source,{document:{addEventListener(){}},process:{platform,isMainFrame},require:()=>({contextBridge:{exposeInMainWorld:(name,api)=>exposed[name]=api},ipcRenderer:{
    invoke:async(...args)=>calls.push(args),on:(name,listener)=>listeners.set(name,listener),removeListener:(name,listener)=>{if(listeners.get(name)===listener)listeners.delete(name);},
   }})});
   const api=exposed.homerDesktopCapture;
@@ -1970,9 +1971,9 @@ for(const state of ['detached','destroyed','window replaced','frame replaced','n
 test('preload exposes fixed Promise methods and allowlisted settings tokens in the main frame',async()=>{
  const source=readFileSync('packaging/electron/preload.cjs','utf8');
  for(const isMainFrame of [true,false,undefined]){
-  const exposed=[],calls=[],userActivation={isActive:false};vm.runInNewContext(source,{process:{isMainFrame,platform:'linux'},navigator:{userActivation},require:name=>{assert.equal(name,'electron');return {contextBridge:{exposeInMainWorld:(...args)=>exposed.push(args)},ipcRenderer:{invoke:async(...args)=>{calls.push(args);return {synthetic:true};}}};}});
+  const exposed=[],calls=[],userActivation={isActive:false};vm.runInNewContext(source,{document:{addEventListener(){}},process:{isMainFrame,platform:'linux'},navigator:{userActivation},require:name=>{assert.equal(name,'electron');return {contextBridge:{exposeInMainWorld:(...args)=>exposed.push(args)},ipcRenderer:{invoke:async(...args)=>{calls.push(args);return {synthetic:true};}}};}});
   if(isMainFrame!==true){assert.equal(exposed.length,0);continue;}
-  assert.equal(exposed.length,11);
+  assert.equal(exposed.length,12);
   const nativeLink=exposed.find(([name])=>name==='homerElicitationLink')[1];
   const address='https://example.invalid/verify';
   assert.deepEqual(Object.keys(nativeLink),['confirm','open']);
@@ -1994,7 +1995,10 @@ test('preload exposes fixed Promise methods and allowlisted settings tokens in t
   await notifications.set('attention',false);
   assert.deepEqual(calls.at(-1),['homer:notification','set','attention',false]);
   const browser=exposed.find(([name])=>name==='homerBrowserPreview')[1];
-  assert.deepEqual(Object.keys(browser),['platform','more','onNativePointer','list','present','control','annotations','reply','locationGrants','revokeLocation','onChanged','onAnnotation','onShow','onLink']);
+  assert.deepEqual(Object.keys(browser),['platform','openLocalHtml','localHtmlSource','more','onNativePointer','list','present','control','annotations','reply','locationGrants','revokeLocation','onChanged','onAnnotation','onShow','onLink']);
+  await assert.rejects(browser.openLocalHtml({threadId:'thread',messageId:'message',destination:'/tmp/file.html'}),/preview_user_action_required/);
+  await browser.localHtmlSource({threadId:'thread',pageId:'fixture',document:1});
+  assert.deepEqual(calls.at(-1),['homer:preview:local-html-source',{threadId:'thread',pageId:'fixture',document:1}]);
   await assert.rejects(browser.more({action:'browser'}),/preview_user_action_required/);
   userActivation.isActive=true;await browser.more({action:'browser'});
   assert.deepEqual(calls.at(-1),['homer:preview:more',{action:'browser'}]);
@@ -2294,7 +2298,7 @@ const selectedNativeRoles={main:{model:'custom-model',effort:'medium',serviceTie
 const nativeModelAction=action=>action==='models'?nativeCatalog():{account:'chatgpt',connected:true,phase:'idle'};
 test('real preload and host forward live role settings to the running service without stopping or relaunching',async()=>{
  let applied;const f=await accountFixture({modelSource:'codex',nativeAction:(action,input)=>{if(action==='apply-models'){applied=input;return true;}return nativeModelAction(action);}}),exposed={};
- vm.runInNewContext(readFileSync('packaging/electron/preload.cjs','utf8'),{process:{isMainFrame:true},require:()=>({contextBridge:{exposeInMainWorld:(name,value)=>exposed[name]=value},ipcRenderer:{invoke:(channel,...args)=>f.handlers.get(channel)(accountEvent(f),...args),on(){},removeListener(){}}})});
+ vm.runInNewContext(readFileSync('packaging/electron/preload.cjs','utf8'),{document:{addEventListener(){}},process:{isMainFrame:true},require:()=>({contextBridge:{exposeInMainWorld:(name,value)=>exposed[name]=value},ipcRenderer:{invoke:(channel,...args)=>f.handlers.get(channel)(accountEvent(f),...args),on(){},removeListener(){}}})});
  await exposed.homerDesktopAccount.applyCodex(selectedNativeRoles);await f.tick();
  assert.deepEqual(applied,selectedNativeRoles);assert.equal(f.sent.length,0);assert.equal(f.messages.some(message=>message.message==='重启荷马？'),false);assert.equal(f.nativeCalls.some(call=>['source','relaunch'].includes(call[0])),false);
 });
@@ -2348,7 +2352,7 @@ test('native usage is a zero-argument read through the trusted desktop account b
  const usage={windows:[{remainingPercent:63,windowDurationMins:10080,resetsAt:null}],credits:{hasCredits:true,unlimited:false,balance:'25.50'}},actions=[];
  const f=await accountFixture({nativeAction:(action,input)=>{actions.push([action,input]);return usage;}});
  const exposed={},listeners=new Map(),changes=[];
- vm.runInNewContext(readFileSync('packaging/electron/preload.cjs','utf8'),{process:{isMainFrame:true},require:()=>({contextBridge:{exposeInMainWorld:(name,value)=>exposed[name]=value},ipcRenderer:{invoke:(channel,...args)=>f.handlers.get(channel)(accountEvent(f),...args),on:(channel,listener)=>listeners.set(channel,listener),removeListener:channel=>listeners.delete(channel)}})});
+ vm.runInNewContext(readFileSync('packaging/electron/preload.cjs','utf8'),{document:{addEventListener(){}},process:{isMainFrame:true},require:()=>({contextBridge:{exposeInMainWorld:(name,value)=>exposed[name]=value},ipcRenderer:{invoke:(channel,...args)=>f.handlers.get(channel)(accountEvent(f),...args),on:(channel,listener)=>listeners.set(channel,listener),removeListener:channel=>listeners.delete(channel)}})});
  const api=exposed.homerDesktopAccount,dispose=api.onChange(reason=>changes.push(reason));
  actions.length=0;
  assert.deepEqual(JSON.parse(JSON.stringify(await api.nativeUsage())),usage);

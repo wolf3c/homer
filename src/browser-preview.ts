@@ -1,7 +1,7 @@
 import type{PreviewAnnotation,PreviewSource,PreviewScreenshot}from'./preview-reference.js';
 
 // Page state is owned by Electron, annotation notes by the existing composer.
-export type BrowserPage={id:string;threadId:string;owner:string;url:string;title:string;document:number;control:'user'|'agent';locked?:boolean;agentAssigned?:boolean;source:PreviewSource;resource?:string;hasOriginal?:true;loading?:boolean;error?:string;fileError?:string;locationDenied?:true;locationApproval?:string};
+export type BrowserPage={id:string;threadId:string;owner:string;url:string;title:string;document:number;control:'user'|'agent';locked?:boolean;agentAssigned?:boolean;source:PreviewSource;resource?:string;hasOriginal?:true;localHtml?:true;loading?:boolean;error?:string;fileError?:string;locationDenied?:true;locationApproval?:string};
 export type PreviewLinkResult={page:BrowserPage}|{messageId:string;destination:string;title:string;resource?:string}|{attachment:{messageId:string;assetId:string;revision:number;resource?:string;sha256?:string;title:string}};
 export type BrowserAnnotationState={document:number;active:boolean;revision:number;epoch:number;notes:PreviewAnnotation[];focusId?:string;focusRequest?:string;historyNote?:PreviewAnnotation};
 export type BrowserCaptureImage={data:string;hash:string;width:number;height:number};
@@ -29,6 +29,8 @@ export function previewFileCanOpen(filename:string){
 }
 export type BrowserPreviewBridge={
  platform?:string;
+ openLocalHtml?(input:{threadId:string;messageId:string;destination:string;title:string}):Promise<BrowserPage>;
+ localHtmlSource?(input:{threadId:string;pageId:string;document:number}):Promise<{text:string;filename:string}|{error:string}>;
  more?(input:PreviewMoreAction):Promise<PreviewMoreResult>;
  onNativePointer?(listener:(pageId:string)=>void):()=>void;
  list(threadId:string):Promise<BrowserPage[]>;

@@ -54,7 +54,7 @@ class PatchPreviewBoundary extends Component<{children:ReactNode;fallback:ReactN
 }
 
 export type CanvasArtifact = {id:string;title:string;messageId:string;assetId:string;revision:number;sha256:string;size?:number;resource?:string;destination?:string;localOriginal?:true;sourceView?:true};
-type MessageFileTab={kind:'message-file';id:string;title:string;messageId:string;destination:string;reload:number;resource?:string;sourceView?:true};
+type MessageFileTab={kind:'message-file';id:string;title:string;messageId:string;destination:string;reload:number;resource?:string;sourceView?:true;nativeSource?:{pageId:string;document:number}};
 export type PreviewTab={kind:'task';id:string;title:string;task:import('../src/task-overview').OverviewTask}|CanvasArtifact|MessageFileTab|{kind:'schedules';id:'schedules';title:string}|{kind:'browser';id:string;title:string;page:BrowserPage};
 type LocalFileInfo=Extract<MessageFileInfo,{kind:'local'}>;
 const messageFileErrors:Record<string,string>={
@@ -189,7 +189,7 @@ export function CanvasPanel({tabs,activeId,scheduleContent,taskContent,threadId=
   const title='预览：'+(webSource?.title??tabs?.find(tab=>tab.id===selected)?.title??artifact?.title??'从对话中选择成果');
   const collapse=<button type="button" ref={collapseButton} className="canvas-collapse" aria-controls="canvas-panel" aria-expanded={true} aria-label="收起预览" title="收起预览" onClick={onClose}><PanelRight size={18} aria-hidden/></button>;
   const browser=tabs?.find(tab=>tab.id===selected&&'kind'in tab&&tab.kind==='browser');
-  const failedPage=browser&&'kind'in browser&&browser.kind==='browser'&&browser.page.fileError?browser.page:undefined;
+  const failedPage=browser&&'kind'in browser&&browser.kind==='browser'&&browser.page.fileError&&!browser.page.localHtml?browser.page:undefined;
   const local=failedPage?.source.kind==='message-file'
     ?{...failedPage.source,id:failedPage.id,reload:failedPage.document}
     :tabs?.find((tab):tab is MessageFileTab=>tab.id===selected&&'kind'in tab&&tab.kind==='message-file');
@@ -269,7 +269,13 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
   useEffect(()=>()=>transferAbort.current?.abort(),[canTransfer,local?.id,local?.reload,artifact?.id]);
   const downloadNotice=canTransfer?'':mobileDownloadNotice(file?.blob.size);
   const mobileTransferLimit=canTransfer?'文件超过手机即时预览上限。':'此交付版本超过手机传输上限，请在电脑端下载。';
-  function requestLocal(action:''|'/info',signal?:AbortSignal){
+  async function requestLocal(action:''|'/info',signal?:AbortSignal){
+    if(local?.nativeSource){
+      const result=await window.homerBrowserPreview?.localHtmlSource?.({threadId,...local.nativeSource});
+      if(!result||'error'in result)return new Response(JSON.stringify({error:result?.error??'preview_unavailable'}),{status:409});
+      return new Response(result.text,{headers:{'Content-Type':'text/html; charset=utf-8',
+        'Content-Disposition':"attachment; filename*=UTF-8''"+encodeURIComponent(result.filename)}});
+    }
     return connectionFetch('/api/preview/message-file'+action,{signal,method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({threadId,messageId:local!.messageId,destination:local!.destination,resource:local!.resource})});
   }
@@ -331,7 +337,7 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
       const response=pairedSelection?await requestPaired(controller.signal,connection,pairedHtmlReadEpoch):local?await requestLocal('',controller.signal):await connectionFetch(attachmentPath+(artifact?.resource?'/resource/'+encodeURIComponent(artifact.resource):''),{signal:controller.signal});
       if(!response.ok){
         const error=await fileResponseError(response);
-        if(!pairedSelection&&local&&(error==='file_type_or_size_denied'||error==='file_preview_unsupported')){
+        if(!pairedSelection&&local&&!local.nativeSource&&(error==='file_type_or_size_denied'||error==='file_preview_unsupported')){
           const info=await loadLocalInfo(controller.signal);
           if(info.kind==='local'){
             if(!controller.signal.aborted&&readerCurrent())setLocalInfo(info);
@@ -503,7 +509,7 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
   const fileFallback=!loading&&!readError&&(!!localInfo&&!file||!!file&&
     (!!mediaError||!(isPatch||isHtml||isMarkdown||isText||mediaKind||file.mime.startsWith('image/')||file.mime==='application/pdf')));
   useEffect(()=>{
-    if((!fileFallback&&readError?.code!=='artifact_path_denied')||!local||artifact||localInfo||!desktopMore)return;
+    if((!fileFallback&&readError?.code!=='artifact_path_denied')||!local||local.nativeSource||artifact||localInfo||!desktopMore)return;
     const controller=new AbortController(),epoch=generation.current;
     const current=()=>!controller.signal.aborted&&readerCurrent()&&epoch===generation.current;
     void loadLocalInfo(controller.signal).then(info=>{

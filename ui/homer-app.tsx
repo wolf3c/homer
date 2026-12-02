@@ -144,7 +144,7 @@ const rejectedFileSource=(error:string)=>['preview_source_mismatch','artifact_mi
 const MessageMarkdownLink:NonNullable<Components['a']>=({children,href,node})=>{
   const browser=useContext(BrowserPreviewContext);
   const destination=node?.properties.homerFileDestination;
-  if(typeof destination==='string')return <a href="#" onClick={event=>{
+  if(typeof destination==='string')return <a href="#" data-homer-local-html={isMessageFileLink(destination)&&/\.html?$/i.test(decodeMessageLink(destination)??'')?destination:undefined} onClick={event=>{
     event.preventDefault();
     if(event.isTrusted&&!event.metaKey&&!event.ctrlKey&&!event.shiftKey&&!event.altKey)browser.openLink(destination,event.currentTarget);
   }}>{children}</a>;
@@ -2639,14 +2639,14 @@ function HomerApp() {
       return {...old,tabs:tabs.some(tab=>tab.id===id)?tabs.map(tab=>tab.id===id&&(trigger||returnTo)?{...tab,...(trigger?{trigger,returnTo}:{returnTo})}:tab):[...tabs,{kind:'browser',id,title:page.title,page,trigger,returnTo}],activeId:id};
     });setCanvasOpen(true);
   }
-  function openLocalFile(messageId:string,destination:string,title:string,trigger?:HTMLElement,annotation?:{key:string;id:string;history?:PreviewRequest},resource?:string,sourceView?:true){
+  function openLocalFile(messageId:string,destination:string,title:string,trigger?:HTMLElement,annotation?:{key:string;id:string;history?:PreviewRequest},resource?:string,sourceView?:true,nativeSource?:{pageId:string;document:number}){
     claimPreviewOpen();
     const id=JSON.stringify(['message-file',messageId,destination,resource]);
     if(trigger)canvasTrigger.current=trigger;
     updatePreviewScope(true,id);setAnnotationFocus(annotation?{...annotation,nonce:crypto.randomUUID()}:undefined);if(!canvasOpen)captureAnchor();
     setPreviewTabs(old=>{
       const existing=old.tabs.find(tab=>tab.id===id);
-      const tab={kind:'message-file' as const,id,title,trigger,sourceView,returnTo:taskOrigin(trigger),messageId,destination,resource,reload:existing&&'kind'in existing&&existing.kind==='message-file'?existing.reload+1:0};
+      const tab={kind:'message-file' as const,id,title,trigger,sourceView,returnTo:taskOrigin(trigger),messageId,destination,resource,nativeSource,reload:existing&&'kind'in existing&&existing.kind==='message-file'?existing.reload+1:0};
       return {...old,tabs:existing?old.tabs.map(item=>item.id===id?tab:item):[...old.tabs,tab],activeId:id};
     });setCanvasOpen(true);
   }
@@ -2715,6 +2715,14 @@ function HomerApp() {
     canvasTrigger.current=trigger;
     if(local){
       const title=(decodeMessageLink(destination)??destination).split(/[\\/]/).pop()||destination;
+      const native=window.homerBrowserPreview.openLocalHtml;
+      if(native&&trigger.dataset.homerLocalHtml===destination){
+        const current=claimPreviewOpen();
+        void native({threadId:state.threadId,messageId,destination,title}).then(page=>{
+          if(current())showBrowser(page,undefined,false,returnTo,trigger);
+        },()=>{if(current())setPageNotice('桌面预览暂不可用，请重试。');});
+        return true;
+      }
       const existing=browser.pages.find(page=>page.source.kind==='message-file'&&page.source.messageId===messageId&&page.source.destination===destination);
       if(existing)requestBrowserPage(existing.source,page=>showBrowser(page,undefined,false,returnTo),undefined,()=>openLocalFile(messageId,destination,title,trigger));
       else openLocalFile(messageId,destination,title,trigger);
@@ -2726,7 +2734,7 @@ function HomerApp() {
   }
   function openBrowserSource(page:BrowserPage){
     const {source}=page;
-    if(source.kind==='message-file')openLocalFile(source.messageId,source.destination,source.title,undefined,undefined,source.resource,true);
+    if(source.kind==='message-file')openLocalFile(source.messageId,source.destination,source.title,undefined,undefined,source.resource,true,page.localHtml?{pageId:page.id,document:page.document}:undefined);
     else if(source.kind==='attachment')openArtifact({...source,id:JSON.stringify([source.messageId,source.assetId,source.revision]),sourceView:true});
   }
   function openBrowserReference(reference:PreviewRequest,id?:string,history=false,trigger?:HTMLElement,known?:CanvasArtifact){

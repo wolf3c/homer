@@ -327,3 +327,32 @@ for(const choice of ['允许本次操作','记住此站点','拒绝本次操作'
   assert.equal(actions.filter(entry=>entry.action==='location-decision').length,1);
  }finally{release();await f.close();}
 });
+
+test('desktop HTML reads the original and uses its directory for supported resources',async()=>{
+  const {readLocalHtml,readLocalHtmlResource}=await import('../src/preview-local-html.js');
+  const {mkdtemp,writeFile,symlink,rm}=await import('node:fs/promises');
+  const {tmpdir}=await import('node:os');
+  const {pathToFileURL}=await import('node:url');
+  const root=await mkdtemp(join(tmpdir(),'homer-local-html-'));
+  try{
+    const folder=join(root,'document');
+    mkdirSync(folder);
+    const html=join(folder,'document.html'),css=join(folder,'base.css'),outside=join(root,'outside.css');
+    await writeFile(html,'<h1>first</h1>');
+    await writeFile(css,'h1 { color: blue }');
+    await writeFile(outside,'body {}');
+    const initial=await readLocalHtml(pathToFileURL(html).href);
+    await writeFile(html,'<h1>second</h1>');
+    assert.equal(initial.bytes.toString(),'<h1>first</h1>');
+    assert.equal((await readLocalHtml(pathToFileURL(html).href)).bytes.toString(),'<h1>second</h1>');
+    assert.equal((await readLocalHtmlResource(initial.path,'base.css',()=>{})).mime,'text/css');
+    await assert.rejects(readLocalHtmlResource(initial.path,'../outside.css',()=>{}),/artifact_path_denied/);
+    await assert.rejects(readLocalHtmlResource(initial.path,'base.css',()=>{throw Error('artifact_path_denied');}),/artifact_path_denied/);
+    if(process.platform!=='win32'){
+      await symlink(outside,join(folder,'alias.css'));
+      await assert.rejects(readLocalHtmlResource(initial.path,'alias.css',()=>{}),/artifact_path_denied/);
+    }
+    await writeFile(html,Buffer.from([0,1,2]));
+    await assert.rejects(readLocalHtml(pathToFileURL(html).href),/file_preview_unsupported/);
+  }finally{await rm(root,{recursive:true,force:true});}
+});

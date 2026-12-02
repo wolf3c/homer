@@ -71,6 +71,7 @@ export function BrowserPreview({page,annotationDraft,onReference,enabled:referen
    })();
   });return off;
  },[page.id,key,annotationDraft]);
+ const fileUnavailable=!!page.localHtml&&!!page.fileError;
  useLayoutEffect(()=>{
   const bridge=window.homerBrowserPreview,node=viewport.current;if(!bridge||!node)return;
   let frame=0,disposed=false;
@@ -104,7 +105,7 @@ export function BrowserPreview({page,annotationDraft,onReference,enabled:referen
   if(morePopup?.parentElement)portals.observe(morePopup.parentElement,{attributes:true,attributeFilter:['style']});
   window.addEventListener('resize',schedule);window.addEventListener('scroll',schedule,true);
   return()=>{disposed=true;cancelAnimationFrame(frame);observer.disconnect();portals.disconnect();window.removeEventListener('resize',schedule);window.removeEventListener('scroll',schedule,true);};
- },[page.id,page.threadId,suspended,morePopup]);
+ },[page.id,page.threadId,suspended,fileUnavailable,morePopup]);
  useLayoutEffect(()=>()=>{void window.homerBrowserPreview?.present({pageId:page.id,threadId:page.threadId,revision:++layoutRevision,bounds:null}).catch(()=>{});},[page.id,page.threadId]);
  async function control(action:'takeover'|'back'|'forward'|'reload'){
   try{await window.homerBrowserPreview?.control({pageId:page.id,threadId:page.threadId,action});setNotice('');return true;}catch(e){setNotice(e instanceof Error?e.message:'网页操作未确认。');return false;}
@@ -125,8 +126,11 @@ export function BrowserPreview({page,annotationDraft,onReference,enabled:referen
  );
  const target={threadId:page.threadId,page:stamp};
  let items:PreviewMoreItem[]=[];
- if(locationBridge?.more&&!suspended&&!page.loading&&!page.error){
-  if(['http:','https:'].includes(url.protocol)&&!url.username&&!url.password)
+ if(locationBridge?.more&&!suspended&&!page.loading){
+  if(fileUnavailable&&page.hasOriginal&&page.source.kind==='message-file')
+   items=localMoreItems({...target,file:page.source},page.source.title,locationBridge.platform);
+  else if(page.error)items=[];
+  else if(['http:','https:'].includes(url.protocol)&&!url.username&&!url.password)
    items=[{label:'在默认浏览器中打开',input:{...target,action:'browser'}}];
   else if(url.hostname===page.id&&url.protocol==='homer-preview:'){
    const source=page.source;
@@ -192,7 +196,7 @@ export function BrowserPreview({page,annotationDraft,onReference,enabled:referen
  const grants=shown?.history?shown.grants:siteGrants;
  const siteButton=(canManage||settings)&&<button type="button" className="aui-button-icon" ref={locationButton} title="网站定位权限" aria-label="网站定位权限" aria-expanded={!!shown} aria-controls={shown?locationId:undefined} onClick={toggleLocation}><MapPin size={16} aria-hidden/></button>;
  return <div className="browser-preview" data-location-open={shown?'true':undefined}><PreviewToolbar title={page.title} detail={page.loading?domain+' · 加载中':domain} identityStart={siteButton} identityEnd={approval&&<button type="button" className="aui-button-icon browser-location-pending" title="查看定位审批" aria-label="查看定位审批" onClick={()=>{dismissLocation();onLocationApproval?.(approval);}}><Clock size={16} aria-hidden/><span>待审批</span></button>} leading={<>{([{action:'back',label:'后退',Icon:ArrowLeft},{action:'forward',label:'前进',Icon:ArrowRight},{action:'reload',label:'重新加载',Icon:RotateCw}]as const).map(({action,label,Icon})=><TooltipIconButton side="top" key={action} disabled={page.locked} aria-label={label} tooltip={label} onClick={()=>void control(action)}><Icon size={16} aria-hidden/></TooltipIconButton>)}</>}>
-  <AnnotationButton disabled={!enabled||page.loading||syncing||page.locked} aria-busy={syncing} active={active} aria-label="批注" tooltip={active?'退出网页批注':'选择网页元素批注'} onClick={()=>void control('takeover').then(ok=>{if(ok)setActive(value=>!value);})}/>
+  <AnnotationButton disabled={!enabled||fileUnavailable||page.loading||syncing||page.locked} aria-busy={syncing} active={active} aria-label="批注" tooltip={active?'退出网页批注':'选择网页元素批注'} onClick={()=>void control('takeover').then(ok=>{if(ok)setActive(value=>!value);})}/>
   {canViewSource&&<div className="canvas-source-location"><button type="button" onClick={()=>{if(isCurrent())onSourceView?.(page);}}>查看源码</button></div>}
   {items.length>0&&<PreviewMoreMenu key={JSON.stringify([page.id,page.document])} nativePageId={page.id} onPopup={setMorePopup} items={items} onAction={input=>{
    void runPreviewMore(input,()=>latest.current.isCurrent()&&latest.current.page.id===stamp.pageId&&latest.current.page.document===stamp.document,setNotice);
@@ -214,7 +218,7 @@ export function BrowserPreview({page,annotationDraft,onReference,enabled:referen
    {canManage&&<button type="button" ref={locationHistoryButton} onClick={()=>{locationPanel.current?.focus();updatePanel(shown.session,{history:true});}}>已记住的网站<ChevronRight size={14} aria-hidden/></button>}
   </footer>}
  </section>}
- {(notice||page.error)&&<p role="status" className="canvas-note">{notice||page.error}</p>}
+ {(notice||page.error)&&<p role={fileUnavailable?'alert':'status'} className="canvas-note">{notice||page.error}</p>}
  <div className="browser-preview-viewport" ref={viewport} aria-label="内置网页内容"><span className="sr-only" role="status">{page.locked?(page.error||"AI 正在操作此页"):""}</span>{suspended&&<p>关闭对话框后继续查看网页。</p>}</div></div>;
 }
 export function AttachmentBrowserPreview(props:Omit<Props,'page'>&{threadId:string;source:PreviewSource;onFileError?:(code:string)=>void}){

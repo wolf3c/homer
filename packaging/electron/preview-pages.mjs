@@ -1,6 +1,6 @@
 import{WebContentsView,session,protocol,shell,dialog}from'electron';
 import{constants,openSync,readSync,closeSync,fstatSync,readFileSync,writeFileSync,renameSync,lstatSync,realpathSync}from'node:fs';
-import{isAbsolute,join,posix}from'node:path';
+import{basename,isAbsolute,join,posix}from'node:path';
 import{createHash,randomUUID}from'node:crypto';
 import{previewAutomation}from'./preview-automation.mjs';
 
@@ -74,9 +74,10 @@ motion.addEventListener('change',hideHint);
 }
 
 export function registerPreviewScheme(){protocol.registerSchemesAsPrivileged([{scheme:'homer-preview',privileges:{standard:true,secure:true,supportFetchAPI:true}}]);}
-export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,uiCaller,fetchAttachment,fetchMessageFile,actOnMessageFile,fileCanOpen=()=>false,permissionFile,permissionEvent}){
+export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,uiCaller,fetchAttachment,fetchMessageFile,actOnMessageFile,readLocalHtml,readLocalHtmlResource,checkPreviewResourcePath,fileCanOpen=()=>false,permissionFile,permissionEvent}){
  const pages=new Map(),pending=new Map();let selected,cover,layoutFrame,layoutRevision=0;
  const locked=p=>!!p.lockTurn;
+ const canUseLocalHtml=(p,actor)=>!p.localHtml||p.agentAssigned&&!!actor.requestId&&p.claimRequest===actor.requestId;
  async function openFile(path,expected){
   if(!fileCanOpen(path))throw Error('preview_file_open_unsupported');
   const fd=openSync(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
@@ -120,7 +121,7 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
  const localSource=source=>source.kind==='message-file'||source.kind==='attachment';
  const localHtmlPolicy="default-src homer-preview: http: https: data: blob:; script-src 'unsafe-inline' 'unsafe-eval' homer-preview: http: https: data: blob:; style-src 'unsafe-inline' homer-preview: http: https:; connect-src http: https: ws: wss:; frame-src about: blob: http: https:; sandbox allow-scripts allow-forms";
  const preferences={session:browserSession,preload,sandbox:true,contextIsolation:true,nodeIntegration:false,webviewTag:false,backgroundThrottling:false};
- const publicPage=p=>({id:p.id,threadId:p.threadId,owner:p.owner,url:p.view.webContents.getURL(),title:(p.fileError?p.source.title:p.view.webContents.getTitle()||p.source.title).slice(0,500),document:p.document,control:p.control,locked:locked(p),agentAssigned:!!p.agentAssigned,source:p.source,loading:!!p.loading,...(p.resource?{resource:p.resource}:{}),...(p.hasOriginal?{hasOriginal:true}:{}),...(p.error?{error:p.error}:{}),...(p.fileError?{fileError:p.fileError}:{}),...(p.locationDenied?{locationDenied:true}:{}),...(p.locationApproval?{locationApproval:p.locationApproval}:{})});
+ const publicPage=p=>({id:p.id,threadId:p.threadId,owner:p.owner,url:p.view.webContents.getURL(),title:(p.fileError?p.source.title:p.view.webContents.getTitle()||p.source.title).slice(0,500),document:p.document,control:p.control,locked:locked(p),agentAssigned:!!p.agentAssigned,source:p.source,loading:!!p.loading,...(p.localHtml?{localHtml:true}:{}),...(p.resource?{resource:p.resource}:{}),...(p.hasOriginal||p.localHtml?.info?{hasOriginal:true}:{}),...(p.error?{error:p.error}:{}),...(p.fileError?{fileError:p.fileError}:{}),...(p.locationDenied?{locationDenied:true}:{}),...(p.locationApproval?{locationApproval:p.locationApproval}:{})});
  const changed=()=>{const w=window();if(w&&!w.isDestroyed())w.webContents.send('homer:preview:changed');};
  const page=id=>{const p=pages.get(id);if(!p||p.closed||p.view.webContents.isDestroyed())throw Error('preview_page_unavailable');return p;};
  const sendState=p=>p.view.webContents.send('homer:preview:annotation-state',{document:p.document,active:false,revision:0,epoch:0,notes:[],...p.annotations});
@@ -200,14 +201,14 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
   },15000);})]);}
   finally{clearTimeout(timer);}
  }
- function close(id){const p=pages.get(id);if(!p)return;p.closed=true;settle(p,'preview_page_unavailable');if(selected===id)selected=undefined;const w=window();if(w&&!w.isDestroyed())w.contentView.removeChildView(p.view);if(!p.view.webContents.isDestroyed())p.view.webContents.close();pages.delete(id);updateCover();changed();}
+ function close(id){const p=pages.get(id);if(!p)return;p.closed=true;p.localHtml?.abort?.abort();settle(p,'preview_page_unavailable');if(selected===id)selected=undefined;const w=window();if(w&&!w.isDestroyed())w.contentView.removeChildView(p.view);if(!p.view.webContents.isDestroyed())p.view.webContents.close();pages.delete(id);updateCover();changed();}
  function present(id,bounds){
   if(!bounds){if(selected===id){page(id).view.setVisible(false);selected=undefined;updateCover();}return;}
   const p=page(id),w=window();if(!w||w.isDestroyed())throw Error('preview_unavailable');
   const area=w.getContentBounds(),scale=w.webContents.getZoomFactor();const x=Math.max(0,Math.round(bounds.x*scale)),y=Math.max(0,Math.round(bounds.y*scale));
   const width=Math.max(0,Math.min(area.width-x,Math.round(bounds.width*scale))),height=Math.max(0,Math.min(area.height-y,Math.round(bounds.height*scale)));
   if(!width||!height)return present(id,null);
-  for(const other of pages.values())other.view.setVisible(other===p);
+  for(const other of pages.values())other.view.setVisible(other===p&&!(p.localHtml&&p.fileError));
   p.view.setBounds({x,y,width,height});selected=id;updateCover();
  }
  function make({threadId,owner,source,url},options={}){
@@ -222,11 +223,12 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
   const area=window().getContentBounds();view.setBounds({x:0,y:0,width:Math.max(320,area.width),height:Math.max(240,area.height)});view.setVisible(false);
   view.webContents.on('did-start-navigation',details=>{if(details.isMainFrame&&!details.isSameDocument){p.document++;p.loading=true;p.runtime=undefined;p.annotations=undefined;settle(p,'preview_document_changed');changed();}});
   view.webContents.on('did-finish-load',()=>{
+   if(p.localHtml)return;
    p.loading=false;if(!p.resultUnknown)p.error=undefined;changed();
   });
-  view.webContents.on('did-navigate-in-page',(_event,_url,isMainFrame)=>{if(isMainFrame){p.document++;p.annotations=undefined;settle(p,'preview_document_changed');if(p.runtime)sendState(p);changed();}});
+  view.webContents.on('did-navigate-in-page',(_event,_url,isMainFrame)=>{if(isMainFrame){if(p.localHtml?.fileDocument===p.document)p.localHtml.fileDocument=p.document+1;p.document++;p.annotations=undefined;settle(p,'preview_document_changed');if(p.runtime)sendState(p);changed();}});
   view.webContents.on('page-title-updated',()=>changed());
-  view.webContents.on('did-fail-load',(_,code,description,_url,isMainFrame)=>{if(isMainFrame&&code!==-3){p.loading=false;if(!p.resultUnknown)p.error=description;changed();}});
+  view.webContents.on('did-fail-load',(_,code,description,_url,isMainFrame)=>{if(!p.localHtml&&isMainFrame&&code!==-3){p.loading=false;if(!p.resultUnknown)p.error=description;changed();}});
   view.webContents.on('render-process-gone',()=>{if(!p.resultUnknown)p.error='网页进程已退出，请核对未完成操作后重新加载。';void release(p,true);settle(p,'preview_page_unavailable');changed();});
   view.webContents.once('destroyed',()=>close(id));
   view.webContents.setWindowOpenHandler(({url})=>{
@@ -248,6 +250,17 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
   });
   changed();return p;
  }
+ if(readLocalHtml)localSession.webRequest.onBeforeRequest({urls:['homer-preview://*/*']},(details,respond)=>{
+  try{
+   const address=new URL(details.url),p=pages.get(address.hostname);
+   const source=[...pages.values()].find(page=>page.view.webContents.id===details.webContentsId);
+   if(!p?.localHtml&&!source?.localHtml)return respond({});
+   const root='homer-preview://'+p?.id+'/local/index.html';
+   const main=details.frame&&details.frame===p?.view.webContents.mainFrame;
+   respond({cancel:!p?.localHtml||source!==p||!main||
+    (details.resourceType==='mainFrame'?details.url!==root:details.frame.url.split('#')[0]!==root)});
+  }catch{respond({cancel:true});}
+ });
  for(const previewSession of [browserSession,localSession])previewSession.protocol.handle('homer-preview',async request=>{
   try{
    const url=new URL(request.url),p=page(url.hostname),s=p.source;
@@ -256,6 +269,13 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
     if(!url.pathname.startsWith('/local/')||request.method!=='GET')return new Response(null,{status:403});
     const root='/local/'+(s.resource??'index.html');
     const document=p.document;
+    if(p.localHtml){
+     const resource=url.pathname===root?undefined:posix.relative('/local',url.pathname);
+     if(!p.localHtml.file)return new Response(null,{status:404});
+     const file=resource===undefined?p.localHtml.file:await localRead(p.localHtml.abort.signal,signal=>readLocalHtmlResource(p.localHtml.file.path,resource,signal));
+     if(p.closed||document!==p.document)return new Response(null,{status:410});
+     return new Response(new Uint8Array(file.bytes),{headers:{'Content-Type':file.mime,'Cache-Control':'no-store',...(file.mime.startsWith('text/html')?{'Content-Security-Policy':localHtmlPolicy}:{})}});
+    }
     const response=await fetchMessageFile(p.threadId,s,url.pathname===root?s.resource:posix.relative('/local',url.pathname),p.localPath).catch(()=>undefined);
     if(url.pathname!==root)return response?.ok
       ?new Response(response.body,{headers:{'Content-Type':response.headers.get('Content-Type')??'application/octet-stream'}})
@@ -359,7 +379,7 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
  });
  function currentMorePage(threadId,stamp){
   const p=page(stamp?.pageId);
-  if(p.id!==selected||p.threadId!==threadId||p.document!==stamp.document||p.loading||p.error)
+  if(p.id!==selected||p.threadId!==threadId||p.document!==stamp.document||p.loading||p.error&&!(p.localHtml?.info&&p.fileError))
    throw Error('preview_document_changed');
   return p;
  }
@@ -385,8 +405,18 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
    try{await shell.openExternal(address);}catch{throw Error('preview_system_open_failed');}
    return {requested:true};
   }
-  if(!['open','reveal','download'].includes(action)||p&&!atFileDocument(p,action!=='download'))throw Error('preview_document_changed');
+  if(!['open','reveal','download'].includes(action)||p&&!(p.localHtml?.info&&p.fileError)&&!atFileDocument(p,action!=='download'))throw Error('preview_document_changed');
   const source=p?.source;
+  if(p?.localHtml){
+   const file=p.localHtml.info;
+   if(!file||action==='download')throw Error('preview_system_action_unavailable');
+   const actual=lstatSync(file.path);
+   if(realpathSync.native(file.path)!==file.path||!actual.isFile()||actual.nlink!==1||actual.dev!==file.dev||actual.ino!==file.ino)
+    throw Error('artifact_path_denied');
+   if(action==='open'){checkPreviewResourcePath(file.path);return openFile(file.path,actual);}
+   shell.showItemInFolder(file.path);
+   return {requested:true};
+  }
   if(source?.kind==='message-file'||!p&&input.file){
    if(action==='download'||!actOnMessageFile)throw Error('preview_system_action_unavailable');
    const {messageId,destination,resource}=source??input.file;
@@ -412,6 +442,64 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
   guard();
   return {download:{filename:attachment.title,mime:response.headers.get('Content-Type')??'',bytes}};
  });
+ function readFailure(error){return /^[a-z_]{1,70}$/.test(error?.message??'')?error.message:'preview_unavailable';}
+ async function localRead(signal,read){
+  const deadline=AbortSignal.any([signal,AbortSignal.timeout(10000)]);
+  deadline.throwIfAborted();
+  let abort;
+  try{return await Promise.race([read(deadline),new Promise((_,reject)=>{
+   abort=()=>reject(deadline.reason);deadline.addEventListener('abort',abort,{once:true});
+  })]);}finally{deadline.removeEventListener('abort',abort);}
+ }
+ async function loadLocalHtml(p){
+  const local=p.localHtml;
+  local.abort?.abort();
+  const controller=new AbortController();
+  local.abort=controller;local.info=undefined;
+  p.loading=true;p.error=undefined;changed();
+  try{
+   const file=await localRead(controller.signal,signal=>readLocalHtml(p.source.destination,signal,info=>{if(!signal.aborted)local.info=info;}));
+   if(controller.signal.aborted||p.closed)return;
+   local.file=file;local.fileDocument=undefined;
+   p.fileError=undefined;
+   await p.view.webContents.loadURL('homer-preview://'+p.id+'/local/index.html');
+   if(!controller.signal.aborted&&!p.closed){
+    local.fileDocument=p.document;p.loading=false;changed();
+   }
+  }catch(error){
+   if(!controller.signal.aborted&&!p.closed){
+    local.file=undefined;
+    p.fileError=error?.name==='TimeoutError'?'preview_file_timeout':readFailure(error);
+    p.error=({preview_file_timeout:'本地文件读取超时，请重试。',artifact_missing:'找不到本地文件。恢复原路径后可以重试。',
+      artifact_path_denied:'本地文件访问受限。',artifact_changed:'文件在读取时发生变化，请重试。',
+      file_type_or_size_denied:'只能预览不超过 50 MiB 的普通文件。',file_preview_unsupported:'此文件无法作为 HTML 预览。',
+      message_file_path_unsupported:'当前系统不支持此本地文件路径。'})[p.fileError]??'本地文件读取失败，请重试。';
+    p.loading=false;p.view.setVisible(false);changed();
+   }
+  }
+ }
+ if(readLocalHtml){
+  ipcMain.handle('homer:preview:open-local-html',async(event,{threadId,messageId,destination,title}={})=>{
+   if(!uiCaller(event)||![threadId,messageId,destination].every(value=>typeof value==='string'&&value)||destination.length>16000)
+    throw Error('preview_sender_denied');
+   let p=[...pages.values()].find(item=>item.localHtml&&item.threadId===threadId&&item.source.messageId===messageId&&item.source.destination===destination);
+   if(!p){
+    const label=typeof title==='string'&&title?title.slice(0,500):basename(destination);
+    p=make({threadId,owner:'main:'+threadId,source:{kind:'message-file',messageId,destination,title:label}});
+    p.localHtml={};
+   }
+   if(!locked(p)&&!p.inFlight)void loadLocalHtml(p);
+   return publicPage(p);
+  });
+  ipcMain.handle('homer:preview:local-html-source',(event,input)=>{
+   if(!uiCaller(event))throw Error('preview_sender_denied');
+   const p=page(input?.pageId);
+   if(p.threadId!==input.threadId||!p.localHtml)throw Error('preview_scope_denied');
+   if(p.loading||p.document!==input.document||p.localHtml.fileDocument!==p.document)return {error:'preview_document_changed'};
+   const file=p.localHtml.file;
+   return file?{text:file.bytes.toString('utf8'),filename:file.filename}:{error:p.fileError??'preview_unavailable'};
+  });
+ }
  for(const method of ['list','present','control','annotations','reply','location-grants','revoke-location'])ipcMain.handle('homer:preview:'+method,async(event,input)=>{
   if(!uiCaller(event))throw Error('preview_sender_denied');
   if(method==='list')return [...pages.values()].filter(p=>p.threadId===input).map(publicPage);
@@ -438,7 +526,7 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
    if(a==='takeover'){p.control='user';await p.inFlight?.catch(()=>{});}
    else if(a==='back'&&p.view.webContents.navigationHistory.canGoBack())p.view.webContents.navigationHistory.goBack();
    else if(a==='forward'&&p.view.webContents.navigationHistory.canGoForward())p.view.webContents.navigationHistory.goForward();
-   else if(a==='reload')p.view.webContents.reload();
+   else if(a==='reload'){if(p.localHtml)void loadLocalHtml(p);else p.view.webContents.reload();}
    else if(!['back','forward'].includes(a))throw Error('preview_action_denied');
    changed();return;
   }
@@ -490,10 +578,15 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
   if(action==='open'){
    if(input.pageId){const p=page(input.pageId);if(p.threadId!==actor.threadId)throw Error('preview_scope_denied');
     if(input.claim?.url===p.view.webContents.getURL()&&actor.requestId&&p.claimRequest!==actor.requestId){if(p.inFlight||locked(p)||p.manualTurn===turn)throw Error('preview_page_busy');expirePermissions(p);p.agentAssigned=true;p.claimRequest=actor.requestId;p.owner=actor.owner;p.control='user';p.readTurn=undefined;p.taskPaused=false;p.annotations={...p.annotations,active:false};sendState(p);changed();}
-    if(p.owner!==actor.owner)throw Error('preview_scope_denied');return publicPage(p);}
+    if(p.owner!==actor.owner||!canUseLocalHtml(p,actor))throw Error('preview_scope_denied');return publicPage(p);}
    if(localSource(input.source)&&input.url)throw Error('preview_action_denied');
-   const existing=[...pages.values()].find(p=>p.threadId===actor.threadId&&p.owner===actor.owner&&p.resource===input.resource&&Object.keys(p.source).length===Object.keys(input.source).length&&Object.keys(p.source).every(key=>p.source[key]===input.source[key])&&(!input.url||input.url===p.openingUrl||input.url===p.view.webContents.getURL()));
-   if(existing){if(input.user&&input.source.kind==='message-file'&&!existing.loading&&!locked(existing)&&!existing.inFlight)existing.view.webContents.reload();return publicPage(existing);}
+   const existing=[...pages.values()].find(p=>(input.user||!p.localHtml)&&p.threadId===actor.threadId&&p.owner===actor.owner&&p.resource===input.resource&&Object.keys(p.source).length===Object.keys(input.source).length&&Object.keys(p.source).every(key=>p.source[key]===input.source[key])&&(!input.url||input.url===p.openingUrl||input.url===p.view.webContents.getURL()));
+   if(existing){
+    if(input.user&&input.source.kind==='message-file'&&!existing.loading&&!locked(existing)&&!existing.inFlight){
+     if(existing.localHtml)void loadLocalHtml(existing);else existing.view.webContents.reload();
+    }
+    return publicPage(existing);
+   }
    const p=make({...actor,source:input.source,url:input.url});if(!input.user)acquire(p,turn);p.agentAssigned=!input.user;p.loading=true;
    p.resource=input.resource;p.localPath=input.localPath;
    const target=input.url??(input.source.kind==='message-file'?'homer-preview://'+p.id+'/local/'+(input.source.resource??'index.html'):input.source.kind==='attachment'?'homer-preview://'+p.id+'/attachment/'+(p.resource??'index.html'):input.source.url);
@@ -513,7 +606,7 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
    }
    return;
   }
-  const p=page(input.pageId);if(p.threadId!==actor.threadId||p.owner!==actor.owner)throw Error('preview_scope_denied');
+  const p=page(input.pageId);if(p.threadId!==actor.threadId||p.owner!==actor.owner||!canUseLocalHtml(p,actor))throw Error('preview_scope_denied');
   if(action==='show'){
    if(input.control){
     if(!turn||p.releasing||p.lockTurn&&p.lockTurn!==turn||!p.agentAssigned)throw Error('preview_user_control');
@@ -543,7 +636,7 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
   const guard=()=>{if(p.closed||p.view.webContents.isDestroyed())throw Error('preview_page_unavailable');if(operation!==p.operation)throw Error('preview_result_unconfirmed');if(write&&(p.lockTurn!==turn||p.releasing||[...permissions.values()].some(request=>request.page===p)))throw Error('preview_user_control');if(document!==p.document)throw Error('preview_document_changed');};
   guard();p.busy=true;
   const work=(async()=>{
-   if(action==='read'){const result=await automation.read(p.view.webContents,input);guard();p.readTurn=turn;p.readDocument=document;const related=[...pages.values()].filter(other=>other!==p&&other.owner===actor.owner&&other.threadId===actor.threadId);return {...publicPage(p),...result,relatedPages:related.slice(0,20).map(other=>({pageId:other.id,url:other.view.webContents.getURL(),title:other.view.webContents.getTitle(),control:other.control})),relatedPagesTruncated:related.length>20};}
+   if(action==='read'){const result=await automation.read(p.view.webContents,input);guard();p.readTurn=turn;p.readDocument=document;const related=[...pages.values()].filter(other=>other!==p&&other.owner===actor.owner&&other.threadId===actor.threadId&&canUseLocalHtml(other,actor));return {...publicPage(p),...result,relatedPages:related.slice(0,20).map(other=>({pageId:other.id,url:other.view.webContents.getURL(),title:other.view.webContents.getTitle(),control:other.control})),relatedPagesTruncated:related.length>20};}
    if(action==='screenshot'){const image=await p.view.webContents.capturePage(undefined,{stayHidden:true});guard();return {...publicPage(p),mime:'image/png',data:image.toPNG().toString('base64')};}
    if(action==='act'){
     if(input.action==='click'&&input.requestLocationApproval===true&&actor.turnId)p.locationContext={requestId:actor.requestId,turnId:actor.turnId,runId:actor.runId};
