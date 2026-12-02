@@ -1279,7 +1279,26 @@ function createWindow(){
  contents.setWindowOpenHandler(({url})=>{void external(url).catch(()=>showError('链接未能打开，请核对系统浏览器后重试。'));return {action:'deny'};});
  contents.on('will-navigate',event=>{if(!owned(event.url))event.preventDefault();});
  contents.on('will-redirect',event=>{if(!owned(event.url))event.preventDefault();});
- contents.on('will-frame-navigate',event=>{if(!owned(event.url)&&!['about:blank','about:srcdoc'].includes(event.url))event.preventDefault();});
+ contents.on('will-frame-navigate',event=>{
+  const { url } = event;
+  if (owned(url) || ['about:blank', 'about:srcdoc'].includes(url)) return;
+  const viewerOrigin = 'chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai';
+  if (event.isMainFrame === false && url.startsWith(viewerOrigin + '/') &&
+      /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(url.slice(viewerOrigin.length + 1))) {
+    try {
+      const viewer = event.frame?.parent;
+      if (viewer?.url === viewerOrigin + '/index.html' && event.initiator === viewer) {
+        const embedder = viewer.parent;
+        const blobUrl = embedder?.url;
+        if (blobUrl?.startsWith('blob:') && owned(blobUrl) &&
+            embedder.parent === contents.mainFrame) return;
+      }
+    } catch {
+      // Reading a disposed Electron frame can throw. Reject below.
+    }
+  }
+  event.preventDefault();
+ });
  contents.on('will-attach-webview',event=>event.preventDefault());
  contents.on('render-process-gone',()=>{if(window?.webContents===contents){captureSubscriber=undefined;cancelDesktopCapture();}void showError('页面进程已退出。后台工作状态需要核对；不会自动重发消息或重启服务。');});
  const canWriteClipboard=(webContents,permission,details)=>{

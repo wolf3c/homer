@@ -67,6 +67,49 @@ Electron 45.0.0 隔离夹具证实，现有共享 Session 可在 `webRequest` �
 
 独立视图不给页面注入 App 通用桥，拒绝系统选件和跳出当前文档的导航。同网真机覆盖 iPhone 11 Pro（iOS 27.2.1）与 Pixel 8 Pro（Android 17，WebView 157.0.8103.50），两端加载两级相对 CSS、脚本、字体和图片，用户实点文件输入与相邻 HTML 链接均未触发系统选件或跳转。真实 TURN、其他系统权限、真机撤权与宿主换代、较低 iOS 及合并后重新签名的安装包仍待验证。[回归入口](../testing.md#配对手机-html-预览)
 
+## 桌面 PDF 预览黑屏修复方案
+
+**隔离源码候选已实现，独立代码复核通过。** 安装版 0.2.0 build 316（`7d20b691`）及当前源码都把 `application/pdf` 响应转为 Blob URL，再交给 Canvas 的 PDF iframe。本地原件经 `/api/preview/message-file`，固定附件经 `/api/media/…`。Electron 45.0.0 隔离对照中，首次进入同源 Blob 通过了 `owned()`。内置 PDF 阅读器随后由其 `index.html` 帧发起内容子帧导航，目标为该扩展的 `/<UUID>` 流地址。主窗口的 `will-frame-navigate` 拦住了这一步，导致阅读器背景已出现但页面像素缺失。原件和合成 PDF 都可复现。单独开启 `plugins` 或把合成 PDF 改为同源 HTTP iframe，仍会触发该拦截。 [Canvas 读取及渲染](../../ui/canvas-panel.tsx) · [主窗口导航规则](../../packaging/electron/main.mjs) · [Chromium PDF 帧与流](https://chromium.googlesource.com/chromium/src/+/23fc76e17b9d9596c4361ffb6c8a8b3ec69bfdcd/chrome/browser/pdf/mime_handler_stream_manager.h)
+
+### 最小代码改动
+
+只修改 `packaging/electron/main.mjs` 主窗口的现有 `will-frame-navigate` 回调。先复用 `owned(event.url)`、`about:blank`、`about:srcdoc` 的原有准入判断。对其余导航，仅接受下面这一种 Chromium 内部帧关系。以下为回调实现，沿用已存在的 `contents` 和 `owned()`。
+
+```js
+const { url } = event;
+if (owned(url) || ['about:blank', 'about:srcdoc'].includes(url)) return;
+const viewerOrigin = 'chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai';
+if (event.isMainFrame === false && url.startsWith(viewerOrigin + '/') &&
+    /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(url.slice(viewerOrigin.length + 1))) {
+  try {
+    const viewer = event.frame?.parent;
+    if (viewer?.url === viewerOrigin + '/index.html' && event.initiator === viewer) {
+      const embedder = viewer.parent;
+      const blobUrl = embedder?.url;
+      if (blobUrl?.startsWith('blob:') && owned(blobUrl) &&
+          embedder.parent === contents.mainFrame) return;
+    }
+  } catch {
+    // Reading a disposed Electron frame can throw. Reject below.
+  }
+}
+event.preventDefault();
+```
+
+先确认事件明确属于子帧，且目标精确匹配内置扩展地址和单段 UUID。仅对这些候选同步读取帧属性。父帧须是阅读器的已提交页面，发起帧须与父帧是同一个 Electron 帧对象，承载 Blob 的 iframe 须为当前 Homer 主帧的直接子帧。Electron 在帧已销毁时可能从 `parent` 或 `url` 抛错，读取异常、帧缺失或条件不符均走末尾的 `preventDefault()`。标识、流地址形状和层级来自锁定版本的实际轨迹，升级 Electron 时以真实像素回归复核。 [Electron 45 导航事件](https://github.com/electron/electron/blob/v45.0.0/docs/api/web-contents.md#event-will-frame-navigate) · [Electron 45 帧属性实现](https://github.com/electron/electron/blob/v45.0.0/shell/browser/api/electron_api_web_frame_main.cc)
+
+现有 CSP 的 `frame-src` 已允许 Canvas 的同源 Blob 进入 iframe。内部流的准入只在该主窗口回调判断。CSP、`will-navigate`、`will-redirect`、新窗口策略、IPC 和 API 来源检查均沿用现有规则。普通网页与 HTML 原生视图继续由各自的 WebContentsView 策略处理。本地 PDF 仍沿用 `#toolbar=0` 和系统打开入口，固定附件仍使用消息、版本及摘要核验和现有保存入口。改动集中在一个回调，无需新模块、配置、会话、阅读器依赖或协议。 [主页面 CSP](../../src/web-server.ts#L61) · [原生网页视图](../../packaging/electron/preview-pages.mjs)
+
+统一读取迁移只需继续把获准 PDF 字节和 MIME 交给 Canvas，通过现有同源 Blob 进入同一渲染链路。此修复可独立实施。迁移组合验收应确认新桌面直读路径仍显示 PDF，固定附件仍读指定版本。后续若确实改变承载帧或 URL 形状，应以新链路证据复核窄规则。
+
+### 验收
+
+1. **先复现再应用回调改动。** 用现有桌面壳测试直接调用产品注册的回调，覆盖事件边界。实际渲染用隔离候选包的主窗口和 Canvas，将一份可辨识的两页合成 PDF 分别从本地消息路径和固定附件打开。以首屏正文像素和滚动后第二页内容判定成功，并核对本地 PDF 隐藏工具栏、可用默认应用打开，固定附件读取及保存匹配指定版本和摘要。现有 Electron Preview 专项有自建 BrowserWindow 的夹具，若复用该夹具，需让验收运行真实主窗口回调。iframe 出现、`load` 回调和 HTTP 200 仅作定位证据。 [壳测试](../../tests/electron-shell.test.mjs) · [Electron 专项](../../tests/browser-preview.electron.test.mjs)
+2. **回归导航边界。** 保留普通同源子帧及既有 `about:` 分支，拒绝非同源子帧和原本被拒绝的跨源重定向。覆盖主帧标志为 true 或缺失、扩展 ID 或流路径不符，并断言这些目标无需读取帧属性。对严格匹配的候选覆盖非同源 Blob、父帧或发起帧不符、帧缺失以及帧属性抛错，断言都调用 `preventDefault()`。沿现有专项核对普通网页和本地 HTML 能打开。
+3. **记录平台结果。** 在产品支持的 macOS 与 Windows 候选安装包中，以隔离资料核对本地原件和固定附件的实际页面像素，记录 Electron 版本及正常退出状态。普通 Web、iOS 和 Android 不经过此 Electron 回调，该修复的验收结论仅覆盖实测桌面平台。
+
+macOS 隔离 Electron 45.0.0 的真实事件已验证严格帧条件可同时满足，原件和模拟本地、附件 iframe 形态的合成 PDF 恢复显示，普通跨源子帧仍被拦截，退出码为 0，`watchdog:false`。随后在 macOS 隔离 Electron 45.0.0 上接入产品回调、Canvas、宿主读盘及指定版本媒体路由。旧回调的首屏捕获复现黑屏。修复后，从本地消息链接和固定附件卡打开两页合成 PDF，均可看到首屏和滚动后的第二页，读取结果的 SHA-256 与输入相符。核对本地隐藏工具栏及默认应用交接的原件路径，系统调用由测试替身记录。固定附件下载与输入字节一致。Electron 正常退出，`watchdog:false`。现有本地 HTML 和网页专项冒烟均通过。定向桌面壳测试覆盖帧读取异常和既有导航边界，全部壳测试在当前环境通过 474 项，另 4 项运行时锁接管用例同样在基线失败。macOS、Windows 候选安装包、实际系统应用打开，以及与统一读取合入后的组合验证仍待完成。
+
 ## 本地文件统一使用当前原件
 
 **隔离源码候选，待独立复审及实机验收。** 所有本地文件使用同一套规则。打开或重读 Preview 时读取当前原件，「用默认软件打开」和文件夹定位都交给系统处理同一个原件路径。本地文件 Preview 不显示下载。系统交接后由用户和默认软件处理，Homer 无需跟踪外部编辑。原件修改或被安全替换后，重新打开时读取当前内容。文件移走、缺失或无法访问时沿用现有提示，不回退到旧快照。

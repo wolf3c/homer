@@ -2134,6 +2134,39 @@ test('shell starts one isolated bundled backend with sandbox and only the narrow
  f.handlers.get('will-download')(download,{getURLChain:()=>['http://127.0.0.1:56789/file','https://example.invalid/file'],setSaveDialogOptions(){throw Error('external_download_allowed');}});
  assert.equal(download.prevented,true);
 });
+test('shell admits only the built-in PDF content navigation under a Homer Blob iframe',async()=>{
+ const f=await fixture(),origin='http://127.0.0.1:56789',extension='chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai';
+ f.event({kind:'url',url:origin,desktopAccessToken:'a'.repeat(64)});await f.tick();
+ const {webContents}=f.windows[0],url=extension+'/01234567-89ab-cdef-0123-456789abcdef';
+ const embedder={url:'blob:'+origin+'/pdf#toolbar=0',parent:webContents.mainFrame};
+ const viewer={url:extension+'/index.html',parent:embedder};
+ const input={url,isMainFrame:false,frame:{parent:viewer},initiator:viewer};
+ const check=(overrides,blocked,name='will-frame-navigate')=>{
+  let calls=0;
+  const event=Object.defineProperties({...input,preventDefault(){calls++;}},Object.getOwnPropertyDescriptors(overrides));
+  webContents.emit(name,event);
+  assert.equal(calls,Number(blocked),JSON.stringify({name,url:event.url,isMainFrame:event.isMainFrame}));
+ };
+ const disposed=()=>{throw Error('disposed frame');};
+ let frameReads=0;
+ const unreadFrame={get frame(){frameReads++;return disposed();}};
+ check({},false);
+ for(const target of [origin,'about:blank','about:srcdoc',embedder.url]){
+  check(Object.defineProperties({url:target},Object.getOwnPropertyDescriptors(unreadFrame)),false);
+ }
+ for(const change of [{url:'https://elsewhere.invalid'},{url:url+'?x=1'},{url:url+'/extra'},
+  {url:url.replace('chrome-extension://','chrome-extension://other')},{isMainFrame:true},{isMainFrame:undefined}]){
+  check(Object.defineProperties(change,Object.getOwnPropertyDescriptors(unreadFrame)),true);
+ }
+ assert.equal(frameReads,0);
+ for(const change of [{frame:null},{frame:{get parent(){return disposed();}}},unreadFrame,{initiator:{...viewer}}])check(change,true);
+ for(const parent of [{...viewer,url:extension+'/other.html'},{...viewer,get url(){return disposed();}},
+  {...viewer,get parent(){return disposed();}},{...viewer,parent:{...embedder,get url(){return disposed();}}},
+  {...viewer,parent:{...embedder,url:'blob:https://elsewhere.invalid/pdf'}},{...viewer,parent:{...embedder,parent:{}}}]){
+  check({frame:{parent},initiator:parent},true);
+ }
+ check(unreadFrame,true,'will-redirect');
+});
 // Each case changes one otherwise-valid input to catch an independently missing guard.
 const clipboardOrigin='http://127.0.0.1:56789',clipboardRoot=clipboardOrigin+'/';
 function clipboardInput(f){return {webContents:f.windows[0].webContents,permission:'clipboard-sanitized-write',requestingOrigin:clipboardOrigin,details:{isMainFrame:true,requestingUrl:clipboardRoot}};}
