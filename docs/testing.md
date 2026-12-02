@@ -906,6 +906,18 @@ node scripts/test.mjs --browser
 
 可单独执行 `HISTORY_FOLLOWUP_BUILD=/absolute/isolated-web-build HOMER_BROWSER_EVIDENCE=/absolute/evidence node tests/preview-toggle.browser.mjs`。用 1440／768／700／699／390／320 CSS px 的独立 Chrome 页面检查 Preview 收起、键盘焦点、标签恢复，以及顶栏角标显示、去重、关闭、会话标识保护和可访问名称。1440 与 390 CSS px 另核对 `99` 和 `99+`。截图与退出回执位于证据目录下的 `preview-toggle/`。
 
+## 2026-12-02 历史桥原生图片请求
+
+在隔离源码目录使用 Node 22.22.0 执行：
+
+```sh
+node --import ./tests/fixtures/synthetic-home.mjs --import tsx --test tests/native-history-bridge.test.ts tests/native-image-output-contract.test.ts tests/markdown-resources.test.ts
+```
+
+桥、原生图片文件和 Markdown 图片读取共 41 项通过。两条图片路由在原实现复现 404，修复后覆盖原始请求字节、上游状态、请求 ID、非法路径及调用者拒绝、连接丢失只派发一次，并回归现有 HTTP/SSE、WebSocket 和模型列表。
+
+以固定版 Codex `0.171.0-alpha.7` 的官方 [合成 ChatGPT 登录](https://github.com/openai/codex/blob/rust-v0.171.0-alpha.7/codex-rs/app-server/tests/common/auth_fixtures.rs) 和 [Code Mode 图片夹具](https://github.com/openai/codex/blob/rust-v0.171.0-alpha.7/codex-rs/app-server/tests/suite/v2/imagegen_extension.rs#L1012) 为基础，在独立 HOME／CODEX_HOME 启动 App Server。用合成 WebSocket 426 触发 HTTP，`openai_base_url` 指向回环历史桥，测试 dispatcher 禁止外连。生成和附图编辑各发出一次 POST，合成 PNG 与原生完成项落盘字节、Homer 引擎接收和合成消息原件读取一致。模拟上游丢回包时，Codex 收到桥返回的 502 后重试，共发出 5 次请求，图片项最终失败且无文件。真实套餐、工作区路由及安装版界面未验。
+
 ## 2026-11-26 历史兼容代理固定引擎复核
 
 使用 macOS arm64 Homer 0.1.26（build 314，包源码 `a5462d518590`）随包 Codex **0.171.0-alpha.7**，引擎 SHA-256 `4e37dbc4dcad2aa285e1d246823e0466ea62171a8dbd6d1684d77e9da3abcb2e` 与清单一致。Node 22.22.0，独立 HOME、CODEX_HOME、工作目录和临时目录，使用合成凭据及回环 Responses。桥的回环上游由测试接管，HTTP dispatcher 禁止真实网络。未读取日常账号和会话，未调用真实模型。

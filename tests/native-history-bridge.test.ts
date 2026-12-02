@@ -46,6 +46,42 @@ test('loopback bridge forwards only native endpoints, streams unchanged, and has
  await assert.rejects(fetch(bridge.baseUrl+'/responses'));
 });
 
+for(const [route,body,status,reply] of [
+ ['/images/generations','{ "prompt": "paint a blue whale", "model": "gpt-image-2" }',200,'{"created":1,"data":[{"b64_json":"cG5n"}]}'],
+ ['/images/edits','{ "prompt": "add a red hat", "images": [{"image_url":"data:image/png;base64,Zm9v"}] }',429,'{"error":{"code":"synthetic_limit"}}'],
+] as const)test(`native bridge forwards POST ${route} with unchanged payload and upstream status`,async t=>{
+ const dispatcher=new MockAgent();Object.assign(dispatcher,{destroy:()=>dispatcher.close()});dispatcher.disableNetConnect();
+ const headers={authorization:'Bearer synthetic-test-only','content-type':'application/json','x-codex-turn-id':'synthetic-turn'};
+ dispatcher.get('https://chatgpt.com').intercept({path:'/backend-api/codex'+route,method:'POST',body:received=>String(received)===body,headers})
+  .reply(status,reply,{headers:{'content-type':'application/json','x-codex-imagegen-request-id':'synthetic-image-request'}});
+ const bridge=await bridgeModule.nativeHistoryBridge({},dispatcher);
+ t.after(()=>bridge.close());
+ const response=await fetch(bridge.baseUrl+route,{method:'POST',headers,body});
+ assert.equal(response.status,status);
+ assert.equal(response.headers.get('x-codex-imagegen-request-id'),'synthetic-image-request');
+ assert.equal(await response.text(),reply);
+ dispatcher.assertNoPendingInterceptors();
+});
+
+test('native image bridge rejects other routes and callers and does not replay a lost response',async t=>{
+ const dispatcher=new MockAgent({enableCallHistory:true});Object.assign(dispatcher,{destroy:()=>dispatcher.close()});dispatcher.disableNetConnect();
+ dispatcher.get('https://chatgpt.com').intercept({path:'/backend-api/codex/images/generations',method:'POST'})
+  .replyWithError(Error('synthetic connection lost')).persist();
+ const bridge=await bridgeModule.nativeHistoryBridge({},dispatcher);
+ t.after(()=>bridge.close());
+ const headers={authorization:'Bearer synthetic-test-only'};
+ const post={method:'POST',headers,body:'{"prompt":"synthetic"}'};
+ const path=bridge.baseUrl+'/images/generations';
+ for(const url of [bridge.baseUrl+'/images/another',path+'?unexpected=true'])assert.equal((await fetch(url,post)).status,404);
+ assert.equal((await fetch(path,{headers})).status,404);
+ assert.equal((await fetch(path,{...post,headers:{}})).status,401);
+ assert.equal((await fetch(path,{...post,headers:{...headers,origin:'https://example.invalid'}})).status,403);
+ assert.equal((await fetch(path,{...post,headers:{...headers,'content-encoding':'gzip'}})).status,415);
+ assert.equal(dispatcher.getCallHistory()!.calls().length,0);
+ assert.equal((await fetch(path,post)).status,502);
+ assert.equal(dispatcher.getCallHistory()!.calls().length,1);
+});
+
 for(const protocol of ['http','socks5'])test(`native history forwarding retains ${protocol} ALL_PROXY without direct fallback`,async()=>{
  let contacted=false;
  const proxy=createServer(socket=>socket.once('data',chunk=>{contacted=true;if(protocol==='http')assert.match(chunk.toString(),/^CONNECT chatgpt.com:443 /);else assert.equal(chunk[0],5);socket.end(protocol==='http'?'HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n':Buffer.from([5,255]));}));

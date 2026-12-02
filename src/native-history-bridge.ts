@@ -43,20 +43,24 @@ export async function nativeHistoryBridge(proxy:NodeJS.ProcessEnv,dispatcher?:Di
   try{
    const url=new URL(req.url??'/','http://127.0.0.1');
    const responses=req.method==='POST'&&url.pathname==='/responses'&&!url.search;
+   const image=req.method==='POST'&&(req.url==='/images/generations'||req.url==='/images/edits');
    const models=req.method==='GET'&&url.pathname==='/models'&&[...url.searchParams.keys()].every(key=>key==='client_version');
    if(req.headers.origin||req.headers['sec-fetch-site']){res.writeHead(403).end();return;}
-   if(!responses&&!models){res.writeHead(req.method==='GET'&&url.pathname==='/responses'?426:404).end();return;}
+   if(!responses&&!image&&!models){res.writeHead(req.method==='GET'&&url.pathname==='/responses'?426:404).end();return;}
    const failure=denied(req);if(failure){res.writeHead(failure).end();return;}
-   let body:string|undefined;
-   if(responses){
+   let body:string|Buffer|undefined;
+   if(responses||image){
     if(req.headers['content-encoding']){res.writeHead(415).end();return;}
     const chunks:Buffer[]=[];let size=0;
     for await(const chunk of req){size+=chunk.length;if(size>maxBytes){res.writeHead(413).end();return;}chunks.push(chunk);}
-    try{const data=JSON.parse(Buffer.concat(chunks).toString('utf8'));if(!Array.isArray(data.input))throw Error();data.input=nativeHistoryInput(data.input);body=JSON.stringify(data);}catch{res.writeHead(400).end();return;}
+    body=Buffer.concat(chunks);
+    if(responses){
+     try{const data=JSON.parse(body.toString('utf8'));if(!Array.isArray(data.input))throw Error();data.input=nativeHistoryInput(data.input);body=JSON.stringify(data);}catch{res.writeHead(400).end();return;}
+    }
    }
    const headers=forwardedHeaders(req.headers);
    const upstream=await request('https://chatgpt.com/backend-api/codex'+url.pathname+url.search,{
-    method:responses?'POST':'GET',headers,body,dispatcher:client,signal:abort.signal,bodyTimeout:0,
+    method:models?'GET':'POST',headers,body,dispatcher:client,signal:abort.signal,bodyTimeout:0,
    });
    const responseHeaders={...upstream.headers};delete responseHeaders['transfer-encoding'];delete responseHeaders.connection;
    res.writeHead(upstream.statusCode,responseHeaders);await pipeline(upstream.body,res);

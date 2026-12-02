@@ -197,6 +197,12 @@ HTTP／HTTPS 代理使用直接依赖 `https-proxy-agent@7.0.6`，SOCKS 使用 `
 
 实现参考 [Cindy 的握手与错误语义](https://github.com/makecindy/cindy/blob/19184428ffbb6ec25d143050af4568a85deae68c/packages/anthropic-compat-proxy/src/server.ts) 与[完整消息转换边界](https://github.com/makecindy/cindy/blob/6afea2c125a2a087a432bcd6d226e2a776586875/packages/anthropic-compat-proxy/src/websocket-message-transform.ts)，使用已有 ws 处理帧和分片。没有移植其路由注册、握手缓存、回探或附件外置体系。
 
+### 原生图片请求（2026-12-02）
+
+恢复会话的内建生图曾在本机历史桥收到空响应体 404。现有桥在源码中接通 `POST /images/generations` 和 `POST /images/edits`，复用现有回环校验、代理、取消和 64 MiB 请求体限制，将原始 JSON 转发到固定 Codex 上游，保留上游状态和请求 ID。桥每次收到一个请求只向上游派发一次，Homer 会员媒体继续经过会员网关。
+
+固定 Codex `0.171.0-alpha.7` 合成验证了内建工具、生成和编辑的出站请求、完成项、PNG 落盘和 Homer 消息读取。丢回包时，Codex 原生客户端在该样本中共发起 5 次请求。真实套餐、安装版和撤桥后的候选引擎直连仍待验。 [定向验收](../testing.md#2026-12-02-历史桥原生图片请求) · [实现](../../src/native-history-bridge.ts)
+
 ### 历史兼容代理复核（2026-11-26）
 
 **保留当前桥接条件。** Homer 0.1.26（build 314）随包 Codex 0.171.0-alpha.7 已能同来源原 ID 恢复、跨来源 fork 并继承历史。切回 OpenAI 时，原生请求仍携带会员来源的明文 `reasoning.content`。按历史拒绝规则构造的回环上游对直连返回 HTTP 400。同一历史经桥转换为助手消息后续聊成功。这一差异也出现在未分支的旧式混合历史样本。实验经过、出站断言及未验范围见[固定引擎复核记录](../testing.md#2026-11-26-历史兼容代理固定引擎复核)。

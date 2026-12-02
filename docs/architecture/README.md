@@ -52,6 +52,8 @@
 
 2026-11-24 [ChatGPT 套餐](account-and-model-connection.md#chatgpt-套餐额度2026-11-23)已在源码复用同一次额度读取展示积分。定向合成回归和隔离宽窄屏验证通过；真实账号与安装版待验。
 
+2026-12-02 [历史桥的原生图片请求](account-and-model-connection.md#原生图片请求2026-12-02)已接入源码并通过独立复审。固定版合成回环验证生成、编辑、落盘和 Homer 消息读取。真实套餐和安装版待验。
+
 2026-11-26 [ChatGPT 恢复会话的历史兼容代理](account-and-model-connection.md#历史兼容代理复核2026-11-26)已用随包固定 Codex 回环复核。原生 fork 保留混合历史中的异源明文推理，继续沿用现有桥接条件。真实套餐路由和异源密文可读性待验。
 
 2026-11-27 [主 Agent 异步压缩方案](account-and-model-connection.md#主-agent-异步压缩方案2026-11-27)已接入源码，默认限定 ChatGPT 套餐 Main 根会话。固定引擎回环已验证后台 HTTP 压缩与前台 WebSocket 并行、密文回放、冷恢复和前台 HTTP 降级；真实套餐路由与正式候选待验。
