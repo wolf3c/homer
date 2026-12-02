@@ -251,16 +251,25 @@ function QuoteSource({quote,index}:{quote:MessageQuote;index:number}){
   locate(quote);
  }}><span className="annotation-clip" data-slot="quote-block-text">{quote.text}</span></a>;
 }
-function MessageQuotes({quotes}:{quotes:AnnotatedQuote[]}){
+function MessageQuotes({quotes,inBubble=false}:{quotes:AnnotatedQuote[];inBubble?:boolean}){
  const locate=useContext(QuoteNavigationContext);
  const blocks:ReactNode[]=[];
  const icon=<MessageCirclePlus size={15} aria-hidden/>;
  for(let i=0;i<quotes.length;){
   const start=i,quote=quotes[i++];
   if(quote.whole===true){
-   blocks.push(<Fragment key={start}><ReferenceCard summary={{icon,title:quote.text,subtitle:'消息引用',
-    open:{'aria-label':'查看引用 '+(start+1)+' 的原消息',onClick:()=>locate(quote)}}}/>
-    {quote.annotation&&<p className="web-annotation-comment">{quote.annotation}</p>}</Fragment>);
+   while(inBubble&&quotes[i]?.whole===true)i++;
+   const multiple=i>start+1;
+   const cards=quotes.slice(start,i).map((note,index)=>{
+    const key=start+index;
+    const card=<ReferenceCard key={key} summary={{icon,title:note.text,subtitle:'消息引用',
+     open:{'aria-label':'查看引用 '+(key+1)+' 的原消息',onClick:()=>locate(note)}}}/>;
+    if(!note.annotation)return card;
+    const comment=<p className="web-annotation-comment">{note.annotation}</p>;
+    return multiple?<div key={key} className="message-reference-item">{card}{comment}</div>
+     :<Fragment key={key}>{card}{comment}</Fragment>;
+   });
+   blocks.push(multiple?<div key={start} className="message-reference-strip" role="region" aria-label="消息引用" tabIndex={0}>{cards}</div>:cards[0]);
    continue;
   }
   while(i<quotes.length&&quotes[i].whole!==true&&quotes[i].messageId===quote.messageId)i++;
@@ -306,7 +315,7 @@ function UserMessage() {
     {channelSource&&<p className="message-source-label">{channelName+'@'+channelSource.entryLabel}</p>}
     {scheduleReference&&<ScheduleChip value={scheduleReference} onOpen={openSchedule&& (trigger=>openSchedule(scheduleReference.scheduleId,trigger))}/>}
     {original?.taskReference&&<TaskReferenceSource reference={original.taskReference}/>}
-    <MessageQuotes quotes={quotes}/>
+    <MessageQuotes quotes={quotes} inBubble={!interaction}/>
     <MediaAttachments media={(metadata.media as MediaView[])??[]} messageId={String(metadata.messageId)} references={referencesOf(metadata as {resourceReference?:ResourceReference;resourceReferences?:ResourceReference[]})} hideScreenshotDetails/>
     {interaction?<CompletedInteractionCard item={interaction}/>:hasText&&<div data-aui-quote-selectable><MessagePrimitive.Parts components={{ Text: Markdown }} /></div>}
     {metadata.inputState==='uncertain'&&<p className="message-state">接收或结束结果待核实，未自动重跑</p>}

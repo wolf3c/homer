@@ -66,3 +66,27 @@ test('message fragments keep adjacent notes together and whole quotes split the 
  assert.equal(tree.find(n=>n.type==='p').props.children,quotes[2].annotation);
  assert.deepEqual(quotes,before);
 });
+
+test('a message bubble groups only adjacent whole references and keeps their actions and comments',()=>{
+ const navigations=[];
+ const render=component('ui/homer-app.tsx','MessageQuotes',{Fragment,useContext:()=>q=>navigations.push(q),QuoteNavigationContext:{},ReferenceCard,QuoteSource:'quote-source',AnnotationCard:'annotation-card',MessageCirclePlus:'svg'});
+ const whole={messageId:'a',text:'整条原文',whole:true,annotation:''};
+ const comment={...whole,messageId:'b',annotation:'保留整条批注'};
+ const excerpt={messageId:'a',text:'片段',annotation:'片段批注'};
+ const quotes=[whole,comment,excerpt,whole];
+ const tree=nodes(render({quotes,inBubble:true}));
+ const rows=tree.filter(n=>n.props?.role==='region');
+ assert.equal(rows.length,1);
+ assert.equal(rows[0].props.tabIndex,0);
+ const cards=nodes(rows[0]).filter(n=>n.type==='button');
+ assert.deepEqual(cards.map(card=>card.props['aria-label']),['查看引用 1 的原消息','查看引用 2 的原消息']);
+ cards[1].props.onClick();
+ assert.deepEqual(navigations,[comment]);
+ const annotatedCard=nodes(rows[0].props.children[1]);
+ assert.ok(annotatedCard.some(n=>n.type==='button'&&n.props['aria-label']===cards[1].props['aria-label']));
+ assert.equal(annotatedCard.find(n=>n.type==='p')?.props.children,comment.annotation);
+ assert.equal(tree.find(n=>n.type==='annotation-card')?.props.rows[0].comment,excerpt.annotation);
+ assert.deepEqual(tree.filter(n=>n.type==='button').map(n=>n.props['aria-label']),['查看引用 1 的原消息','查看引用 2 的原消息','查看引用 4 的原消息']);
+ assert.ok(!nodes(render({quotes})).some(n=>n.props?.role==='region'));
+ assert.ok(!nodes(render({quotes:[whole],inBubble:true})).some(n=>n.props?.role==='region'));
+});
