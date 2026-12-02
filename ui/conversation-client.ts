@@ -24,7 +24,7 @@ function sameQuoteContent(a:readonly AnnotatedQuote[],b:readonly AnnotatedQuote[
  return JSON.stringify(protocolQuotes(a).map(quoteContent))===JSON.stringify(protocolQuotes(b).map(quoteContent));
 }
 export function singleComposerDraft(draft:ComposerDraft):ComposerDraft&{notice?:string}{return draft;}
-export type UnconfirmedInput={input:ConversationInput;taskScope?:string;target?:{messageId:string;generationId:string};draft?:{
+export type UnconfirmedInput={input:ConversationInput;taskScope?:string;pauseId?:string;resumeRejected?:true;target?:{messageId:string;generationId:string};draft?:{
   clearedRequestId:string;attachments:NonNullable<ComposerDraft['attachments']>;quotes:QuoteDraft[];contextOrder:string[];
   resources:Pick<import('./annotation-draft.js').AnnotationDraftState,'htmlMetadata'|'imageAssets'>;
 }};

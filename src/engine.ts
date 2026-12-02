@@ -121,6 +121,7 @@ export type EngineLike = {
     text: string,
     options?: {
       cwd?:string;
+      // Called synchronously immediately before sending native turn/start.
       beforeStart?: () => void;
       onStarted?: (id: string, timing?: TurnTimingEvidence) => void;
       images?:EngineImage[];
@@ -1300,7 +1301,12 @@ export class CodexEngine extends EventEmitter implements EngineLike {
     this.preparation=undefined;
     return this.closeProcess();
   }
-  private async closeProcess(): Promise<boolean> {
+  private processClose?:Promise<boolean>;
+  private closeProcess():Promise<boolean>{
+    // A preparation restart and an external stop can own the same child.
+    return this.processClose??=this.closeProcessOwned().finally(()=>{this.processClose=undefined;});
+  }
+  private async closeProcessOwned(): Promise<boolean> {
     this.closing = true;
     if(this.backgroundTimer){clearTimeout(this.backgroundTimer);this.backgroundTimer=undefined;}
     this.fail(new Error("engine_closed"));

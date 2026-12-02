@@ -508,7 +508,7 @@ test('a scheduled native start with unknown outcome is not offered again after r
     });
     await f.app.start();await f.app.message('Schedule a reminder','unknown-start-source');
     const peer=f.engines[0]!;
-    t.mock.method(peer,'turn',async()=>{attempts++;throw Error('synthetic_native_start_outcome_unknown');});
+    t.mock.method(peer,'turn',async(_text:string,options?:Parameters<typeof peer.turn>[1])=>{options?.beforeStart?.();attempts++;throw Error('synthetic_native_start_outcome_unknown');});
     const receipt=()=>f.app.store.db.prepare("SELECT m.id,r.state,r.revision FROM agent_messages m JOIN agent_receipts r ON r.messageId=m.id WHERE m.kind='scheduled_message'").get()!;
     now+=60000;f.app.recheckScheduledMessages();await f.app.idle();
     const uncertain=receipt();

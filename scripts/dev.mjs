@@ -171,7 +171,7 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
         approvedSourceHash=hash;review=undefined;publish();return {approved:true};
       }}}:{}),
       getAssets: version => ({ uiDirectory: version ? uiBuilds.has(version) ? join(uiBuilds.get(version).directory, "dist/web") : undefined : join(uiCurrent.directory, "dist/web"), logoPath: join(current.directory, "assets/branding/odysseus-20261030/homer-odysseus-256.png") }),
-      bridge: {pairedTransfer,closePairedTransfers,readPairedFile:input=>invokeWeb('media.file',input),schedules:input=>invokeWeb('schedules.read',input),
+      bridge: {mainControl:input=>invokeWeb('main.control',input),pairedTransfer,closePairedTransfers,readPairedFile:input=>invokeWeb('media.file',input),schedules:input=>invokeWeb('schedules.read',input),
         favorites:{status:input=>invokeWeb('favorites.status',input),page:input=>invokeWeb('favorites.page',input),set:input=>invokeWeb('favorites.set',input)},...(desktop?{
         openPreview:input=>invokeWeb('preview.open',input),
         messageFileInfo:(source,operation)=>invokeWeb(operation==='open'?'preview.openMessageFile':operation?'preview.revealMessageFile':'preview.messageFileInfo',source),

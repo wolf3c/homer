@@ -9,7 +9,7 @@ export function createWebChat(bridge:WebBridge){
  const id=(value:unknown)=>typeof value==='string'&&/^[\w:-]{1,100}$/.test(value);
  return async(op:string,input:any={}):Promise<unknown>=>{
   if(op==='preview.open'){if(!bridge.openPreview)throw Error('preview_unavailable');return bridge.openPreview(input);}
-  if(['messages.submit','messages.edit','messages.interrupt'].includes(op)&&Buffer.byteLength(JSON.stringify(input))>96*1024)throw Error('request_too_large');
+  if(['messages.submit','messages.edit','messages.interrupt','main.control'].includes(op)&&Buffer.byteLength(JSON.stringify(input))>96*1024)throw Error('request_too_large');
   if(op.startsWith('favorites.')){
    if(!bridge.favorites)throw Error('favorites_unavailable');
    if(!id(input?.threadId)||!id(input.readEpoch))throw Error('favorite_request_invalid');
@@ -125,6 +125,16 @@ export function createWebChat(bridge:WebBridge){
   if(path==='/api/uploads/discard'){
     if(!bridge.media?.discard)throw Error('web_upload_unavailable');
     return (await bridge.media.discard(input));
+  }
+  if(path==='/api/main/control'){
+    if(!bridge.mainControl)throw Error('main_control_unavailable');
+    if(!id(input?.threadId)||!id(input.readEpoch))throw Error('main_control_invalid');
+    const scope={threadId:input.threadId,readEpoch:input.readEpoch};
+    if(input.action==='pause'&&id(input.processId)&&(input.turnId===undefined||typeof input.turnId==='string'&&/^[\w:.-]{1,150}$/.test(input.turnId)))
+      return bridge.mainControl({...scope,action:'pause',processId:input.processId,turnId:input.turnId});
+    if(input.action==='resume'&&id(input.pauseId))
+      return bridge.mainControl({...scope,action:'resume',pauseId:input.pauseId,...(input.input===undefined?{}:{input:conversationInput(input.input)})});
+    throw Error('main_control_invalid');
   }
   if(path==='/api/messages'){
     if(!input||typeof input!=='object'||!Object.hasOwn(input,'scope'))return bridge.submit(conversationInput(input));

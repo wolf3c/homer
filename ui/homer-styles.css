@@ -158,6 +158,8 @@ html[data-theme-pending] #homer-root{visibility:hidden}
 .composer .send-button:hover:not(:disabled){background:var(--control-hover)}
 .composer .send-button:disabled{background:var(--soft);color:var(--muted);opacity:1}
 .composer .send-button:disabled .composer-icon{opacity:.65}
+@media (prefers-reduced-motion:no-preference){.composer-loading{animation:composer-spin .8s linear infinite}}
+@keyframes composer-spin{to{transform:rotate(360deg)}}
 .composer-context{display:flex;flex-direction:column;gap:8px;max-height:120px;overflow:auto;scrollbar-width:thin;min-width:0;margin-bottom:8px;overscroll-behavior:contain;scroll-padding:4px}
 .composer-context>.annotation-chips:empty{display:none}
 .composer-upload-status{width:100%;font-size:12px;color:var(--muted);line-height:1.6}

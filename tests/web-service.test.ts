@@ -767,3 +767,283 @@ test('a saved Preview can reopen its original web link after a cross-page public
   assert.equal(calls.length,1);
  }finally{await f.app.close();}
 });
+
+test('pause closes Main claims while Worker execution continues, and a retried send cannot resume a later pause', async t => {
+  let now=Date.now();
+  t.mock.method(Date,'now',()=>now);
+  const f = fixture();
+  f.app.config.stopGraceMs=5000;
+  try {
+    await f.app.start();
+    await f.app.message('dispatch', 'pause-dispatch');
+    await until(() => f.engines.some(engine => engine.worker && !!engine.pending));
+    const worker = f.engines.find(engine => engine.worker)!;
+    const main = f.engines.find(engine => !engine.worker)!;
+    main.confirmInterrupt = false;
+    const bridge = homerWebBridge(f.app), chat = createWebChat(bridge);
+    const scope = {threadId:main.threadId,readEpoch:f.app.webReadEpoch};
+    const state = () => f.app.conversationControlState();
+    const first = f.app.submitMessage({requestId:'pause-first',text:'stream'});
+    await until(() => !!state().mainActivity?.turnId);
+    const target = state().mainActivity!;
+    const mainApproval=f.app['mainApprovals'].openOperation({requestId:'paused-main-review',question:'合成 Main 待答',details:{}},{
+      threadId:main.threadId,turnId:target.turnId!,generationId:state().generation!.generationId,userText:'合成主任务',
+      worker:null,isCurrent:()=>state().mainActivity?.turnId===target.turnId
+    });
+    const workerApproval=f.app['mainApprovals'].openOperation({requestId:'paused-worker-review',question:'合成 Worker 待答',details:{}},{
+      threadId:worker.threadId,historyThreadId:main.threadId,turnId:worker.turnId!,generationId:'worker-cua:synthetic',userText:'合成后台任务',
+      worker:null,isCurrent:()=>!!worker.pending
+    });
+    await assert.rejects(chat('main.control',{...scope,action:'pause',processId:target.processId,turnId:'foreign-turn'}), /main_pause_conflict/);
+    await chat('main.control',{...scope,action:'pause',processId:target.processId,turnId:target.turnId});
+    const pause = state().mainPause!;
+    assert.equal(pause.phase,'stopping');
+    assert.equal((await mainApproval.response).status,'cancelled');
+    const reply=(id:string,requestId:string)=>chat('interactions.respond',{id,input:{requestId,text:'拒绝本次操作'}});
+    await assert.rejects(reply(mainApproval.id,'late-main-review'),/interaction_not_live/);
+    assert.equal((await reply(workerApproval.id,'active-worker-review') as {fresh:boolean}).fresh,true);
+    assert.equal((await workerApproval.response).status,'denied');
+    assert.deepEqual(state().mainPause,pause);
+    await assert.rejects(chat('main.control',{...scope,action:'resume',pauseId:pause.id}), /main_pause_stopping/);
+    f.app.submitMessage({requestId:'pause-ahead',text:'stream'});
+    main.pending!({status:'completed',text:'原轮正常完成'});
+    main.pending = undefined;
+    await until(() => state().mainPause?.phase==='paused');
+    assert.equal(worker.interrupts,0);
+    worker.pending!({status:'completed',text:'Worker 在暂停期间完成'});
+    worker.pending=undefined;
+    const inboxState=(kind:string)=>String(f.app.store.db.prepare("SELECT r.state FROM agent_messages m JOIN agent_receipts r ON r.messageId=m.id WHERE m.kind=?").get(kind)?.state??'');
+    await until(()=>inboxState('worker_reply')==='pending');
+    f.app.schedules.create({
+      title:'暂停期间投递',text:'暂停期间投递',
+      trigger:{at:new Date(now+60000).toISOString()},
+      sourceRef:JSON.stringify({instanceId:f.app.store.meta('mainAgentId'),threadId:main.threadId,creatorAgentId:f.app.store.meta('mainAgentId')}),
+    });
+    now+=60000;
+    f.app.schedules.check();
+    assert.equal(inboxState('scheduled_message'),'pending');
+    assert.equal(f.app.history.message(first.replyId)?.text,'原轮正常完成');
+    assert.equal(state().mainPause?.phase,'paused');
+    assert.equal(f.inputs.filter(text=>text==='stream').length,1);
+
+    const duplicate=await chat('main.control',{...scope,action:'resume',pauseId:pause.id,input:{requestId:'pause-ahead',text:'stream'}});
+    assert.equal((duplicate as {fresh:boolean}).fresh,false);
+    assert.equal(state().mainPause?.id,pause.id);
+    const send = {...scope,action:'resume',pauseId:pause.id,input:{requestId:'pause-send',text:'带草稿继续'}};
+    await chat('main.control',send);
+    await until(() => !!state().mainActivity?.turnId);
+    const next = state().mainActivity!;
+    assert.notEqual(next.processId,target.processId);
+    await assert.rejects(chat('main.control',{...scope,action:'pause',processId:target.processId,turnId:target.turnId}),/main_pause_conflict/);
+    await chat('main.control',{...scope,action:'pause',processId:next.processId,turnId:next.turnId});
+    const nextPause=state().mainPause!;
+    assert.equal((await chat('main.control',send) as {fresh:boolean}).fresh,false);
+    assert.deepEqual(state().mainPause,nextPause);
+    await assert.rejects(chat('main.control',{...send,input:{...send.input,requestId:'pause-stale-send'}}),/main_pause_conflict/);
+    assert.equal(f.app.inputs.byRequestIds(['pause-stale-send']).length,0);
+    main.pending!({status:'interrupted',text:''});
+    main.pending = undefined;
+    await until(() => state().mainPause?.phase==='paused');
+    assert.equal(f.inputs.includes(send.input.text),false);
+    await chat('main.control',{...scope,action:'resume',pauseId:nextPause.id});
+    await until(() => f.inputs.includes(send.input.text));
+  } finally { await f.app.close(); rmSync(f.base,{recursive:true,force:true}); }
+});
+
+test('pause during engine preparation prevents native turn/start and waits for local settlement', async () => {
+  const f=fixture();
+  let release!:()=>void;
+  const preparation=new Promise<void>(resolve=>{release=resolve;});
+  try {
+    await f.app.start();
+    const main=f.engines[0]!;
+    const turn=main.turn.bind(main);
+    main.turn=async(text,options?:Parameters<import('../src/engine.js').EngineLike['turn']>[1])=>{
+      await preparation;
+      options?.beforeStart?.();
+      return turn(text,options);
+    };
+    const chat=createWebChat(homerWebBridge(f.app)),scope={threadId:main.threadId,readEpoch:f.app.webReadEpoch};
+    const receipt=f.app.submitMessage({requestId:'pause-before-start',text:'stream'});
+    await until(()=>f.app.conversationControlState().mainActivity?.stage==='preparing');
+    const processId=f.app.conversationControlState().mainActivity!.processId;
+    await chat('main.control',{...scope,action:'pause',processId});
+    await assert.rejects(chat('main.control',{...scope,action:'resume',pauseId:processId}),/main_pause_stopping/);
+    assert.equal(main.interrupts,0);
+    release();
+    await f.app.idle();
+    assert.equal(f.app.conversationControlState().mainPause?.phase,'paused');
+    assert.equal(f.app.history.message(receipt.replyId)?.status,'interrupted');
+    assert.deepEqual(f.inputs,[]);
+    assert.equal(main.closed,0);
+  }finally{release();await f.app.close();rmSync(f.base,{recursive:true,force:true});}
+});
+
+test('pause waits for a late start receipt and interrupts only the newly identified original turn', async () => {
+  const f=fixture();
+  f.app.config.stopGraceMs=5000;
+  let acknowledge!:()=>void;
+  const startAck=new Promise<void>(resolve=>{acknowledge=resolve;});
+  try {
+    await f.app.start();
+    const main=f.engines[0]!;
+    const turn=main.turn.bind(main);
+    let startIssued=false;
+    main.turn=async(text,options)=>{
+      options?.beforeStart?.();
+      startIssued=true;
+      await startAck;
+      return turn(text,{...options,beforeStart:undefined});
+    };
+    let interruptedTurn:string|undefined;
+    const interrupt=main.interrupt.bind(main);
+    main.interrupt=async()=>{interruptedTurn=main.turnId;return interrupt();};
+    main.confirmInterrupt=false;
+    f.app.submitMessage({requestId:'pause-late-start',text:'stream'});
+    await until(()=>startIssued);
+    const activity=f.app.conversationControlState().mainActivity!;
+    assert.equal(activity.turnId,undefined);
+    f.app.controlMain({action:'pause',threadId:main.threadId,readEpoch:f.app.webReadEpoch,processId:activity.processId});
+    assert.equal(main.interrupts,0);
+    acknowledge();
+    await until(()=>!!main.pending);
+    assert.equal(main.interrupts,1);
+    assert.equal(interruptedTurn,main.turnId);
+    assert.equal(f.app.conversationControlState().mainPause?.phase,'stopping');
+    main.pending!({status:'interrupted',text:''});
+    main.pending=undefined;
+    await f.app.idle();
+    assert.equal(f.app.conversationControlState().mainPause?.phase,'paused');
+  }finally{acknowledge();await f.app.close();rmSync(f.base,{recursive:true,force:true});}
+});
+
+for(const [stopped,resumable,phase] of [[true,true,'paused'],[true,false,'blocked'],[false,true,'stopping']] as const){
+  test('pause timeout uses a single executor retirement and respects '+phase, async () => {
+    const f=fixture();
+    try{
+      await f.app.start();
+      const main=f.engines[0]!;
+      main.confirmInterrupt=false;
+      main.resumable=resumable;
+      let fail!:(error:Error)=>void;
+      main.turn=async(_text,options)=>{
+        options?.beforeStart?.();
+        return new Promise((_accept,reject)=>{fail=reject;});
+      };
+      const close=main.close.bind(main);
+      main.close=async()=>{
+        main.closed++;
+        fail(Error('engine_closed'));
+        return stopped;
+      };
+      const receipt=f.app.submitMessage({requestId:'pause-timeout',text:'stream'});
+      await until(()=>!!fail);
+      const processId=f.app.conversationControlState().mainActivity!.processId;
+      const scope={threadId:main.threadId,readEpoch:f.app.webReadEpoch};
+      f.app.controlMain({...scope,action:'pause',processId});
+      await f.app.idle();
+      assert.equal(main.closed,1);
+      assert.equal(f.app.conversationControlState().mainPause?.phase,phase);
+      assert.equal(f.app.history.message(receipt.replyId)?.status,'interrupted');
+      assert.match(f.app.history.message(receipt.replyId)?.text??'',/接收或结束结果未确认/);
+      main.close=close;
+      if(phase==='paused'){
+        f.app.controlMain({...scope,action:'resume',pauseId:processId,input:{requestId:'pause-timeout-resume',text:'继续已恢复线程'}});
+        await until(()=>f.inputs.includes('继续已恢复线程'));
+        assert.equal(f.engines.at(-1)?.threadId,main.threadId);
+        assert.equal(main.closed,1);
+      }else{
+        assert.throws(()=>f.app.controlMain({...scope,action:'resume',pauseId:processId}),/main_engine_unavailable|main_pause_stopping/);
+        assert.equal(f.app.submitMessage({requestId:'pause-blocked-queued',text:'仍可入队'}).queueState,'queued');
+        assert.deepEqual(f.inputs,[]);
+      }
+    }finally{await f.app.close();rmSync(f.base,{recursive:true,force:true});}
+  });
+}
+
+test('restart restores pause and reuses attachment intake when send and resume commit together', async () => {
+  const f=fixture();
+  try{
+    await f.app.start();
+    const main=f.engines[0]!;
+    f.app.submitMessage({requestId:'pause-restart',text:'stream'});
+    await until(()=>!!main.pending);
+    const target=f.app.conversationControlState().mainActivity!;
+    const scope={threadId:main.threadId,readEpoch:f.app.webReadEpoch};
+    f.app.controlMain({...scope,action:'pause',processId:target.processId,turnId:target.turnId});
+    await f.app.idle();
+    f.app.submitMessage({requestId:'pause-restart-ahead',text:'恢复后的队首'});
+    await f.restart();
+    assert.equal(f.app.conversationControlState().mainPause?.id,target.processId);
+    assert.equal(f.inputs.includes('恢复后的队首'),false);
+    const input={requestId:'pause-attachment',text:'',attachments:[] as {assetId:string;revision:number}[]};
+    const ref=await f.app.uploadAttachment({requestId:input.requestId,threadId:main.threadId,uploadId:'pause-attachment-upload',filename:'note.txt',data:Buffer.from('合成附件').toString('base64')});
+    input.attachments.push({assetId:ref.assetId,revision:ref.revision});
+    const resume={...scope,action:'resume' as const,pauseId:target.processId,input};
+    assert.throws(()=>f.app.controlMain(resume),/history_epoch_changed/);
+    assert.equal(f.app.inputs.byRequestIds([input.requestId]).length,0);
+    resume.readEpoch=f.app.webReadEpoch;
+    f.app.store.db.exec("CREATE TRIGGER fail_pause_commit BEFORE DELETE ON meta WHEN OLD.key LIKE 'mainPause:%' BEGIN SELECT RAISE(ABORT,'synthetic_pause_commit_failure'); END");
+    assert.throws(()=>f.app.controlMain(resume),/synthetic_pause_commit_failure/);
+    assert.equal(f.app.inputs.byRequestIds([input.requestId]).length,0);
+    assert.equal(f.app.conversationControlState().mainPause?.id,target.processId);
+    f.app.store.db.exec("DROP TRIGGER fail_pause_commit");
+    assert.equal((f.app.controlMain(resume) as {fresh:boolean}).fresh,true);
+    await f.app.idle();
+    assert.equal(f.app.conversationControlState().mainPause,null);
+    assert.equal(f.inputs.at(-2),'恢复后的队首');
+    assert.match(f.inputs.at(-1)??'',/note\.txt/);
+  }finally{await f.app.close();rmSync(f.base,{recursive:true,force:true});}
+});
+
+test('pause failure before the timeout joins the first close while it verifies executor exit', async () => {
+  const f=fixture();
+  let confirm!:()=>void;
+  const confirmation=new Promise<void>(resolve=>{confirm=resolve;});
+  try{
+    await f.app.start();
+    const main=f.engines[0]!;
+    let fail!:(error:Error)=>void;
+    main.turn=async(_text,options)=>{
+      options?.beforeStart?.();
+      return new Promise((_accept,reject)=>{fail=reject;});
+    };
+    const close=main.close.bind(main);
+    main.close=async()=>{main.closed++;await confirmation;return true;};
+    f.app.submitMessage({requestId:'pause-close-first',text:'stream'});
+    await until(()=>!!fail);
+    const {processId}=f.app.conversationControlState().mainActivity!;
+    f.app.controlMain({action:'pause',threadId:main.threadId,readEpoch:f.app.webReadEpoch,processId});
+    fail(Error('synthetic_native_transport_error'));
+    await until(()=>main.closed===1);
+    await new Promise(resolve=>setTimeout(resolve,f.app.config.stopGraceMs+20));
+    assert.equal(main.closed,1);
+    assert.equal(f.app.conversationControlState().mainPause?.phase,'stopping');
+    confirm();await f.app.idle();
+    assert.equal(f.app.conversationControlState().mainPause?.phase,'paused');
+    main.close=close;
+  }finally{confirm();await f.app.close();rmSync(f.base,{recursive:true,force:true});}
+});
+
+test('pause bounds stuck preparation without classifying the native start as sent', async () => {
+  const f=fixture();
+  try{
+    await f.app.start();
+    const main=f.engines[0]!;
+    let cancel!:(error:Error)=>void;
+    main.turn=async()=>new Promise((_accept,reject)=>{cancel=reject;});
+    const close=main.close.bind(main);
+    main.close=async()=>{main.closed++;cancel(Error('engine_closed'));return true;};
+    const receipt=f.app.submitMessage({requestId:'pause-prep-timeout',text:'合成准备'});
+    await until(()=>!!cancel);
+    const {processId}=f.app.conversationControlState().mainActivity!;
+    f.app.controlMain({action:'pause',threadId:main.threadId,readEpoch:f.app.webReadEpoch,processId});
+    await f.app.idle();
+    assert.equal(main.closed,1);
+    assert.equal(main.interrupts,0);
+    assert.equal(f.app.conversationControlState().mainPause?.phase,'paused');
+    assert.equal(f.app.inputs.byRequestIds(['pause-prep-timeout'])[0]?.state,'interrupted');
+    assert.doesNotMatch(f.app.history.message(receipt.replyId)?.text??'',/接收或结束结果未确认/);
+    main.close=close;
+  }finally{await f.app.close();rmSync(f.base,{recursive:true,force:true});}
+});

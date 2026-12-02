@@ -28,7 +28,8 @@ export function fixture(sink: (message: Message) => Promise<void> = async () => 
     get worker() { return this.options.role === "worker"; }
     async start() { return this.threadId; }
     call(tool: string, args: unknown) { return this.tool({ threadId: this.threadId, turnId: this.turnId!, callId: "synthetic-call-" + Math.random(), tool, arguments: args }); }
-    async turn(text: string, options?: { onStarted?: (id: string) => void;images?:EngineImage[] }): Promise<TurnResult> {
+    async turn(text: string, options?: Parameters<EngineLike['turn']>[1]): Promise<TurnResult> {
+      options?.beforeStart?.();
       this.turnId = "synthetic-turn-" + Math.random(); options?.onStarted?.(this.turnId);
       if (this.worker) return new Promise(accept => { this.pending = accept; });
       inputs.push(text);
@@ -55,7 +56,9 @@ export function fixture(sink: (message: Message) => Promise<void> = async () => 
     async interrupt() { this.interrupts++; if (this.confirmInterrupt) { this.pending?.({ status: "interrupted", text: "合成部分回复" }); this.pending = undefined; } return true; }
     async close() { this.closed++; this.pending?.({ status: "interrupted", text: "" }); this.pending = undefined; return this.closeConfirmed; }
   }
-  app = new Homer({ workspace: join(base, "workspace"), runtime: join(base, "runtime"), codexBin: "/usr/bin/false", codexHome: join(base, "home"), nativeCodexHome:join(base,"home"), model: "synthetic", effort: "medium", requiresOpenaiAuth: false, stopGraceMs: 100 }, sink, (options, tool) => new Fake(options, tool));
+  const config={ workspace: join(base, "workspace"), runtime: join(base, "runtime"), codexBin: "/usr/bin/false", codexHome: join(base, "home"), nativeCodexHome:join(base,"home"), model: "synthetic", effort: "medium", requiresOpenaiAuth: false, stopGraceMs: 100 };
+  const create=()=>new Homer(config,sink,(options,tool)=>new Fake(options,tool));
+  app=create();
   async function attach(requestId:string,files:readonly {filename:string;content:string|Buffer}[]):Promise<Extract<PreviewSource,{kind:'attachment'}>[]>{
     const links=files.map(({filename,content})=>{
       const path=join(base,'workspace',filename);writeFileSync(path,content);
@@ -70,5 +73,6 @@ export function fixture(sink: (message: Message) => Promise<void> = async () => 
       return {kind:'attachment',messageId:committed.messageId,...ref,sha256:hash!,title:filename};
     });
   }
-  return { app, inputs, engines, base, nativeImages, attach };
+  return {get app(){return app;}, inputs, engines, base, nativeImages, attach,
+    async restart(){await app.close();app=create();await app.start();}};
 }

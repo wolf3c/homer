@@ -108,9 +108,11 @@ export type Message = MessageBase & ({
   (MainGeneration & { type: "main_terminal"; status: "completed" | "failed" | "interrupted" }));
 type MainContext = {
   membershipMediaPaths?:Set<string>;
-  // Current-turn observations only, never scheduling or authorization inputs.
+  // Current-turn observations for presentation and pause identity checks.
   nativeActivity?:{receiptFinals?:Map<string,string>;turnId?:string;ended?:true;unavailable?:true;compactions:Map<string,'started'|'completed'>;summary?:string;retryObserved?:true;connectionIssue?:true};
   nativeStartAttempted?:boolean;
+  pauseTimer?:NodeJS.Timeout;
+  pauseRetirement?:Promise<boolean>;
   browserTurnId?:string;
   processId?: string;
   processStatus?: 'completed' | 'failed' | 'interrupted' | 'unknown';
@@ -899,7 +901,7 @@ export class Homer {
   private mainBroken = false;
   private mainRecovery = false;
   private mainRecoveryError?:string;
-  private mainStopRequested = false;
+  private mainPauseOwner?:MainContext;
   private membershipAudioEnabled=false;
   private readonly membershipTools:ReturnType<typeof createMembershipTools>;
   readonly channels?:ChannelPlugin;
@@ -1575,7 +1577,7 @@ export class Homer {
     });
   }
   private scheduleInputs(){
-    if(this.closing||this.mainBroken||this.inputScheduled)return;
+    if(this.closing||this.mainBroken||this.mainPauseId()||this.inputScheduled)return;
     const head=this.inputs.runnableHead('all');
     if(!head)return;
     this.receptionTimings?.mark('head',{requestId:head.origin==='user'?head.input.requestId:undefined,messageId:head.messageId,kind:head.origin==='user'?'user':'internal'});
@@ -1584,7 +1586,7 @@ export class Homer {
       this.inputScheduled=false;
       let current:MainInput|undefined;
       try {
-        if(this.closing||this.mainBroken)return;
+        if(this.closing||this.mainBroken||this.mainPauseId())return;
         current=this.inputs.claim([],'all');if(!current)return;
         if(current.origin!=='user'){await this.processWorkerInput(current);return;}
         this.receptionTimings?.mark('claimed',{requestId:current.input.requestId,messageId:current.messageId,kind:'user'});
@@ -1607,7 +1609,12 @@ export class Homer {
           if(current&&current.origin!=='user')this.store.db.prepare("UPDATE agent_receipts SET state='uncertain',revision=revision+1 WHERE messageId=? AND revision=? AND state='offered'").run(current.messageId,current.revision);
           throw error;
         }
-      }finally{if(current)this.scheduleInputs();}
+      }finally{
+        if(current){
+          if(this.mainPauseOwner){this.mainPauseOwner=undefined;this.invalidateState();}
+          this.scheduleInputs();
+        }
+      }
     }).catch(error=>{try{this.store.event(null,'input_processing_failed',engineError(error));}catch{/* A failed diagnostic write cannot release a broken owner. */}});
   }
   private businessReply(input:ConversationInput){
@@ -1905,7 +1912,7 @@ export class Homer {
     return `当前执行记录：${run.status}${run.errorCode ? `；原因 ${run.errorCode}` : ""}。`;
   }
   private checkMainStop(context:MainContext){
-    if(context.stopRequested||this.mainStopRequested||this.closing)throw Error('main_user_interrupted');
+    if(context.stopRequested||this.closing)throw Error('main_user_interrupted');
   }
   private async refreshMainCapabilities(){
     if(usesHomerNativeHome(this.config)){
@@ -1914,7 +1921,11 @@ export class Homer {
       if(!adopted?.pending&&revision===this.nativeRevision)this.nativeReconnect=false;
     }
   }
-  private async retireMain(){
+  private retireMain(){
+    const owner=this.mainPauseOwner;
+    return owner?(owner.pauseRetirement??=this.closeMainExecutor()):this.closeMainExecutor();
+  }
+  private async closeMainExecutor(){
     const engine=this.main!;
     const backgroundUnresolved=engine.nativeBusy;
     let stopped=false;
@@ -1925,6 +1936,7 @@ export class Homer {
     this.mainBroken=!!this.mainRecoveryError;
     this.mainRecovery=!this.mainBroken;
     this.store.event(null,this.mainBroken?'main_recovery_blocked':'main_recovery_ready',this.mainRecoveryError);
+    return stopped;
   }
   private async recoverMain(){
     if(this.main?.available===false&&!this.mainRecovery)await this.retireMain();
@@ -1977,17 +1989,21 @@ export class Homer {
       throw new Error("main_engine_unavailable");
     context.processId ??= 'node-'+randomUUID();
     this.receptionTimings?.mark('main_prepare',{requestId:context.requestId,messageId:context.queuedInput?.messageId,processId:context.processId,kind:context.event?'internal':'user'});
-    await this.withDesktopPower(async()=>{
-      await this.recoverMain();
-      this.receptionTimings?.mark('capabilities_start',{processId:context.processId,kind:context.event?'internal':'user'});
-      await this.refreshMainCapabilities();
-      this.receptionTimings?.mark('capabilities_end',{processId:context.processId,kind:context.event?'internal':'user'});
-      this.mainContext = context;
-    });
+    this.mainContext=context;
     context.nativeActivity={compactions:new Map()};
     this.invalidateState();
-    this.mainStopRequested = false;
+    let prepared=false;
     try {
+      await this.withDesktopPower(async()=>{
+        this.checkMainStop(context);
+        await this.recoverMain();
+        this.checkMainStop(context);
+        this.receptionTimings?.mark('capabilities_start',{processId:context.processId,kind:context.event?'internal':'user'});
+        await this.refreshMainCapabilities();
+        this.receptionTimings?.mark('capabilities_end',{processId:context.processId,kind:context.event?'internal':'user'});
+      });
+      prepared=true;
+      this.checkMainStop(context);
       // start() owns the thread identity; EngineLike.threadId is optional.
       if(!context.event){
         const questions=this.interactions.pendingForMain(this.store.meta('mainThread')!);
@@ -2038,11 +2054,13 @@ export class Homer {
       context.nativeActivity={compactions:new Map()};
       this.invalidateState();
       if(context.workerInput?.origin==='scheduled')this.validateScheduledInput(context.workerInput);
-      context.nativeStartAttempted=true;
       context.turnCwd=this.store.meta("mainWorkingDirectory")??this.config.workspace;
       this.validateWorkDirectory(context.turnCwd);
       const acceptedBy=this.main;
-      const work = acceptedBy.turn(text, {cwd:context.turnCwd, ...(skills.length?{skills}:{}), ...(images.length?{images}:{}),onStarted: (turnId,timing) => {
+      const work = acceptedBy.turn(text, {cwd:context.turnCwd, ...(skills.length?{skills}:{}), ...(images.length?{images}:{}),beforeStart:()=>{
+        this.checkMainStop(context);
+        context.nativeStartAttempted=true;
+      },onStarted: (turnId,timing) => {
         if (this.mainContext !== context||this.main!==acceptedBy)throw Error('main_generation_no_longer_current');
         context.nativeActivity={turnId,compactions:new Map()};
         this.invalidateState();
@@ -2065,15 +2083,15 @@ export class Homer {
         });
         context.generation=generation;
         if(generation)this.emitMain(context,{type:'main_start',...generation,text:''});
-        if (this.mainStopRequested||context.stopRequested) void this.main?.interrupt();
+        if(context.stopRequested&&!context.pauseRetirement)this.interruptMain(context,acceptedBy);
       } });
       const result = await work.finally(()=>this.invalidateState('model-turn'));
       this.receptionTimings?.mark('engine_settled',{requestId:context.requestId,messageId:context.queuedInput?.messageId,processId:context.processId,turnId:this.main.turnId,kind:context.event?'internal':'user'},result.status);
       context.terminalConfirmed = true;
       context.processEndEventId='turn:'+this.main.turnId+':terminal:'+result.status;
-      this.checkMainStop(context);
+      if(this.mainPauseOwner!==context||result.status!=='completed')this.checkMainStop(context);
       if (result.status !== "completed" || isExecutionGuardStop(result.errorCode))throw new Error(result.errorCode ?? "main_turn_failed");
-      this.validateMainContext(context);
+      if(this.mainContext!==context||this.closing)throw Error('tool_scope_denied');
       this.store.setMeta("mainUsage", JSON.stringify(result.usage ?? null));
       // Native terminal text aggregates commentary and final messages. Only
       // explicit business finals belong to an internal turn's public report.
@@ -2104,25 +2122,29 @@ export class Homer {
       if(context.explicitSent)return this.history.message(context.messageId??'')?.text??'';
       return result.text;
     } catch (e) {
-      // Owned transport closure cancels an active turn during normal exit.
+      const paused=this.mainPauseOwner===context;
       const shutdown=this.closing&&engineError(e)==='engine_closed';
-      context.processStatus=shutdown||engineError(e)==='main_user_interrupted'?'interrupted':engineError(e)==='interaction_delivery_unconfirmed'?'unknown':'failed';
+      const interrupted=shutdown||engineError(e)==='main_user_interrupted'||paused&&context.stopRequested&&!context.terminalConfirmed;
+      context.processStatus=interrupted?'interrupted':engineError(e)==='interaction_delivery_unconfirmed'?'unknown':'failed';
       if(context.workerInput)context.publicText=context.processStatus==='interrupted'?'Homer 本次协调已停止，原回传和已记录操作已保留，未自动重跑。':'Homer 本次协调未完成，原回传和已记录操作已保留，未自动重跑。';
       if(context.nativeStartAttempted===undefined&&
-        (e instanceof ScheduledSourceDenied||
-        ['channel_input_preparing','channel_binding_denied'].includes(engineError(e))))throw e;
-      if (engineError(e) === "main_user_interrupted") throw e;
-      if(!shutdown)this.store.event(null, "main_turn_failed", engineError(e));
-      // A terminal failure is still a confirmed turn boundary. Preserve its
-      // failed receipt without poisoning a healthy process or retrying work.
+        (interrupted||e instanceof ScheduledSourceDenied||
+        ['channel_input_preparing','channel_binding_denied'].includes(engineError(e))))throw interrupted?Error('main_user_interrupted'):e;
+      if((shutdown||paused&&this.closing)&&!context.pauseRetirement)throw Error('main_user_interrupted');
+      if(!prepared)throw e;
+      if(!interrupted)this.store.event(null, "main_turn_failed", engineError(e));
+      // A failed transport cannot release a started owner. Timeout and the
+      // turn's rejection share the same close and lease check.
       if(e instanceof MemberSelectionUnavailable)context.terminalConfirmed=true;
-      if(!context.terminalConfirmed||this.main.available===false){
-        await this.retireMain();
-        context.terminalConfirmed ||= !this.mainBroken;
+      if(context.pauseRetirement||!context.terminalConfirmed&&(!interrupted||paused)||this.main.available===false){
+        const stopped=await this.retireMain();
+        context.terminalConfirmed ||= paused ? stopped : !this.mainBroken;
         if(context.terminalConfirmed&&!context.processEndEventId?.startsWith('turn:'))context.processEndEventId='host:engine_closed:'+context.processId;
       }
-      throw shutdown?Error('main_user_interrupted'):e;
+      throw interrupted?Error('main_user_interrupted'):e;
     } finally {
+      clearTimeout(context.pauseTimer);
+      if(context.pauseRetirement)await context.pauseRetirement;
       if(context.event&&!context.workerInput){
         this.receptionTimings?.mark('host_finalize_start',{processId:context.processId,kind:'internal'});
         this.finishMainProcess(context,context.terminalConfirmed?context.processStatus??'completed':'unknown');
@@ -2168,7 +2190,7 @@ export class Homer {
   // Trusted in-process adapters only. Source participates in request identity;
   // persist runs synchronously on store.db inside the history transaction.
   submitMessage(value:ConversationInput,acceptance?:ConversationAcceptance,interrupt?:{generationId:string;messageId:string}):ReturnType<MainInputs["accept"]> {
-    if(this.closing||this.closed||this.mainBroken)throw Error('main_engine_unavailable');
+    if(this.closing||this.closed||this.mainBroken&&!this.mainPauseId())throw Error('main_engine_unavailable');
     if(acceptance?.source==='first_launch')throw Error('first_launch_retired');
     const input=conversationInput(value);
     const interaction=input.interactionId?this.interactions.inspect(input.interactionId):undefined;
@@ -2180,7 +2202,7 @@ export class Homer {
     if(input.attachments?.length){
       if(acceptance)throw Error('media_source_required');
       this.media.validate(input.requestId,input.attachments);
-      if(input.attachments.some(ref=>this.media.asset(ref).bindingId!=='web:'+this.store.meta('mainThread')))throw Error('media_source_required');
+      this.validateWebAttachmentBinding(input);
     }
     if(interaction?.kind==='authorization'&&interaction.details.review){
       if(interrupt)throw Error('interaction_scope_denied');
@@ -2204,6 +2226,10 @@ export class Homer {
       }};
     }
     return this.acceptMessage(input,acceptance,interrupt);
+  }
+
+  private validateWebAttachmentBinding(input:ConversationInput){
+    if(input.attachments?.some(ref=>this.media.asset(ref).bindingId!=='web:'+this.store.meta('mainThread')))throw Error('media_source_required');
   }
 
   private acceptMessage(input:ConversationInput,acceptance?:ConversationAcceptance,interrupt?:{generationId:string;messageId:string}){
@@ -2240,7 +2266,7 @@ export class Homer {
   }
 
   submitTelegramImages(requestId:string,bindingId:string,text:string,attachments:AttachmentRef[]){
-    if(this.closing||this.closed||this.mainBroken)throw Error('main_engine_unavailable');
+    if(this.closing||this.closed||this.mainBroken&&!this.mainPauseId())throw Error('main_engine_unavailable');
     if(!attachments.length||!attachments.every(ref=>this.telegramImageReady(requestId,bindingId,ref)))throw Error('media_not_ready');
     this.media.validate(requestId,attachments);
     const input=conversationInput({requestId,text,attachments});
@@ -2341,7 +2367,7 @@ export class Homer {
   moveQueued(input:Parameters<MainInputs['move']>[0]){const result=this.inputs.move(input);this.scheduleInputs();return result;}
   conversationControlState(){
     const activeMessageId=this.activeMainMessageId();
-    return {observedAtMs:Date.now(),modelFailure:this.modelFailure,isRunning:!!activeMessageId,activeMessageId,generation:this.mainContext?.generation??null,mainActivity:this.mainActivityState(),usage:nativeTokenUsage(JSON.parse(this.store.meta('mainUsage')??'null'))};
+    return {observedAtMs:Date.now(),modelFailure:this.modelFailure,isRunning:!!activeMessageId,activeMessageId,generation:this.mainContext?.generation??null,mainActivity:this.mainActivityState(),mainPause:this.mainPauseState(),usage:nativeTokenUsage(JSON.parse(this.store.meta('mainUsage')??'null'))};
   }
 
   private mainActivityState():import('./web-contract.js').MainActivity|null{
@@ -2913,14 +2939,74 @@ export class Homer {
     const context=this.mainContext;
     return context?.messageId??(context?.workerInput?.kind==='task_archived'&&context.processId&&this.mainApprovals.pending(context.processId)?context.processId:null);
   }
+  private mainPauseId(){
+    return this.store.meta('mainPause:'+this.store.meta('mainThread'));
+  }
+  private mainPauseState():import('./web-contract.js').WebState['mainPause']{
+    const id=this.mainPauseId();
+    if(!id)return null;
+    return {id,phase:this.mainPauseOwner||this.mainRecoveryError==='main_stop_unconfirmed'?'stopping':this.mainBroken?'blocked':'paused'};
+  }
+  private releaseMainPause(id:string){
+    const pause=this.mainPauseState();
+    if(pause?.id!==id)throw Error('main_pause_conflict');
+    if(pause.phase==='stopping')throw Error('main_pause_stopping');
+    if(pause.phase==='blocked')throw Error('main_engine_unavailable');
+    this.store.db.prepare('DELETE FROM meta WHERE key=?').run('mainPause:'+this.store.meta('mainThread'));
+  }
+  controlMain(request:import('./web-contract.js').MainControlRequest){
+    if(this.closing||this.closed||this.startup||!this.main)throw Error('service_upgrading');
+    if(request.threadId!==this.store.meta('mainThread')||request.readEpoch!==this.webReadEpoch)throw Error('history_epoch_changed');
+    if(request.action==='resume'){
+      const input=request.input;
+      if(input){
+        if(input.interactionId)throw Error('main_control_invalid');
+        return this.acceptMessage(input,{persist:receipt=>{
+          if(!receipt.fresh)return;
+          this.validateWebAttachmentBinding(input);
+          this.releaseMainPause(request.pauseId);
+        }});
+      }
+      this.releaseMainPause(request.pauseId);
+      this.invalidateState();this.scheduleInputs();
+      return {resumed:true};
+    }
+    const context=this.mainContext,engine=this.main;
+    if(!context||context.processId!==request.processId||request.turnId!==undefined&&request.turnId!==context.nativeActivity?.turnId)
+      throw Error('main_pause_conflict');
+    if(this.mainPauseOwner===context)return {requested:true};
+    if(context.terminalConfirmed||context.nativeActivity?.ended||context.nativeActivity?.unavailable||this.mainBroken||engine.available===false)
+      throw Error('main_pause_conflict');
+    this.store.setMeta('mainPause:'+request.threadId,request.processId);
+    this.mainPauseOwner=context;
+    this.markMainStop(context);
+    // Preparation and native settlement can both have an unanswered RPC.
+    // The old executor stays owned until the turn settles or exit is verified.
+    context.pauseTimer=setTimeout(()=>{
+      if(this.closing||this.main!==engine||this.mainContext!==context||context.terminalConfirmed||context.pauseRetirement)return;
+      void this.retireMain().catch(()=>{this.mainBroken=true;});
+    },this.config.stopGraceMs);
+    if(context.nativeActivity?.turnId)this.interruptMain(context,engine);
+    return {requested:true};
+  }
+  private markMainStop(context:MainContext){
+    context.stopRequested=true;
+    const threadId=this.store.meta('mainThread')!,turnId=context.browserTurnId;
+    if(turnId)void this.browserTransport?.({threadId,owner:'main:'+threadId,turnId},'pause',{}).catch(()=>{});
+    this.invalidateState();
+  }
+  private interruptMain(context:MainContext,engine:EngineLike){
+    void engine.interrupt().catch(()=>{});
+    const approvalOwner=context.generation?.generationId??context.processId;
+    if(approvalOwner)this.mainApprovals.end(approvalOwner);
+  }
   async stopMain(messageId:string){
     const context=this.mainContext;
     if(!context||this.activeMainMessageId()!==messageId||!this.main)throw Error('main_reply_not_active');
-    this.mainStopRequested=true;context.stopRequested=true;
-    void this.browserTransport?.({threadId:this.store.meta('mainThread')!,owner:'main:'+this.store.meta('mainThread')!},'pause',{}).catch(()=>{});
+    if(this.mainPauseOwner===context)return {requested:true};
+    this.markMainStop(context);
     const stopping=this.main.interrupt();
     if(context.event)this.mainApprovals.end(messageId);
-    this.invalidateState();
     await stopping;return {requested:true};
   }
   private async mainTool(call: ToolCall,tools?:Tool[]): Promise<unknown> {
@@ -4089,10 +4175,12 @@ export class Homer {
     // Closing Homer interrupts its executors. Only an explicit stop cancels work.
     const owned=[...this.workers.values()];
     let workersStopped=true;
-    const mainInterrupt=this.main?.interrupt(true).catch(()=>false);
+    const pausingMain=this.mainPauseOwner;
+    const mainInterrupt=pausingMain?.pauseRetirement?undefined:this.main?.interrupt(true).catch(()=>false);
     for(const slot of owned)if(!await this.stopOwnedWorker(slot.id))workersStopped=false;
     await mainInterrupt;
-    const mainStopped = (await this.main?.close()) ?? true;
+    const mainClose=pausingMain?(pausingMain.pauseRetirement??=this.main!.close()):this.main?.close();
+    const mainStopped=(await mainClose)??true;
     if(this.main)this.desktopPowerClosed(this.main,mainStopped);
     this.workers.clear();
     await this.mainQueue;

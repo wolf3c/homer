@@ -13,6 +13,7 @@ export const WEB_CHAT_POST:Readonly<Record<string,{op:string;status:number}>>={
   '/api/history/queue':{op:'history.queue',status:200},'/api/history/interactions':{op:'history.interactions',status:200},
   '/api/uploads/preview':{op:'media.preview',status:200},
   '/api/uploads/discard':{op:'media.discard',status:200},'/api/messages':{op:'messages.submit',status:202},
+  '/api/main/control':{op:'main.control',status:200},
   '/api/messages/feedback':{op:'messages.feedback',status:200},'/api/messages/interrupt':{op:'messages.interrupt',status:202},
   '/api/messages/edit':{op:'messages.edit',status:200},'/api/messages/cancel':{op:'messages.cancel',status:200},
   '/api/messages/move':{op:'messages.move',status:200},
@@ -38,7 +39,7 @@ export function webMediaRoute(method:string|undefined,target:URL){
   let resource:string|undefined;try{if(match[5])resource=decodeURIComponent(match[5]);}catch{return;}
   return {attachment:{messageId:match[1]!,assetId:match[2]!,revision:Number(match[3])},action:match[4],resource,preview:target.search?'voice' as const:undefined};
 }
-// Live observation only; never persisted or used as an execution/stop target.
+// Live observation. Pause requests must match the host's current process.
 export type MainActivity={processId:string;source:'user'|'internal';turnId?:string;stage:'preparing'|'native'|'compacting'|'finishing'|'unknown';finalText?:string;summary?:string;retryObserved?:true;connectionIssue?:true};
 import type { ConversationInput } from "./web-history.js";
 import type {QueuedInput,DispatchInput,MainDispatchInput,QueueChange,QueueMove,QueueOperationResult} from './recursive-main-inputs.js';
@@ -46,6 +47,8 @@ import type {MainGeneration} from './service.js';
 import type {NativeTokenUsage} from './native-usage.js';
 
 export type WebSendScope={threadId:string;readEpoch:string};
+export type MainControlRequest=WebSendScope&({action:'pause';processId:string;turnId?:string}|{action:'resume';pauseId:string;input?:ConversationInput});
+export type MainPause={id:string;phase:'stopping'|'paused'|'blocked'};
 export type FavoriteCursor={position:number;role:'user'|'assistant';messageId:string};
 export type FavoriteStatus=Record<string,boolean>;
 export type FavoritePage={items:{messageId:string;message?:WebState['messages'][number]}[];artifacts:WebArtifact[];after:FavoriteCursor|null};
@@ -75,6 +78,7 @@ export type WebState = {
   conversationView?:typeof CONVERSATION_VIEW; acceptedRequestIds?:string[];
   artifacts?:WebArtifact[];
   mainActivity?:MainActivity|null;
+  mainPause?:MainPause|null;
   // Current host observation only; never reconstruct it from legacy message text.
   modelFailure?:{messageId:string;code:'engine_quota_insufficient'|'engine_rate_limited'|'engine_authentication_failed'|'engine_account_status_unconfirmed'|'engine_model_unavailable'|'main_turn_failed';source?:'codex'|'website'};
   processNodes?: import('./main-process.js').ProcessNode[];
@@ -116,6 +120,7 @@ export type WebBridge = {
   onStateChange?(listener:()=>void):()=>void;
   taskOverview?: {archive?(input:TaskArchiveRequest):Promise<TaskArchiveResult>;execution?(selector:import('./worker-execution.js').ExecutionSelector,before?:string):Promise<import('./worker-execution.js').WorkerExecutionPage>;call?(selector:import('./worker-execution.js').ExecutionSelector,callKey:string):Promise<import('./worker-execution.js').WorkerCallDetail>;progress?(id:string):Promise<import('./task-status.js').TaskProgress>;list(page?:import('./task-overview.js').OverviewPage):Promise<import('./task-overview.js').TaskOverview>;detail(id:string,query?:import('./task-overview.js').WorkerConversationQuery):Promise<import('./task-overview.js').TaskDetail>;summary?(id:string):Promise<import('./task-overview.js').TaskDetail>;origin?(id:string,messageId:string):Promise<ArtifactOrigin>};
   media?:{read(input:MessageAttachment&{preview?:'voice';resource?:string;includeOriginal?:boolean}):Promise<AttachmentBytes>;origin?(input:MessageAttachment):Promise<ArtifactOrigin>;reveal?(input:MessageAttachment):Promise<{target:'source'|'snapshot';device:'homer-host'}>;upload?(input:import('./web-upload.js').WebUpload):Promise<import('./media-store.js').MediaView>;discard?(input:unknown):Promise<unknown>;selectLocal?(input:unknown):Promise<import('./media-store.js').MediaView[]>;useLocalAnnotationImage?(input:unknown):Promise<import('./media-store.js').MediaView>;previewDraft?(input:unknown,desktop?:boolean):Promise<{mime:string;data:string}>};
+  mainControl?(input:MainControlRequest):Promise<unknown>;
   submit(input: ConversationInput,scope?:WebSendScope): Promise<unknown>;
   queue?:{
     edit(input:QueueChange&{input:ConversationInput}):Promise<unknown>;

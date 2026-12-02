@@ -137,7 +137,7 @@ test('archive preserves a native Worker start sent before archive and acknowledg
    options?.beforeStart?.();
    starts++;
    await ack;
-   return turn(text,options);
+   return turn(text,{...options,beforeStart:undefined});
   });
  });
  try{

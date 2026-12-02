@@ -21,6 +21,7 @@ export function fixture(adapters?:readonly ChannelAdapter[], beforeEngineStart?:
     async call(tool:string,args:unknown,callId='call-'+ ++sequence):Promise<any>{const result=await this.handle({threadId:this.threadId,turnId:this.turnId!,callId,tool,arguments:args});this.emit('toolResponse',callId);return result;}
     skills?:{name:string;path:string}[];
     async turn(text:string,options?:Parameters<EngineLike['turn']>[1]){
+      options?.beforeStart?.();
       this.turnId='turn-'+ ++sequence;options?.onStarted?.(this.turnId);
       this.skills=options?.skills;
       if(this.options.role==='worker'){
