@@ -4,6 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { WorkerInteractions } from '../src/worker-interactions.js';
 import { ConversationHistory } from '../src/web-history.js';
 import { MainNativeApprovals } from '../src/main-native-approvals.js';
+import { Homer } from '../src/service.js';
 function fixture() {
     const db = new DatabaseSync(':memory:'), interactions = new WorkerInteractions(db), history = new ConversationHistory(db);
     let current = true;
@@ -69,6 +70,32 @@ test('main callbacks expire after stop and reject late user decisions', async ()
     finally {
         f.close();
     }
+});
+for(const action of ['stop','pause'] as const)test('main '+action+' retains the sent receipt and cancels the unanswered approval',async()=>{
+    const f=fixture();
+    const context={messageId:f.scope.generationId,processId:f.scope.generationId,event:true,
+        nativeActivity:{turnId:f.scope.turnId},pauseTimer:undefined as NodeJS.Timeout|undefined};
+    const app=Object.assign(Object.create(Homer.prototype),{
+        mainContext:context,config:{stopGraceMs:1000},webReadEpoch:'synthetic-epoch',
+        main:{async interrupt(){f.expire();return false;},nativeReceiptPending:(id:string|number)=>id===1},
+        store:{meta:()=>f.scope.threadId,setMeta(){}},mainApprovals:f.approvals,invalidateState(){},
+    }) as Pick<Homer,'stopMain'|'controlMain'>;
+    try{
+        const sent=f.approvals.open(f.native,f.scope);
+        const waiting=f.approvals.open({...f.native,requestId:2},f.scope);
+        f.approvals.respond(sent.id,{requestId:'response',text:'拒绝本次操作'});
+        assert.equal((await sent.response).status,'denied');
+        if(action==='stop')await app.stopMain(context.messageId);
+        else app.controlMain({action:'pause',threadId:f.scope.threadId,readEpoch:'synthetic-epoch',processId:context.processId,turnId:f.scope.turnId});
+        assert.equal((await waiting.response).status,'cancelled');
+        assert.equal(f.interactions.inspect(sent.id).deliveredAt,null);
+        f.approvals.delivered(2,true);
+        assert.equal(f.interactions.inspect(waiting.id).deliveredAt,null);
+        f.approvals.delivered(1,true);
+        assert.equal(f.interactions.hasDeliveredDecision(sent.id),true);
+        f.approvals.end(f.scope.generationId);
+        assert.equal(f.interactions.hasDeliveredDecision(sent.id),true);
+    }finally{clearTimeout(context.pauseTimer);f.close();}
 });
 test('permissions grant only exact requested paths for one turn; no root/session grant', async () => {
     const f = fixture();

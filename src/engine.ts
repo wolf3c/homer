@@ -10,6 +10,7 @@ import {
   type ChildProcessWithoutNullStreams,
 } from "node:child_process";
 import { createInterface } from "node:readline";
+import { setImmediate as yieldToHost } from "node:timers/promises";
 import { EventEmitter, once } from "node:events";
 import { mkdirSync, existsSync, realpathSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve, isAbsolute } from "node:path";
@@ -27,6 +28,8 @@ import { HOST_MCP_TOOLS } from "./worker-interaction-mcp.js";
 import {publicActivityName} from './activity-facts.js';
 import {activitySummaryText} from './message-quote.js';
 import {queryHomerTokenFailure} from './homer-account.js';
+const MAX_NATIVE_FRAME_BYTES = 32 * 1024 * 1024;
+const MAX_EARLY_FRAMES = 256;
 export type Tool = {
   type: "function";
   name: string;
@@ -129,6 +132,7 @@ export type EngineLike = {
     },
   ): Promise<TurnResult>;
   interrupt(waitForTerminal?:boolean): Promise<boolean>;
+  nativeReceiptPending?(id: string | number): boolean;
   steer?(expectedTurnId:string,text:string):Promise<{turnId:string}>;
   compact?():Promise<void>;
   close(): Promise<boolean>;
@@ -261,6 +265,8 @@ export class CodexEngine extends EventEmitter implements EngineLike {
       resolve: (value: any) => void;
       reject: (e: Error) => void;
       checking?:boolean;
+      onAck?: (result: any) => void;
+      receiptError?: Error;
     }
   >();
   private active?: {
@@ -273,6 +279,9 @@ export class CodexEngine extends EventEmitter implements EngineLike {
     evidenceItems?:Set<string>;
     partialMessages?:Map<string,{itemId:string;phase:string|null;text:string}>;
     earlyEvents: string[];
+    earlyBytes: number;
+    bindStart?: (result: any) => void;
+    finishAtEof?: () => Promise<void> | undefined;
     nativeImageItems?:Set<string>;
     nativeOutputError?:string;
     nativeOutputPaths?:string[];
@@ -291,6 +300,8 @@ export class CodexEngine extends EventEmitter implements EngineLike {
   };
   private historyBridge?:Awaited<ReturnType<typeof nativeHistoryBridge>>;
   private exited = false;
+  private stdoutEnded = false;
+  private stdinFailed = false;
   private closing = false;
   private failure?: Error;
   private websiteToken?:string;
@@ -342,17 +353,18 @@ export class CodexEngine extends EventEmitter implements EngineLike {
   }
   get nativeBusy(){return this.backgroundUnconfirmed;}
   get turnActive(){return !!this.active&&!this.active.settling;}
-  get available(){return !this.failure&&!this.closing&&!this.exited;}
+  get available(){return !this.failure&&!this.closing&&!this.exited&&!this.stdoutEnded&&!this.stdinFailed;}
+  private get batchesInput(){return this.options.nativeTools==='main';}
   private backgroundActivity(busy:boolean){if(this.backgroundUnconfirmed!==busy){this.backgroundUnconfirmed=busy;this.emit('powerActivity');}}
   private async refreshBackground(){
-    if(!this.options.nativeTools||!this.threadId||this.closing||this.exited)return;
+    if(!this.options.nativeTools||!this.threadId||this.closing||this.exited||this.stdoutEnded||this.stdinFailed)return;
     if(this.backgroundCheck)return this.backgroundCheck;
     if(this.backgroundTimer){clearTimeout(this.backgroundTimer);this.backgroundTimer=undefined;}
     const work=(async()=>{let confirmed=false;try{
       const result=await this.request('thread/backgroundTerminals/list',{threadId:this.threadId,limit:100});
       confirmed=Array.isArray(result.data);this.backgroundActivity(!confirmed||result.data.length>0||!!result.nextCursor);
     }catch{this.backgroundActivity(true);}
-    finally{this.backgroundCheck=undefined;if(confirmed&&this.backgroundUnconfirmed&&!this.closing&&!this.exited){this.backgroundTimer=setTimeout(()=>void this.refreshBackground(),500);this.backgroundTimer.unref();}this.emitIdle();}
+    finally{this.backgroundCheck=undefined;if(confirmed&&this.backgroundUnconfirmed&&!this.closing&&!this.exited&&!this.stdoutEnded&&!this.stdinFailed){this.backgroundTimer=setTimeout(()=>void this.refreshBackground(),500);this.backgroundTimer.unref();}this.emitIdle();}
     })();this.backgroundCheck=work;return work;
   }
   pid?: number;
@@ -397,7 +409,7 @@ export class CodexEngine extends EventEmitter implements EngineLike {
   private requestBridge() {
     return new WorkerNativeRequests({
       worker: this.options.role === 'worker',
-      current: () => ({ active: !!this.active && !this.active.settling && !this.closing && !this.exited, threadId: this.nativeThreadId??this.threadId, turnId: this.turnId }),
+      current: () => ({ active: !!this.active && !this.active.settling && !this.closing && !this.exited && (!this.batchesInput || this.available), threadId: this.nativeThreadId??this.threadId, turnId: this.turnId }),
       forward: request => {
         if (this.options.onInteraction) return this.options.onInteraction({...request,...this.projectRoot(request)});
         if (request.method === "mcpServer/elicitation/request") throw Error("interaction_handler_unavailable");
@@ -410,6 +422,7 @@ export class CodexEngine extends EventEmitter implements EngineLike {
     });
   }
   get nativeInteractionPending() { return this.nativeRequests.hasPending; }
+  nativeReceiptPending(id: string | number) { return this.batchesInput && this.nativeRequests.awaitingReceipt(id); }
   private publishNativeProcess(method:string,p:any){
     const hostTool=p.item?.type==='mcpToolCall'&&p.item.server==='homer_interactions'||p.item?.type==='dynamicToolCall'&&this.options.tools.some(tool=>tool.name===p.item.tool);
     const workerMcp=this.options.nativeTools==='worker'&&p.item?.type==='mcpToolCall'&&p.item.server==='homer_interactions';
@@ -451,7 +464,7 @@ export class CodexEngine extends EventEmitter implements EngineLike {
     const sourceSnapshot=this.sourceSnapshot(this.config);
     let forking=false;
     const isCurrent=()=>{
-      if(this.startupOperation!==operation||this.closing||this.exited||preparationSignal.aborted||this.options.isCurrent?.()===false||forking&&this.options.canFork?.()===false)return false;
+      if(this.startupOperation!==operation||this.closing||this.exited||this.stdoutEnded||this.stdinFailed||preparationSignal.aborted||this.options.isCurrent?.()===false||forking&&this.options.canFork?.()===false)return false;
       try{return this.sourceSnapshot(effectiveModelConfig(this.sourceConfig,this.options.role))===sourceSnapshot;}catch{return false;}
     };
     const projectMarkers=this.options.prepareProjectContext?await this.options.prepareProjectContext(this.options.cwd,preparationSignal):undefined;
@@ -572,23 +585,59 @@ export class CodexEngine extends EventEmitter implements EngineLike {
       throw new Error("engine_spawn_failed");
     }
     this.child = child;
+    this.stdoutEnded = false;
+    this.stdinFailed = false;
     this.pid = child.pid;
     if(process.platform==='win32'&&this.pid){const identity=processIdentity(this.pid);if(identity)this.windowsLease={pid:this.pid,identity};}
     if(process.platform!=='win32'&&this.pid){const identity=processIdentity(this.pid);this.unixLease=identity?{pid:this.pid,identity}:undefined;}
     this.emit("spawn");
-    this.child.stdin.on("error", () =>
-      this.fail(new Error("engine_stdin_closed")),
-    );
+    const drain: { deadlineError?: Error; done?: boolean } = {};
+    let drainDeadline: NodeJS.Timeout | undefined;
+    const boundMainDrain = (error: Error) => {
+      if(drainDeadline||drain.done)return;
+      drainDeadline=setTimeout(()=>{
+        // A descendant can keep the pipe open after the owned process exits.
+        drain.deadlineError=error;
+        child.stdout.destroy(error);
+      },this.config.stopGraceMs);
+      drainDeadline.unref();
+    };
+    this.child.stdin.on("error", () => {
+      if(this.child!==child)return;
+      if(!this.batchesInput){this.fail(Error("engine_stdin_closed"));return;}
+      if(!this.available)return;
+      // EPIPE can precede the remaining stdout frames and the exit event.
+      this.stdinFailed=true;
+      boundMainDrain(Error("engine_stdin_closed"));
+    });
     if(env.LOG_FORMAT==='json')this.observeTransport(child);
     else this.child.stderr.resume(); // Never echo provider bodies, arguments, or engine diagnostics.
-    this.child.on("error", () => this.fail(new Error("engine_spawn_failed")));
+    this.child.on("error", () => {if(this.child===child)this.fail(Error("engine_spawn_failed"));});
+    let mainInput: Promise<void> | undefined;
     this.child.on("exit", () => {
+      if(this.child!==child)return;
       this.exited = true;
-      this.fail(new Error("engine_disconnected"));
-      this.emit('powerActivity');
-      this.emit("exit");
+      const publish = () => {
+        if(this.child!==child)return;
+        this.emit('powerActivity');
+        this.emit("exit");
+      };
+      if(mainInput){
+        boundMainDrain(Error("engine_disconnected"));
+        void mainInput.then(publish);
+      }
+      else{
+        this.fail(Error("engine_disconnected"));
+        publish();
+      }
     });
-    createInterface({ input: this.child.stdout }).on("line", (line) => {
+    if(this.batchesInput){
+      child.stdout.once("end",()=>{if(this.child===child)this.stdoutEnded=true;});
+      mainInput=this.readMain(child,drain).finally(()=>{
+        drain.done=true;
+        clearTimeout(drainDeadline);
+      });
+    }else createInterface({ input: this.child.stdout }).on("line", (line) => {
       if (this.child !== child) return;
       void this.receive(line).catch(() => {
         if (this.child === child) this.fail(new Error("engine_invalid_message"));
@@ -771,7 +820,8 @@ export class CodexEngine extends EventEmitter implements EngineLike {
     return this.threadId!;
   }
   private send(value: unknown) {
-    if (!this.child || this.exited) throw new Error("engine_disconnected");
+    if (this.stdinFailed) throw Error("engine_stdin_closed");
+    if (!this.child || this.exited || this.stdoutEnded) throw new Error("engine_disconnected");
     this.child.stdin.write(JSON.stringify(value) + "\n");
   }
   private notify(method: string, params: unknown) {
@@ -787,6 +837,8 @@ export class CodexEngine extends EventEmitter implements EngineLike {
   private nativeRequest(method: string, params: unknown, signal?: AbortSignal): Promise<any> {
     if (this.closing) return Promise.reject(new Error("engine_closed"));
     if (this.failure) return Promise.reject(this.failure);
+    if(this.stdinFailed)return Promise.reject(Error("engine_stdin_closed"));
+    if(this.exited||this.stdoutEnded)return Promise.reject(Error("engine_disconnected"));
     if (signal?.aborted) return Promise.reject(signal.reason);
     const id = ++this.sequence;
     const abort = () => {
@@ -796,7 +848,10 @@ export class CodexEngine extends EventEmitter implements EngineLike {
     const reply = new Promise((resolve, reject) => {
       // A lost receipt does not prove an operation failed. Keep its id until
       // native response/error or transport shutdown; never replay mutations.
-      this.pending.set(id, { method, resolve, reject });
+      const active=method==='turn/start'?this.active:undefined;
+      const onAck=active?.bindStart;
+      if(active)active.bindStart=undefined;
+      this.pending.set(id, { method, resolve, reject, onAck });
       signal?.addEventListener('abort', abort, {once:true});
       try {
         this.send({ id, method, params });
@@ -814,13 +869,13 @@ export class CodexEngine extends EventEmitter implements EngineLike {
   private sourceSnapshot(config:Config){
     return JSON.stringify([config.desktopModelSource,config.baseUrl,config.keyEnv,config.requiresOpenaiAuth,config.dailyDeepSeek,config.supportsWebSocket]);
   }
-  private fail(error: Error) {
+  private fail(error: Error, drained = false) {
     this.failureChecks.abort();
     if(this.active&&!this.active.settling&&this.threadId&&this.turnId)this.emit('turnUnavailable',{threadId:this.threadId,turnId:this.turnId});
     this.nativeRequests.close();
     if (!this.closing) {this.failure = error;this.preparation=undefined;}
     for (const p of this.pending.values()) {
-      p.reject(new EngineRpcUnconfirmed(engineError(error)));
+      p.reject(drained&&p.receiptError ? p.receiptError : new EngineRpcUnconfirmed(engineError(error)));
     }
     this.pending.clear();
     if (this.compaction) {
@@ -832,9 +887,80 @@ export class CodexEngine extends EventEmitter implements EngineLike {
       this.active = undefined;
     }
   }
+  private async readMain(child: ChildProcessWithoutNullStreams, drain?: { deadlineError?: Error }) {
+    const current = () => this.child === child && !this.closing && !this.failure;
+    let tail: Buffer | undefined, bytes = 0, frames = 0, started = performance.now();
+    const dispatch = async (line: string) => {
+      // A rejection from the synchronous prefix must fence the next frame.
+      // Pending interactions and diagnostic RPCs continue independently.
+      void this.receive(line).catch(() => {
+        if(current())this.fail(Error("engine_invalid_message"));
+      });
+      await Promise.resolve();
+      if (++frames >= 8 || performance.now() - started >= 4) {
+        await yieldToHost();
+        frames = 0;
+        started = performance.now();
+      }
+    };
+    try {
+      input: for await (const chunk of child.stdout as AsyncIterable<Buffer>) {
+        // Pull the next chunk only after consuming this one. The stream owns
+        // its normal high-water mark. We keep at most one incomplete frame.
+        for (let offset = 0; offset < chunk.length;) {
+          if(!current())return;
+          if(drain?.deadlineError)break input;
+          const delimiter = chunk.indexOf(10, offset);
+          const part = chunk.subarray(offset, delimiter < 0 ? chunk.length : delimiter);
+          const size = bytes + part.length;
+          const lastByte = part.at(-1) ?? tail?.[bytes-1];
+          if(size > MAX_NATIVE_FRAME_BYTES + (lastByte===13?1:0))throw Error("engine_message_too_large");
+          let frame = part;
+          if(tail || delimiter < 0){
+            if(!tail || size > tail.length){
+              const next = Buffer.allocUnsafe(Math.min(MAX_NATIVE_FRAME_BYTES+1,Math.max(size,(tail?.length??2048)*2)));
+              tail?.copy(next,0,0,bytes);
+              tail = next;
+            }
+            part.copy(tail,bytes);
+            bytes = size;
+            if(delimiter < 0)break;
+            frame = tail.subarray(0,bytes);
+            tail = undefined;
+          }
+          bytes = 0;
+          offset = delimiter + 1;
+          if(!frames)started=performance.now();
+          await dispatch(frame.toString("utf8",0,frame.at(-1)===13?frame.length-1:frame.length));
+          if(!current())return;
+          const active = this.active;
+          if(this.turnId && active?.earlyEvents.length){
+            while(current() && !drain?.deadlineError && this.active===active && active.earlyEvents.length)
+              await dispatch(active.earlyEvents.shift()!);
+            active.earlyEvents.length = 0;
+            active.earlyBytes = 0;
+            if(!current())return;
+          }
+        }
+      }
+    }catch(error){
+      if(!drain?.deadlineError||error!==drain.deadlineError){
+        if(current())this.fail(Error("engine_invalid_message"));
+        return;
+      }
+    }
+    if(current())await this.finishMainInput(child,drain?.deadlineError??Error(this.stdinFailed?"engine_stdin_closed":"engine_disconnected"));
+  }
+  private async finishMainInput(child: ChildProcessWithoutNullStreams, error: Error) {
+    this.stdoutEnded=true;
+    // A confirmed terminal still owns its result if account diagnosis is pending.
+    try{await this.active?.finishAtEof?.();}
+    catch{error=Error("engine_invalid_message");}
+    if(this.child===child&&!this.closing&&!this.failure)this.fail(error,true);
+  }
   private async receive(line: string) {
     const bytes=Buffer.byteLength(line);
-    if(bytes>32*1024*1024)throw Error("engine_message_too_large");
+    if(bytes>MAX_NATIVE_FRAME_BYTES)throw Error("engine_message_too_large");
     const m = JSON.parse(line);
     // 0.163 also pushes the complete Apps catalog as a notification (observed
     // 6.7 MB). It has no model payload or business callback; queries stay native.
@@ -849,7 +975,12 @@ export class CodexEngine extends EventEmitter implements EngineLike {
       if (p) {
         if(p.checking)return;
         let error:Error|undefined;
-        if(m.error){p.checking=true;error=await this.modelError(m.error,p.method==='turn/start'||p.method==='thread/compact/start');if(this.pending.get(m.id)!==p)return;}
+        if(m.error){
+          p.checking=true;
+          if(this.batchesInput)p.receiptError=rpcError(m.error);
+          error=await this.modelError(m.error,p.method==='turn/start'||p.method==='thread/compact/start');
+          if(this.pending.get(m.id)!==p)return;
+        }else p.onAck?.(m.result);
         this.pending.delete(m.id);
         if(!error&&p.method==='config/read'){
           const config=m.result?.config,provider=config?.model_provider??(this.config.baseUrl?'homer':'openai'),info=config?.model_providers?.[provider];
@@ -864,10 +995,17 @@ export class CodexEngine extends EventEmitter implements EngineLike {
     // The RPC acknowledgement is authoritative. Notifications can precede it;
     // hold them until the accepted turn ID and onStarted callback are bound.
     if (this.active && !this.turnId && (p?.threadId === this.threadId||this.options.role==='worker') && (p?.turnId || p?.turn?.id)) {
+      if(this.batchesInput){
+        this.active.earlyBytes+=bytes;
+        if(this.active.earlyEvents.length>=MAX_EARLY_FRAMES||this.active.earlyBytes>MAX_NATIVE_FRAME_BYTES)
+          throw Error("engine_early_messages_too_large");
+      }
       this.active.earlyEvents.push(line);
       return;
     }
     if (m.id !== undefined) {
+      if(this.batchesInput&&!this.available)return;
+      const child=this.child;
       this.serverRequests++;
       try{
       if(raw?.threadId&&(this.nativeThreadId??this.threadId)!==raw.threadId&&
@@ -886,6 +1024,7 @@ export class CodexEngine extends EventEmitter implements EngineLike {
       } : item;
       const details = item ? { ...raw, operation, ...(fallbackCommand ? { command: item.command } : {}) } : raw;
       if (await this.nativeRequests.receive(m.id, m.method, details)) return;
+      if(this.batchesInput&&(!this.available||this.child!==child))return;
       let result: unknown;
       if (m.method === "item/tool/call") {
         if (
@@ -933,7 +1072,7 @@ export class CodexEngine extends EventEmitter implements EngineLike {
         this.emit("denied", m.method);
         return;
       }
-      if (!this.exited && !this.closing) {
+      if (!this.exited && !this.closing && (!this.batchesInput || this.available && this.child===child)) {
         const bound = this.active && !this.active.settling && p?.threadId === this.threadId && p?.turnId === this.turnId;
         this.send({ id: m.id, result: bound ? result : { success: false, contentItems: [{ type: "inputText", text: "tool_scope_denied" }] } });
       }
@@ -1108,19 +1247,28 @@ export class CodexEngine extends EventEmitter implements EngineLike {
       if(a.messageOrder)a.messages.sort((x,y)=>a.messageOrder!.indexOf(x.itemId)-a.messageOrder!.indexOf(y.itemId));
       try{this.emit('turnTerminal',{threadId:p.threadId,turnId:p.turn.id,...turnTiming(p.turn)});}
       catch(error){a.reject(error instanceof Error?error:Error('engine_terminal_observer_failed'));throw error;}
-      const errorCode=a.execution.snapshot.stopReason??(p.turn.error?(await this.modelError(p.turn.error)).message:undefined);
-      if(this.active!==a)return;
-      this.active = undefined;
-      const result:TurnResult={status:p.turn.status,text:a.messages.map(m=>m.text).join('\n').trim(),messages:a.messages,...(errorCode?{errorCode}:{}),usage:a.usage,...(a.nativeOutputError?{nativeOutputError:a.nativeOutputError}:{}),...(a.nativeOutputPaths?.length?{nativeOutputPaths:a.nativeOutputPaths}:{})};
-      try{
-        this.emit('nativeCompleted',{threadId:p.threadId,turnId:p.turn.id,status:p.turn.status,result});
-      }catch(error){const failure=error instanceof Error?error:Error('engine_terminal_observer_failed');a.reject(failure);throw failure;}
-      // Worker returns must not wait on an unrelated background RPC. Main keeps
-      // its existing refresh boundary; Worker closure still fences side effects.
-      if(this.options.role==='worker')a.resolve(result);
-      await this.refreshBackground();
-      this.emit('nativeBackgroundRefreshed',{turnId:p.turn.id,status:p.turn.status});
-      if(this.options.role!=='worker')a.resolve(result);
+      const finish = (errorCode?: string) => {
+        if(this.active!==a)return;
+        this.active = undefined;
+        const result:TurnResult={status:p.turn.status,text:a.messages.map(m=>m.text).join('\n').trim(),messages:a.messages,...(errorCode?{errorCode}:{}),usage:a.usage,...(a.nativeOutputError?{nativeOutputError:a.nativeOutputError}:{}),...(a.nativeOutputPaths?.length?{nativeOutputPaths:a.nativeOutputPaths}:{})};
+        try{
+          this.emit('nativeCompleted',{threadId:p.threadId,turnId:p.turn.id,status:p.turn.status,result});
+        }catch(error){const failure=error instanceof Error?error:Error('engine_terminal_observer_failed');a.reject(failure);throw failure;}
+        // Worker returns before background refresh. Main retains its refresh boundary.
+        if(this.options.role==='worker')a.resolve(result);
+        return this.refreshBackground().then(()=>{
+          this.emit('nativeBackgroundRefreshed',{turnId:p.turn.id,status:p.turn.status});
+          if(this.options.role!=='worker')a.resolve(result);
+        }).catch(error=>{a.reject(error);throw error;});
+      };
+      const stopReason=a.execution.snapshot.stopReason;
+      if(!stopReason&&p.turn.error){
+        const nativeError=rpcError(p.turn.error).message;
+        if(this.batchesInput&&!this.available)return finish(nativeError);
+        if(this.batchesInput)a.finishAtEof=()=>finish(nativeError);
+        return finish((await this.modelError(p.turn.error)).message);
+      }
+      return finish(stopReason);
     }
   }
   private get liveModelSettings(){
@@ -1190,14 +1338,16 @@ export class CodexEngine extends EventEmitter implements EngineLike {
     this.nativeItems.clear();
     this.turnId = undefined;
     const execution=new TurnExecution({...this.config.executionLimits,maxConsecutiveCompactions:this.config.executionLimits?.maxConsecutiveCompactions??(deepseekProfile(this.config)?3:0)},this.usageBaseline??(!this.resumable?{inputTokens:0,cachedInputTokens:0,outputTokens:0}:undefined));
-    const active = { execution, resolve: resultResolve, reject: resultReject, messages:[] as NonNullable<TurnResult['messages']>, earlyEvents: [] as string[] };
+    const active: NonNullable<CodexEngine['active']> = {
+      execution, resolve: resultResolve, reject: resultReject, messages: [], earlyEvents: [], earlyBytes: 0,
+    };
     this.active = active;
     this.publishExecution(active);
     try {
       this.assertInteractionMcpBoundary(await this.prepared(operation,this.request('config/read',{includeLayers:true,cwd:this.options.cwd})));
       if(this.active!==active)throw Error('engine_turn_no_longer_active');
       options?.beforeStart?.();
-      const response = await this.request("turn/start", {
+      const params = {
         cwd:this.options.cwd, runtimeWorkspaceRoots:[this.options.cwd],
         ...(this.options.nativeTools?{environments:[{environmentId:"local",cwd:this.options.cwd,runtimeWorkspaceRoots:[this.options.cwd]}]}:{}),
         threadId: this.threadId,
@@ -1205,13 +1355,21 @@ export class CodexEngine extends EventEmitter implements EngineLike {
         input: [{ type: "text", text, text_elements: [] },...(options?.skills??[]).map(skill=>({type:"skill",...skill})),...(options?.images??[]).map(image=>'path' in image?{type:'localImage',path:image.path}:{type:'image',url:image.url})],
         effort: effectiveEffort(this.config.effort, this.options.role),
         serviceTier: this.serviceTier,
-      });
-      if (this.active !== active) throw new Error("engine_turn_no_longer_active");
-      this.resumable = true;
-      this.turnId = response.turn.id;
-      options?.onStarted?.(this.turnId!,turnTiming(response.turn));
-      for (const line of active.earlyEvents) await this.receive(line);
-      active.earlyEvents.length = 0;
+      };
+      const bind = (response: any) => {
+        if (this.active !== active) throw Error("engine_turn_no_longer_active");
+        if(typeof response?.turn?.id!=="string" || !response.turn.id)throw Error("engine_invalid_message");
+        this.resumable = true;
+        this.turnId = response.turn.id;
+        options?.onStarted?.(this.turnId!,turnTiming(response.turn));
+      };
+      if(this.batchesInput)active.bindStart=bind;
+      const response = await this.request("turn/start",params);
+      if(!this.batchesInput){
+        bind(response);
+        for (const line of active.earlyEvents) await this.receive(line);
+        active.earlyEvents.length = 0;
+      }
       return await completion;
     } catch (e) {
       // An accepted turn outlives a failed local receipt callback. Only its
@@ -1274,9 +1432,11 @@ export class CodexEngine extends EventEmitter implements EngineLike {
     }
   }
   async interrupt(waitForTerminal=false) {
+    // A retired input may still contain the receipt for a decision already sent.
+    if(this.batchesInput&&!this.available)return false;
     const turnId = this.compaction?.turnId ?? this.turnId;
     const threadId = this.threadId;
-    if (turnId) this.nativeRequests.endTurn(turnId);
+    if (turnId) this.nativeRequests.endTurn(turnId,undefined,this.batchesInput);
     const settling=this.active?.settling||this.compaction?.settling;
     if (settling&&!waitForTerminal) return true;
     if (!threadId || !turnId || (!this.active && !this.compaction)) return !this.active && !this.compaction;

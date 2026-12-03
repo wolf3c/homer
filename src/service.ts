@@ -1233,7 +1233,11 @@ export class Homer {
       if(this.main!==engine)return;const context=this.mainContext;
       this.receptionTimings?.mark('background_refreshed',{requestId:context?.requestId,messageId:context?.queuedInput?.messageId,processId:context?.processId,turnId:value.turnId,kind:context?.event?'internal':'user'},value.status);
     });
-    engine.on("interactionDelivered",id=>{if(this.main!==engine)return;try{this.mainApprovals.delivered(id);}catch{this.mainApprovals.invalidated(id,"server_request_cleared");}});
+    engine.on("interactionDelivered",id=>{
+      if(this.main!==engine)return;
+      try{this.mainApprovals.delivered(id,this.mainContext?.stopRequested===true||engine.available===false);}
+      catch{this.mainApprovals.invalidated(id,"server_request_cleared");}
+    });
     engine.on("interactionInvalidated",(id,code)=>{if(this.main!==engine)return;this.mainApprovals.invalidated(id,code);this.store.event(null,'native_interaction_invalidated',JSON.stringify({role:'main',generation:this.mainContext?.generation?.generationId,requestId:id,code}));});
     engine.on("usage", usage=>{if(this.main===engine)this.store.setMeta("mainUsage", JSON.stringify(usage));});
     const observe=(kind:'compaction'|'retry'|'terminal'|'unavailable',value:{threadId:string;turnId:string;itemId?:string;state?:string;connectionIssue?:boolean})=>{
@@ -3011,15 +3015,15 @@ export class Homer {
   private interruptMain(context:MainContext,engine:EngineLike){
     void engine.interrupt().catch(()=>{});
     const approvalOwner=context.generation?.generationId??context.processId;
-    if(approvalOwner)this.mainApprovals.end(approvalOwner);
+    if(approvalOwner)this.mainApprovals.end(approvalOwner,id=>engine.nativeReceiptPending?.(id)===true);
   }
   async stopMain(messageId:string){
-    const context=this.mainContext;
-    if(!context||this.activeMainMessageId()!==messageId||!this.main)throw Error('main_reply_not_active');
+    const context=this.mainContext,engine=this.main;
+    if(!context||this.activeMainMessageId()!==messageId||!engine)throw Error('main_reply_not_active');
     if(this.mainPauseOwner===context)return {requested:true};
     this.markMainStop(context);
-    const stopping=this.main.interrupt();
-    if(context.event)this.mainApprovals.end(messageId);
+    const stopping=engine.interrupt();
+    if(context.event)this.mainApprovals.end(messageId,id=>engine.nativeReceiptPending?.(id)===true);
     await stopping;return {requested:true};
   }
   private async mainTool(call: ToolCall,tools?:Tool[]): Promise<unknown> {

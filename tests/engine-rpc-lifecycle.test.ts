@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter, once } from 'node:events';
 import { PassThrough } from 'node:stream';
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { CodexEngine } from '../src/engine.js';
 import type { Config } from '../src/config.js';
@@ -123,6 +123,222 @@ test('native acceptance followed by a failing receipt callback keeps execution f
   assert.equal(p.engine.canRestart,false,'a local database failure is not native exit evidence');
   await assert.rejects(p.engine.turn('Do not overlap'),/engine_turn_busy|engine_shutdown_unconfirmed/);
  }finally{await p.engine.close();}
+});
+
+function mainPipe() {
+  const p=peer('main');
+  p.engine.options.nativeTools='main';
+  const stdout=new PassThrough();
+  const child=Object.assign(new EventEmitter(),{stdout});
+  p.engine['child']=child as never;
+  stdout.once('end',()=>{p.engine['stdoutEnded']=true;});
+  const drained=p.engine['readMain'](p.engine['child']!);
+  const frame=(method:string,params:object)=>({method,params:{threadId:'thread',turnId:'turn',...params}});
+  const delta=(text:string)=>frame('item/agentMessage/delta',{itemId:'reply',delta:text});
+  const ack=()=>({id:p.sent.find(row=>row.method==='turn/start')!.id,result:{turn:{id:'turn'}}});
+  const write=(...messages:unknown[])=>stdout.write(messages.map(message=>JSON.stringify(message)+'\n').join(''));
+  return {...p,child,stdout,drained,frame,delta,ack,write,async close(){
+    stdout.end();
+    await drained;
+    p.engine['child']=undefined;
+    await p.engine.close();
+  }};
+}
+
+test('main ACK binds once and replays earlier frames across yields before later frames',async()=>{
+  const p=mainPipe(),events:string[]=[];
+  let approvalStarted!:()=>void, release!:()=>void;
+  const approval=new Promise<void>(resolve=>{approvalStarted=resolve;});
+  const decision=new Promise<void>(resolve=>{release=resolve;});
+  p.engine.options.onInteraction=async()=>{
+    events.push('approval');approvalStarted();await decision;
+    return {status:'denied',decision:{action:'deny',reason:'Synthetic denial'}};
+  };
+  p.engine.on('textDelta',({delta})=>events.push(delta));
+  p.engine.on('interactionDelivered',()=>events.push('delivered'));
+  const turn=observed(p.engine.turn('synthetic',{onStarted:id=>events.push(id)}));
+  try{
+    await flush();
+    const early=Array.from({length:12},(_,index)=>String(index));
+    const request={id:81,...p.frame('item/commandExecution/requestApproval',{itemId:'synthetic-cmd',command:'synthetic',cwd:'/synthetic'})};
+    p.write(...early.map(p.delta),request,p.ack(),p.delta('later'));
+    await approval;
+    const stopped=p.engine.interrupt(true);
+    assert.deepEqual(events.slice(0,14),['turn',...early,'approval']);
+    await flush();
+    assert.equal(events.at(-1),'later');
+    assert.equal(turn.state(),'pending');
+    release();
+    await flush();
+    // Interrupt invalidates the pending decision. No approval reply may escape.
+    assert.equal(p.sent.filter(row=>row.id===81).length,0);
+    const interrupt=p.sent.find(row=>row.method==='turn/interrupt')!;
+    p.write({id:interrupt.id,result:{}},p.frame('turn/completed',{turn:{id:'turn',status:'interrupted'}}));
+    await flush();
+    const refresh=p.sent.find(row=>row.method==='thread/backgroundTerminals/list')!;
+    p.write({id:refresh.id,result:{data:[]}});
+    assert.equal(await stopped,true);
+    assert.equal((await turn.result).status,'interrupted');
+  }finally{release();await p.close();}
+});
+
+test('main stop during a batch preserves the matching sent decision receipt',async()=>{
+  const p=mainPipe(),delivered:number[]=[];
+  p.engine.options.onInteraction=async()=>({status:'denied',decision:{action:'deny',reason:'Synthetic denial'}});
+  p.engine.on('interactionDelivered',id=>delivered.push(id));
+  const turn=observed(p.engine.turn('synthetic'));
+  try{
+    await flush();
+    p.write(p.ack(),{id:81,...p.frame('item/commandExecution/requestApproval',{itemId:'synthetic',command:'synthetic',cwd:'/synthetic'})});
+    await flush();
+    assert.equal(p.sent.filter(row=>row.id===81).length,1);
+    let stopping:Promise<boolean>|undefined;
+    const interruptStarted=new Promise<void>(resolve=>{
+      p.engine.once('textDelta',()=>{setImmediate(()=>{stopping=p.engine.interrupt();resolve();});});
+    });
+    p.write(...Array.from({length:32},()=>p.delta('x')),
+      p.frame('serverRequest/resolved',{requestId:81}),p.frame('serverRequest/resolved',{requestId:81}));
+    await interruptStarted;
+    assert.ok(stopping);
+    assert.deepEqual(delivered,[]);
+    const interrupt=p.sent.find(row=>row.method==='turn/interrupt')!;
+    p.write({id:interrupt.id,result:{}},p.frame('turn/completed',{turn:{id:'turn',status:'interrupted'}}));
+    await stopping;
+    await flush();
+    const refresh=p.sent.find(row=>row.method==='thread/backgroundTerminals/list')!;
+    assert.ok(refresh);
+    p.write({id:refresh.id,result:{data:[]}});
+    assert.equal((await turn.result).status,'interrupted');
+    assert.deepEqual(delivered,[81]);
+    assert.equal(p.sent.filter(row=>row.id===81).length,1);
+  }finally{await p.close();}
+});
+
+for(const fault of ['parse','write','start'] as const)test('main pump truncates the same input chunk after '+fault+' failure',async()=>{
+  const p=mainPipe(),committed:string[]=[];
+  p.engine.on('textDelta',({delta})=>{if(delta==='failure')throw Error('synthetic write failed');committed.push(delta);});
+  const turn=observed(p.engine.turn('synthetic',{onStarted:()=>{if(fault==='start')throw Error('synthetic receipt write failed');}}));
+  try{
+    await flush();
+    p.write(p.ack(),p.delta('first'));
+    if(fault==='parse')p.stdout.write('{invalid}\n');
+    if(fault==='write')p.write(p.delta('failure'));
+    p.write(p.delta('later'),p.frame('turn/completed',{turn:{id:'turn',status:'completed'}}));
+    await assert.rejects(turn.result,/engine_invalid_message/);
+    await p.drained;
+    assert.deepEqual(committed,fault==='start'?[]:['first']);
+  }finally{await p.close();}
+});
+
+test('main EOF keeps received ACK, delivery and terminal facts and drops an incomplete suffix',async()=>{
+  const p=mainPipe(),delivered:number[]=[];
+  p.engine.options.onInteraction=async()=>({status:'denied',decision:{action:'deny',reason:'Synthetic denial'}});
+  p.engine.on('interactionDelivered',id=>delivered.push(id));
+  const turn=observed(p.engine.turn('synthetic'));
+  try{
+    await flush();
+    const request={id:81,...p.frame('item/commandExecution/requestApproval',{itemId:'synthetic-cmd',command:'synthetic',cwd:'/synthetic'})};
+    p.write(p.ack(),request);
+    await flush();
+    assert.equal(p.sent.filter(row=>row.id===81).length,1);
+    const rpc=observed(p.engine.request('thread/read',{}));
+    const id=p.sent.at(-1)!.id;
+    const later=Array.from({length:25},()=>p.delta('界'));
+    // Simulate the child exit event before the reader drains this input.
+    p.engine['exited']=true;
+    assert.equal(await p.engine.interrupt(),false);
+    p.write(...later,{id,result:{received:true}},p.frame('serverRequest/resolved',{requestId:81}),{...request,id:82},
+      p.frame('turn/completed',{turn:{id:'turn',status:'completed',itemsView:'full',items:[{id:'reply',type:'agentMessage',phase:'final_answer',text:'complete'}]}}));
+    p.stdout.end(JSON.stringify(p.delta('incomplete')));
+    assert.deepEqual(await rpc.result,{received:true});
+    await p.drained;
+    assert.equal((await turn.result).text,'complete');
+    assert.deepEqual(delivered,[81]);
+    assert.equal(p.sent.filter(row=>row.id===82).length,0);
+    assert.equal(p.engine.available,false);
+  }finally{await p.close();}
+});
+
+test('main EOF keeps native RPC and terminal errors while optional diagnosis is pending',async t=>{
+  const p=mainPipe();
+  let release!:(error:Error)=>void;
+  const diagnosis=new Promise<Error>(resolve=>{release=resolve;});
+  const classify=t.mock.method(p.engine as any,'modelError',()=>diagnosis);
+  const turn=observed(p.engine.turn('synthetic'));
+  try{
+    await flush();
+    p.write(p.ack());
+    await flush();
+    const receipt=observed(p.engine.request('plugin/install',{}));
+    const error={message:'HTTP 429 synthetic rate limit'};
+    p.write({id:p.sent.at(-1)!.id,error},p.frame('turn/completed',{turn:{id:'turn',status:'failed',error}}));
+    await flush();
+    assert.equal(classify.mock.callCount(),2);
+    p.stdout.end();
+    await p.drained;
+    assert.equal((await turn.result).errorCode,'engine_rate_limited');
+    await assert.rejects(receipt.result,/^Error: engine_rate_limited$/);
+  }finally{release(Error('unexpected_late_diagnosis'));await p.close();}
+});
+
+for(const limit of ['partial line','normal frame','early count','early bytes'] as const)test('main pump bounds '+limit,async()=>{
+  const p=mainPipe();
+  const turn=observed(p.engine.turn('synthetic'));
+  try{
+    await flush();
+    if(limit==='early count'){
+      for(let index=0;index<257;index++)p.write(p.delta('early'));
+    }else if(limit==='early bytes'){
+      const frame=p.delta('x'.repeat(1024*1024));
+      for(let index=0;index<32;index++){
+        if(!p.stdout.write(JSON.stringify(frame)+'\n'))await once(p.stdout,'drain');
+      }
+    }else{
+      if(limit==='normal frame')p.write(p.ack(),p.delta('x'.repeat(2*1024*1024)));
+      else p.stdout.write(Buffer.alloc(32*1024*1024+2,120));
+    }
+    await assert.rejects(turn.result,/engine_invalid_message/);
+    await p.drained;
+  }finally{await p.close();}
+});
+
+test('main receives a permitted large catalog frame with split UTF-8 and CRLF',async()=>{
+  const p=mainPipe();
+  try{
+    const rpc=p.engine.request('plugin/list',{});
+    const body='界'.repeat(750_000);
+    const reply=Buffer.from(JSON.stringify({id:p.sent[0]!.id,result:{body}})+'\r\n');
+    const split=reply.indexOf(Buffer.from('界'))+1;
+    p.stdout.write(reply.subarray(0,split));
+    await flush();
+    p.stdout.end(reply.subarray(split));
+    assert.equal((await rpc).body,body);
+    await p.drained;
+  }finally{await p.close();}
+});
+
+test('main stops dispatching a retired child at the next batch boundary',async()=>{
+  const p=mainPipe(),received:string[]=[];
+  const turn=observed(p.engine.turn('synthetic'));
+  let swapped!:()=>void;
+  const replacement=new Promise<void>(resolve=>{swapped=resolve;});
+  p.engine.on('textDelta',({delta})=>{
+    received.push(delta);
+    if(received.length===1)setImmediate(()=>{
+      p.engine['child']=new EventEmitter() as never;
+      swapped();
+    });
+  });
+  try{
+    await flush();
+    p.write(p.ack(),...Array.from({length:40},(_,i)=>p.delta(String(i))));
+    await replacement;
+    await p.drained;
+    assert.deepEqual(received,Array.from({length:received.length},(_,i)=>String(i)));
+    assert.ok(received.length<=8);
+    assert.equal(turn.state(),'pending');
+    assert.equal(p.engine.available,true);
+  }finally{await p.close();}
 });
 
 test('native JSON transport facts exclude warmup, HTTP fallback and other threads',async()=>{
@@ -524,8 +740,8 @@ test('silent initialize terminates its process within the existing handshake bou
   } finally {assert.equal(await engine.close(),true);}
 });
 
-test('stdout EOF rejects pending even if the process stays alive', async () => {
-  const engine=new CodexEngine({...config,model:'eof'},options,async()=>({}));
+for(const nativeTools of [undefined,'main'] as const)test('stdout EOF rejects pending even if the process stays alive: '+(nativeTools??'unbatched'), async () => {
+  const engine=new CodexEngine({...config,model:'eof'},{...options,nativeTools},async()=>({}));
   try {await assert.rejects(engine.start(),/engine_disconnected/); assert.equal(engine['pending'].size,0);}
   finally {assert.equal(await engine.close(),true);}
 });
@@ -588,11 +804,71 @@ test('compaction completion before ACK remains successful only after the request
 });
 
 // Exercise the real stdio/exit path in addition to controlled protocol delivery.
-test('real child exit rejects active pending and cleans the request map', async () => {
-  const engine=new CodexEngine({...config,model:'exit'},options,async()=>({}));
+for(const nativeTools of [undefined,'main'] as const)test('real child exit rejects pending and cleans the request map: '+(nativeTools??'unbatched'), async () => {
+  const engine=new CodexEngine({...config,model:'exit'},{...options,nativeTools},async()=>({}));
   const exit=once(engine,'exit');
   try {await assert.rejects(engine.start(),/engine_disconnected/); await exit; assert.equal(engine['pending'].size,0);}
   finally {assert.equal(await engine.close(),true);}
+});
+
+test('main settles after native exit even when a descendant holds stdout open',{timeout:5000},async()=>{
+  const home=mkdtempSync(resolve(config.workspace,'rpc-held-stdout-'));
+  const engine=new CodexEngine({...config,model:'held-stdout',codexHome:home,nativeCodexHome:home},{...options,nativeTools:'main'},async()=>({}));
+  const done=resolve(home,'released-stdout'), prefix:string[]=[];
+  let exits=0;
+  try{
+    await engine.start();
+    const childExit=once(engine['child']!,'exit');
+    const engineExit=once(engine,'exit');
+    engine.on('exit',()=>{exits++;});
+    engine.on('textDelta',({delta})=>prefix.push(delta));
+    let started!:()=>void;
+    const accepted=new Promise<void>(resolve=>{started=resolve;});
+    const turn=observed(engine.turn('synthetic',{onStarted:started}));
+    await accepted;
+    const confirmed=engine.request('thread/read',{confirmed:true});
+    const pending=observed(engine.request('thread/read',{}));
+    await childExit;
+    assert.deepEqual(await confirmed,{received:true});
+    await assert.rejects(turn.result,/engine_disconnected/);
+    await assert.rejects(pending.result,/engine_disconnected/);
+    await engineExit;
+    assert.equal(existsSync(done),false,'must settle before the inherited pipe closes');
+    assert.deepEqual(prefix,['received prefix']);
+    assert.equal(exits,1);
+    assert.equal(engine['pending'].size,0);
+  }finally{
+    writeFileSync(resolve(home,'release-stdout'),'');
+    const deadline=Date.now()+1500;
+    while(!existsSync(done)&&Date.now()<deadline)await new Promise(resolve=>setTimeout(resolve,10));
+    if(await engine.close())rmSync(home,{recursive:true,force:true});
+  }
+});
+
+test('main drains a real child terminal that follows a stdin EPIPE',{timeout:8000},async()=>{
+  const home=mkdtempSync(resolve(config.workspace,'rpc-epipe-'));
+  const engine=new CodexEngine({...config,model:'epipe',codexHome:home,nativeCodexHome:home,stopGraceMs:2000},{...options,nativeTools:'main'},async()=>({}));
+  const order:string[]=[];
+  try{
+    await engine.start();
+    const child=engine['child']!;
+    child.stdin.once('error',(error:NodeJS.ErrnoException)=>{
+      order.push(error.code??'unknown');
+      assert.equal(engine.available,false);
+      writeFileSync(resolve(home,'stdin-error'),'');
+    });
+    engine.once('turnTerminal',()=>order.push('terminal'));
+    engine.once('exit',()=>order.push('exit'));
+    const exited=once(engine,'exit');
+    const ready=once(engine,'accountUpdated');
+    const turn=observed(engine.turn('synthetic'));
+    await ready;
+    const pending=observed(engine.request('thread/read',{}));
+    assert.equal((await turn.result).text,'terminal after write failure');
+    await assert.rejects(pending.result,/engine_stdin_closed|engine_disconnected/);
+    await exited;
+    assert.deepEqual(order,['EPIPE','terminal','exit']);
+  }finally{if(await engine.close())rmSync(home,{recursive:true,force:true});}
 });
 
 test('Windows main close drains stdio but refuses a stop proof without an owned process tree',async()=>{

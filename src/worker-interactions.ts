@@ -305,9 +305,15 @@ export class WorkerInteractions {
     if (live && !this.hasPending(row.runId,row.source==='native')) this.hooks.waiting?.(row.runId, false);
     return { duplicate: false };
   }
-  markDelivered(id: string) {
+  markDelivered(id: string, receivedByNativeOwner = false) {
     const row = this.row(id);
-    if (row.code !== 'interaction_elicitation_timeout') this.current(id);
+    if (row.code !== 'interaction_elicitation_timeout' && receivedByNativeOwner) {
+      // The exact native callback has already validated the receipt. Stop
+      // fences decisions, but can precede dispatch of a receipt in the pipe.
+      if (row.source !== 'native' || !this.live.has(id) || row.state === 'expired' ||
+          row.state === 'cancelled' && row.code !== 'interaction_user_cancelled')
+        throw Error('interaction_not_live');
+    } else if (row.code !== 'interaction_elicitation_timeout') this.current(id);
     if (pending(row.state)) throw new Error("interaction_not_resolved");
     if (row.deliveredAt === null)
       this.db.prepare("UPDATE worker_interactions SET deliveredAt=?,updatedAt=? WHERE id=?").run(Date.now(), Date.now(), id);
@@ -331,14 +337,14 @@ export class WorkerInteractions {
     if (pending(row.state) && !this.hasPending(row.runId,row.source==='native')) this.hooks.waiting?.(row.runId, false);
     return true;
   }
-  cancelRun(runId: string, code = "worker_stopped") {
+  cancelRun(runId: string, code = "worker_stopped", awaitingReceipts?: ReadonlySet<string>) {
     if (!/^[a-z][a-z0-9_]{1,70}$/.test(code)) throw new Error("interaction_invalid_code");
     for (const item of this.list(runId)) {
-      if(item.source==='ask_main' && (code==='worker_turn_ended'||code==='worker_process_exited'))continue;
+      if(awaitingReceipts?.has(item.id)||item.source==='ask_main' && (code==='worker_turn_ended'||code==='worker_process_exited'))continue;
       this.invalidate(item.id, "cancelled", code);
     }
     // Delivered decisions remain history, but never remain live callback authority.
-    for (const item of this.list(runId)) this.live.delete(item.id);
+    for (const item of this.list(runId)) if(!awaitingReceipts?.has(item.id))this.live.delete(item.id);
   }
   expire(id: string, code = "server_request_cleared") {
     if (!/^[a-z][a-z0-9_]{1,70}$/.test(code)) throw new Error("interaction_invalid_code");

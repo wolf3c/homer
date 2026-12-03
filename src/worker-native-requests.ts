@@ -137,10 +137,16 @@ export class WorkerNativeRequests {
       }
     } else this.invalidate(entry, "server_request_cleared");
   }
-  endTurn(turnId: string, threadId = this.hooks.current().threadId) {
-    for (const entry of this.entries.values())
+  awaitingReceipt(id: string | number) {
+    const entry = this.entries.get(id);
+    return !!entry?.sent && !entry.ended;
+  }
+  endTurn(turnId: string, threadId = this.hooks.current().threadId, keepSent = false) {
+    for (const entry of this.entries.values()) {
+      if (keepSent && entry.sent) continue;
       if (entry.owner.turnId === turnId && entry.owner.threadId === threadId ||
           entry.request.turnId === turnId && entry.request.threadId === threadId) this.invalidate(entry, "worker_turn_ended");
+    }
   }
   close() {
     this.closed = true;

@@ -460,13 +460,19 @@ export class MainNativeApprovals {
             this.userDecisions.delete(id);
         }
     }
-    delivered(requestId: string | number) { const id = this.callbacks.get(requestId); if (id)
-        this.interactions.markDelivered(id); }
+    delivered(requestId: string | number, receivedByNativeOwner = false) { const id = this.callbacks.get(requestId); if (id)
+        this.interactions.markDelivered(id, receivedByNativeOwner); }
     invalidated(requestId: string | number, code: string) { const id = this.callbacks.get(requestId); if (id) {
         this.interactions.expire(id, code);
         this.callbacks.delete(requestId);
     } }
-    end(generationId: string) { this.interactions.cancelRun(ownerPrefix + generationId, 'main_turn_ended'); for (const [key, id] of this.callbacks)
-        if (this.interactions.inspect(id).runId === ownerPrefix + generationId)
-            this.callbacks.delete(key); }
+    end(generationId: string, awaitingReceipt?: (requestId: string | number) => boolean) {
+        const runId = ownerPrefix + generationId, retained = new Set<string>();
+        for (const [key, id] of this.callbacks) {
+            if (this.interactions.inspect(id).runId !== runId) continue;
+            if (awaitingReceipt?.(key)) retained.add(id);
+            else this.callbacks.delete(key);
+        }
+        this.interactions.cancelRun(runId, 'main_turn_ended', retained);
+    }
 }
