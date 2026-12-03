@@ -1,0 +1,30 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdir, mkdtemp, readFile, rm, stat, writeFile} from 'node:fs/promises';
+import {join, resolve} from 'node:path';
+import {StateRefreshTimings} from '../scripts/state-refresh-timings.mjs';
+
+test('state deadline remains visible alongside a correlated late receipt without business data', async t=>{
+  const parent=resolve('.codex/scratch/state-refresh-timing-tests');
+  await mkdir(parent,{recursive:true});
+  const dir=await mkdtemp(join(parent,'gateway-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const file=join(dir,'state-refresh.jsonl');
+  await writeFile(file,' '.repeat(1024*1024),{mode:0o600});
+  const trace=new StateRefreshTimings(dir);
+  const request=trace.start();
+  trace.sent(request);
+  trace.failure(request,'web_receipt_unconfirmed',true);
+  trace.received(request.id,{value:{messages:['sensitive']},error:'sensitive',hostReceivedMs:request.sentMs+2,hostFinishedMs:request.sentMs+4},request.sentMs+5);
+  await trace.drain();
+  assert.equal((await stat(file+'.1')).size,1024*1024);
+  const raw=await readFile(file,'utf8');
+  assert.ok(!raw.includes('sensitive'));
+  const [deadline,late]=raw.trim().split('\n').map(JSON.parse);
+  assert.deepEqual(Object.keys(late).sort(),['at','id','gatewaySentMs','hostReceivedMs','hostFinishedMs','gatewayReceivedMs','failedAfterMs','error','hostError'].sort());
+  assert.equal(deadline.id,late.id);
+  assert.equal(deadline.error,'web_receipt_unconfirmed');
+  assert.equal(deadline.gatewayReceivedMs,null);
+  assert.equal(late.hostError,'state_refresh_failed');
+  assert.deepEqual([late.hostReceivedMs,late.hostFinishedMs,late.gatewayReceivedMs],[2,4,5]);
+});

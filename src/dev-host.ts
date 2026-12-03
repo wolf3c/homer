@@ -270,11 +270,18 @@ async function receive(raw: unknown) {
       await send({kind:'web_result',id:m.id,value});
     }catch(error){await send({kind:'web_result',id:m.id,error:engineError(error)});}
   } else if (m.kind === "web") {
+    const stateRead=m.method==='history.state';
+    const hostReceivedMs=stateRead?Number(process.hrtime.bigint()/1000000n):undefined;
+    if(stateRead)void send({kind:'history_state_received',id:m.id,hostReceivedMs}).catch(()=>{});
+    const reply=(result:{value?:unknown;error?:string;stateError?:string})=>send({
+      kind:'web_result',id:m.id,...result,
+      ...(stateRead?{hostReceivedMs,hostFinishedMs:Number(process.hrtime.bigint()/1000000n)}:{}),
+    });
     try {
       if (!app || frozen || stopping) throw new Error("service_upgrading");
       if(desktop&&!chatReady){
         if(!desktopManagementAllowed(m.method,m.input))throw Error('desktop_chat_not_ready');
-        await send({kind:'web_result',id:m.id,value:{...app.conversationControlState(),threadId:'',messages:[],queue:[],work:[],interactions:[],upgrade:{phase:'management',accepting:false}}});
+        await reply({value:{...app.conversationControlState(),threadId:'',messages:[],queue:[],work:[],interactions:[],upgrade:{phase:'management',accepting:false}}});
         return;
       }
       const bridge = homerWebBridge(app,{draftUpload:webUploadProtocol});
@@ -324,8 +331,11 @@ async function receive(raw: unknown) {
       else if(m.method==='queue.interrupt')value=await bridge.queue!.interrupt(m.input.input,m.input.target);
       else if (m.method === "respond") value = await bridge.respond(m.input.id, m.input);
       else throw new Error("web_method_denied");
-      await send({ kind: "web_result", id: m.id, value });
-    } catch (error) { await send({ kind: "web_result", id: m.id, error: engineError(error) }); }
+      await reply({value});
+    } catch (error) {
+      const sqlite=stateRead&&error instanceof Error&&'errcode' in error?Number(error.errcode)&255:0;
+      await reply({error:engineError(error),...(sqlite?{stateError:sqlite===5?'sqlite_busy':sqlite===6?'sqlite_locked':'sqlite_error'}:{})});
+    }
   } else if (m.kind === "ingress") {
     try {
       if (!app || frozen || stopping) throw Error("service_upgrading");
