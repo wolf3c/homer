@@ -1,3 +1,4 @@
+import {replaceConversationReferences} from './conversation-message-tasks.js';
 import {webScreenshotIds} from './preview-reference.js';
 import { createHash, randomUUID } from 'node:crypto';
 import {validatePreviewIntent} from './user-intent.js';
@@ -457,7 +458,9 @@ export class MainInputs {
       if(!userMessage)throw Error('queue_message_not_found');
       this.db.prepare('DELETE FROM conversation_attachments WHERE messageId=?').run(String(userMessage.id));
       if(updated.attachments?.length)this.db.prepare('INSERT INTO conversation_attachments VALUES(?,?)').run(String(userMessage.id),JSON.stringify(updated.attachments));
-      this.db.prepare("UPDATE conversation_messages SET text=?,quote=?,scheduleReferenceJson=? WHERE requestId=? AND threadId=? AND role='user'").run(updated.text, encodeConversationReferences(updated), updated.scheduleReference?JSON.stringify(updated.scheduleReference):null,p.requestId, thread);
+      const originals=this.history.validateQuotes(thread,updated);
+      const user=this.db.prepare("UPDATE conversation_messages SET text=?,quote=?,scheduleReferenceJson=? WHERE requestId=? AND threadId=? AND role='user' RETURNING id").get(updated.text, encodeConversationReferences(updated), updated.scheduleReference?JSON.stringify(updated.scheduleReference):null,p.requestId, thread);
+      if(user)replaceConversationReferences(this.db,String(user.id),updated.taskReference?.taskId,originals);
       this.db.prepare('UPDATE agent_messages SET payloadJson=? WHERE id=?').run(JSON.stringify({ ...p, inputHash: inputHash(updated), inputRevision: p.inputRevision + 1 }), row.id);
       this.db.prepare('UPDATE operations SET detailsJson=? WHERE id=(SELECT operationKey FROM agent_messages WHERE id=?)').run(JSON.stringify(updated.interactionId ? { interactionId: updated.interactionId } : {}), row.id);
       this.db.prepare('UPDATE agent_receipts SET revision=revision+1 WHERE messageId=? AND state=\'pending\'').run(row.id);

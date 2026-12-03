@@ -70,3 +70,41 @@ test('archived history includes both registration and later delegation, scoped t
   await assert.rejects(()=>overview.origin!(taskId,messages[0]!.id),/task_origin_not_found/);
  }finally{f.close();}
 });
+
+test('a request reply retains its legacy task version and stays outside task subscription pages',()=>{
+ const {f}=setup();
+ try{
+  const task=f.create();
+  const [reply,formal]=f.store.transaction(()=>{
+   const direct=Array.from({length:65},(_,index)=>f.history.commitAssistant({threadId:'thread:main',requestId:'source:test',
+    taskId:task.taskId,taskVersion:1,text:'direct reply',operationKey:'direct-synthetic:'+index}));
+   const publication=f.history.commitAssistant({threadId:'thread:main',taskId:task.taskId,taskVersion:1,text:'formal delivery',operationKey:'formal'});
+   f.store.db.prepare(`INSERT INTO operations(id,actorAgentId,scopeId,operationId,kind,payloadHash,state,detailsJson)
+     VALUES('formal','host','user-messages','formal','send_user_message','test','confirmed','{}')`).run();
+   return [direct[0]!,publication];
+  });
+  assert.equal(f.history.message(reply)?.taskVersion,1);
+  const host=Object.assign(Object.create(Homer.prototype),f) as Homer;
+  const page=host.listCommittedMessages({taskId:task.taskId});
+  assert.deepEqual(page.items.map(item=>item.messageId),[formal]);
+  assert.equal(page.after,null);
+ }finally{f.close();}
+});
+
+test('late operation confirmation links only the original user and the process that consumed its turn',()=>{
+ const {f}=setup();
+ try{
+  const process=f.store.db.prepare('SELECT replyId FROM conversation_inputs WHERE requestId=?').get('source:test')!;
+  for(const id of ['source-node','neighbor-node'])f.history.record(id,'thread:main','Synthetic answer');
+  const turn='turn:source:test';
+  for(const [id,turnIds] of [['source-node',[turn]],['neighbor-node',['neighbor-turn']]] as const)
+   f.store.setMeta('publicMainNode:v1:'+id,JSON.stringify({id,messageId:id,threadId:'thread:main',
+    sourceKind:'user',replyMessageId:process.replyId,sourceMessageIds:[f.actor.inputMessageId],turnIds}));
+  f.actor.mainProcessId='source-node';
+  const task=f.create();
+  const rows=f.store.db.prepare(`SELECT m.role,m.id FROM conversation_message_tasks r
+   JOIN conversation_messages m ON m.id=r.messageId WHERE r.taskId=? ORDER BY m.rowid`).all(task.taskId);
+  assert.deepEqual(rows.map(row=>row.role),['user','assistant']);
+  assert.equal(rows[1]?.id,'source-node');
+ }finally{f.close();}
+});

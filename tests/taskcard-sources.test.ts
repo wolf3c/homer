@@ -1,5 +1,5 @@
 import {test} from 'node:test';import assert from 'node:assert/strict';
-import {homerWebBridge,withCreatedTasks,withTaskSources} from '../src/web-homer.js';import {MainProcessHistory,type ProcessNode} from '../src/main-process.js';import {chatFixture} from './task-chat-fixture.js';import type {DisplayMessage} from '../src/conversation-projection.js';
+import {backfillWorkerHistoryRelations,homerWebBridge,withCreatedTasks,withTaskSources} from '../src/web-homer.js';import {MainProcessHistory,type ProcessNode} from '../src/main-process.js';import {chatFixture} from './task-chat-fixture.js';import type {DisplayMessage} from '../src/conversation-projection.js';
 import type {Homer} from '../src/service.js';
 import {WorkerInteractions} from '../src/worker-interactions.js';
 import {WebHistoryPages} from '../src/web-history-pages.js';
@@ -168,7 +168,8 @@ test('confirmed queued follow-ups name only their original public Main reply',as
   const older=await read({before:latest.before,limit:1});
   assert.deepEqual(older.messages.find(message=>message.id===owner)?.taskSources?.map(({target})=>target),expected);
   const preview=await read({taskId:first.taskId,limit:20});
-  assert.ok(preview.messages.every(message=>message.id!==owner));
+  assert.equal(preview.messages.filter(message=>message.id===owner).length,1);
+  assert.ok(preview.messages.every(message=>message.id!=='different-turn'));
   const userId=f.history.inputs(thread,[request]).get(request)!.id;
   for(const id of [userId,input.replyId]){
    db.exec('SAVEPOINT revoked_followup');try{
@@ -499,5 +500,24 @@ test('an archive review can project task control bound to the Main archive opera
   db.prepare("UPDATE operations SET actorAgentId='host' WHERE id=?").run(archive.operationKey);
   assert.equal(project().taskSources,undefined);
   assert.equal(project().taskSourceUnresolved,true);
+ }finally{f.close();}
+});
+
+test('legacy Worker answers with verified receipts are backfilled into normal task pages',async()=>{
+ const f=setup();try{
+  const thread='thread:main',messageId='consumer:'+f.reply.messageId;
+  f.consumeMain(f.reply.messageId);
+  f.history.record(messageId,thread,'Public legacy answer','running');
+  assert.equal(f.history.message(messageId)?.operationKey,null);
+  backfillWorkerHistoryRelations(f.store.db);
+  const processes=new MainProcessHistory(f.store.db);
+  const interactions=new WorkerInteractions(f.store.db);
+  const reader=new WebHistoryPages(f.history,processes,f.inputs);
+  const host={...f,processes,interactions,webReadEpoch:'epoch',webHistoryPages:()=>reader,registerWebSurface(){},finalAttachmentDestinations:()=>[]} as unknown as Homer;
+  const page=homerWebBridge(host).history!.page;
+  const recent=await page({readEpoch:'epoch',request:{taskId:f.task.taskId}});
+  const exact=await page({readEpoch:'epoch',request:{taskId:f.task.taskId,around:messageId}});
+  assert.equal(recent.messages.find(message=>message.id===messageId)?.text,'Public legacy answer');
+  assert.equal(exact.messages.find(message=>message.id===messageId)?.text,'Public legacy answer');
  }finally{f.close();}
 });

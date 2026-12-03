@@ -49,7 +49,7 @@ test('native change leaves a live Worker running and permits its authorized resu
   const path=join(workspace,'answer.md');writeFileSync(path,'# Synthetic result');
   worker.release?.({status:'completed',text:'Synthetic finished\n\n[Result]('+pathToFileURL(path).href+')'});
   await app.idle();assert.equal(app.store.runs().length,1);assert.equal(app.store.run(run.id)!.status,'succeeded');
-  const record=app.store.db.prepare("SELECT id FROM conversation_messages WHERE taskId=? AND taskVersion=? AND role='assistant'").get(run.taskId,run.version);
+  const record=app.store.db.prepare("SELECT m.id FROM conversation_message_tasks r JOIN conversation_messages m ON m.id=r.messageId WHERE r.taskId=? AND r.deliveryTaskVersion=? AND m.role='assistant'").get(run.taskId,run.version);
   assert.ok(record);
   const message=app.history.message(String(record.id))!;
   assert.equal(app.tasks.operation(message.operationKey!).kind,'worker_final');

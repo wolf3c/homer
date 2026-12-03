@@ -133,7 +133,7 @@ export class WebHistoryPages{
    for(const table of ['tasks','runs'])execute(`CREATE TEMP TRIGGER IF NOT EXISTS web_dirty_${table}_${event.toLowerCase()} AFTER ${event} ON main.${table} BEGIN
     INSERT INTO web_dirty_tasks SELECT ${ref}.${table==='tasks'?'id':'taskId'} WHERE ${ref}.${table==='tasks'?'id':'taskId'} IS NOT NULL AND NOT EXISTS(SELECT 1 FROM web_dirty_tasks WHERE taskId=${ref}.${table==='tasks'?'id':'taskId'});UPDATE web_read_revision SET revision=revision+1;END;`);
   }
-  for(const table of ['worker_interactions','conversation_attachments','media_assets','media_derivatives']){
+  for(const table of ['conversation_message_tasks','worker_interactions','conversation_attachments','media_assets','media_derivatives']){
    if(!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table))continue;
    for(const event of ['INSERT','UPDATE','DELETE'])execute(`CREATE TEMP TRIGGER IF NOT EXISTS web_revision_${table}_${event.toLowerCase()} AFTER ${event} ON main.${table} BEGIN UPDATE web_read_revision SET revision=revision+1;END;`);
   }
@@ -199,7 +199,7 @@ export class WebHistoryPages{
  }
  // Indexed identity relations let the original owner expose boundary facts.
  // A local page is never asked to infer that outside records do not exist.
- read(threadId:string,request:HistoryPageRequest={},details=false,bounds?:{lower?:number;upper?:number;forward?:boolean;refresh?:boolean;taskPublications?:Map<string,ConversationMessage>;positions?:readonly number[]}){
+ read(threadId:string,request:HistoryPageRequest={},details=false,bounds?:{lower?:number;upper?:number;forward?:boolean;refresh?:boolean;taskPublications?:Map<string,ConversationMessage>;positions?:readonly number[];taskId?:string}){
   const limit=request.limit??40;
   if(!Number.isSafeInteger(limit)||limit<1||limit>(bounds?.refresh?240:80))throw Error('history_limit_invalid');
   if([request.before,request.after,request.around].filter(x=>x!==undefined).length>1)throw Error('history_direction_invalid');
@@ -223,7 +223,13 @@ export class WebHistoryPages{
    clauses.push('AND u.position IN (SELECT value FROM json_each(?))');
    bindings.push(JSON.stringify(bounds.positions));
   }
-  const sql=`SELECT u.id,u.position,m.requestId FROM web_formal_ids u JOIN conversation_messages m ON m.id=u.id WHERE u.threadId=? ${clauses.join(' ')} ORDER BY u.position ${direction} LIMIT ?`;
+  const units=bounds?.taskId===undefined?'web_formal_ids u':`(
+    SELECT DISTINCT ${displayPosition} position
+    FROM conversation_message_tasks r JOIN conversation_messages m ON m.id=r.messageId
+    WHERE r.taskId=? AND m.threadId=? AND m.revokedAt IS NULL AND m.status!='cancelled'
+  ) candidates CROSS JOIN web_formal_ids u INDEXED BY web_formal_order ON u.position=candidates.position`;
+  if(bounds?.taskId!==undefined)bindings.unshift(bounds.taskId,threadId);
+  const sql=`SELECT u.id,u.position,m.requestId FROM ${units} JOIN conversation_messages m ON m.id=u.id WHERE u.threadId=? ${clauses.join(' ')} ORDER BY u.position ${direction} LIMIT ?`;
   bindings.push(limit+1);
   const found=this.db.prepare(sql).all(...bindings) as {id:string;position:number;requestId:string|null}[];
   const more=found.length>limit,selected=found.slice(0,limit);if(!forward)selected.reverse();

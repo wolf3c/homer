@@ -125,3 +125,19 @@ test("quotes match visible Markdown in the exact source message, including forma
   assert.throws(() => history.accept("thread-b", { requestId: "wrong-thread", text: "补充", quote: { messageId: first.replyId, text: selections[0]! } }), /quote_source_mismatch/);
   db.close();
 });
+
+test("an accepted quote and its reply share the original message's multiple display associations", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    const history = new ConversationHistory(db);
+    history.accept("thread", {requestId:"source",text:"原消息",taskReference:{taskId:"A",version:1,title:"事项 A"}});
+    const source = history.list("thread").find(message=>message.role==="user")!;
+    const accepted = history.accept("thread", {requestId:"followup",text:"继续处理",
+      taskReference:{taskId:"B",version:1,title:"事项 B"},quote:{messageId:source.id,text:"原消息"}});
+    history.finish(accepted.replyId,"已处理","completed");
+    const rows = db.prepare("SELECT taskId,deliveryTaskVersion FROM conversation_message_tasks WHERE messageId=? ORDER BY taskId").all(accepted.replyId);
+    assert.deepEqual(rows.map(row=>({...row})),[
+      {taskId:"A",deliveryTaskVersion:null},{taskId:"B",deliveryTaskVersion:null},
+    ]);
+  } finally {db.close();}
+});

@@ -359,7 +359,10 @@ test('desktop v9 upgrade preserves an existing schedule pause boundary and permi
    ...(requestId?{authority:{sourceRequestId:requestId,description:text}}:{})})});
   const before=create('Before switch','before-switch'),after=create('After switch','after-switch');
   f.app.store.setMeta('desktopUserQueueBoundary',JSON.stringify({source:'website',adopted:false,seq}));
-  f.app.store.db.exec('ALTER TABLE schedules DROP COLUMN title');
+  f.app.store.db.exec(`ALTER TABLE schedules DROP COLUMN title;
+   DROP TABLE conversation_message_tasks;
+   ALTER TABLE conversation_messages ADD COLUMN taskId TEXT;
+   ALTER TABLE conversation_messages ADD COLUMN taskVersion INTEGER;`);
   f.app.store.setMeta('recursiveSchemaVersion','9');
   const config=f.app.config;
   await f.app.close();
@@ -649,7 +652,9 @@ test('due delivery is a scheduled source, dispatches with a nullable source, and
     assert.equal(row.senderAgentId,'host');assert.equal(row.taskId,null);
     assert.equal(f.app.store.db.prepare('SELECT enabled FROM schedules').get()!.enabled,0);
     assert.equal(f.app.store.db.prepare("SELECT count(*) n FROM agent_messages WHERE kind='scheduled_message'").get()!.n,1);
-    const delivered=f.app.store.db.prepare("SELECT requestId,taskId FROM conversation_messages WHERE text='Delayed result' AND role='assistant'").get()!;
+    const delivered=f.app.store.db.prepare(`SELECT m.requestId,r.taskId FROM conversation_messages m
+      LEFT JOIN conversation_message_tasks r ON r.messageId=m.id
+      WHERE m.text='Delayed result' AND m.role='assistant'`).get()!;
     assert.equal(delivered.requestId,null);assert.equal(delivered.taskId,null);
     assert.equal(f.app.webHistoryPages().read(f.app.store.meta('mainThread')!).messages.filter(message=>message.text==='Delayed result').length,1);
   }finally{await f.close();}

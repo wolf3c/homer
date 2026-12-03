@@ -16,6 +16,10 @@ type TaskSources={
  message:(id:string)=>ConversationMessage|undefined;
 };
 function taskMessages(db:DatabaseSync,reader:WebHistoryPages,thread:string,taskId:string,messages:readonly DisplayMessage[],publications:ReadonlyMap<string,ConversationMessage>,sources:TaskSources){
+ const ids=JSON.stringify([...new Set([...messages.flatMap(m=>[m.id,m.source?.id]),
+  ...[...publications.values()].map(message=>message.id)].filter(Boolean))]);
+ const relations=new Set(db.prepare(`SELECT messageId FROM json_each(?) ids
+   JOIN conversation_message_tasks r ON r.taskId=? AND r.messageId=ids.value`).all(ids,taskId).map(row=>row.messageId));
  const readInputs=db.prepare(`SELECT c.requestId,c.replyId,u.id,u.quote FROM conversation_inputs c
   JOIN conversation_messages u ON u.threadId=c.threadId AND u.requestId=c.requestId AND u.role='user'
   AND u.audience='user' AND u.revokedAt IS NULL AND u.status!='cancelled'
@@ -41,7 +45,7 @@ function taskMessages(db:DatabaseSync,reader:WebHistoryPages,thread:string,taskI
  function userMatches(m:DisplayMessage){
   const input=inputFor(m);
   return visible(m,thread)&&m.role==='user'&&input?.id===m.id&&
-   (referencesTask(input)||sourceRequests.has(input.requestId)||relatedAnswers.get(String(input.requestId))===input.id);
+   (relations.has(m.id)||referencesTask(input)||sourceRequests.has(input.requestId)||relatedAnswers.get(String(input.requestId))===input.id);
  }
  const inputSource=db.prepare(`SELECT 1 FROM conversation_inputs c JOIN conversation_messages u
    ON u.threadId=c.threadId AND u.requestId=c.requestId AND u.role='user'
@@ -98,12 +102,13 @@ function taskMessages(db:DatabaseSync,reader:WebHistoryPages,thread:string,taskI
    sourceRequests.has(input.requestId)&&checked.some(source=>source.origin.kind==='activity'&&source.target.taskId===taskId))&&
    (input.replyId===m.id||m.id==='input-outcome:'+input.replyId||
     node?.threadId===thread&&node.sourceKind==='user'&&node.replyMessageId===input.replyId);
-  const delivered=visible(m,thread)&&m.taskId===taskId&&m.taskVersion!=null&&!!m.operationKey&&
-   !!formal.get(m.operationKey,taskId,m.taskVersion,m.id,thread);
+  const committedTask=!!m.taskId&&m.taskVersion!=null&&!!m.operationKey&&
+   !!formal.get(m.operationKey,m.taskId,m.taskVersion,m.id,thread);
+  const delivered=visible(m,thread)&&m.taskId===taskId&&committedTask;
   const confirmedWorker=visible(m,thread)&&m.status==='completed'&&node?.sourceKind==='worker'&&
    checked.some(source=>source.origin.kind==='message'&&source.origin.processId===node.id&&source.target.taskId===taskId);
   const receipts=projected?.receipts?.filter(receipt=>receipt.kind==='schedule'||receipt.targetId===taskId);
-  const includeAnswer=linked||delivered||confirmedWorker;
+  const includeAnswer=linked||delivered||confirmedWorker||relations.has(m.id)&&(!m.taskId||!!m.requestId||committedTask);
   const includePublicBody=includeAnswer&&visible(m,thread);
   const finals=includeAnswer&&node?.threadId===thread&&node.sourceKind==='user'?m.finalAnswers:undefined;
   const body=includePublicBody?m.text:'';
@@ -111,7 +116,7 @@ function taskMessages(db:DatabaseSync,reader:WebHistoryPages,thread:string,taskI
   const reply=transfer?publications.get(m.id):undefined;
   // A formal request reply is in this task only if its own input qualifies.
   // An activity can qualify a process independently of its formal reply.
-  const links=transfer?(reply&&input&&linkedInput(input)?remainingMessageLinks(m,reply):m.sources):includePublicBody?m.sources:undefined;
+  const links=transfer?(reply&&(relations.has(reply.id)||input&&linkedInput(input))?remainingMessageLinks(m,reply):m.sources):includePublicBody?m.sources:undefined;
   if(!hasMessageBody({text:body,finalAnswers:finals})&&!(includePublicBody&&m.attachments?.length)&&!links?.length&&!receipts?.length)return [];
   const {process:_process,source,sourceLabel:_sourceLabel,sourceMessageId:_sourceMessageId,finalAnswers:_finalAnswers,...publicMessage}=m;
   const createdTasks=projected?.createdTasks?.filter(task=>task.taskId===taskId);
@@ -145,7 +150,7 @@ export function readTaskConversation(db:DatabaseSync,reader:WebHistoryPages,thre
  let messages:DisplayMessage[]=[];
  for(let attempt=0;;attempt++){
   const taskPublications=new Map<string,ConversationMessage>();
-  result=reader.read(thread,{limit:fixed?240:Math.min(limit,40),around},false,{lower,upper,forward,refresh:!!fixed,taskPublications});
+  result=reader.read(thread,{limit:fixed?240:Math.min(limit,40),around},false,{lower,upper,forward,refresh:!!fixed,taskPublications,...(!around?{taskId}:{})});
   const scan=result.scanned!;
   first=forward?(first??scan.first):(scan.first??first);
   last=forward?(scan.last??last):(last??scan.last);
@@ -163,11 +168,16 @@ export function readTaskConversation(db:DatabaseSync,reader:WebHistoryPages,thre
  }
  // Include the examined gaps, so a row which moves to a new position can
  // disappear from its old range and reappear on a subsequent forward read.
- const start=fixed?.lower??(forward&&after?decode(after).lower+1:!more?0:first??0);
- const end=fixed?.upper??(before?decode(before).upper-1:last??(after?decode(after).lower:0));
+ const previousTail=after?decode(after).lower:undefined;
+ const latest=!around&&!before&&(!forward||!more)
+  ?db.prepare('SELECT position FROM web_formal_ids WHERE threadId=? ORDER BY position DESC LIMIT 1').get(thread)?.position
+  :undefined;
+ const tail=fixed?.upper??Math.max(previousTail??0,typeof latest==='number'?latest:last??0);
+ const end=fixed?.upper??(before?decode(before).upper-1:tail);
+ const start=fixed?.lower??(forward&&previousTail!==undefined?Math.min(previousTail+1,tail):!more?0:first??0);
  const cursorEnd=Math.max(start,end);
  return {protocol:result.protocol,threadId:thread,revision:result.revision,
   messages,units:messages.map(m=>m.id),queue:[],orderWarning:undefined,before:!fixed&&!forward&&more&&first!==undefined?encode(first):null,
   after:forward&&more&&last!==undefined?encode(last):null,
-  scope:{taskId,range:encode(start,cursorEnd),tail:encode(fixed?.upper??last??Math.max(0,end))}};
+  scope:{taskId,range:encode(start,cursorEnd),tail:encode(tail)}};
 }

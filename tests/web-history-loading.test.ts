@@ -175,7 +175,7 @@ test('synthetic streaming updates the public final without replacing commentary'
  }finally{f.close();}
 });
 
-import {withInteractionResponses} from '../src/web-homer.js';
+import {backfillInteractionTaskRelations,withInteractionResponses} from '../src/web-homer.js';
 import {conversationUserText} from '../src/user-intent.js';
 function answeredInteraction(f:ReturnType<typeof historyFixture>,key:string,kind:'authorization'|'question'='authorization',details:Record<string,unknown>={},text='允许本次操作',runId='main-native:'+key){
  const thread='synthetic-history',source='source-'+key;
@@ -211,6 +211,25 @@ test('completed interaction projection preserves operation and exact user decisi
   }
  }finally{f.close();}
 });
+test('historical task interaction outcomes appear on the normal candidate page',async()=>{
+ const f=historyFixture(0);try{
+  const thread='synthetic-history';
+  f.store.setMeta('mainThread',thread);
+  f.store.setMeta('mainAgentId','main:synthetic');
+  const {taskId}=f.tasks.createTask({agentId:'main:synthetic',threadId:thread},
+   {operationId:'interaction-task',goal:'Synthetic task',workingDirectory:process.cwd()});
+  const interaction=answeredInteraction(f,'task-failure','authorization',{approval:{title:'Synthetic approval'}});
+  const original=f.history.inputs(thread,['source-task-failure']).get('source-task-failure')!;
+  f.store.db.prepare('INSERT INTO conversation_message_tasks(taskId,messageId) VALUES(?,?)').run(taskId,original.id);
+  const outcome='input-outcome:'+interaction.replyId;
+  f.history.record(outcome,thread,'Synthetic outcome','failed',interaction.requestId);
+  backfillInteractionTaskRelations(f.store.db);
+  const page=await bridgeFixture(f).history!.page({readEpoch:'synthetic-epoch',request:{taskId}});
+  const shown=page.messages.find(message=>message.id===outcome);
+  assert.equal(shown?.text,'Synthetic outcome');
+ }finally{f.close();}
+});
+
 test('completed questions pair original questions by ID and keep free user text instead of Worker paraphrase',()=>{
  const f=historyFixture(0);try{
   const questions=[{id:'b',question:'第二个问题',options:[{label:'答案 b'}]},{id:'a',question:'第一个问题',isOther:true}];
@@ -375,7 +394,7 @@ test('scheduled history projects only the verified delivery title and schedule t
  }finally{f.close();}
 });
 
-test('task history advances sparse scans, replaces revoked rows, and distinguishes around scope',async()=>{
+test('task history reads sparse candidates directly, replaces revoked rows, and distinguishes around scope',async()=>{
  const f=historyFixture(20);try{
   const thread='synthetic-history',db=f.store.db;
   f.store.setMeta('mainAgentId','main:synthetic');
@@ -383,10 +402,18 @@ test('task history advances sparse scans, replaces revoked rows, and distinguish
   db.prepare("UPDATE conversation_messages SET quote=? WHERE id='user-1'").run(JSON.stringify({taskReference:{taskId,version:1,title:'Synthetic task'}}));
   updateSyntheticPublicText(f,'node-1','Public answer to the referenced input');
   db.prepare("UPDATE conversation_messages SET audience='internal' WHERE id='node-1'").run();
+  db.prepare("INSERT OR IGNORE INTO conversation_message_tasks(taskId,messageId) VALUES(?,'user-0'),(?,'user-1'),(?,'node-1')").run(taskId,taskId,taskId);
+  db.exec(`WITH RECURSIVE sequence(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM sequence WHERE n<10000)
+   INSERT INTO conversation_messages(id,threadId,role,text,status,createdAt)
+   SELECT 'unrelated-'||n,'synthetic-history','assistant','Unrelated','completed',n FROM sequence`);
+  const originalByIds=f.history.byIds.bind(f.history);
+  let hydrated=0;
+  f.history.byIds=(scope,ids)=>{hydrated+=ids.length;return originalByIds(scope,ids);};
   const page=(request:import('../src/web-history-pages.js').HistoryPageRequest)=>bridgeFixtureOnce.history!.page({readEpoch:'synthetic-epoch',request:{...request,taskId}});
   const bridgeFixtureOnce=bridgeFixture(f);
   const recent=await page({limit:1});
-  assert.deepEqual(recent.messages,[]);
+  assert.deepEqual(recent.messages.map(message=>message.id),['user-1','node-1']);
+  assert.ok(hydrated<=4,`hydrated ${hydrated} messages through 10,000 unrelated rows`);
   assert.ok(recent.before);
   const foreign=f.tasks.createTask({agentId:'main:synthetic',threadId:thread},{operationId:'foreign',goal:'Other task',workingDirectory:process.cwd()}).taskId;
   await assert.rejects(bridgeFixtureOnce.history!.page({readEpoch:'synthetic-epoch',request:{taskId:foreign,before:recent.before!}}),/history_cursor_invalid/);
@@ -399,6 +426,21 @@ test('task history advances sparse scans, replaces revoked rows, and distinguish
   const refreshed=await page({range:linked.scope!.range});
   assert.equal(refreshed.messages.some(message=>message.id==='node-1'),false);
   await assert.rejects(page({around:'node-1'}),/history_message_not_found/);
+ }finally{f.close();}
+});
+
+test('task candidate pages retain a failed accepted input outcome without a process',async()=>{
+ const f=historyFixture(0);try{
+  const thread='synthetic-history';
+  f.store.setMeta('mainAgentId','main:synthetic');
+  const {taskId,version}=f.tasks.createTask({agentId:'main:synthetic',threadId:thread},
+    {operationId:'failed-task-input',goal:'Synthetic task',workingDirectory:process.cwd()});
+  const requestId='failed-input',taskReference={taskId,version,title:'Synthetic task'};
+  const {replyId}=f.history.accept(thread,{requestId,text:'Synthetic accepted input',taskReference});
+  const outcome='input-outcome:'+replyId;
+  f.history.record(outcome,thread,'Synthetic failure','failed',requestId);
+  const result=await bridgeFixture(f).history!.page({readEpoch:'synthetic-epoch',request:{taskId}});
+  assert.equal(result.messages.find(message=>message.id===outcome)?.status,'failed');
  }finally{f.close();}
 });
 
@@ -415,6 +457,7 @@ test('task range refresh reads process headers in bounded batches before followi
    if(total){
     db.prepare("UPDATE conversation_messages SET quote=? WHERE id='user-0'").run(JSON.stringify({taskReference}));
     updateSyntheticPublicText(f,'node-0','Older task answer');
+    db.prepare("INSERT OR IGNORE INTO conversation_message_tasks(taskId,messageId) VALUES(?,'user-0'),(?,'node-0')").run(taskId,taskId);
    }
    const bridge=bridgeFixture(f);
    const read=(request:import('../src/web-history-pages.js').HistoryPageRequest)=>
@@ -422,6 +465,9 @@ test('task range refresh reads process headers in bounded batches before followi
    const original=await read({});
    assert.deepEqual(original.messages.map(message=>message.id),total?['user-0','node-0']:[]);
    const {range,tail}=original.scope!;
+   // Additional process associations arrive inside the already-open range.
+   const link=db.prepare('INSERT OR IGNORE INTO conversation_message_tasks(taskId,messageId) VALUES(?,?)');
+   for(let index=1;index<total;index++)link.run(taskId,'node-'+index);
    f.history.accept(thread,{requestId:'new-task-input',text:'New task message',taskReference});
 
    const headers=f.processes.headers.bind(f.processes);
@@ -440,7 +486,7 @@ test('task range refresh reads process headers in bounded batches before followi
    }
    const refreshed=await read({range});
    assert.deepEqual(batchSizes,total>80?[80,total-80]:total?[total]:[]);
-   assert.deepEqual(refreshed.messages,original.messages);
+   assert.deepEqual(refreshed.messages.slice(0,original.messages.length),original.messages);
    assert.deepEqual(refreshed.scope,original.scope);
    assert.ok(refreshed.revision>original.revision);
    const appended=await read({after:tail});
@@ -460,6 +506,8 @@ test('task ranges retain scanned endpoints and expire only beyond the refresh bu
   // Leave holes for historical positions becoming readable after the first scan.
   db.exec('UPDATE conversation_messages SET rowid=-10*rowid; UPDATE conversation_messages SET rowid=-rowid');
   db.prepare("UPDATE conversation_messages SET quote=? WHERE id='user-0'").run(quote);
+  const link=db.prepare('INSERT OR IGNORE INTO conversation_message_tasks(taskId,messageId) VALUES(?,?)');
+  link.run(taskId,'user-0');
   const bridge=bridgeFixture(f);
   const read=(request:import('../src/web-history-pages.js').HistoryPageRequest)=>
    bridge.history!.page({readEpoch:'synthetic-epoch',request:{...request,taskId}});
@@ -470,22 +518,23 @@ test('task ranges retain scanned endpoints and expire only beyond the refresh bu
   const insert=(position:number,id:string)=>{
    input.run(id,thread,'synthetic-hash',id+'-reply');
    message.run(position,id,thread,id,quote);
+   link.run(taskId,id);
   };
   insert(1,'late-at-start');
   assert.ok((await read({range:start.scope!.range})).messages.some(message=>message.id==='late-at-start'));
   db.prepare("DELETE FROM conversation_messages WHERE id='late-at-start'").run();
-  // The original page scanned 120 units. Add 1, then 120, then 121 units inside it.
-  for(let added=1;added<=121;added++){
+  // The original candidate range has one matching position. Add 240 candidates inside its boundaries.
+  for(let added=1;added<=240;added++){
    const offset=added-1;
    insert(31+offset+Math.floor(offset/9),'late-'+added);
-   if(added===1||added===120){
+   if(added===1||added===239){
     const refreshed=await read({range:original.scope!.range});
     assert.deepEqual(refreshed.scope,original.scope);
     assert.equal(refreshed.messages.filter(message=>/^late-\d+$/.test(message.id)).length,added);
    }
   }
   await assert.rejects(read({range:original.scope!.range}),/history_cursor_expired/);
-  db.prepare("DELETE FROM conversation_messages WHERE id IN ('late-119','late-120','late-121','node-119')").run();
+  db.prepare("DELETE FROM conversation_messages WHERE id IN ('late-238','late-239','late-240','node-119')").run();
   const refreshed=await read({range:original.scope!.range});
   assert.deepEqual(refreshed.scope,original.scope);
   // A forward empty scan advances through unrelated units and eventually confirms the edge.
@@ -494,6 +543,10 @@ test('task ranges retain scanned endpoints and expire only beyond the refresh bu
   assert.deepEqual(appended.messages,[]);
   assert.equal(appended.after,null);
   assert.notEqual(appended.scope!.tail,refreshed.scope!.tail);
+  db.prepare("DELETE FROM conversation_messages WHERE id='other'").run();
+  const afterRemoval=await read({after:appended.scope!.tail});
+  assert.deepEqual(afterRemoval.messages,[]);
+  assert.equal(afterRemoval.scope!.tail,appended.scope!.tail);
  }finally{f.close();}
 });
 
@@ -509,6 +562,8 @@ test('task ranges follow moved public finals and never derive resources for anot
   db.prepare('INSERT INTO conversation_attachments VALUES(?,?)').run(hidden.messageId,JSON.stringify([{assetId:'missing',revision:1}]));
   db.prepare("UPDATE conversation_messages SET quote=? WHERE id='user-3'").run(JSON.stringify({taskReference:{taskId,version:1,title:'Task A'}}));
   updateSyntheticPublicText(f,'node-3','Public answer part');
+  const link=db.prepare('INSERT OR IGNORE INTO conversation_message_tasks(taskId,messageId) VALUES(?,?)');
+  link.run(taskId,'user-3');link.run(taskId,'node-3');
   const bridge=bridgeFixture(f);
   const read=(request:import('../src/web-history-pages.js').HistoryPageRequest)=>bridge.history!.page({readEpoch:'synthetic-epoch',request:{taskId,...request}});
   const prior=await read({});
@@ -519,6 +574,7 @@ test('task ranges follow moved public finals and never derive resources for anot
    VALUES('request-final:reply-3','host','user-messages','node-3','request_final','synthetic','confirmed',?,?)`)
    .run(JSON.stringify({requestId:'request-3',turnId:'turn-3'}),JSON.stringify({messageId:'reply-3'}));
   db.prepare("UPDATE conversation_messages SET operationKey='request-final:reply-3',text='Public answer part' WHERE id='reply-3'").run();
+  link.run(taskId,'reply-3');
   const after=await read({range:prior.scope!.range});
   assert.deepEqual(after.messages.filter(message=>sourceMessageText(message)==='Public answer part').map(message=>message.id),['reply-3']);
  }finally{f.close();}

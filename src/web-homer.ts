@@ -1,7 +1,6 @@
 import type {WebInteraction,WebState,WebSendScope} from './web-contract.js';
 import {projectAuthorization} from './main-native-approvals.js';
 import {readTaskConversation} from './task-conversation.js';
-import {taskSourceRequestsSql} from './recursive-tasks.js';
 import {decodeConversationReferences} from './web-history.js';
 import {conversationUserText} from './user-intent.js';
 import type {DatabaseSync} from 'node:sqlite';
@@ -396,6 +395,62 @@ function verifiedInteractionResponses(db:DatabaseSync,requests:readonly string[]
  });
 }
 
+export function recordWorkerHistoryRelations(db:DatabaseSync,threadId:string,messages:DisplayMessage[]){
+ const insert=db.prepare('INSERT OR IGNORE INTO conversation_message_tasks(taskId,messageId) VALUES(?,?)');
+ const workerAnswers=messages.filter(m=>m.process?.sourceKind==='worker'&&m.role==='assistant'&&m.audience==='user'
+   &&m.revokedAt==null&&m.status!=='cancelled'&&m.process.state==='worked'
+   &&!['unknown','failed','interrupted'].includes(m.process.status??''));
+ for(const message of withTaskSources(db,workerAnswers,threadId,true))
+  for(const source of message.taskSources??[])
+   if(source.previewVerified&&source.origin.kind==='message'&&source.origin.processId===message.process?.id)
+    insert.run(source.target.taskId,message.id);
+}
+
+export function backfillWorkerHistoryRelations(db:DatabaseSync){
+ const thread=db.prepare("SELECT value FROM meta WHERE key='mainThread'").get()?.value;
+ if(typeof thread!=='string'||!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='conversation_message_tasks'").get())return;
+ const select=db.prepare(`SELECT n.key,n.value,m.* FROM meta n JOIN conversation_messages m ON m.id=json_extract(n.value,'$.messageId')
+   WHERE n.key GLOB 'publicMainNode:v1:*' AND n.key>? AND m.threadId=?
+     AND json_extract(n.value,'$.sourceKind')='worker' AND json_extract(n.value,'$.threadId')=m.threadId
+     AND m.role='assistant' AND m.audience='user' AND m.revokedAt IS NULL AND m.status!='cancelled'
+   ORDER BY n.key LIMIT 100`);
+ let after='';
+ for(;;){
+  const rows=select.all(after,thread);
+  if(!rows.length)break;
+  recordWorkerHistoryRelations(db,thread,rows.map(({key:_key,value,...message})=>
+   ({...message,process:JSON.parse(String(value))}) as DisplayMessage));
+  after=String(rows.at(-1)!.key);
+ }
+}
+
+export function recordInteractionTaskRelations(db:DatabaseSync,threadId:string,requests:readonly string[]){
+ const insert=db.prepare(`INSERT OR IGNORE INTO conversation_message_tasks(taskId,messageId)
+   SELECT ?,id FROM conversation_messages WHERE id=? AND threadId=?`);
+ const sourceTasks=db.prepare(`SELECT r.taskId FROM conversation_message_tasks r
+   JOIN conversation_messages u ON u.id=r.messageId WHERE u.threadId=? AND u.requestId=?
+     AND u.role='user' AND u.audience='user' AND u.revokedAt IS NULL AND u.status!='cancelled'`);
+ for(const row of verifiedInteractionResponses(db,requests,threadId)){
+  if(row.state==='pending_main'||row.state==='pending_user')continue;
+  const tasks=row.taskId?[row.taskId]:row.sourceRequestId
+    ?sourceTasks.all(threadId,row.sourceRequestId).map(task=>String(task.taskId)):[];
+  for(const taskId of tasks){
+   insert.run(taskId,row.userId,threadId);
+   insert.run(taskId,row.replyId,threadId);
+   insert.run(taskId,'input-outcome:'+row.replyId,threadId);
+  }
+ }
+}
+
+export function backfillInteractionTaskRelations(db:DatabaseSync){
+ const thread=db.prepare("SELECT value FROM meta WHERE key='mainThread'").get()?.value;
+ if(typeof thread!=='string'||db.prepare("SELECT count(*) n FROM sqlite_schema WHERE name IN ('worker_interactions','conversation_message_tasks')").get()?.n!==2)return;
+ const requests=db.prepare(`SELECT DISTINCT responseUserMessageId id FROM worker_interactions
+   WHERE responseUserMessageId IS NOT NULL AND state NOT IN ('pending_main','pending_user')`).all().map(row=>String(row.id));
+ for(let offset=0;offset<requests.length;offset+=200)
+  recordInteractionTaskRelations(db,thread,requests.slice(offset,offset+200));
+}
+
 export function withInteractionResponses(db:DatabaseSync,messages:readonly DisplayMessage[],threadId:string):DisplayMessage[]{
  const requests=[...new Set(messages.flatMap(m=>m.threadId===threadId&&m.requestId?[m.requestId]:[]))];
  const cards=new Map<string,NonNullable<DisplayMessage['interaction']>>(),hidden=new Set<string>();
@@ -445,8 +500,8 @@ export function homerWebBridge(app: Homer,{draftUpload=true}:{draftUpload?:boole
   });
   const taskFiles=(id:string)=>{
     const thread=app.store.meta('mainThread')!;
-    const rows=app.store.db.prepare(`SELECT m.id FROM conversation_messages m
-      WHERE m.threadId=? AND m.taskId=? AND EXISTS(SELECT 1 FROM conversation_attachments a WHERE a.messageId=m.id) AND m.role='assistant' AND m.audience='user' AND m.revokedAt IS NULL AND m.status='completed'
+    const rows=app.store.db.prepare(`SELECT m.id FROM conversation_message_tasks relation JOIN conversation_messages m ON m.id=relation.messageId
+      WHERE m.threadId=? AND relation.taskId=? AND EXISTS(SELECT 1 FROM conversation_attachments a WHERE a.messageId=m.id) AND m.role='assistant' AND m.audience='user' AND m.revokedAt IS NULL AND m.status='completed'
       ORDER BY m.rowid DESC LIMIT 81`).all(thread,id);
     return {artifacts:files(app.history.byIds(thread,rows.slice(0,80).map(row=>String(row.id)))),moreArtifacts:rows.length>80};
   };
@@ -690,23 +745,19 @@ export function homerWebBridge(app: Homer,{draftUpload=true}:{draftUpload?:boole
         if(query)return detail;
         if(detail.historyState!=='archived')return {...detail,...taskFiles(id)};
         const thread=app.store.meta('mainThread')!;
-        const rows=app.store.db.prepare(`SELECT id,role,substr(text,1,80) AS excerpt FROM (
-          SELECT m.rowid AS position,m.id,m.role,m.text FROM conversation_messages m
-          WHERE m.threadId=? AND m.taskId=? AND m.role='assistant' AND m.audience='user' AND m.revokedAt IS NULL
-          UNION ALL
-          SELECT m.rowid,m.id,m.role,m.text FROM conversation_messages m
-          JOIN conversation_inputs input ON input.requestId=m.requestId AND input.threadId=m.threadId
-          WHERE m.threadId=? AND m.role='user' AND m.audience='user' AND m.revokedAt IS NULL AND m.requestId IN (${taskSourceRequestsSql})
-          ) ORDER BY position DESC LIMIT 81`).all(thread,id,thread,id,id,id,id) as NonNullable<typeof detail.publicMessages>;
+        const rows=app.store.db.prepare(`SELECT m.id,m.role,substr(m.text,1,80) AS excerpt
+          FROM conversation_message_tasks relation JOIN conversation_messages m ON m.id=relation.messageId
+          WHERE m.threadId=? AND relation.taskId=? AND m.role IN ('user','assistant')
+            AND m.audience='user' AND m.revokedAt IS NULL AND m.status!='cancelled'
+          ORDER BY m.rowid DESC LIMIT 81`).all(thread,id) as NonNullable<typeof detail.publicMessages>;
         return {...detail,...taskFiles(id),publicMessages:rows.slice(0,80),moreMessages:rows.length>80};
       },
       origin:async(id,messageId)=>{
         if(!/^[\w:-]{1,100}$/.test(id)||!/^[\w:-]{1,100}$/.test(messageId))throw Error('task_origin_not_found');
-        const source=app.store.db.prepare(`SELECT c.id FROM conversation_messages c JOIN conversation_inputs input ON input.requestId=c.requestId AND input.threadId=c.threadId
-          WHERE c.id=? AND c.role='user' AND c.audience='user' AND c.requestId IN (${taskSourceRequestsSql})`).get(messageId,id,id,id,id);
+        const source=app.store.db.prepare('SELECT 1 FROM conversation_message_tasks WHERE messageId=? AND taskId=?').get(messageId,id);
         const message=app.history.message(messageId);
-        if(!message||message.threadId!==app.store.meta('mainThread')||message.revokedAt!=null||
-          !(source&&message.role==='user')&&!(message.taskId===id&&message.role==='assistant'&&message.audience==='user'))throw Error('task_origin_not_found');
+        if(!source||!message||message.threadId!==app.store.meta('mainThread')||message.revokedAt!=null||
+          message.audience!=='user'||message.status==='cancelled')throw Error('task_origin_not_found');
         return {message,files:files([message])};
       }
     },

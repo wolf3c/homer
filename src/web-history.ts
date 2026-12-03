@@ -1,3 +1,4 @@
+import {CONVERSATION_MESSAGE_TASKS_SCHEMA,inheritRequestTaskRelations,recordConversationDelivery,replaceConversationReferences} from './conversation-message-tasks.js';
 import { createHash, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import {isDraftImageReference,parseResourceReference,parseResourceReferences,referencesOf,resourceHasComment,type ResourceReference} from './preview-reference.js';
@@ -133,16 +134,16 @@ export class ConversationHistory {
   constructor(readonly db: DatabaseSync) {
     const messages = db.prepare("PRAGMA table_info(conversation_messages)").all();
     const attachments = db.prepare("PRAGMA table_info(conversation_attachments)").all();
-    if ((messages.length && ["taskId", "taskVersion", "operationKey", "audience", "revokedAt"].some(name => !messages.some(column => column.name === name))) ||
+    if ((messages.length && ["operationKey", "audience", "revokedAt"].some(name => !messages.some(column => column.name === name))) ||
         (attachments.length && !attachments.some(column => column.name === "messageId"))) throw Error("conversation_schema_unsupported");
     db.exec('BEGIN IMMEDIATE');
     try {
       db.exec(`CREATE TABLE IF NOT EXISTS conversation_inputs(requestId TEXT PRIMARY KEY,threadId TEXT NOT NULL,hash TEXT NOT NULL,replyId TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS conversation_messages(id TEXT PRIMARY KEY,threadId TEXT NOT NULL,requestId TEXT,role TEXT NOT NULL,text TEXT NOT NULL,status TEXT NOT NULL,quote TEXT,createdAt INTEGER NOT NULL,taskId TEXT,taskVersion INTEGER,operationKey TEXT,audience TEXT NOT NULL DEFAULT 'user' CHECK(audience IN ('user','internal')),revokedAt INTEGER,scheduleReferenceJson TEXT);
+        CREATE TABLE IF NOT EXISTS conversation_messages(id TEXT PRIMARY KEY,threadId TEXT NOT NULL,requestId TEXT,role TEXT NOT NULL,text TEXT NOT NULL,status TEXT NOT NULL,quote TEXT,createdAt INTEGER NOT NULL,operationKey TEXT,audience TEXT NOT NULL DEFAULT 'user' CHECK(audience IN ('user','internal')),revokedAt INTEGER,scheduleReferenceJson TEXT);
         ${messages.length&&!messages.some(column=>column.name==='scheduleReferenceJson')?'ALTER TABLE conversation_messages ADD COLUMN scheduleReferenceJson TEXT;':''}
         CREATE INDEX IF NOT EXISTS conversation_thread ON conversation_messages(threadId,createdAt);
         CREATE INDEX IF NOT EXISTS conversation_request_user ON conversation_messages(threadId,requestId,role,createdAt);
-        CREATE INDEX IF NOT EXISTS conversation_task_message ON conversation_messages(threadId,taskId) WHERE taskId IS NOT NULL;
+        ${CONVERSATION_MESSAGE_TASKS_SCHEMA}
         CREATE UNIQUE INDEX IF NOT EXISTS conversation_message_operation ON conversation_messages(operationKey) WHERE operationKey IS NOT NULL;
         CREATE TABLE IF NOT EXISTS conversation_attachments(messageId TEXT PRIMARY KEY REFERENCES conversation_messages(id),refsJson TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS conversation_favorites(messageId TEXT PRIMARY KEY NOT NULL REFERENCES conversation_messages(id) ON DELETE CASCADE);
@@ -158,7 +159,8 @@ export class ConversationHistory {
     const result = new Map<string, ConversationMessage>();
     for (let offset = 0; offset < requestIds.length; offset += 500) {
       const ids = requestIds.slice(offset, offset + 500);
-      const rows = this.db.prepare(`SELECT m.*,a.refsJson FROM conversation_messages m
+      const rows = this.db.prepare(`SELECT m.*,d.taskId,d.deliveryTaskVersion AS taskVersion,a.refsJson FROM conversation_messages m
+        LEFT JOIN conversation_message_tasks d ON d.messageId=m.id AND d.deliveryTaskVersion IS NOT NULL
         LEFT JOIN conversation_attachments a ON a.messageId=m.id
         WHERE m.threadId=? AND m.requestId IN (${ids.map(() => '?').join(',')}) AND m.role='user'
         ORDER BY m.createdAt,m.rowid`).all(threadId, ...ids) as unknown as (Row & {refsJson:string|null})[];
@@ -168,7 +170,8 @@ export class ConversationHistory {
     return result;
   }
   list(threadId: string): ConversationMessage[] {
-    const rows = this.db.prepare(`SELECT m.*,a.refsJson FROM conversation_messages m
+    const rows = this.db.prepare(`SELECT m.*,d.taskId,d.deliveryTaskVersion AS taskVersion,a.refsJson FROM conversation_messages m
+      LEFT JOIN conversation_message_tasks d ON d.messageId=m.id AND d.deliveryTaskVersion IS NOT NULL
       LEFT JOIN conversation_attachments a ON a.messageId=m.id
       WHERE m.threadId=? ORDER BY m.rowid`).all(threadId) as unknown as (Row & {refsJson:string|null})[];
     return rows.map(({refsJson,...row})=>({...parse(row),...(refsJson?{attachments:JSON.parse(refsJson)}:{}),...(row.role==='assistant'?{sources:messageLinks(row.text)}:{})}));
@@ -180,14 +183,16 @@ export class ConversationHistory {
   byIds(threadId:string, ids:readonly string[]):ConversationMessage[]{
     if(!ids.length)return [];
     if(ids.length>HISTORY_ID_BATCH_LIMIT)throw Error('history_ids_limit');
-    const rows=this.db.prepare(`SELECT m.*,a.refsJson FROM json_each(?) wanted CROSS JOIN conversation_messages m ON m.id=wanted.value
+    const rows=this.db.prepare(`SELECT m.*,d.taskId,d.deliveryTaskVersion AS taskVersion,a.refsJson FROM json_each(?) wanted CROSS JOIN conversation_messages m ON m.id=wanted.value
+      LEFT JOIN conversation_message_tasks d ON d.messageId=m.id AND d.deliveryTaskVersion IS NOT NULL
       LEFT JOIN conversation_attachments a ON a.messageId=m.id
       WHERE m.threadId=? ORDER BY m.rowid`).all(JSON.stringify([...new Set(ids)]),threadId) as unknown as (Row&{refsJson:string|null})[];
     return rows.map(({refsJson,...row})=>({...parse(row),...(refsJson?{attachments:JSON.parse(refsJson)}:{}),...(row.role==='assistant'?{sources:messageLinks(row.text)}:{})}));
   }
   // Internal exact identity lookup. Public callers must scope the message first.
   message(id: string): ConversationMessage | undefined {
-    const entry=this.db.prepare(`SELECT m.*,a.refsJson FROM conversation_messages m
+    const entry=this.db.prepare(`SELECT m.*,d.taskId,d.deliveryTaskVersion AS taskVersion,a.refsJson FROM conversation_messages m
+      LEFT JOIN conversation_message_tasks d ON d.messageId=m.id AND d.deliveryTaskVersion IS NOT NULL
       LEFT JOIN conversation_attachments a ON a.messageId=m.id WHERE m.id=?`).get(id) as (Row & {refsJson:string|null}) | undefined;
     if (!entry) return;
     const {refsJson, ...row} = entry;
@@ -205,7 +210,7 @@ export class ConversationHistory {
     if (prior) {
       const message = this.message(String(prior.id))!;
       if (message.threadId !== threadId || message.requestId !== requestId || message.text !== text ||
-          message.taskId !== taskId || message.taskVersion !== taskVersion ||
+          (message.taskId??null) !== taskId || (message.taskVersion??null) !== taskVersion ||
           JSON.stringify(message.attachments ?? []) !== JSON.stringify(attachments)) throw Error("message_operation_conflict");
       return message.id;
     }
@@ -219,19 +224,22 @@ export class ConversationHistory {
         id = String(reply.id);
         // The reserved identity predates its process. Place it in history when sent.
         this.db.prepare(`UPDATE conversation_messages SET rowid=(SELECT max(rowid)+1 FROM conversation_messages),
-          text=?,status='completed',taskId=?,taskVersion=?,operationKey=? WHERE id=?`).run(text, taskId, taskVersion, operationKey, id);
+          text=?,status='completed',operationKey=? WHERE id=?`).run(text, operationKey, id);
       }
     }
     if (!id) {
       id = "message-" + randomUUID();
-      this.db.prepare(`INSERT INTO conversation_messages(id,threadId,requestId,role,text,status,createdAt,taskId,taskVersion,operationKey)
-        VALUES(?,?,?,'assistant',?,'completed',?,?,?,?)`).run(id, threadId, requestId, text, Date.now(), taskId, taskVersion, operationKey);
+      this.db.prepare(`INSERT INTO conversation_messages(id,threadId,requestId,role,text,status,createdAt,operationKey)
+        VALUES(?,?,?,'assistant',?,'completed',?,?)`).run(id, threadId, requestId, text, Date.now(), operationKey);
     }
+    recordConversationDelivery(this.db,id,taskId,taskVersion);
+    if (requestId) inheritRequestTaskRelations(this.db,id,threadId,requestId);
     if (attachments.length) this.db.prepare("INSERT INTO conversation_attachments VALUES(?,?)").run(id, JSON.stringify(attachments));
     return id;
   }
   validateQuotes(threadId: string, input: ConversationInput) {
-    const quotes=input.quotes??(input.quote?[input.quote]:[]);if(!quotes.length)return;
+    const quotes=input.quotes??(input.quote?[input.quote]:[]);if(!quotes.length)return [];
+    const originals=new Set<string>();
     const ids=[...new Set(quotes.map(quote=>quote.messageId))];
     const rows=this.db.prepare(`SELECT id,text,status,operationKey FROM conversation_messages WHERE threadId=? AND revokedAt IS NULL AND id IN (${ids.map(()=>'?').join(',')})`).all(threadId,...ids);
     const sources=new Map(rows.map(row=>[String(row.id),row]));
@@ -283,12 +291,16 @@ export class ConversationHistory {
         text=previewQuoteText(String(source.text));legacy=messageQuoteText(String(source.text));
       }
       if(!normalize(quote.text)||![text,...(legacy===undefined?[]:[legacy])].some(value=>normalize(value).includes(normalize(quote.text))))throw Error('quote_source_mismatch');
+      originals.add(node?.messageId??quote.messageId);
     }
+    return [...originals];
   }
   record(id: string, threadId: string, text: string, status: ConversationMessage['status'] = 'completed', requestId: string | null = null, audience: "user" | "internal" = "user") {
     const prior = this.db.prepare('SELECT text,threadId,requestId,audience FROM conversation_messages WHERE id=?').get(id);
     if (prior) { if (prior.threadId !== threadId || prior.text !== text || prior.requestId !== requestId || prior.audience !== audience) throw Error('message_history_conflict'); return; }
     this.db.prepare("INSERT INTO conversation_messages(id,threadId,requestId,role,text,status,createdAt,audience) VALUES(?,?,?,'assistant',?,?,?,?)").run(id, threadId, requestId, text, status, Date.now(), audience);
+    if(requestId&&audience==='user'&&id.startsWith('input-outcome:'))
+      inheritRequestTaskRelations(this.db,id,threadId,requestId);
   }
   accept(threadId: string, value: ConversationInput, options: AcceptOptions = {}) {
     const input = conversationInput(value);
@@ -309,11 +321,12 @@ export class ConversationHistory {
         return receipt;
       }
       options.validateFresh?.();
-      this.validateQuotes(threadId,input);
+      const originals=this.validateQuotes(threadId,input);
       const messageId = "message-" + randomUUID(), replyId = "message-" + randomUUID(), now = Date.now();
       this.db.prepare("INSERT INTO conversation_inputs VALUES(?,?,?,?)").run(input.requestId, threadId, hash, replyId);
       const insert = this.db.prepare("INSERT INTO conversation_messages(id,threadId,requestId,role,text,status,quote,createdAt,scheduleReferenceJson) VALUES(?,?,?,?,?,?,?,?,?)");
       insert.run(messageId, threadId, input.requestId, "user", input.text, "completed", encodeConversationReferences(input), now,input.scheduleReference?JSON.stringify(input.scheduleReference):null);
+      replaceConversationReferences(this.db,messageId,input.taskReference?.taskId,originals);
       if(input.attachments)this.db.prepare('INSERT INTO conversation_attachments VALUES(?,?)').run(messageId,JSON.stringify(input.attachments));
       insert.run(replyId, threadId, input.requestId, "assistant", "", "running", null, now,null);
       const receipt = persist({ fresh: true, replyId });
@@ -326,11 +339,16 @@ export class ConversationHistory {
   }
   finish(id: string, text: string, status: ConversationMessage["status"], audience?: 'user',
     publication?: {taskId:string|null;taskVersion:number|null;operationKey:string}) {
-    return !!this.db.prepare(`UPDATE conversation_messages SET text=?,status=?,audience=coalesce(?,audience),
-      taskId=coalesce(?,taskId),taskVersion=coalesce(?,taskVersion),operationKey=coalesce(?,operationKey),
+    const changed=this.db.prepare(`UPDATE conversation_messages SET text=?,status=?,audience=coalesce(?,audience),
+      operationKey=coalesce(?,operationKey),
       rowid=CASE WHEN ? IS NOT NULL AND requestId IS NOT NULL THEN (SELECT max(rowid)+1 FROM conversation_messages) ELSE rowid END
-      WHERE id=? AND status='running'`).run(text,status,audience??null,
-      publication?.taskId??null,publication?.taskVersion??null,publication?.operationKey??null,publication?.operationKey??null,id).changes;
+      WHERE id=? AND status='running' RETURNING threadId,requestId`).get(text,status,audience??null,
+      publication?.operationKey??null,publication?.operationKey??null,id);
+    if (!changed) return false;
+    if (publication) recordConversationDelivery(this.db,id,publication.taskId,publication.taskVersion);
+    if (['completed','failed','interrupted'].includes(status)&&typeof changed.requestId==='string')
+      inheritRequestTaskRelations(this.db,id,String(changed.threadId),changed.requestId);
+    return true;
   }
   add(threadId: string, text: string, status: ConversationMessage["status"] = "completed") {
     const id = "message-" + randomUUID();

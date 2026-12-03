@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import {copyFileSync,existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
-import {join,resolve} from 'node:path';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
 import {DatabaseSync} from 'node:sqlite';
 import test from 'node:test';
 import {Store} from '../src/store.js';
+import {ConversationHistory} from '../src/web-history.js';
 import {MAIN_TOOLS_HASH} from '../src/recursive-tools.js';
 import {migrateDesktopBaseline} from '../src/desktop-baseline-migration.js';
 
@@ -12,8 +14,7 @@ const toolHash='f579ad37daedcef8a429e13a0511668b2ef954abbc180e47b408475c5395cffe
 const legacyTools=['archive_work','list_work','restore_work','send_user_message','task_create','task_update','work_inspect','worker_interrupt','worker_open','worker_read','worker_send'];
 const facts={type:'response_item',payload:{type:'message',role:'user',content:[{type:'input_text',text:'合成记录 dynamic_tools'}]}};
 function fixture(){
- const parent=resolve('.codex/scratch/desktop-baseline-migration-tests');mkdirSync(parent,{recursive:true});
- const root=mkdtempSync(join(parent,'case-')),runtime=join(root,'runtime'),codexHome=join(root,'codex'),sessions=join(codexHome,'sessions'),database=join(runtime,'homer.sqlite');
+ const root=mkdtempSync(join(tmpdir(),'homer-desktop-baseline-')),runtime=join(root,'runtime'),codexHome=join(root,'codex'),sessions=join(codexHome,'sessions'),database=join(runtime,'homer.sqlite');
  mkdirSync(runtime);mkdirSync(sessions,{recursive:true});
  const store=new Store(database);store.close();
  const db=new DatabaseSync(database,{enableForeignKeyConstraints:false});
@@ -142,4 +143,69 @@ test('v10 title migration preserves schedule rowids and delivery facts on retry'
    finally{after.close();}
   }finally{db.close();}
  }finally{f.close();}
+});
+
+test('desktop migration preserves message position and formal delivery scope in the relation', async () => {
+ const f=fixture();
+ try {
+  const old=new DatabaseSync(f.database);
+  old.exec(`ALTER TABLE schedules ADD COLUMN title TEXT;
+    UPDATE meta SET value='11' WHERE key='recursiveSchemaVersion';
+    CREATE TABLE conversation_inputs(requestId TEXT PRIMARY KEY,threadId TEXT NOT NULL,hash TEXT NOT NULL,replyId TEXT NOT NULL);
+    CREATE TABLE conversation_messages(id TEXT PRIMARY KEY,requestId TEXT,taskId TEXT,taskVersion INTEGER,
+     threadId TEXT NOT NULL DEFAULT 'thread',role TEXT NOT NULL DEFAULT 'assistant',quote TEXT,
+     operationKey TEXT,audience TEXT NOT NULL DEFAULT 'user',status TEXT NOT NULL DEFAULT 'completed',revokedAt INTEGER);
+    CREATE INDEX conversation_task_message ON conversation_messages(taskId);
+    INSERT INTO conversation_messages(rowid,id,requestId,taskId,taskVersion)
+      VALUES(42,'formal',NULL,'task',1),(72,'direct','request','task',1);
+    CREATE INDEX old_version_dependency ON conversation_messages(taskVersion);`);
+  old.close();
+  await assert.rejects(migrateDesktopBaseline(f.runtime,f.codexHome),/old_version_dependency/);
+  const unchanged=new DatabaseSync(f.database);
+  try {
+   assert.equal(unchanged.prepare("SELECT value FROM meta WHERE key='recursiveSchemaVersion'").get()?.value,'11');
+   assert.equal(unchanged.prepare("SELECT taskVersion FROM conversation_messages WHERE id='formal'").get()?.taskVersion,1);
+   assert.equal(unchanged.prepare("SELECT name FROM sqlite_schema WHERE name='conversation_message_tasks'").get(),undefined);
+   unchanged.exec('DROP INDEX old_version_dependency');
+  } finally {unchanged.close();}
+  await migrateDesktopBaseline(f.runtime,f.codexHome);
+  const db=new DatabaseSync(f.database);
+  try {
+   assert.deepEqual(db.prepare('SELECT rowid,id FROM conversation_messages ORDER BY rowid').all().map(row=>({...row})),
+    [{rowid:42,id:'formal'},{rowid:72,id:'direct'}]);
+   assert.deepEqual(db.prepare('SELECT * FROM conversation_message_tasks ORDER BY messageId').all().map(row=>({...row})),
+    [{taskId:'task',messageId:'direct',deliveryTaskVersion:1},{taskId:'task',messageId:'formal',deliveryTaskVersion:1}]);
+   assert.ok(db.prepare('PRAGMA table_info(conversation_messages)').all().every(row=>row.name!=='taskId'&&row.name!=='taskVersion'));
+  } finally {db.close();}
+ } finally {f.close();}
+});
+
+test('the v11 backfill retains a historical quote and its reply through an explicit original association',async()=>{
+ const root=mkdtempSync(join(tmpdir(),'homer-task-migration-'));
+ const path=join(root,'homer.sqlite'),store=new Store(path);
+ let original:string,followup:string,replyId:string;
+ try{
+  const history=new ConversationHistory(store.db);
+  store.setMeta('mainThread','thread');
+  store.db.exec("INSERT INTO tasks(id,title,headVersion,state,revision,createdAt,updatedAt) VALUES('A','A',1,'open',1,0,0)");
+  history.accept('thread',{requestId:'first',text:'原用户消息',taskReference:{taskId:'A',version:1,title:'A'}});
+  original=history.inputs('thread',['first']).get('first')!.id;
+  ({replyId}=history.accept('thread',{requestId:'second',text:'补充',quote:{messageId:original,text:'原用户消息'}}));
+  followup=history.inputs('thread',['second']).get('second')!.id;
+  history.finish(replyId,'已有答复','failed');
+  history.record('input-outcome:'+replyId,'thread','旧版提交结果','failed','second');
+  store.db.exec(`DROP TABLE conversation_message_tasks;
+   ALTER TABLE conversation_messages ADD COLUMN taskId TEXT;
+   ALTER TABLE conversation_messages ADD COLUMN taskVersion INTEGER;
+   UPDATE meta SET value='11' WHERE key='recursiveSchemaVersion';`);
+ } finally {store.close();}
+ try{
+  await migrateDesktopBaseline(root,join(root,'unused-codex'));
+  const db=new Store(path);
+  try{
+   const rows=db.db.prepare('SELECT messageId FROM conversation_message_tasks WHERE taskId=?').all('A').map(row=>row.messageId);
+   assert.deepEqual(new Set(rows),new Set([original,followup,replyId,'input-outcome:'+replyId]));
+   assert.deepEqual(db.db.prepare('PRAGMA foreign_key_check').all(),[]);
+  }finally{db.close();}
+ }finally{rmSync(root,{recursive:true,force:true});}
 });

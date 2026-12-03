@@ -54,6 +54,7 @@ type Live = {
   userElicitation?: InteractionDecision;
 };
 type Hooks = {
+  responseCommitted?: (requestId:string)=>void;
   // Queue a main turn; this callback MUST NOT await the Worker's response.
   ready?: (id: string) => void;
   questionCurrent?: (item: InteractionRecord) => boolean;
@@ -290,8 +291,9 @@ export class WorkerInteractions {
     const { duplicate, live, row, serialized, original } = this.prepareResponse(id, decision, context, elicitation);
     if (duplicate) return { duplicate: true };
     const state = decision.action === "approve" ? "approved" : decision.action === "deny" ? "denied" : decision.action === "cancel" ? "cancelled" : "answered";
-    this.db.prepare("UPDATE worker_interactions SET state=?,decision=?,responseUserMessageId=?,responseUserText=?,code=?,updatedAt=? WHERE id=?")
-      .run(state, serialized, row.responseUserMessageId ?? (elicitation ? null : context.userMessageId) ?? null, row.responseUserText ?? context.userText ?? null, decision.action === "cancel" ? "interaction_user_cancelled" : null, Date.now(), id);
+    const requestId=row.responseUserMessageId ?? (elicitation ? null : context.userMessageId) ?? null;
+    this.persistResponse(requestId,()=>this.db.prepare("UPDATE worker_interactions SET state=?,decision=?,responseUserMessageId=?,responseUserText=?,code=?,updatedAt=? WHERE id=?")
+      .run(state, serialized, requestId, row.responseUserText ?? context.userText ?? null, decision.action === "cancel" ? "interaction_user_cancelled" : null, Date.now(), id));
     if (live?.elicitation) {
       live.elicitation = undefined;
       live.ticket = undefined;
@@ -322,6 +324,18 @@ export class WorkerInteractions {
   hasDeliveredDecision(id: string): boolean {
     return !!this.db.prepare("SELECT 1 FROM worker_interactions WHERE id=? AND state IN ('answered','approved','denied') AND deliveredAt IS NOT NULL").get(id);
   }
+  private persistResponse(requestId:string|null,write:()=>void) {
+    if(!requestId||!this.hooks.responseCommitted){write();return;}
+    this.db.exec('SAVEPOINT interaction_response');
+    try{
+      write();
+      this.hooks.responseCommitted(requestId);
+      this.db.exec('RELEASE interaction_response');
+    }catch(error){
+      this.db.exec('ROLLBACK TO interaction_response; RELEASE interaction_response');
+      throw error;
+    }
+  }
   private invalidate(id: string, state: "cancelled" | "expired", code: string) {
     const row = this.row(id);
     if ((row.state === "cancelled" && !(row.code === "interaction_user_cancelled" && row.deliveredAt === null)) || row.state === "expired") {
@@ -330,7 +344,7 @@ export class WorkerInteractions {
       return !!live;
     }
     if (row.deliveredAt !== null) return false;
-    this.db.prepare("UPDATE worker_interactions SET state=?,code=?,updatedAt=? WHERE id=?").run(state, code, Date.now(), id);
+    this.persistResponse(row.responseUserMessageId,()=>this.db.prepare("UPDATE worker_interactions SET state=?,code=?,updatedAt=? WHERE id=?").run(state, code, Date.now(), id));
     const live = this.live.get(id);
     this.live.delete(id);
     live?.resolve({ status: state, code });

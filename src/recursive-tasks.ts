@@ -1,3 +1,4 @@
+import {recordConfirmedUserTaskRelations} from './conversation-message-tasks.js';
 import {nativeImageOutputReport} from './native-generated-files.js';
 import {readWorkAssignments} from './task-overview.js';
 import {INTERACTION_LIMITS} from './interaction-limits.js';
@@ -14,7 +15,7 @@ import {attachmentReference} from './attachment-reference.js';
 import {publicActivityName,type PublicActivity,type ActivityTarget,type ActivityLink} from './activity-facts.js';
 
 // Captured by the host, never accepted from model tool arguments.
-export type Actor={agentId:string;sourceRequestId?:string;runId?:string;epoch?:number;threadId?:string;turnId?:string;inputMessageId?:string;operationPayload?:unknown};
+export type Actor={agentId:string;sourceRequestId?:string;runId?:string;epoch?:number;threadId?:string;turnId?:string;inputMessageId?:string;mainProcessId?:string;operationPayload?:unknown};
 export type Authority={sourceRequestId:string;sourceRequestIds?:string[];description:string};
 export type Task={id:string;title:string;headVersion:number;notes:string;state:'open'|'paused';revision:number;historyState:'visible'|'archived';createdAt:number;updatedAt:number};
 export type TaskVersion={taskId:string;version:number;goal:string;authorityJson:string|null;sourceRequestId:string|null;triggerOpId:string;workingDirectory:string};
@@ -124,9 +125,12 @@ export class RecursiveTasks{
   this.actorTask(actor);text(operationId,500);const operationPayload=actor.operationPayload??payload;
   return this.store.transaction(()=>{const prior=this.one<Operation>('SELECT * FROM operations WHERE actorAgentId=? AND scopeId=? AND operationId=?',actor.agentId,scope,operationId);
    if(prior){const sameKind=prior.kind===kind||kind==='worker_message'&&prior.kind==='worker_steer'&&JSON.parse(prior.detailsJson).toolName===kind;if(!sameKind||prior.payloadHash!==recursiveHash(operationPayload))throw Error('operation_payload_conflict');if(!prior.responseJson)throw Error('operation_uncertain');return JSON.parse(prior.responseJson);}
-   if(actor.runId)this.guard(actor);const key=id('op');this.insertOperation(key,actor.agentId,scope,operationId,kind,operationPayload,'accepted',{inputMessageId:actor.inputMessageId??null,sourceRequestId:actor.sourceRequestId??null,threadId:actor.threadId??null,turnId:actor.turnId??null});
+   if(actor.runId)this.guard(actor);const key=id('op');this.insertOperation(key,actor.agentId,scope,operationId,kind,operationPayload,'accepted',{inputMessageId:actor.inputMessageId??null,sourceRequestId:actor.sourceRequestId??null,threadId:actor.threadId??null,turnId:actor.turnId??null,...(actor.mainProcessId?{mainProcessId:actor.mainProcessId}:{})});
    const response={...write(key),operationKey:key};this.lifecycle?.operationConfirmed?.(actor,key,kind,response);
-   this.sql('UPDATE operations SET responseJson=?,state=?,revision=revision+1 WHERE id=?',json(response),response.state==='requested'?'accepted':'confirmed',key);return response;
+   this.sql('UPDATE operations SET responseJson=?,state=?,revision=revision+1 WHERE id=?',json(response),response.state==='requested'?'accepted':'confirmed',key);
+   if(actor.inputMessageId&&this.table('conversation_message_tasks')&&['task_create','worker_open','worker_message'].includes(kind)&&response.state!=='requested')
+    recordConfirmedUserTaskRelations(this.store.db,key);
+   return response;
   });
  }
  private details(key:string,patch:Record<string,unknown>){const op=this.operation(key);this.sql('UPDATE operations SET detailsJson=? WHERE id=?',json({...JSON.parse(op.detailsJson),...patch}),key);}
@@ -315,7 +319,7 @@ export class RecursiveTasks{
     if(run.status!=='running'||run.phase!=='executing'||!run.threadId||!run.turnId||questionRunId&&questionRunId!==run.id)return blocked('worker_not_ready');
     const messageId=this.workerInput(actor,key,task,run.workerId,{...input,workTitle:undefined},run.id,run.version);
     this.sql("UPDATE operations SET kind='worker_steer' WHERE id=?",key);
-    this.details(key,{toolName:'worker_message',workerId:run.workerId,runId:run.id,epoch:run.epoch,threadId:run.threadId,expectedTurnId:run.turnId,messageId});
+    this.details(key,{toolName:'worker_message',mainThreadId:actor.threadId??null,mainTurnId:actor.turnId??null,workerId:run.workerId,runId:run.id,epoch:run.epoch,threadId:run.threadId,expectedTurnId:run.turnId,messageId});
     return {...facts,route:'steer',state:'requested',messageId,epoch:run.epoch,expectedTurnId:run.turnId};
    }
    if(run.phase!=='ended'||this.stopExitUnconfirmed(run))return blocked('run_stop_unconfirmed');
@@ -405,6 +409,7 @@ export class RecursiveTasks{
       throw Error('worker_input_attachment_upgrade_required');
    }
    this.details(operationKey,{rpcState:state});this.sql('UPDATE operations SET state=?,revision=revision+1 WHERE id=?',state==='received'?'confirmed':state,operationKey);
+   if(state==='received'&&this.table('conversation_message_tasks'))recordConfirmedUserTaskRelations(this.store.db,operationKey);
    if(state==='received')this.sql("UPDATE agent_receipts SET state='processed',processedBy=?,revision=revision+1 WHERE messageId=?",run.id,details.messageId);
    if(state==='received'&&details.questionId)this.sql("UPDATE worker_interactions SET deliveredAt=? WHERE id=? AND state IN ('answered','denied') AND deliveredAt IS NULL",Date.now(),details.questionId);
    if(state==='failed')this.sql("UPDATE agent_receipts SET state='rejected',revision=revision+1 WHERE messageId=? AND state NOT IN ('processed','rejected')",details.messageId);

@@ -1,3 +1,4 @@
+import {inheritRequestTaskRelations} from './conversation-message-tasks.js';
 import {previewFileMime,previewLocalTarget,previewSourceLine} from './preview-local-html.js';
 import {PairedTransfers,openPairedFile,checkPairedFile,readPairedChunk,writePairedChunk,PAIRED_CHUNK_BYTES,type PairedTransferOwner} from './paired-transfer.js';
 import {PAIRED_UPLOAD_BYTES} from './paired-transfer-contract.js';
@@ -13,7 +14,7 @@ import {isDraftImageReference,resourceReferenceText,referencesOf,type ResourceRe
 import {nativeAnswerItems} from './conversation-projection.js';
 import {previewQuoteText} from './message-quote.js';
 import {externalFileMessage,isMessageFileLink,matchesMessageWebLink,messageAttachmentDestination,messageFileDestination,messageFileDestinations,messageFileLineSuffix,messageLinks,notificationPreviewText} from './message-links.js';
-import {withInteractionResponses} from './web-homer.js';
+import {recordInteractionTaskRelations,recordWorkerHistoryRelations,withInteractionResponses} from './web-homer.js';
 import {publicActivityName,type PublicActivity} from './activity-facts.js';
 import {WebHistoryPages} from './web-history-pages.js';
 import {readTaskReference,type OverviewRun} from './task-overview.js';
@@ -969,6 +970,7 @@ export class Homer {
       throw error;
     }
     this.interactions = new WorkerInteractions(this.store.db, {
+      responseCommitted:requestId=>{const thread=this.store.meta('mainThread');if(thread)recordInteractionTaskRelations(this.store.db,thread,[requestId]);},
       questionCurrent:item=>this.tasks.questionCurrent(item),
       userPending:id=>this.emitDesktopNotification('interaction',id),
       persisted:id=>{if(!this.mainApprovals?.owns(id))this.tasks?.queueInteraction(id);},
@@ -1862,7 +1864,14 @@ export class Homer {
           ?{taskId:external===undefined?null:scope?.taskId??null,taskVersion:external===undefined?null:scope?.taskVersion??null,
             operationKey:(scheduled?'scheduled-final:':'worker-final:')+input.messageId}:undefined;
         const changed=this.history.finish(node.messageId,text,status==='unknown'?'interrupted':status,publishFinal?'user':undefined,publication);
+        if(changed&&status==='completed'&&node.sourceKind==='user'&&context.requestId&&context.queuedInput
+          &&node.sourceMessageIds.includes(context.queuedInput.messageId))
+          inheritRequestTaskRelations(this.store.db,node.messageId,node.threadId,context.requestId);
         if(changed&&publishFinal)desktopFinal=node.messageId;
+        if(changed&&publishFinal&&status==='completed'&&node.sourceKind==='worker'&&!publication?.taskId){
+          const message=this.history.message(node.messageId)!;
+          recordWorkerHistoryRelations(this.store.db,node.threadId,[{...message,process:node}]);
+        }
         if(changed&&publication){
           const details={inputMessageId:input!.messageId,turnId:node.turnIds.at(-1),taskVersion:publication.taskVersion,...(files?{omitUnattachedLinkLabels:true,parts:files.parts}:{}),...(files?.omitted?{fileDeliveryIncomplete:true}:{})};
           this.store.db.prepare(`INSERT INTO operations(id,actorAgentId,scopeId,operationId,kind,payloadHash,state,detailsJson,responseJson)
@@ -2519,10 +2528,11 @@ export class Homer {
     const request='requestId' in scope;
     const id=request?scope.requestId:scope.taskId;
     if(typeof id!=='string'||!id||!Number.isSafeInteger(after)||after<0)throw Error('committed_read_scope_invalid');
-    const rows=this.store.db.prepare(`SELECT rowid AS position,id,taskVersion FROM conversation_messages
-      WHERE threadId=? AND rowid>? AND ${request?'requestId=?':'taskId=? AND requestId IS NULL'}
-      AND audience='user' AND role='assistant' AND revokedAt IS NULL AND status IN ('completed','failed','interrupted')
-      ORDER BY rowid LIMIT 65`).all(threadId,after,id) as {position:number;id:string;taskVersion:number}[];
+    const rows=this.store.db.prepare(`SELECT m.rowid AS position,m.id,${request?'NULL':'d.deliveryTaskVersion'} AS taskVersion FROM conversation_messages m
+      ${request?'':'JOIN conversation_message_tasks d ON d.messageId=m.id AND d.deliveryTaskVersion IS NOT NULL'}
+      WHERE m.threadId=? AND m.rowid>? AND ${request?'m.requestId=?':'d.taskId=? AND m.requestId IS NULL'}
+      AND m.audience='user' AND m.role='assistant' AND m.revokedAt IS NULL AND m.status IN ('completed','failed','interrupted')
+      ORDER BY m.rowid LIMIT 65`).all(threadId,after,id) as {position:number;id:string;taskVersion:number}[];
     const items:NonNullable<ReturnType<Homer['readCommittedMessage']>>[]=[];
     for(const row of rows.slice(0,64)){
       if(skipMessageIds?.has(row.id))continue;
@@ -3890,7 +3900,7 @@ export class Homer {
   private mainActor(host=false):Actor {
     if(!host&&(!this.mainContext||this.closing))throw Error('tool_scope_denied');
     const context=this.mainContext,sourceRequestId=!host&&!context?.event?context?.requestId:undefined;
-    const actor={agentId:this.store.meta('mainAgentId')!,...(sourceRequestId?{sourceRequestId}:{}),threadId:this.main?.threadId,turnId:this.main?.turnId,inputMessageId:context?.workerInput?.messageId??context?.queuedInput?.messageId};
+    const actor={agentId:this.store.meta('mainAgentId')!,...(sourceRequestId?{sourceRequestId}:{}),threadId:this.main?.threadId,turnId:this.main?.turnId,inputMessageId:context?.workerInput?.messageId??context?.queuedInput?.messageId,mainProcessId:context?.processId};
     // Only objects created by this host may perform lifecycle cleanup while a
     // model turn is closing. A tool cannot forge this identity through fields.
     if(host)this.hostActors.add(actor);return actor;
