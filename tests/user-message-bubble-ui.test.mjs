@@ -27,7 +27,7 @@ function render(metadata){
  const calls={};
  const reference=props=>{(calls.references??=[]).push(props.reference);return React.createElement('aside',null,props.reference.source.title);};
  const exports={};
- Function('require','exports','useContext','MessageIdPrefixContext','ScheduleNavigationContext','scheduleMessageBody','useAuiState','draftQuotes','MessagePrimitive','Markdown','MediaAttachments','MessageBubble','MessageDetails','MessageDaySeparator','MessageTimestamp','InactiveInteractionNotes','QuoteSource','referencesOf','referenceKey','ResourceReferenceBlock','QuestionFlow','ApprovalCard',js)(
+ Function('require','exports','useContext','MessageIdPrefixContext','ScheduleNavigationContext','scheduleMessageBody','useAuiState','draftQuotes','MessagePrimitive','Markdown','MediaAttachments','MessageBubble','MessageDetails','MessageDaySeparator','MessageTimestamp','InactiveInteractionNotes','MessageQuotes','referencesOf','referenceKey','ResourceReferenceBlock','QuestionFlow','ApprovalCard',js)(
   require,exports,context=>context,'message-',undefined,scheduleMessageBody,
   selector=>selector({message:{metadata:{custom:metadata},content:[{type:'text',text:metadata.original?.text??''}]}}),value=>value.quotes??(value.quote?[value.quote]:[]),
   {Root:props=>React.createElement('article',props),Parts:()=>React.createElement('p',null,metadata.original?.text)},()=>null,
@@ -35,7 +35,11 @@ function render(metadata){
   ({side,children})=>React.createElement('div',{className:side+'-message-bubble'},children),
   props=>{calls.details=props;return React.createElement(React.Fragment,null,props.children,props.message.text?React.createElement('button',{'aria-label':'复制'},'复制'):null);},
   props=>{calls.day=props;return null;},props=>{calls.timestamp=props;return null;},
-  props=>{calls.inactive=props;return null;},props=>{(calls.quotes??=[]).push(props);return React.createElement('blockquote',null,props.quote.text);},
+  props=>{calls.inactive=props;return null;},
+  ({quotes})=>quotes.map((quote,index)=>{
+   (calls.quotes??=[]).push({quote,index});
+   return React.createElement('blockquote',{key:index},quote.text,quote.annotation);
+  }),
   referencesOf,referenceKey,reference,QuestionFlow,ApprovalCard
  );
  return{html:renderToStaticMarkup(React.createElement(exports.UserMessage)),calls};
@@ -149,4 +153,15 @@ test('unavailable consultation preserves its original title, answer and missing-
  const {html}=render({messageId:original.id,original,media:[]});
  for(const text of ['原问题','原始回答','原请求详情不可用。'])assert.ok(html.includes(text));
  assert.doesNotMatch(html,/data-slot="approval-card"|<details/);
+});
+
+
+test('an explicit reply to Homer keeps the user bubble and the recorded question',()=>{
+ const {html}=render({messageId:'user-reply',original:{id:'user-reply',text:'用户正文',interaction:{
+  id:'asked',kind:'question',mainQuestion:true,title:'Homer 的问题',answers:[{text:'用户正文'}]
+ }}});
+ assert.match(html,/class="message user-message"/);
+ assert.match(html,/回复 Homer 的问题：Homer 的问题/);
+ assert.match(html,/用户正文/);
+ assert.doesNotMatch(html,/question-flow|interaction-message/);
 });

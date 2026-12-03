@@ -26,6 +26,11 @@ export function migrateConversationMessageTasks(db: DatabaseSync) {
    ALTER TABLE conversation_messages DROP COLUMN taskId;
    ALTER TABLE conversation_messages DROP COLUMN taskVersion;
  `);
+ backfillConversationTaskRoots(db);
+}
+
+export function backfillConversationTaskRoots(db: DatabaseSync, repair=false) {
+ const targetFilter=repair?'WHERE (taskId,messageId) IN (SELECT taskId,messageId FROM temp.question_membership_repair)':'';
  // Recover only historical quote targets whose original reference or
  // delivery range was already fixed when the new message was accepted.
  const acceptedReferences=`
@@ -35,15 +40,15 @@ export function migrateConversationMessageTasks(db: DatabaseSync) {
      FROM conversation_messages m JOIN conversation_inputs i ON i.requestId=m.requestId AND i.threadId=m.threadId
      WHERE m.role='user' AND m.audience='user' AND m.revokedAt IS NULL AND m.status!='cancelled'
    ), quoted AS (
-     SELECT u.id,u.threadId,u.requestId,u.replyId,q.id AS messageId FROM users u JOIN conversation_messages q
-       ON q.id=json_extract(u.refs,'$.quote.messageId') AND q.threadId=u.threadId AND q.rowid<u.position
+     SELECT u.id,u.threadId,u.requestId,u.replyId,q.id AS messageId FROM users u CROSS JOIN conversation_messages q
+       ON q.id=json_extract(u.refs,'$.quote.messageId') AND q.threadId=u.threadId AND q.rowid<u.position AND q.audience='user' AND q.revokedAt IS NULL AND q.status!='cancelled'
      UNION
-     SELECT u.id,u.threadId,u.requestId,u.replyId,q.id FROM users u JOIN conversation_messages q
-       ON q.id=json_extract(u.refs,'$.messageId') AND q.threadId=u.threadId AND q.rowid<u.position
+     SELECT u.id,u.threadId,u.requestId,u.replyId,q.id FROM users u CROSS JOIN conversation_messages q
+       ON q.id=json_extract(u.refs,'$.messageId') AND q.threadId=u.threadId AND q.rowid<u.position AND q.audience='user' AND q.revokedAt IS NULL AND q.status!='cancelled'
      UNION
-     SELECT u.id,u.threadId,u.requestId,u.replyId,q.id FROM users u,
+     SELECT u.id,u.threadId,u.requestId,u.replyId,q.id FROM users u CROSS JOIN
        json_each(CASE WHEN json_type(u.refs)='array' THEN u.refs ELSE json_extract(u.refs,'$.quotes') END) refs
-     JOIN conversation_messages q ON q.id=json_extract(refs.value,'$.messageId') AND q.threadId=u.threadId AND q.rowid<u.position
+     CROSS JOIN conversation_messages q ON q.id=json_extract(refs.value,'$.messageId') AND q.threadId=u.threadId AND q.rowid<u.position AND q.audience='user' AND q.revokedAt IS NULL AND q.status!='cancelled'
    ), explicit AS (
      SELECT t.id AS taskId,u.id,u.threadId,u.requestId,u.replyId
      FROM users u JOIN tasks t ON t.id=json_extract(u.refs,'$.taskReference.taskId')
@@ -59,33 +64,83 @@ export function migrateConversationMessageTasks(db: DatabaseSync) {
        AND json_extract(o.responseJson,'$.messageId')=m.id
    )`;
  db.exec(`
-   ${acceptedReferences}
-   INSERT OR IGNORE INTO conversation_message_tasks(taskId,messageId)
-   SELECT taskId,id FROM explicit;
-   WITH sources(taskId,requestId) AS (
+   ${acceptedReferences}, sources(taskId,requestId) AS (
      SELECT taskId,sourceRequestId FROM task_versions
      UNION SELECT taskId,json_extract(authorityJson,'$.sourceRequestId') FROM task_versions
      UNION SELECT v.taskId,j.value FROM task_versions v,json_each(v.authorityJson,'$.sourceRequestIds') j
      UNION SELECT taskId,sourceRequestId FROM runs
+   ), roots(taskId,messageId) AS (
+     SELECT taskId,id FROM explicit
+     UNION ALL
+     SELECT s.taskId,m.id FROM sources s
+     JOIN conversation_inputs i ON i.requestId=s.requestId
+     JOIN conversation_messages m ON m.requestId=i.requestId AND m.threadId=i.threadId
+       AND m.role='user' AND m.audience='user' AND m.revokedAt IS NULL AND m.status!='cancelled'
+     WHERE i.threadId=(SELECT value FROM meta WHERE key='mainThread')
+     UNION ALL
+     SELECT e.taskId,m.id FROM explicit e JOIN conversation_messages m ON m.id IN (e.replyId,'input-outcome:'||e.replyId)
+       AND m.threadId=e.threadId AND m.requestId=e.requestId AND m.role='assistant'
+       AND m.status IN ('completed','failed','interrupted')
+     UNION ALL
+     SELECT e.taskId,m.id FROM explicit e JOIN meta n ON n.key GLOB 'publicMainNode:v1:*'
+       AND json_extract(n.value,'$.threadId')=e.threadId AND json_extract(n.value,'$.replyMessageId')=e.replyId
+       AND json_extract(n.value,'$.sourceKind')='user' AND json_extract(n.value,'$.state')='worked'
+     JOIN conversation_messages m ON m.id=json_extract(n.value,'$.messageId') AND m.threadId=e.threadId AND m.role='assistant'
    )
    INSERT OR IGNORE INTO conversation_message_tasks(taskId,messageId)
-   SELECT s.taskId,m.id FROM sources s
-   JOIN conversation_inputs i ON i.requestId=s.requestId
-   JOIN conversation_messages m ON m.requestId=i.requestId AND m.threadId=i.threadId
-     AND m.role='user' AND m.audience='user'
-   WHERE i.threadId=(SELECT value FROM meta WHERE key='mainThread');
-   ${acceptedReferences}
-   INSERT OR IGNORE INTO conversation_message_tasks(taskId,messageId)
-   SELECT e.taskId,m.id FROM explicit e JOIN conversation_messages m ON m.id IN (e.replyId,'input-outcome:'||e.replyId)
-     AND m.threadId=e.threadId AND m.requestId=e.requestId AND m.role='assistant'
-     AND m.status IN ('completed','failed','interrupted')
-   UNION
-   SELECT e.taskId,m.id FROM explicit e JOIN meta n ON n.key GLOB 'publicMainNode:v1:*'
-     AND json_extract(n.value,'$.threadId')=e.threadId AND json_extract(n.value,'$.replyMessageId')=e.replyId
-     AND json_extract(n.value,'$.sourceKind')='user' AND json_extract(n.value,'$.state')='worked'
-   JOIN conversation_messages m ON m.id=json_extract(n.value,'$.messageId') AND m.threadId=e.threadId AND m.role='assistant';
+   SELECT taskId,messageId FROM roots ${targetFilter};
  `);
- recordConfirmedUserTaskRelations(db);
+ recordConfirmedUserTaskRelations(db,undefined,repair);
+}
+
+// Cleanup follows historical edges even after revocation. Refill needs evidence that is still visible.
+export function taskMembershipEdges(historical=false) {
+ const visible=(alias:string)=>historical?'':`AND ${alias}.audience='user' AND ${alias}.revokedAt IS NULL AND ${alias}.status!='cancelled'`;
+ return `
+ users AS MATERIALIZED (
+   SELECT u.id,u.rowid position,c.threadId,c.requestId,c.replyId,
+     CASE WHEN json_valid(u.quote) THEN u.quote END refs
+   FROM conversation_inputs c JOIN conversation_messages u ON u.threadId=c.threadId
+     AND u.requestId=c.requestId AND u.role='user' AND u.audience='user'
+     ${visible('u')}
+ ),
+ nodes AS MATERIALIZED (
+   SELECT json_extract(value,'$.replyMessageId') replyId,json_extract(value,'$.messageId') messageId,
+     json_extract(value,'$.threadId') threadId
+   FROM meta WHERE key GLOB 'publicMainNode:v1:*'
+     AND json_extract(value,'$.sourceKind')='user' AND json_extract(value,'$.state')='worked'
+ ),
+ quotes AS (
+   SELECT u.id,u.threadId,u.position,json_extract(u.refs,'$.quote.messageId') original FROM users u
+   UNION SELECT u.id,u.threadId,u.position,json_extract(u.refs,'$.messageId') FROM users u
+   UNION SELECT u.id,u.threadId,u.position,json_extract(q.value,'$.messageId')
+   FROM users u,json_each(CASE WHEN json_type(u.refs)='array' THEN u.refs ELSE json_extract(u.refs,'$.quotes') END) q
+ ),
+ edges(original,derived) AS MATERIALIZED (
+   SELECT q.original,q.id FROM quotes q CROSS JOIN conversation_messages m ON m.id=q.original
+     AND m.threadId=q.threadId AND m.rowid<q.position ${visible('m')}
+   UNION SELECT n.messageId,q.id FROM quotes q JOIN nodes n ON n.replyId=q.original AND n.threadId=q.threadId
+     JOIN conversation_messages m ON m.id=n.messageId AND m.threadId=q.threadId
+       AND m.rowid<q.position ${visible('m')}
+   UNION SELECT u.id,m.id FROM users u JOIN conversation_messages m ON m.threadId=u.threadId
+     AND m.requestId=u.requestId AND m.role='assistant' AND m.id IN (u.replyId,'input-outcome:'||u.replyId) ${visible('m')}
+   UNION SELECT u.id,m.id FROM users u JOIN nodes n ON n.replyId=u.replyId AND n.threadId=u.threadId
+     JOIN conversation_messages m ON m.id=n.messageId AND m.threadId=u.threadId AND m.role='assistant' ${visible('m')}
+ )`;
+}
+
+export function refillQuestionMembershipEdges(db:DatabaseSync) {
+ db.exec(`WITH RECURSIVE ${taskMembershipEdges()},
+  repairEdges(taskId,original,derived) AS MATERIALIZED (
+   SELECT t.taskId,e.original,e.derived FROM temp.question_membership_repair t JOIN edges e ON e.derived=t.messageId
+  ),
+  membership(taskId,messageId) AS (
+   SELECT e.taskId,e.derived FROM repairEdges e
+   JOIN conversation_message_tasks r ON r.taskId=e.taskId AND r.messageId=e.original
+   UNION
+   SELECT m.taskId,e.derived FROM membership m JOIN repairEdges e ON e.taskId=m.taskId AND e.original=m.messageId
+  )
+  INSERT OR IGNORE INTO conversation_message_tasks(taskId,messageId) SELECT taskId,messageId FROM membership`);
 }
 
 export function recordConversationDelivery(db: DatabaseSync, messageId: string, taskId: string|null, version: number|null) {
@@ -112,7 +167,7 @@ export function inheritRequestTaskRelations(db: DatabaseSync, messageId: string,
    WHERE i.threadId=? AND i.requestId=?`).run(messageId,threadId,requestId);
 }
 
-export function recordConfirmedUserTaskRelations(db: DatabaseSync, operationId?: string) {
+export function recordConfirmedUserTaskRelations(db: DatabaseSync, operationId?: string, repair=false) {
  const filter = operationId ? 'AND o.id=?' : '';
  db.prepare(`WITH confirmed AS MATERIALIZED (
    SELECT t.id AS taskId,u.id AS userId,c.threadId,c.replyId,input.id AS inputId,
@@ -148,8 +203,7 @@ export function recordConfirmedUserTaskRelations(db: DatabaseSync, operationId?:
      AND h.threadId=c.threadId AND h.role='assistant'
    WHERE EXISTS(SELECT 1 FROM json_each(n.value,'$.sourceMessageIds') WHERE value=c.inputId)
      AND EXISTS(SELECT 1 FROM json_each(n.value,'$.turnIds') WHERE value=c.turnId)
- )
- INSERT OR IGNORE INTO conversation_message_tasks(taskId,messageId)
+ ), roots(taskId,messageId) AS (
  SELECT taskId,userId FROM confirmed
  UNION SELECT taskId,messageId FROM owners
  UNION SELECT p.taskId,m.id FROM owners p
@@ -157,5 +211,9 @@ export function recordConfirmedUserTaskRelations(db: DatabaseSync, operationId?:
    JOIN operations o ON o.id=m.operationKey AND o.operationId=p.nodeId AND o.kind='request_final'
      AND o.actorAgentId='host' AND o.scopeId='user-messages' AND o.state='confirmed'
      AND json_extract(o.responseJson,'$.messageId')=m.id
+ )
+ INSERT OR IGNORE INTO conversation_message_tasks(taskId,messageId)
+ SELECT taskId,messageId FROM roots
+ ${repair?'WHERE (taskId,messageId) IN (SELECT taskId,messageId FROM temp.question_membership_repair)':''}
  `).run(...(operationId ? [operationId] : []));
 }

@@ -371,11 +371,13 @@ function UserMessage() {
   const channelName=channelSource?.source==='wechat'?'微信':channelSource?.source==='telegram'?'Telegram':channelSource?.source==='dingtalk'?'钉钉':channelSource?.source;
   const hasText = useAuiState(s => s.message.content.some(part => part.type === 'text' && part.text.trim().length > 0));
   const quotes = draftQuotes(metadata as { quote?: MessageQuote; quotes?: AnnotatedQuote[] });
-  const interaction=original?.interaction;
+  const mainQuestion=original?.interaction?.mainQuestion?original.interaction.title:undefined;
+  const interaction=original?.interaction?.mainQuestion?undefined:original?.interaction;
   const body=<>
     {channelSource&&<p className="message-source-label">{channelName+'@'+channelSource.entryLabel}</p>}
     {scheduleReference&&<ScheduleChip value={scheduleReference} onOpen={openSchedule&& (trigger=>openSchedule(scheduleReference.scheduleId,trigger))}/>}
     {original?.taskReference&&<TaskReferenceSource reference={original.taskReference}/>}
+    {mainQuestion&&<p className="message-source-label">回复 Homer 的问题：{mainQuestion}</p>}
     <MessageQuotes quotes={quotes} inBubble={!interaction}/>
     <MediaAttachments media={(metadata.media as MediaView[])??[]} messageId={String(metadata.messageId)} references={referencesOf(metadata as {resourceReference?:ResourceReference;resourceReferences?:ResourceReference[]})} hideScreenshotDetails/>
     {interaction?<CompletedInteractionCard item={interaction}/>:hasText&&<div data-aui-quote-selectable><MessagePrimitive.Parts components={{ Text: Markdown }} /></div>}
@@ -384,8 +386,8 @@ function UserMessage() {
   const bubble=interaction
     ? <div data-kind={interaction.kind} role="group" aria-label={interaction.kind==='authorization'?'授权请求与用户决定':'咨询问题与用户回答'}>{body}</div>
     : <MessageBubble side="user" messageId={String(metadata.messageId)}>{body}</MessageBubble>;
-  return <><MessageDaySeparator messageId={String(metadata.messageId)}/><MessagePrimitive.Root id={prefix+String(metadata.messageId)} data-conversation-message={String(metadata.messageId)} tabIndex={-1} className={"message "+(original?.interaction?"interaction-message":"user-message")} aria-label="你的消息">
-    {original?.interaction
+  return <><MessageDaySeparator messageId={String(metadata.messageId)}/><MessagePrimitive.Root id={prefix+String(metadata.messageId)} data-conversation-message={String(metadata.messageId)} tabIndex={-1} className={"message "+(interaction?"interaction-message":"user-message")} aria-label="你的消息">
+    {interaction&&original
       ? <>{bubble}<MessageDetails runtime message={original}/>{!original.text&&<MessageTimestamp messageId={String(metadata.messageId)}/>}</>
       : original ? <MessageDetails runtime message={original}>{bubble}</MessageDetails> : bubble}
     <InactiveInteractionNotes items={metadata.inactiveInteractions as WebState['inactiveInteractions']}/>
@@ -2020,7 +2022,7 @@ function InteractionCard({ item, threadId, messages, acceptedRequestIds, onError
   const complete=(values:Record<string,string>)=>{let input;try{input=questionReply(questions!,values,structuredAnswers);}catch{throw Error('请完整填写当前问题，答复合计不能超过 16000 字符。');}return respond(undefined,input.text,input.questionAnswers);};
   const legacy=interactionDraft(key).legacy,unmapped=Object.entries(legacy).filter(([id])=>!questions?.some(q=>q.id===id));
   return <section className="interaction-question" id={'task-interaction-'+item.id} tabIndex={-1} aria-busy={sending}>
-    <p className="secondary">{sourceLabel}</p>
+    <p className="secondary">{item.mainQuestion&&<>Homer 提问<br/></>}{sourceLabel}</p>
     {free&&!item.options&&<p>{questions?.[0]?.question??item.question}</p>}
     {free&&!!questions?.[0]?.options.length&&<ul>{questions[0].options.map(option=><li key={option.label}>{option.label}{option.description?'：'+option.description:''}</li>)}</ul>}
     {item.reason&&<p className="secondary">{item.reason}</p>}

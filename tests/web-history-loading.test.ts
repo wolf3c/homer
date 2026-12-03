@@ -182,7 +182,10 @@ function answeredInteraction(f:ReturnType<typeof historyFixture>,key:string,kind
  f.history.accept(thread,{requestId:source,text:'原请求 '+key});
  const opened=f.interactions.open({runId,threadId:runId.startsWith('main-native:')?thread:'worker-thread',turnId:'turn-'+key,requestId:key,source:kind==='question'&&!(details.params as any)?.questions?'ask_main':'native',kind,details:{question:'原 Worker 问题',historyThreadId:thread,...details},authority:{sourceRequestId:source,description:'合成授权',nativeApprovals:true}},()=>true);
  f.interactions.escalate(opened.id,'当时的问题 '+key,'需要用户决定');
- const receipt=f.history.accept(thread,{requestId:'answer-'+key,text,interactionId:opened.id});
+ const input={requestId:'answer-'+key,text,interactionId:opened.id};
+ const business=kind==='question'&&!(details.params as any)?.questions;
+ const receipt=business?f.inputs.accept(input):f.history.accept(thread,input);
+ if(business)f.interactions.recordUserDecision(opened.id,{action:'answer',reason:'合成接收',answer:text},input.requestId,text);
  const questions=(details.params as any)?.questions;
  f.interactions.respond(opened.id,kind==='authorization'?{action:text==='拒绝本次操作'?'deny':text==='取消本次请求'?'cancel':'approve',reason:'真实用户决定'}:{action:'answer',reason:'真实用户回答',...(questions?{answers:Object.fromEntries(questions.map((q:any)=>[q.id,['答案 '+q.id]]))}:{answer:'主 AI 转述，不应作为用户原文'})},{userMessageId:'answer-'+key,userText:text});
  f.history.finish(receipt.replyId,kind==='authorization'?'已批准本次操作，等待执行结果。':'已提交本轮补充。','completed');
@@ -242,28 +245,31 @@ test('completed questions pair original questions by ID and keep free user text 
   assert.ok(!JSON.stringify(card).includes('主 AI 转述'));assert.equal(messages.some(m=>m.id===native.replyId),false);
  }finally{f.close();}
 });
-test('quoted Worker answers keep their own historical receipt and display original text',()=>{
+test('only explicitly targeted replies project Homer questions, even when another implicit relation exists',()=>{
  const f=historyFixture(0);try{
   const thread='synthetic-history',source='quoted-source';
   const original=f.history.accept(thread,{requestId:source,text:'整理合成验收资料'});
   f.history.finish(original.replyId,'请确定是否继续。','completed');
   const item=f.interactions.open({runId:'quoted-worker',threadId:'worker-thread',turnId:'worker-turn',requestId:'ask',source:'ask_main',kind:'question',details:{question:'是否继续？'},authority:{sourceRequestId:source,description:'合成',nativeApprovals:false}},()=>true);
   f.interactions.escalate(item.id,'是否继续？','需要用户决定');
-  const input={requestId:'quoted-reply',text:'继续整理。',quotes:[{messageId:original.replyId,text:'请确定是否继续。',annotation:''}]};
-  f.history.accept(thread,input);
+  const input={requestId:'quoted-reply',interactionId:item.id,text:'继续整理。',quotes:[{messageId:original.replyId,text:'请确定是否继续。',annotation:''}]};
+  f.inputs.accept(input);
+  f.interactions.recordUserDecision(item.id,{action:'answer',reason:'合成接收',answer:input.text},input.requestId,conversationUserText(input));
+  const implicit=f.interactions.open({runId:'another-worker',threadId:'worker-thread',turnId:'another-turn',requestId:'legacy',source:'ask_main',kind:'question',details:{question:'旧问题'},authority:{sourceRequestId:source,description:'合成',nativeApprovals:false}},()=>true);
+  f.store.db.prepare("UPDATE worker_interactions SET responseUserMessageId=?,responseUserText=? WHERE id=?")
+    .run(input.requestId,conversationUserText(input),implicit.id);
   f.interactions.respond(item.id,{action:'answer',reason:'收到真实答复',answer:input.text},{userMessageId:input.requestId,userText:conversationUserText(input)});
   const read=()=>withInteractionResponses(f.store.db,f.history.list(thread),thread).find(m=>m.role==='user'&&m.requestId===input.requestId)!;
   assert.deepEqual(read().interaction?.answers,[{text:input.text}]);
   assert.deepEqual(read().quotes,input.quotes);
   f.store.db.prepare("UPDATE worker_interactions SET responseUserText=? WHERE id=?").run('不匹配的上下文',item.id);
   assert.equal(read().interaction,undefined);
-  const annotationOnly={...input,requestId:'annotation-only',text:'',quotes:[{...input.quotes[0]!,annotation:'仅在批注中回复。'}]};
+  const annotationOnly={...input,interactionId:undefined,requestId:'annotation-only',text:'',quotes:[{...input.quotes[0]!,annotation:'仅在批注中回复。'}]};
   f.history.accept(thread,annotationOnly);
   f.store.db.prepare("UPDATE worker_interactions SET responseUserMessageId=?,responseUserText=? WHERE id=?")
    .run(annotationOnly.requestId,conversationUserText(annotationOnly),item.id);
   const annotation=withInteractionResponses(f.store.db,f.history.list(thread),thread).find(m=>m.role==='user'&&m.requestId===annotationOnly.requestId)!;
-  assert.deepEqual(annotation.interaction?.answers,[]);
-  assert.equal(annotation.interaction?.title,'是否继续？');
+  assert.equal(annotation.interaction,undefined);
   assert.deepEqual(annotation.quotes,annotationOnly.quotes);
  }finally{f.close();}
 });
@@ -283,7 +289,7 @@ test('interaction history never infers permission from prose, foreign ownership,
 });
 test('history enrichment hides only exact native host acknowledgments and preserves useful replies',()=>{
  const f=historyFixture(0);try{
-  const ref=answeredInteraction(f,'ack','question',{},'答复');
+  const ref=answeredInteraction(f,'ack','question',{method:'item/tool/requestUserInput',params:{questions:[{id:'ack',question:'确认内容？',isOther:true}]}},'答复');
   const read=()=>withInteractionResponses(f.store.db,f.history.list('synthetic-history'),'synthetic-history');
   assert.ok(!read().some(m=>m.id===ref.replyId));
   for(const text of ['已批准本次视频生成。取回编号 synthetic','已提交本轮补充。还有业务内容','具体错误说明']){

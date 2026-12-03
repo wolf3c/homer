@@ -8,6 +8,7 @@ import {Store} from '../src/store.js';
 import {ConversationHistory} from '../src/web-history.js';
 import {MAIN_TOOLS_HASH} from '../src/recursive-tools.js';
 import {migrateDesktopBaseline} from '../src/desktop-baseline-migration.js';
+import {recordInteractionTaskRelations} from '../src/web-homer.js';
 
 const main='01982000-0000-7000-8000-000000000001',worker='01982000-0000-7000-8000-000000000002';
 const toolHash='f579ad37daedcef8a429e13a0511668b2ef954abbc180e47b408475c5395cffe';
@@ -207,5 +208,84 @@ test('the v11 backfill retains a historical quote and its reply through an expli
    assert.deepEqual(new Set(rows),new Set([original,followup,replyId,'input-outcome:'+replyId]));
    assert.deepEqual(db.db.prepare('PRAGMA foreign_key_check').all(),[]);
   }finally{db.close();}
+ }finally{rmSync(root,{recursive:true,force:true});}
+});
+
+for(const revoked of [false,true])test('schema 12 repairs implicit membership and preserves independent evidence (revoked='+revoked+')',async()=>{
+ const root=mkdtempSync(join(tmpdir(),'homer-question-migration-'));
+ try{
+  const path=join(root,'homer.sqlite'),store=new Store(path);
+  let invalid:string,derived:string,independent:string,output:string,original:string,unrelated:unknown[];
+  let approvalOnly:string[],approvalOverlap:string[],approvalRecords:unknown[],approvalMessages:unknown[];
+  try{
+   const history=new ConversationHistory(store.db);
+   const {WorkerInteractions}=await import('../src/worker-interactions.js');
+   const interactions=new WorkerInteractions(store.db);
+   store.setMeta('mainThread','thread');
+   store.db.exec("INSERT INTO tasks(id,title,headVersion,state,revision,createdAt,updatedAt) VALUES('A','A',1,'open',1,0,0)");
+   const reference={taskId:'A',version:1,title:'A'};
+   const send=(requestId:string,text:string,extra={})=>{
+    const result=history.accept('thread',{requestId,text,...extra});
+    return {...result,id:history.inputs('thread',[requestId]).get(requestId)!.id};
+   };
+   original=send('source','正式任务',{taskReference:reference}).id;
+   invalid=send('implicit','普通补充').id;
+   const item=interactions.open({runId:'worker',threadId:'worker-thread',turnId:'turn',requestId:'ask',source:'ask_main',kind:'question',
+    details:{question:'旧问题'},authority:{sourceRequestId:'source',description:'合成',nativeApprovals:false}},()=>true);
+   store.db.prepare("UPDATE worker_interactions SET responseUserMessageId='implicit',responseUserText='普通补充',state='answered' WHERE id=?").run(item.id);
+   store.db.prepare("INSERT INTO conversation_message_tasks(taskId,messageId) VALUES('A',?)").run(invalid);
+   const quote={messageId:invalid,text:'普通补充'};
+   const followup=send('derived','后续引用',{quote});
+   derived=followup.id;
+   output=followup.replyId;
+   history.finish(output,'合成输出','completed');
+   store.db.prepare("INSERT OR IGNORE INTO conversation_message_tasks(taskId,messageId) VALUES('A',?)").run(output);
+   independent=send('independent','有独立归属',{quote:{messageId:derived,text:'后续引用'},taskReference:reference}).id;
+   const approve=(requestId:string,overlap:boolean)=>{
+    const approval=interactions.open({runId:'main-native:'+requestId,threadId:'thread',turnId:'native-turn',
+     requestId:'approval-'+requestId,source:'native',kind:'authorization',details:{approval:{title:'合成原生审批'}},
+     authority:{sourceRequestId:'implicit',description:'仅合成测试',nativeApprovals:true}},()=>true);
+    const accepted=send(requestId,'允许本次操作',{interactionId:approval.id,
+     ...(overlap?{quote:{messageId:original,text:'正式任务'}}:{})});
+    interactions.respond(approval.id,{action:'approve',reason:'收到合成批准'},{userMessageId:requestId,userText:'允许本次操作'});
+    history.finish(accepted.replyId,'合成审批回执','completed');
+    const outcomeId='input-outcome:'+accepted.replyId;
+    history.record(outcomeId,'thread','合成接收结果','completed',requestId);
+    recordInteractionTaskRelations(store.db,'thread',[requestId]);
+    const ids=[accepted.id,accepted.replyId,outcomeId];
+    for(const id of ids)assert.ok(store.db.prepare("SELECT 1 FROM conversation_message_tasks WHERE taskId='A' AND messageId=?").get(id));
+    return ids;
+   };
+   approvalOnly=approve('approval-only',false);
+   approvalOverlap=approve('approval-overlap',true);
+   approvalOnly.push(send('after-approval','引用审批回执',{quote:{messageId:approvalOnly[1],text:'合成审批回执'}}).id);
+   approvalRecords=store.db.prepare("SELECT * FROM worker_interactions WHERE kind='authorization' ORDER BY id").all();
+   approvalMessages=store.db.prepare("SELECT * FROM conversation_messages WHERE requestId IN ('approval-only','approval-overlap') ORDER BY id").all();
+   if(revoked){
+    store.db.prepare('UPDATE conversation_messages SET revokedAt=1 WHERE id=?').run(invalid);
+    store.db.prepare("DELETE FROM conversation_message_tasks WHERE taskId='A' AND messageId=?").run(invalid);
+   }
+   store.db.exec("INSERT INTO tasks(id,title,headVersion,state,revision,createdAt,updatedAt) VALUES('B','B',1,'open',1,0,0)");
+   const laterOwner=send('later-owner','后来才归入其他事项').id;
+   send('old-unrelated-quote','其他事项的旧引用',{quote:{messageId:laterOwner,text:'后来才归入其他事项'}});
+   store.db.prepare("INSERT INTO conversation_message_tasks(taskId,messageId) VALUES('B',?)").run(laterOwner);
+   unrelated=store.db.prepare("SELECT * FROM conversation_message_tasks WHERE taskId='B' ORDER BY messageId").all();
+   store.setMeta('recursiveSchemaVersion','12');
+  }finally{store.close();}
+  for(let attempt=0;attempt<2;attempt++){
+   await migrateDesktopBaseline(root,join(root,'unused-codex'));
+   const result=new Store(path);
+   try{
+    const members=result.db.prepare("SELECT messageId FROM conversation_message_tasks WHERE taskId='A'").all().map(row=>row.messageId);
+    assert.ok(members.includes(original)&&members.includes(independent));
+    assert.ok([invalid,derived,output,...approvalOnly].every(id=>!members.includes(id)));
+    assert.ok(approvalOverlap.every(id=>members.includes(id)));
+    assert.deepEqual(result.db.prepare("SELECT * FROM worker_interactions WHERE kind='authorization' ORDER BY id").all(),approvalRecords);
+    assert.deepEqual(result.db.prepare("SELECT * FROM conversation_messages WHERE requestId IN ('approval-only','approval-overlap') ORDER BY id").all(),approvalMessages);
+    assert.deepEqual(result.db.prepare("SELECT * FROM conversation_message_tasks WHERE taskId='B' ORDER BY messageId").all(),unrelated);
+    assert.equal(result.db.prepare("SELECT responseUserMessageId FROM worker_interactions WHERE kind='question'").get()?.responseUserMessageId,'implicit');
+    assert.deepEqual(result.db.prepare('PRAGMA foreign_key_check').all(),[]);
+   }finally{result.close();}
+  }
  }finally{rmSync(root,{recursive:true,force:true});}
 });

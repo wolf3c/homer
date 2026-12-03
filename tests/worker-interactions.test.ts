@@ -128,12 +128,13 @@ test("HMR-INTERACTION-001: escalation releases the main queue while the original
     assert.equal(interactions.inspect(request.id).waitingFor, "user");
     await Promise.resolve();
     assert.equal(workerResumed, false);
-    assert.throws(() => interactions.respond(request.id, { action: "answer", answer: "Invented answer", reason: "event is not new user authority" }), /interaction_user_reply_required/);
-    interactions.respond(request.id, { action: "answer", answer: "Weekly report", reason: "User clarified the intended report" }, { userMessageId: "new-user-message", userText: "The weekly report, please" });
+    const decision={action:"answer" as const,answer:"Weekly report",reason:"Homer independently verified the intended report"};
+    interactions.respond(request.id,decision,{userMessageId:"ordinary-input",userText:"Unrelated message"});
+    assert.equal(interactions.respond(request.id,decision).duplicate,true);
+    assert.throws(()=>interactions.respond(request.id,{...decision,answer:"Different report"}),/interaction_already_resolved/);
     assert.equal((await request.response).decision?.answer, "Weekly report");
-    assert.equal(interactions.inspect(request.id).responseUserMessageId, "new-user-message");
-    assert.equal(interactions.inspect(request.id).responseUserText, "The weekly report, please");
-    assert.equal(JSON.stringify(interactions.list()).includes("The weekly report, please"), false);
+    assert.equal(interactions.inspect(request.id).responseUserMessageId,null);
+    assert.equal(interactions.inspect(request.id).responseUserText,null);
   } finally { db.close(); }
 });
 

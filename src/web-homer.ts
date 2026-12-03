@@ -1,3 +1,4 @@
+import {backfillConversationTaskRoots,refillQuestionMembershipEdges,taskMembershipEdges} from './conversation-message-tasks.js';
 import type {WebInteraction,WebState,WebSendScope} from './web-contract.js';
 import {projectAuthorization} from './main-native-approvals.js';
 import {readTaskConversation} from './task-conversation.js';
@@ -362,6 +363,20 @@ import {revealAttachmentFile} from './artifact-reveal.js';
 import type { Homer } from "./service.js";
 import { CONVERSATION_VIEW,type WebBridge,type DispatchQueuePage,type WebArtifact,type MessageAttachment,type WebApproval } from "./web-contract.js";
 
+const explicitQuestionReceipt=`EXISTS(
+    SELECT 1 FROM operations a JOIN agent_messages m ON m.operationKey=a.id
+    WHERE a.kind='user_accept' AND a.state='confirmed' AND a.scopeId=c.requestId
+      AND a.actorAgentId='user:'||(SELECT value FROM meta WHERE key='mainAgentId')
+      AND m.kind='user_input' AND m.senderAgentId=a.actorAgentId
+      AND m.recipientAgentId=(SELECT value FROM meta WHERE key='mainAgentId')
+      AND json_extract(m.payloadJson,'$.requestId')=c.requestId
+      AND json_extract(a.responseJson,'$.messageId')=m.id
+      AND json_extract(a.responseJson,'$.replyId')=c.replyId
+      AND json_extract(a.detailsJson,'$.interactionId')=w.id)`;
+
+const interactionTask=`(SELECT r.taskId FROM runs r WHERE r.id=CASE WHEN w.runId LIKE 'main-native:worker-native:%' THEN substr(w.runId,27) ELSE w.runId END
+    AND (w.runId LIKE 'main-native:worker-native:%' OR r.version=w.taskVersion AND r.threadId=w.threadId AND r.turnId=w.turnId))`;
+
 // Enrich only the authorized page. User decisions stay on their original message;
 // the projection cannot grant authority or release an interaction callback.
 function verifiedInteractionResponses(db:DatabaseSync,requests:readonly string[],threadId:string){
@@ -369,8 +384,7 @@ function verifiedInteractionResponses(db:DatabaseSync,requests:readonly string[]
  const rows=db.prepare(`SELECT w.id,w.kind,w.source,w.runId,w.userQuestion,w.responseUserText,u.text userText,u.quote userQuote,
   json_extract(w.details,'$.approval') approval,json_extract(w.details,'$.method') method,
   json_extract(w.details,'$.params.questions') questions,w.decision,w.state,w.deliveredAt,
-  (SELECT r.taskId FROM runs r WHERE r.id=CASE WHEN w.runId LIKE 'main-native:worker-native:%' THEN substr(w.runId,27) ELSE w.runId END
-    AND (w.runId LIKE 'main-native:worker-native:%' OR r.version=w.taskVersion AND r.threadId=w.threadId AND r.turnId=w.turnId)) taskId,source.requestId sourceRequestId,c.requestId,c.replyId,u.id userId
+  ${interactionTask} taskId,source.requestId sourceRequestId,c.requestId,c.replyId,u.id userId
   FROM worker_interactions w
   JOIN conversation_inputs c ON c.requestId=w.responseUserMessageId AND c.threadId=?
   JOIN conversation_messages u ON u.threadId=c.threadId AND u.requestId=c.requestId AND u.role='user'
@@ -382,6 +396,7 @@ function verifiedInteractionResponses(db:DatabaseSync,requests:readonly string[]
     OR (json_extract(w.authority,'$.sourceRequestId') IS NULL AND w.source='ask_main'
       AND c.threadId=(SELECT value FROM meta WHERE key='mainThread')
       AND EXISTS(SELECT 1 FROM runs r WHERE r.id=w.runId AND r.threadId=w.threadId AND r.turnId=w.turnId AND r.version=w.taskVersion)))
+  AND (w.source!='ask_main' OR w.kind!='question' OR ${explicitQuestionReceipt})
   AND (json_type(w.details,'$.historyThreadId') IS NULL OR json_extract(w.details,'$.historyThreadId')=c.threadId)`)
   .all(threadId,...requests) as {id:string;kind:'authorization'|'question';source:string;runId:string;userQuestion:string|null;responseUserText:string;userText:string;userQuote:string|null;approval:string|null;method:string|null;questions:string|null;decision:string|null;state:string;deliveredAt:number|null;taskId:string|null;sourceRequestId:string|null;requestId:string;replyId:string;userId:string}[];
  const byRequest=new Map<string,typeof rows[number]|null>();
@@ -395,8 +410,9 @@ function verifiedInteractionResponses(db:DatabaseSync,requests:readonly string[]
  });
 }
 
-export function recordWorkerHistoryRelations(db:DatabaseSync,threadId:string,messages:DisplayMessage[]){
- const insert=db.prepare('INSERT OR IGNORE INTO conversation_message_tasks(taskId,messageId) VALUES(?,?)');
+export function recordWorkerHistoryRelations(db:DatabaseSync,threadId:string,messages:DisplayMessage[],repair=false){
+ const insert=db.prepare(`INSERT OR IGNORE INTO conversation_message_tasks(taskId,messageId)
+   ${repair?'SELECT taskId,messageId FROM temp.question_membership_repair WHERE taskId=? AND messageId=?':'VALUES(?,?)'}`);
  const workerAnswers=messages.filter(m=>m.process?.sourceKind==='worker'&&m.role==='assistant'&&m.audience==='user'
    &&m.revokedAt==null&&m.status!=='cancelled'&&m.process.state==='worked'
    &&!['unknown','failed','interrupted'].includes(m.process.status??''));
@@ -406,27 +422,29 @@ export function recordWorkerHistoryRelations(db:DatabaseSync,threadId:string,mes
     insert.run(source.target.taskId,message.id);
 }
 
-export function backfillWorkerHistoryRelations(db:DatabaseSync){
+export function backfillWorkerHistoryRelations(db:DatabaseSync,repair=false){
  const thread=db.prepare("SELECT value FROM meta WHERE key='mainThread'").get()?.value;
  if(typeof thread!=='string'||!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='conversation_message_tasks'").get())return;
  const select=db.prepare(`SELECT n.key,n.value,m.* FROM meta n JOIN conversation_messages m ON m.id=json_extract(n.value,'$.messageId')
    WHERE n.key GLOB 'publicMainNode:v1:*' AND n.key>? AND m.threadId=?
      AND json_extract(n.value,'$.sourceKind')='worker' AND json_extract(n.value,'$.threadId')=m.threadId
      AND m.role='assistant' AND m.audience='user' AND m.revokedAt IS NULL AND m.status!='cancelled'
+   ${repair?'AND m.id IN (SELECT messageId FROM temp.question_membership_repair)':''}
    ORDER BY n.key LIMIT 100`);
  let after='';
  for(;;){
   const rows=select.all(after,thread);
   if(!rows.length)break;
   recordWorkerHistoryRelations(db,thread,rows.map(({key:_key,value,...message})=>
-   ({...message,process:JSON.parse(String(value))}) as DisplayMessage));
+   ({...message,process:JSON.parse(String(value))}) as DisplayMessage),repair);
   after=String(rows.at(-1)!.key);
  }
 }
 
-export function recordInteractionTaskRelations(db:DatabaseSync,threadId:string,requests:readonly string[]){
+export function recordInteractionTaskRelations(db:DatabaseSync,threadId:string,requests:readonly string[],repair=false){
  const insert=db.prepare(`INSERT OR IGNORE INTO conversation_message_tasks(taskId,messageId)
-   SELECT ?,id FROM conversation_messages WHERE id=? AND threadId=?`);
+   SELECT ?,id FROM conversation_messages WHERE id=? AND threadId=?
+   ${repair?'AND (?,id) IN (SELECT taskId,messageId FROM temp.question_membership_repair)':''}`);
  const sourceTasks=db.prepare(`SELECT r.taskId FROM conversation_message_tasks r
    JOIN conversation_messages u ON u.id=r.messageId WHERE u.threadId=? AND u.requestId=?
      AND u.role='user' AND u.audience='user' AND u.revokedAt IS NULL AND u.status!='cancelled'`);
@@ -435,20 +453,86 @@ export function recordInteractionTaskRelations(db:DatabaseSync,threadId:string,r
   const tasks=row.taskId?[row.taskId]:row.sourceRequestId
     ?sourceTasks.all(threadId,row.sourceRequestId).map(task=>String(task.taskId)):[];
   for(const taskId of tasks){
-   insert.run(taskId,row.userId,threadId);
-   insert.run(taskId,row.replyId,threadId);
-   insert.run(taskId,'input-outcome:'+row.replyId,threadId);
+   for(const id of [row.userId,row.replyId,'input-outcome:'+row.replyId])
+    insert.run(taskId,id,threadId,...(repair?[taskId]:[]));
   }
  }
 }
 
-export function backfillInteractionTaskRelations(db:DatabaseSync){
+export function backfillInteractionTaskRelations(db:DatabaseSync,repair=false){
  const thread=db.prepare("SELECT value FROM meta WHERE key='mainThread'").get()?.value;
  if(typeof thread!=='string'||db.prepare("SELECT count(*) n FROM sqlite_schema WHERE name IN ('worker_interactions','conversation_message_tasks')").get()?.n!==2)return;
- const requests=db.prepare(`SELECT DISTINCT responseUserMessageId id FROM worker_interactions
-   WHERE responseUserMessageId IS NOT NULL AND state NOT IN ('pending_main','pending_user')`).all().map(row=>String(row.id));
+ const requests=db.prepare(`SELECT DISTINCT w.responseUserMessageId id FROM worker_interactions w
+   WHERE w.responseUserMessageId IS NOT NULL AND w.state NOT IN ('pending_main','pending_user')
+   ${repair?`AND EXISTS(SELECT 1 FROM conversation_inputs c WHERE c.requestId=w.responseUserMessageId
+      AND (EXISTS(SELECT 1 FROM conversation_messages u
+        JOIN temp.question_membership_repair t ON t.messageId=u.id
+        WHERE u.threadId=c.threadId AND u.requestId=c.requestId AND u.role='user')
+       OR EXISTS(SELECT 1 FROM temp.question_membership_repair t WHERE t.messageId IN (c.replyId,'input-outcome:'||c.replyId))))`:''}`).all().map(row=>String(row.id));
  for(let offset=0;offset<requests.length;offset+=200)
-  recordInteractionTaskRelations(db,thread,requests.slice(offset,offset+200));
+  recordInteractionTaskRelations(db,thread,requests.slice(offset,offset+200),repair);
+}
+
+export function repairImplicitQuestionTaskRelations(db:DatabaseSync) {
+ if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='worker_interactions'").get())return;
+ db.exec(`CREATE TEMP TABLE question_membership_repair(
+   taskId TEXT NOT NULL,messageId TEXT NOT NULL,PRIMARY KEY(taskId,messageId)
+ ) WITHOUT ROWID;
+ CREATE INDEX temp.question_membership_repair_message ON question_membership_repair(messageId)`);
+ try{
+  // Include historical approval inheritance when finding stale rows. Refill
+  // rechecks active approval sources through backfillInteractionTaskRelations.
+  const affected=db.prepare(`WITH RECURSIVE ${taskMembershipEdges(true)},
+   inheritedReceipts(original,userId,threadId,replyId) AS MATERIALIZED (
+    SELECT source.id,u.id,c.threadId,c.replyId
+    FROM worker_interactions w
+    CROSS JOIN conversation_inputs c ON c.requestId=w.responseUserMessageId
+    CROSS JOIN conversation_messages u ON u.threadId=c.threadId AND u.requestId=c.requestId AND u.role='user'
+    CROSS JOIN conversation_messages source ON source.threadId=c.threadId AND source.role='user'
+      AND source.requestId=json_extract(w.authority,'$.sourceRequestId')
+    WHERE w.state NOT IN ('pending_main','pending_user') AND ${interactionTask} IS NULL
+      AND (json_type(w.details,'$.historyThreadId') IS NULL OR json_extract(w.details,'$.historyThreadId')=c.threadId)
+   ), historyEdges(original,derived) AS MATERIALIZED (
+    SELECT original,derived FROM edges
+    UNION ALL SELECT original,userId FROM inheritedReceipts
+    UNION ALL SELECT q.original,m.id FROM inheritedReceipts q
+     CROSS JOIN conversation_messages m ON m.id=q.replyId AND m.threadId=q.threadId
+    UNION ALL SELECT q.original,m.id FROM inheritedReceipts q
+     CROSS JOIN conversation_messages m ON m.id='input-outcome:'||q.replyId AND m.threadId=q.threadId
+   ),
+   seeds(taskId,userId,threadId,replyId) AS (
+    SELECT coalesce(r.taskId,original.taskId),u.id,c.threadId,c.replyId
+    FROM worker_interactions w
+    JOIN conversation_inputs c ON c.requestId=w.responseUserMessageId
+    JOIN conversation_messages u ON u.requestId=c.requestId AND u.threadId=c.threadId AND u.role='user'
+    LEFT JOIN runs r ON r.id=w.runId AND r.version=w.taskVersion AND r.threadId=w.threadId AND r.turnId=w.turnId
+    LEFT JOIN conversation_messages source ON r.taskId IS NULL AND source.threadId=c.threadId AND source.role='user'
+      AND source.requestId=json_extract(w.authority,'$.sourceRequestId')
+    LEFT JOIN conversation_message_tasks original ON original.messageId=source.id
+    WHERE w.source='ask_main' AND w.kind='question' AND NOT ${explicitQuestionReceipt}
+      AND coalesce(r.taskId,original.taskId) IS NOT NULL
+   ), affected(taskId,messageId) AS (
+    SELECT s.taskId,m.id FROM seeds s CROSS JOIN conversation_messages m ON m.threadId=s.threadId
+      AND m.id IN (s.userId,s.replyId,'input-outcome:'||s.replyId)
+    UNION SELECT a.taskId,e.derived FROM affected a JOIN historyEdges e ON e.original=a.messageId
+   )
+   INSERT INTO temp.question_membership_repair(taskId,messageId)
+   SELECT r.taskId,r.messageId FROM affected a JOIN conversation_message_tasks r
+     ON r.taskId=a.taskId AND r.messageId=a.messageId WHERE r.deliveryTaskVersion IS NULL`).run();
+  if(!affected.changes)return;
+  db.exec('DELETE FROM conversation_message_tasks WHERE (taskId,messageId) IN (SELECT taskId,messageId FROM temp.question_membership_repair)');
+  backfillConversationTaskRoots(db,true);
+  backfillWorkerHistoryRelations(db,true);
+  // A restored quote may itself be the independent source for an explicit answer.
+  // Each pass only inserts members from the finite repair set.
+  const changes=db.prepare('SELECT total_changes() AS count');
+  let previous;
+  do{
+   previous=changes.get()?.count;
+   refillQuestionMembershipEdges(db);
+   backfillInteractionTaskRelations(db,true);
+  }while(changes.get()?.count!==previous);
+ }finally{db.exec('DROP TABLE temp.question_membership_repair');}
 }
 
 export function withInteractionResponses(db:DatabaseSync,messages:readonly DisplayMessage[],threadId:string):DisplayMessage[]{
@@ -468,6 +552,8 @@ export function withInteractionResponses(db:DatabaseSync,messages:readonly Displ
    if(parts.length)card.description=parts.join('\n');
    if(text(approval?.scope))card.scope=approval.scope;
    card.answers=[{text:({'允许本次操作':'你已允许本次操作','记住此站点':'你已选择记住此站点','拒绝本次操作':'你已拒绝本次操作','取消本次请求':'你已取消本次请求'} as Record<string,string>)[row.responseUserText]??row.responseUserText}];
+  }else if(row.source==='ask_main'){
+   card.mainQuestion=true;
   }else if(row.runId.startsWith('main-native:')&&row.method==='item/tool/requestUserInput'){
    const questions=projectQuestions('question',{questions:row.questions?JSON.parse(row.questions):undefined});
    const answers=row.decision?JSON.parse(row.decision).answers:undefined;
@@ -565,7 +651,7 @@ export function homerWebBridge(app: Homer,{draftUpload=true}:{draftUpload?:boole
     const rows=app.store.db.prepare("SELECT id,rowid position FROM worker_interactions WHERE state='pending_user' AND responseUserMessageId IS NULL AND json_extract(details,'$.standardElicitation') IS NULL AND rowid>? ORDER BY rowid LIMIT 81").all(after),selected=rows.slice(0,80);
     const facts=new Map(selected.length?app.store.db.prepare(`SELECT i.id,t.title,(SELECT id FROM conversation_messages c WHERE c.threadId=? AND c.requestId=json_extract(i.authority,'$.sourceRequestId') AND c.role='user' ORDER BY c.rowid DESC LIMIT 1) sourceMessageId
       FROM worker_interactions i LEFT JOIN runs r ON r.id=CASE WHEN i.runId LIKE 'main-native:worker-native:%' THEN substr(i.runId,27) ELSE i.runId END LEFT JOIN tasks t ON t.id=r.taskId WHERE i.id IN (${selected.map(()=>'?').join(',')})`).all(app.store.meta('mainThread')!,...selected.map(row=>String(row.id))).map(row=>[String(row.id),row]):[]);
-    return {items:selected.map(({id})=>app.interactions.inspect(String(id))).map(item=>({id:item.id,runId:item.runId,kind:item.kind,workTitle:String(facts.get(item.id)?.title??(item.runId.startsWith('main-native:worker-native:')?'后台原生请求':item.runId.startsWith('main-native:')?'主对话':'后台工作')),sourceRequestId:item.authority.sourceRequestId,...(facts.get(item.id)?.sourceMessageId?{sourceMessageId:String(facts.get(item.id)!.sourceMessageId)}:{}),...(item.source==='ask_main'&&item.kind==='question'&&item.details.userOptions?{options:businessOptions(item.details.userOptions)}:{}),question:item.userQuestion??'请补充完成这项工作所需的信息。',reason:item.escalationReason,...(item.kind==='authorization'&&item.details.approval?{approval:projectAuthorization(item.details)}:{}),...(item.details.method==='mcpServer/elicitation/request'&&(item.details.params as any)?._meta?.codex_approval_kind==='mcp_tool_call'?{canCancel:true as const}:{}),questions:item.runId.startsWith('main-native:')?projectQuestions(item.kind,item.details):undefined})),after:rows.length>80?Number(selected.at(-1)!.position):null};
+    return {items:selected.map(({id})=>app.interactions.inspect(String(id))).map(item=>({id:item.id,runId:item.runId,kind:item.kind,workTitle:String(facts.get(item.id)?.title??(item.runId.startsWith('main-native:worker-native:')?'后台原生请求':item.runId.startsWith('main-native:')?'主对话':'后台工作')),sourceRequestId:item.authority.sourceRequestId,...(facts.get(item.id)?.sourceMessageId?{sourceMessageId:String(facts.get(item.id)!.sourceMessageId)}:{}),...(item.source==='ask_main'&&item.kind==='question'?{mainQuestion:true as const,...(item.details.userOptions?{options:businessOptions(item.details.userOptions)}:{})}:{}),question:item.userQuestion??'请补充完成这项工作所需的信息。',reason:item.escalationReason,...(item.kind==='authorization'&&item.details.approval?{approval:projectAuthorization(item.details)}:{}),...(item.details.method==='mcpServer/elicitation/request'&&(item.details.params as any)?._meta?.codex_approval_kind==='mcp_tool_call'?{canCancel:true as const}:{}),questions:item.runId.startsWith('main-native:')?projectQuestions(item.kind,item.details):undefined})),after:rows.length>80?Number(selected.at(-1)!.position):null};
   };
   return {
     favorites:{

@@ -80,7 +80,7 @@ if(!vm.SourceTextModule){
   assert.match(output,/# tests [1-9]\d*/);
  });
 }else{
- for(const schema of ['11','10','9','8','5','legacy'])test('packaged runtime reads an old engine profile and checks its actual database schema '+schema,async t=>{
+ for(const schema of ['13','12','11','10','9','8','5','legacy'])test('packaged runtime reads an old engine profile and checks its actual database schema '+schema,async t=>{
   const parent=resolve('.codex/scratch/desktop-profile-upgrade');mkdirSync(parent,{recursive:true});
   const root=mkdtempSync(join(parent,'synthetic-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
   writeFileSync(join(root,'.homer-desktop-test-profile'),'{"format":1}');
@@ -91,9 +91,9 @@ if(!vm.SourceTextModule){
   db.prepare('INSERT INTO meta VALUES(?,?)').run('mainThread','synthetic-retained-thread');db.prepare('INSERT INTO meta VALUES(?,?)').run('recursiveSchemaVersion',schema==='legacy'?'8':schema);
   if(schema==='legacy')db.prepare('INSERT INTO meta VALUES(?,?)').run('mainToolsHash','synthetic-legacy-hash');
   db.prepare('INSERT INTO retained VALUES(?)').run('synthetic-retained-history');db.close();const before=readFileSync(database);
-  const f=await runtimeFixture({stoppedConfirmed:true},{profileRoot:root,migrate:(runtime,codexHome)=>{assert.ok(schema==='legacy'||schema==='9'||schema==='10');assert.equal(runtime,paths.runtime);assert.equal(codexHome,paths.codexHome);}});await f.complete();
-  if(schema==='11')assert.deepEqual(f.events.map(v=>v.kind),['owner-release','stopped']);
-  else if(schema==='legacy'||schema==='9'||schema==='10')assert.deepEqual(f.events.map(v=>v.kind),['baseline-migrated','owner-release','stopped']);
+  const f=await runtimeFixture({stoppedConfirmed:true},{profileRoot:root,migrate:(runtime,codexHome)=>{assert.ok(['legacy','9','10','11','12'].includes(schema));assert.equal(runtime,paths.runtime);assert.equal(codexHome,paths.codexHome);}});await f.complete();
+  if(schema==='13')assert.deepEqual(f.events.map(v=>v.kind),['owner-release','stopped']);
+  else if(['legacy','9','10','11','12'].includes(schema))assert.deepEqual(f.events.map(v=>v.kind),['baseline-migrated','owner-release','stopped']);
   else{assert.ok(f.events.some(v=>v.kind==='error'&&v.code==='desktop_schema_incompatible'));assert.equal(f.events.some(v=>v.kind==='owner-release'),false);}
   assert.deepEqual(readFileSync(join(root,'desktop-profile.json')),marker);assert.equal(readFileSync(auth,'utf8'),'synthetic-retained-account');assert.deepEqual(readFileSync(database),before);
  });

@@ -1,4 +1,4 @@
-import {backfillInteractionTaskRelations,backfillWorkerHistoryRelations} from './web-homer.js';
+import {backfillInteractionTaskRelations,backfillWorkerHistoryRelations,repairImplicitQuestionTaskRelations} from './web-homer.js';
 import {migrateConversationMessageTasks} from './conversation-message-tasks.js';
 import {constants,closeSync,copyFileSync,createReadStream,existsSync,fsyncSync,lstatSync,mkdirSync,openSync,readdirSync,realpathSync,renameSync,rmSync,writeSync} from 'node:fs';
 import {dirname,join} from 'node:path';
@@ -94,7 +94,7 @@ export async function migrateDesktopBaseline(runtime:string,codexHome:string){
   if(existsSync(join(runtime,'cli.lock'))||existsSync(join(runtime,'gateway','cli.lock')))throw Error('desktop_run_review_required');
   if(meta('recursiveSchemaVersion')==='8')await migrateV8(db,codexHome);
   const version=meta('recursiveSchemaVersion');
-  if(version!=='9'&&version!=='10'&&version!=='11')throw Error('desktop_schema_incompatible');
+  if(version!=='9'&&version!=='10'&&version!=='11'&&version!=='12')throw Error('desktop_schema_incompatible');
   db.exec('PRAGMA synchronous=FULL; BEGIN IMMEDIATE;');
   try{
    if(version==='9'){
@@ -106,10 +106,14 @@ export async function migrateDesktopBaseline(runtime:string,codexHome:string){
     for(const index of indexes)db.exec(String(index.sql));
     if(db.prepare('PRAGMA foreign_key_check').get())throw Error('desktop_schema_incompatible');
    }
-   if(version!=='11')db.exec('ALTER TABLE schedules ADD COLUMN title TEXT');
-   migrateConversationMessageTasks(db);
-   backfillInteractionTaskRelations(db);
-   backfillWorkerHistoryRelations(db);
+   if(version==='12'){
+    repairImplicitQuestionTaskRelations(db);
+   }else{
+    if(version!=='11')db.exec('ALTER TABLE schedules ADD COLUMN title TEXT');
+    migrateConversationMessageTasks(db);
+    backfillInteractionTaskRelations(db);
+    backfillWorkerHistoryRelations(db);
+   }
    if(db.prepare('PRAGMA foreign_key_check').get())throw Error('desktop_schema_incompatible');
    db.prepare("UPDATE meta SET value=? WHERE key='recursiveSchemaVersion'").run(STORE_SCHEMA_VERSION);
    db.exec('COMMIT');

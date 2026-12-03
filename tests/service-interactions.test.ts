@@ -131,8 +131,8 @@ async function fixture(mode: "answer" | "user" | "deny" | "approve" | "direct" |
         }
         await callEngineMcp(this, "respond_interaction", { interactionId: id, action: mode === "direct" ? "approve" : mode === "deny" ? "deny" : "answer", reason: "当前任务范围与材料足够判断", answer: mode === "answer" ? item.details.question : null, answers: null, permissions: mode === "direct" ? item.details.params.permissions : null });
         return scenario.reply ?? { status: "completed", text: "已处理" };
-      } else if(scenario.business&&text.includes('[已接收的业务答复，用户内容]')){
-        const id=/interactionId=([^。]+)/.exec(text)![1]!;
+      } else if(scenario.business&&(text.includes('[用户答复 Homer 的待答]')||scenario.clarify&&text.includes('更正为等待设备验收'))){
+        const id=text.includes('[用户答复 Homer 的待答]')?/interactionId=([^。]+)/.exec(text)![1]!:app.interactions.list().find(item=>item.state==='pending_user')!.id;
         await callEngineMcp(this,'inspect_interaction',{interactionId:id});
         if(scenario.clarify&&!text.includes('更正为等待设备验收')){
           const final={itemId:'clarification-'+this.turnId,phase:'final_answer',text:'请确认发布范围。'};
@@ -140,7 +140,7 @@ async function fixture(mode: "answer" | "user" | "deny" | "approve" | "direct" |
           return {status:'completed',text:final.text,messages:[final]};
         }
         await assert.rejects(callEngineMcp(this,'respond_interaction',{interactionId:id,action:'approve',reason:'业务答复不授权'}),/interaction_user_reply_required|interaction_response_kind/);
-        await callEngineMcp(this,'respond_interaction',{interactionId:id,action:'answer',reason:'已核对用户决定',answer:scenario.longAnswer?'补'.repeat(12_000):'请按用户确认的范围处理。'});
+        await callEngineMcp(this,'respond_interaction',{interactionId:id,action:'answer',reason:'已核对用户决定',answer:scenario.longAnswer?'补'.repeat(12_000):scenario.clarify?'请等待设备验收后再公开。':'请按用户确认的范围处理。'});
       } else if (mode === "approve" && text.includes("[用户答复原待答]")) {
         const id = /interactionId=([^。]+)/.exec(text)![1]!;
         const item = await callEngineMcp(this, "inspect_interaction", { interactionId: id });
@@ -439,7 +439,7 @@ test("HMR-INTERACTION-001: user escalation keeps Worker alive beyond timeout and
     await f.app.idle();
     assert.equal(f.app.upgradeStatus().safe, true);
     assert.ok(f.app.store.runs().every(run => run.status === "succeeded"));
-    assert.equal(f.app.interactions.inspect(pending[1]!.id).responseUserMessageId, "user-answer-b");
+    assert.equal(f.app.interactions.inspect(pending[1]!.id).responseUserMessageId, null);
   } finally { await f.cleanup(); }
 });
 
@@ -531,7 +531,7 @@ test('desktop receives distinct user-pending IDs and locates a live target beyon
  }finally{await f.cleanup();}
 });
 
-test('business options and targeted free answers bind once and reach both agents with their complete text',async()=>{
+test('business options and targeted free answers bind once and only Homer’s decision reaches the Worker',async()=>{
  for(const choice of [...releaseOptions,undefined]){
   const f=await fixture('user',1,{business:true});
   try{
@@ -552,8 +552,9 @@ test('business options and targeted free answers bind once and reach both agents
    const expected=choice?[choice.label,choice.description]:['可以先验收所有平台，保留当前发布。'];
    for(const part of expected){
     assert.ok(f.mainInputs.some(text=>text.includes(part)));
-    assert.ok(f.workerAnswers[0]?.includes(part));
+    assert.ok(!f.workerAnswers[0]?.includes(part));
    }
+   assert.match(f.workerAnswers[0]!,/请按用户确认的范围处理。/);
    assert.equal((await submit(answer) as {fresh:boolean}).fresh,false);
    await assert.rejects(submit({...answer,...(choice?{optionId:choice.id==='wait'?'publish':'wait'}:{text:'不同答复'})}),/request_id_conflict/);
    assert.equal(f.workerAnswers.length,1);
@@ -570,17 +571,13 @@ test('quoted clarification keeps the original receipt and sends the corrected de
   const accepted=f.app.submitBusinessOption(item.id,{requestId:'initial-option',optionId:'publish'});
   await until(()=>f.app.history.message(accepted.replyId)?.text==='请确认发布范围。');
   assert.equal(f.workerAnswers.length,0);
-  const thread=f.app.store.meta('mainThread')!;
-  const clarification=f.app.webHistoryPages().read(thread).messages.find(message=>
-   message.process?.replyMessageId===accepted.replyId&&message.text.includes('请确认发布范围。'));
-  assert.ok(clarification,'the quoted source is the user-visible Main clarification');
-  await f.app.message('更正为等待设备验收，验收后再公开。','correction',{messageId:clarification.id,text:'请确认发布范围。'});
+  await f.app.message('更正为等待设备验收，验收后再公开。','correction',{messageId:accepted.replyId,text:'请确认发布范围。'});
   await until(()=>f.workerAnswers.length===1);
-  assert.match(f.workerAnswers[0]!,/更正为等待设备验收，验收后再公开。/);
-  assert.match(f.workerAnswers[0]!,/后续决定为准/);
+  assert.match(f.workerAnswers[0]!,/请等待设备验收后再公开。/);
+  assert.ok(!f.mainInputs.findLast(text=>text.includes('更正为等待设备验收'))?.includes('[用户答复 Homer 的待答]'));
   const record=f.app.interactions.inspect(item.id);
   assert.equal(record.responseUserMessageId,'initial-option');
-  assert.equal(record.decision?.clarification?.requestId,'correction');
+  assert.equal(record.decision?.clarification,undefined);
   assert.match(record.responseUserText!,/保留 v0.1.22/);
  }finally{await f.cleanup();}
 });
@@ -603,7 +600,7 @@ test('an unknown delivery is preserved and a replay of the accepted answer does 
  }finally{await f.cleanup();}
 });
 
-test('an accepted maximum-length free answer reaches the Worker with the separate Main note',async()=>{
+test('an accepted maximum-length free answer reaches Homer and only his decision reaches Worker',async()=>{
  const f=await fixture('user',1,{business:true,longAnswer:true});
  try{
   await f.app.message('dispatch','long-source');
@@ -611,7 +608,8 @@ test('an accepted maximum-length free answer reaches the Worker with the separat
   const item=f.app.interactions.list()[0]!,text='答'.repeat(16_000);
   f.app.submitMessage({requestId:'long-reply',interactionId:item.id,text});
   await until(()=>f.workerAnswers.length===1);
-  assert.ok(f.workerAnswers[0]!.includes(text));
+  assert.ok(f.mainInputs.some(input=>input.includes(text)));
+  assert.ok(!f.workerAnswers[0]!.includes(text));
   assert.ok(f.workerAnswers[0]!.includes('补'.repeat(12_000)));
  }finally{await f.cleanup();}
 });

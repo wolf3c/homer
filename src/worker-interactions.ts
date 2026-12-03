@@ -247,7 +247,10 @@ export class WorkerInteractions {
     return { duplicate: false };
   }
   private prepareResponse(id: string, decision: InteractionDecision, context: { userMessageId?: string; userText?: string } = {}, elicitation = false) {
-    const live = this.current(id), row = this.row(id);
+    const row = this.row(id);
+    const business = row.source === "ask_main";
+    // A saved business decision remains replayable after the original Run ends.
+    const live = business && (row.state === "answered" || row.state === "denied") ? undefined : this.current(id);
     if (elicitation && !live?.elicitation || !elicitation && live?.elicitation && row.runId.startsWith('main-native:')) throw Error('interaction_response_kind');
     if (!text(decision.reason, 2000)) throw new Error("interaction_reason_required");
     const details = JSON.parse(row.details);
@@ -265,11 +268,14 @@ export class WorkerInteractions {
     const serialized = JSON.stringify(details.standardElicitation ? {action: decision.action, reason: decision.reason} : decision);
     if (JSON.stringify(decision).length > 64000) throw new Error("interaction_invalid_response");
     if (!pending(row.state)) {
-      if (row.decision === serialized && row.responseUserMessageId === (context.userMessageId ?? null)) return { duplicate: true, live, row, serialized };
+      const saved = business && row.decision ? JSON.parse(row.decision) as InteractionDecision : undefined;
+      if(saved)delete saved.clarification;
+      const sameDecision=business?JSON.stringify(saved)===serialized
+        :row.decision===serialized&&row.responseUserMessageId===(context.userMessageId??null);
+      if(sameDecision)return {duplicate:true,live,row,serialized};
       throw new Error("interaction_already_resolved");
     }
-    // Only the host's actual user-message context supplies this association.
-    if (row.state === "pending_user" && decision.action !== "deny" && !text(context.userMessageId, 200)) throw new Error("interaction_user_reply_required");
+    if (row.source !== "ask_main" && row.state === "pending_user" && decision.action !== "deny" && !text(context.userMessageId, 200)) throw new Error("interaction_user_reply_required");
     const original = live?.elicitation && !elicitation && decision.action !== 'deny' ? live.userElicitation : decision;
     if (!original || original.action !== decision.action) throw Error('interaction_user_decision_required');
     live?.validate?.(original);
@@ -291,9 +297,9 @@ export class WorkerInteractions {
     const { duplicate, live, row, serialized, original } = this.prepareResponse(id, decision, context, elicitation);
     if (duplicate) return { duplicate: true };
     const state = decision.action === "approve" ? "approved" : decision.action === "deny" ? "denied" : decision.action === "cancel" ? "cancelled" : "answered";
-    const requestId=row.responseUserMessageId ?? (elicitation ? null : context.userMessageId) ?? null;
+    const requestId=row.responseUserMessageId ?? (elicitation || row.source === "ask_main" ? null : context.userMessageId) ?? null;
     this.persistResponse(requestId,()=>this.db.prepare("UPDATE worker_interactions SET state=?,decision=?,responseUserMessageId=?,responseUserText=?,code=?,updatedAt=? WHERE id=?")
-      .run(state, serialized, requestId, row.responseUserText ?? context.userText ?? null, decision.action === "cancel" ? "interaction_user_cancelled" : null, Date.now(), id));
+      .run(state, serialized, requestId, row.responseUserText ?? (row.source === "ask_main" ? null : context.userText) ?? null, decision.action === "cancel" ? "interaction_user_cancelled" : null, Date.now(), id));
     if (live?.elicitation) {
       live.elicitation = undefined;
       live.ticket = undefined;
