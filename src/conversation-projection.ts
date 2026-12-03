@@ -82,7 +82,7 @@ export function projectConversation(history:readonly ConversationMessage[],nodes
     items:node.items.filter(item=>!isFinalAnswer(item))};
    messages.push({...message,requestId,text:!finals.length&&(hostFinal||node.sourceKind!=='user'&&!node.final)?message.text:'',status:node.status==='unknown'?'interrupted':node.status==='failed'?'failed':node.status==='interrupted'?'interrupted':node.state==='working'?'running':'completed',process:displayNode,...(finals.length?{finalAnswers:finals}:{}),
     ...(continuation&&source?{sourceMessageId:source.id}:{}),
-    sourceLabel:node.sourceKind==='worker'?'处理协作结果':node.sourceKind==='scheduled'?'定时任务':!source?'处理来源未关联':continuation?'继续处理：'+(source!.text.slice(0,80)||'附件请求'):undefined,toolActivities:[]});continue;
+    sourceLabel:node.sourceKind==='worker'?'处理协作结果':node.sourceKind==='scheduled'?'定时任务':!source?'处理来源未关联':continuation?'继续处理：'+(source!.text.slice(0,80)||'附件请求'):undefined});continue;
   }
   // Keep a historical host reply at its original identity when no segment has
   // a final; it may be the only public answer for that request.

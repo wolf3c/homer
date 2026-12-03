@@ -12,21 +12,18 @@ test('links are actual markdown links, deduplicated and never extracted from cod
   assert.deepEqual(links.map(x=>[x.title,x.url,x.kind]),[['Docs','https://example.com/docs','reply-link'],['ref','https://example.org/reference','reply-link']]);
 });
 
-test('tool results and feedback survive ownership changes, isolate threads, and reconcile interrupted tools', () => {
+test('reply sources and feedback survive history recovery and feedback is scoped to its thread', () => {
   const db=new DatabaseSync(':memory:');
   try {
     const history=new ConversationHistory(db), receipt=history.accept('thread-a',{requestId:'q',text:'Question'});
     history.append(receipt.replyId,'See [docs](https://example.com)');
-    history.tool(receipt.replyId,{id:'a',label:'检查资料',phase:'start'});
-    history.tool(receipt.replyId,{id:'b',label:'核对成果',phase:'start'});
-    history.tool(receipt.replyId,{id:'a',label:'检查资料',phase:'end',status:'completed'});
     assert.throws(()=>history.feedback('thread-b',receipt.replyId,'up'),/feedback_message_not_found/);
     assert.throws(()=>history.feedback('thread-a',receipt.replyId,'other'),/invalid_feedback/);
     history.feedback('thread-a',receipt.replyId,'up');
     const next=new ConversationHistory(db);next.reconcile();
     const reply=next.list('thread-a')[1]!;
     assert.equal(reply.feedback,'up');assert.equal(reply.sources?.[0]?.url,'https://example.com/');
-    assert.equal(reply.toolActivities,undefined);assert.deepEqual(db.prepare('SELECT status FROM conversation_tools ORDER BY rowid').all().map(x=>x.status),['completed','blocked']);
+    assert.equal(reply.status,'interrupted');
     next.feedback('thread-a',receipt.replyId,null);assert.equal(next.list('thread-a')[1]?.feedback,null);
   } finally { db.close(); }
 });

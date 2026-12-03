@@ -12,7 +12,6 @@ import {MessageActions} from './vendor/assistant-ui/message-actions';
 import {MessageTimestamp} from './message-timestamps';
 import {webSourceUrl} from '../src/preview-reference';
 import {Sources} from './vendor/assistant-ui/sources';
-import './vendor/assistant-ui/run-activity.css';
 
 export const TaskMessageOriginContext=createContext<{open:(id:string)=>void;pendingId?:string}|undefined>(undefined);
 

@@ -113,7 +113,7 @@ function taskMessages(db:DatabaseSync,reader:WebHistoryPages,thread:string,taskI
   // An activity can qualify a process independently of its formal reply.
   const links=transfer?(reply&&input&&linkedInput(input)?remainingMessageLinks(m,reply):m.sources):includePublicBody?m.sources:undefined;
   if(!hasMessageBody({text:body,finalAnswers:finals})&&!(includePublicBody&&m.attachments?.length)&&!links?.length&&!receipts?.length)return [];
-  const {process:_process,source,sourceLabel:_sourceLabel,sourceMessageId:_sourceMessageId,toolActivities:_activities,finalAnswers:_finalAnswers,...publicMessage}=m;
+  const {process:_process,source,sourceLabel:_sourceLabel,sourceMessageId:_sourceMessageId,finalAnswers:_finalAnswers,...publicMessage}=m;
   const createdTasks=projected?.createdTasks?.filter(task=>task.taskId===taskId);
   return [publicReferences({...publicMessage,text:body,
    ...(receipts?.length?{receipts}:{}),...(createdTasks?.length?{createdTasks}:{}),

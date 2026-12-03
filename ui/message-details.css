@@ -1,4 +1,4 @@
-.message-actions{margin-top:12px}.message-action-notice{font-size:12px;color:var(--muted)}.message-legacy-activity,.message-link-sources{margin-top:14px}.message-source-note{font-size:12px;color:var(--muted)}.markdown .katex-display{overflow-x:auto;overflow-y:hidden;padding:6px 0}
+.message-actions{margin-top:12px}.message-action-notice{font-size:12px;color:var(--muted)}.message-link-sources{margin-top:14px}.message-source-note{font-size:12px;color:var(--muted)}.markdown .katex-display{overflow-x:auto;overflow-y:hidden;padding:6px 0}
 
 /* A row keeps the bubble and its own actions together on both input modes. */
 .message-bubble-row>.message-action-notice,.message-bubble-row~.message-link-sources{max-width:100%;overflow-wrap:anywhere}

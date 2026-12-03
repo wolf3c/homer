@@ -54,6 +54,12 @@ Codex 保存原生执行历史，Homer 保存接单、协作和正式交付事�
 
 **保全决定存储归属。** 固定版先写 rollout 再物化 SQLite，物化失败可只记警告，硬删除会移除 rollout 和状态库记录。一次冷读成功仍无法证明长期可用。凡 Homer 需要继续保全的现有正文，即使 Codex 会话独立删除，也应保留一份可验证的宿主正文。若日后有明确范围可以依赖原生保存，再单独验证删除及保留语义、索引暂缺、预算、来源授权、事务外补读及提交时复核、崩溃和成套恢复，通过后才评估改存引用。普通翻页不接恢复执行或索引修复。 [固定版落盘](https://github.com/openai/codex/blob/rust-v0.171.0-alpha.7/codex-rs/thread-store/src/local/live_writer.rs#L427-L472) · [固定版硬删除](https://github.com/openai/codex/blob/rust-v0.171.0-alpha.7/codex-rs/thread-store/src/local/delete_thread.rs#L1-L8)
 
+### 旧消息工具活动表退役
+
+新建宿主库省略 `conversation_tools`。已有库保留原表、主键索引及全部行，宿主不再更新旧活动状态。消息中断恢复继续在 `conversation_messages` 中收敛，现行工具过程和未知结果继续由 `MainProcessHistory` 保存与恢复。消息投影省略旧 `toolActivities` 字段。 [消息存储与恢复](../../src/web-history.ts) · [过程恢复](../../src/main-process.ts#L255)
+
+合成新库及含旧表的合成库已验证。旧表的 schema、记录顺序和各状态值在重复恢复后保持原样。用安装版 0.2.1 build 319 的历史模块在内存库验证，旧版初始化会为新库补建空表，随后可读取消息并恢复旧活动。固定版本回退仍校验存储 schema 指纹。按旧表存在状态生成的固定清单是否适用于新库，需要单独核对。已安装应用的整机升级与回退尚未验证。 [回归](../../tests/official-sources-history.test.ts) · [固定回退校验](../../scripts/pinned-build.mjs#L129)
+
 ## 关联影响与落地顺序
 
 | 关联部分 | 影响与配套调整 |

@@ -6,7 +6,6 @@ import type { AttachmentRef,MediaView } from './media-store.js';
 import {hidesReservedReply,isHostAnswer,nativeAnswerItems} from './conversation-projection.js';
 import { messageLinks, type MessageSource } from './message-links.js';
 import {isScheduleId,scheduleMessageBody,type ScheduleReference} from './schedule-reference.js';
-export type MessageToolActivity = { id: string; label: string; status: 'running' | 'completed' | 'failed' | 'blocked' };
 
 export type MessageQuote = { messageId: string; text: string; whole?:true; itemIds?:string[]; position?:import('./preview-reference.js').PreviewTextAnchor & {sourceHash:string} };
 function quotePosition(value:unknown,text:string):MessageQuote['position']{
@@ -34,7 +33,6 @@ export type ConversationMessage = {
   attachments?: AttachmentRef[];
   media?:MediaView[];
   sources?: MessageSource[];
-  toolActivities?: MessageToolActivity[];
   feedback?: 'up' | 'down' | null;
 };
 export type ConversationReceipt = { fresh: boolean; replyId: string };
@@ -149,7 +147,6 @@ export class ConversationHistory {
       CREATE TABLE IF NOT EXISTS conversation_attachments(messageId TEXT PRIMARY KEY REFERENCES conversation_messages(id),refsJson TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS conversation_favorites(messageId TEXT PRIMARY KEY NOT NULL REFERENCES conversation_messages(id) ON DELETE CASCADE);
       CREATE TABLE IF NOT EXISTS conversation_feedback(messageId TEXT PRIMARY KEY REFERENCES conversation_messages(id),value TEXT CHECK(value IN ('up','down')),updatedAt INTEGER NOT NULL);
-      CREATE TABLE IF NOT EXISTS conversation_tools(messageId TEXT NOT NULL REFERENCES conversation_messages(id),id TEXT NOT NULL,label TEXT NOT NULL,status TEXT NOT NULL,PRIMARY KEY(messageId,id));
       COMMIT;`);
   }
   // Execution reads raw user input only, never assistant links/tools/feedback.
@@ -237,10 +234,6 @@ export class ConversationHistory {
     if (message?.role !== 'assistant') throw Error('feedback_message_not_found');
     this.db.prepare('INSERT INTO conversation_feedback VALUES(?,?,?) ON CONFLICT(messageId) DO UPDATE SET value=excluded.value,updatedAt=excluded.updatedAt').run(messageId, value, Date.now());
     return { messageId, value };
-  }
-  tool(messageId: string, activity: {id:string;label:string;phase:'start'|'end';status?:'completed'|'failed'|'blocked'}) {
-    if (!this.db.prepare('SELECT 1 FROM conversation_messages WHERE id=?').get(messageId)) return;
-    this.db.prepare("INSERT INTO conversation_tools VALUES(?,?,?,?) ON CONFLICT(messageId,id) DO UPDATE SET label=excluded.label,status=excluded.status WHERE conversation_tools.status='running' AND excluded.status!='running'").run(messageId, activity.id, activity.label, activity.phase === 'start' ? 'running' : activity.status ?? 'blocked');
   }
   validateQuotes(threadId: string, input: ConversationInput) {
     const quotes=input.quotes??(input.quote?[input.quote]:[]);if(!quotes.length)return;
@@ -350,7 +343,6 @@ export class ConversationHistory {
     return id;
   }
   reconcile() {
-    this.db.prepare("UPDATE conversation_tools SET label=CASE WHEN label='创建任务' THEN '创建结果待核对' ELSE label END,status='blocked' WHERE status='running'").run();
     this.db.prepare("UPDATE conversation_messages SET status='interrupted' WHERE status='running'").run();
   }
 }
