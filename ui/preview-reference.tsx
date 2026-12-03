@@ -13,12 +13,14 @@ import {isDraftImageReference,referenceKey} from '../src/preview-reference';
 export type WebPreviewSource=Extract<PreviewSource,{kind:'web'}>;
 export type {PreviewRequest} from '../src/preview-reference';
 export type PreviewImportGuard=()=>boolean;
-export type PreviewComposer={selectTask:(value:import('../src/web-history').TaskReference)=>boolean;selectSchedule:(value:import('./conversation-client').ScheduleContext)=>boolean;insertScheduleExample:(text:string,revealInput?:()=>void)=>string|undefined;add:(reference:PreviewRequest,file?:File,isCurrent?:PreviewImportGuard,htmlNotes?:import('./vendor/agentation-3.1.2/index.mjs').Annotation[],capture?:BrowserCaptureRegion)=>Promise<void>;canQuote:()=>boolean;openQuote:(snapshot:import('./message-source-selection').SourceQuoteSelection,trigger?:HTMLElement)=>boolean;quoteNotice:(message:string)=>void;appendQuote:(quote:import('../src/web-history').MessageQuote)=>void};
+export type PreviewSaveHandoff={current:()=>boolean;focus:()=>void};
+export type SavePreviewReference=(reference:PreviewRequest,file?:File,isCurrent?:PreviewImportGuard,htmlNotes?:import('./vendor/agentation-3.1.2/index.mjs').Annotation[],capture?:BrowserCaptureRegion)=>Promise<PreviewSaveHandoff|undefined>;
+export type PreviewComposer={selectTask:(value:import('../src/web-history').TaskReference)=>boolean;selectSchedule:(value:import('./conversation-client').ScheduleContext)=>boolean;insertScheduleExample:(text:string,revealInput?:()=>void)=>string|undefined;add:(reference:PreviewRequest,file?:File,isCurrent?:PreviewImportGuard,htmlNotes?:import('./vendor/agentation-3.1.2/index.mjs').Annotation[],capture?:BrowserCaptureRegion)=>Promise<boolean>;annotationFocusScope:()=>PreviewImportGuard;canQuote:()=>boolean;openQuote:(snapshot:import('./message-source-selection').SourceQuoteSelection,trigger?:HTMLElement)=>boolean;quoteNotice:(message:string)=>void;appendQuote:(quote:import('../src/web-history').MessageQuote)=>void};
 export const PreviewActionsContext=createContext<Pick<PreviewComposer,'canQuote'|'openQuote'|'appendQuote'|'quoteNotice'>>({canQuote:()=>false,openQuote:()=>false,quoteNotice:()=>{},appendQuote:()=>{}});
 export function AnnotationChips({references,onOpen,onRemove,preparingKeys=[],noteId}:{references:(PreviewRequest|DraftImageReference)[];preparingKeys?:string[];noteId?:string;onOpen:(reference:PreviewRequest|DraftImageReference,id:string)=>void;onRemove:(key:string,id:string)=>void}){
  return <div className="annotation-chips" aria-label="已保存批注">{references.flatMap(reference=>{
   const notes=reference.annotations??[{id:'legacy',comment:reference.kind==='text'?reference.text:reference.kind==='image'?reference.comment:''}];
-  const title=reference.source.kind==='draft-image'?'截图':reference.source.title;
+  const title=reference.source.kind==='draft-image'?'图片附件':reference.source.title;
   const SourceIcon=reference.kind==='image'?ImageIcon:reference.kind==='web'?GlobeIcon:FileTextIcon;
   return notes.filter(note=>!noteId||note.id===noteId).map(note=>{
    const i=notes.findIndex(item=>item.id===note.id);
@@ -68,7 +70,7 @@ export function AnnotationCard({title,icon,open,previewTarget,top,rows,className
  </ReferenceCard>;
 }
 
-export function ResourceReferenceBlock({reference,children,hideScreenshotDetails,webScreenshots}:{reference:ResourceReference;children?:ReactNode;hideScreenshotDetails?:boolean;webScreenshots?:ReadonlyMap<string,string>}){
+export function ResourceReferenceBlock({reference,children,hideScreenshotDetails,webScreenshots,openWebScreenshot,openImageNote}:{reference:ResourceReference;children?:ReactNode;hideScreenshotDetails?:boolean;webScreenshots?:ReadonlyMap<string,string>;openWebScreenshot?:(id:string,trigger:HTMLElement)=>void;openImageNote?:(id:string,trigger:HTMLElement)=>void}){
  const browser=useContext(BrowserPreviewContext);
  const loads=useImageLoads(webScreenshots);
  const source=reference.source,title=source.kind==='draft-image'?'截图':source.title;
@@ -85,9 +87,13 @@ export function ResourceReferenceBlock({reference,children,hideScreenshotDetails
      content:<ImageReferenceRegions width={screenshot.width} height={screenshot.height} notes={[{id,number:index+1,region:screenshot.region}]}/>};
     return {key:id+':'+index,excerpt:<span className="annotation-clip">{element}</span>,comment,
      thumbnail:path&&frame?<LazyMedia className="annotation-web-thumbnail" path={path} loads={loads} fallback={<></>}>
-      {url=><ImageZoom src={url} alt={'第 '+(index+1)+' 条批注截图'} frame={frame}><div className="annotation-web-frame">
-       <img src={url} alt="" width={frame.width} height={frame.height}/>{frame.content}
-      </div></ImageZoom>}
+      {url=>{
+       const label='第 '+(index+1)+' 条批注截图',picture=<div className="annotation-web-frame">
+        <img src={url} alt="" width={frame.width} height={frame.height}/>{frame.content}
+       </div>;
+       return openWebScreenshot?<button type="button" className="annotation-source-action" aria-label={label}
+        onClick={event=>openWebScreenshot(id,event.currentTarget)}>{picture}</button>:<ImageZoom src={url} alt={label} frame={frame}>{picture}</ImageZoom>;
+      }}
      </LazyMedia>:undefined};
    })}/>;
  }
@@ -98,9 +104,9 @@ export function ResourceReferenceBlock({reference,children,hideScreenshotDetails
   const top=children&&<div className="annotation-top-image"><div className="image-reference-image" style={{maxWidth:Math.min(reference.height>reference.width?220:320,360*reference.width/reference.height)}}>
    {children}<ImageReferenceRegions width={reference.width} height={reference.height} notes={notes.map((note,i)=>({...note,number:i+1}))}/>
   </div></div>;
-  return <><AnnotationCard title={screenshot?'截图':'图片批注'} icon={<ImageIcon size={15} aria-hidden/>} className="image-reference"
+  return <><AnnotationCard title={screenshot&&reference.ax?'截图':'图片批注'} icon={<ImageIcon size={15} aria-hidden/>} className="image-reference"
    top={top} rows={notes.map((note,i)=>({key:note.id,comment:note.comment,
-    action:desktop&&!screenshot?<Button type="button" className="annotation-source-action" {...target} onClick={event=>open(event.currentTarget,note.id)}>打开批注 {i+1}</Button>:undefined}))}/>
+    action:openImageNote?<Button type="button" className="annotation-source-action" onClick={event=>openImageNote(note.id,event.currentTarget)}>打开批注 {i+1}</Button>:undefined}))}/>
    {screenshot&&!hideScreenshotDetails&&reference.ax&&<WindowAXExcerpt ax={reference.ax}/>}
   </>;
  }

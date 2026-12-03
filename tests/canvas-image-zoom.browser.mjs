@@ -145,10 +145,13 @@ async function verifyAnnotation(page,width){
   await page.mouse.move(point.x+64,point.y+56,{steps:8});await page.mouse.up();
   await editor.waitFor();
  };
+ const toggle=page.locator('.image-annotation-toggle');
+ const finish=page.locator('.image-annotation-finish');
  const restored=async()=>{
   await editor.waitFor({state:'detached'});
-  assert.equal(await annotate.getAttribute('aria-pressed'),'false');
-  assert(await annotate.evaluate(e=>document.activeElement===e));
+  await toggle.click();
+  assert.equal(await toggle.getAttribute('aria-pressed'),'false');
+  assert(await toggle.evaluate(e=>document.activeElement===e));
   assert(await original.isEnabled());await stable();
  };
  await draw();
@@ -161,34 +164,43 @@ async function verifyAnnotation(page,width){
  const textarea=editor.locator('textarea');
  await textarea.fill('放大后的原图坐标');
  await page.screenshot({path:join(destination,'zoomed-annotation-'+width+'.png')});
- const save=editor.getByRole('button',{name:'保存',exact:true});
+ await editor.getByRole('button',{name:'保存',exact:true}).click();
+ await editor.waitFor({state:'detached'});await stable();
+ assert.equal(await page.locator('.composer-area .annotation-chips').count(),0);
  if(width===1440){
   const reached=new Promise(resolve=>{rejectUpload=resolve;});
-  await save.click();
+  await finish.click();
   const release=await reached;
   try{
    await page.keyboard.press('Escape');
-   assert.equal(await editor.getAttribute('aria-busy'),'true');
-   assert.equal(await annotate.getAttribute('aria-pressed'),'true');
+   assert(await finish.isDisabled());
+   assert.equal(await toggle.getAttribute('aria-pressed'),'true');
    assert(await page.locator('#canvas-panel').isVisible());
   }finally{release();}
-  await editor.getByRole('alert').waitFor();
-  assert.equal(await textarea.inputValue(),'放大后的原图坐标');
-  await stable();
+  await page.locator('#canvas-panel [role=alert]').waitFor();
+  assert.equal(await page.locator('.image-region-number').count(),1);
+  assert.equal((await view(page)).width,normal.width);
  }
- await save.click();
- await restored();assert.equal(await page.locator('.image-region-number').count(),1);
+ await finish.click();
+ await finish.waitFor({state:'detached'});
+ if(width<700)await page.locator('#canvas-panel').waitFor({state:'detached'});
  const region=await page.evaluate(()=>JSON.parse(sessionStorage.getItem('homer-draft:composer-review')).resourceReferences.find(r=>r.kind==='image').annotations[0].region);
  const scale=normal.width/1920;
  for(const [key,expected] of Object.entries({x:(point.x-normal.left)/scale,y:(point.y-normal.top)/scale,width:64/scale,height:56/scale}))
   assert(Math.abs(region[key]-expected)<2,key+' '+JSON.stringify(region));
+ await openFile(page,specs[2].title);
+ if(width===390){
+  await original.click();
+  await body.evaluate(e=>e.scrollTo(100,60));
+  await verifyTouch(page,point);
+ }
  await annotate.press('Enter');
  await page.keyboard.press('Enter');await page.keyboard.press('ArrowRight');await page.keyboard.press('ArrowDown');await page.keyboard.press('Enter');
  await editor.waitFor();
- await textarea.fill('键盘框选');
- await textarea.press('Enter');
- await restored();assert.equal(await page.locator('.image-region-number').count(),2);
- if(width===390)await verifyTouch(page,point);
+ await textarea.fill('键盘框选');await textarea.press('Enter');await editor.waitFor({state:'detached'});
+ assert.equal(await page.locator('.image-region-number').count(),2);
+ await finish.click();await finish.waitFor({state:'detached'});
+ if(width<700)await page.locator('#canvas-panel').waitFor({state:'detached'});
  await openFile(page,specs[2].title);await page.waitForFunction(()=>document.querySelector('.image-annotation img')?.naturalWidth===1920);await settle(page);
  assert((await view(page)).width<1920);assert.equal(await page.locator('.image-region-number').count(),2);
  checks.push({width,anchoredWheel:true,mousePan:true,exactRegion:region,stableAfterSaveCancelAndEscape:true,keyboardRectangle:true});
@@ -252,11 +264,21 @@ async function verifyTouchAnnotation(page,fixture,files){
  await editor.locator('textarea').fill('触摸原始批注');
  await editor.getByRole('button',{name:'保存',exact:true}).click();
  await editor.waitFor({state:'detached'});
+ const finish=async()=>{
+  await page.locator('.image-annotation-finish').click();
+  await page.waitForSelector('#canvas-panel',{state:'detached'});
+ };
+ const reopen=async()=>{
+  await openFile(page,specs[2].title);
+  await page.getByRole('button',{name:'100%',exact:true}).click();
+  await page.locator('.canvas-image-body').evaluate(e=>e.scrollTo(100,60));
+ };
+ await finish();await reopen();
  const original=await draft();
  assert.equal(original.annotations.length,1);
  assert.equal(uploads.length-startUploads,1);
  const openRegion=async()=>{
-  await annotate.click();
+  if(await annotate.count())await annotate.click();
   await touch('touchStart',x+65,y+60);
   await touch('touchEnd');
   await editor.waitFor();
@@ -293,15 +315,21 @@ async function verifyTouchAnnotation(page,fixture,files){
  await editor.locator('textarea').fill('触摸修改后保存');
  await editor.getByRole('button',{name:'保存',exact:true}).click();
  await editor.waitFor({state:'detached'});
+ await finish();await reopen();
  const edited=await draft();
  assert.deepEqual(edited.annotations,[{...original.annotations[0],comment:'触摸修改后保存'}]);
  assert.deepEqual(edited.image,original.image);
  await openRegion();
  await editor.getByRole('button',{name:'删除此批注'}).click();
  await editor.waitFor({state:'detached'});
- assert.equal(await draft(),undefined);
  assert.equal(await page.locator('.image-region-number').count(),0);
- assert.equal(await page.locator('.composer-area .aui-attachment-root').count(),1);
+ assert.deepEqual(await draft(),edited);
+ await page.locator('.image-annotation-finish').click();
+ await page.locator('.image-annotation-finish').waitFor({state:'detached'});
+ assert.ok(await page.locator('#canvas-panel').isVisible());
+ await page.waitForFunction(()=>document.querySelector('.image-annotation-toggle')===document.activeElement);
+ assert.equal(await draft(),undefined);
+ assert.equal(await page.locator('.composer-area .aui-attachment-root').count(),0);
  assert.equal(uploads.length-startUploads,1);
  checks.push({width,touchEnabledBeforeLoad:true,touchDraw:true,touchResize:true,touchRotate:true,cancelRestoredGeometry:true,editAndDeleteSavedNote:true,originalUploadReused:true});
 }

@@ -6,7 +6,7 @@ import{getElementAtPoint,getElementBounds,getElementSelector}from'react-grab/pri
 import{AnnotationCommentForm}from'./annotation-comment-form';
 import type{PreviewAnnotation}from'../src/preview-reference';
 import type{BrowserAnnotationState,BrowserAnnotationReply,BrowserAnnotationChange,BrowserCaptureImage,BrowserAnnotationCapture}from'../src/browser-preview';
-const bridge=(globalThis as typeof globalThis&{homerAnnotationBridge:{begin:()=>Promise<void>;read:()=>Promise<BrowserAnnotationState>;capture:(document:number)=>Promise<BrowserCaptureImage>;save:(change:Omit<BrowserAnnotationChange,'pageId'|'expiresAt'>)=>Promise<BrowserAnnotationReply>;subscribe:(listener:(state:BrowserAnnotationState)=>void)=>()=>void}}).homerAnnotationBridge;
+const bridge=(globalThis as typeof globalThis&{homerAnnotationBridge:{begin:(save?:true)=>Promise<number|void>;read:()=>Promise<BrowserAnnotationState>;capture:(document:number)=>Promise<BrowserCaptureImage>;save:(change:Omit<BrowserAnnotationChange,'pageId'|'expiresAt'>)=>Promise<BrowserAnnotationReply>;subscribe:(listener:(state:BrowserAnnotationState)=>void)=>()=>void}}).homerAnnotationBridge;
 const localDocument=location.protocol==='homer-preview:'&&location.pathname==='/local/index.html';
 const elementText=(element:Element)=>(element.textContent?.trim()||element.tagName).slice(0,200);
 const host=document.createElement('div');host.dataset.homerAnnotation='';document.body.append(host);
@@ -115,11 +115,12 @@ function App(){
   if(!editor||busy)return;setBusy(true);setError('');
   const selected=editor,documentAtSave=version,epochAtSave=epoch,revisionAtSave=revision,previous=notes.find(n=>n.id===selected.id);
   try{
+   const focusRevision=remove?undefined:await bridge.begin(true);
    const captureRequested=!remove&&!previous;
    const {note,capture}=captureRequested?await captureNote(selected):{note:{...selected,...(previous?.screenshot?{screenshot:previous.screenshot}:{})},capture:undefined};
    if(!editor||version!==documentAtSave||epoch!==epochAtSave||revision!==revisionAtSave)throw Error('页面或草稿已变化，输入已保留，请重新保存。');
    const candidate=remove?notes.filter(n=>n.id!==note.id):previous?notes.map(n=>n.id===note.id?note:n):[...notes,note];
-   const changeId=crypto.randomUUID(),ack=await bridge.save({document:version,baseRevision:revision,epoch,changeId,notes:candidate,...(capture?{capture}:captureRequested?{captureFailed:true}:{})});if(ack.error)throw Error(ack.error);if(ack.changeId!==changeId)throw Error('confirmation_mismatch');notes=ack.notes;revision=ack.revision;epoch=ack.epoch;editor=undefined;notify();}catch(e){setError(e instanceof Error?e.message:'批注保存尚未确认，输入已保留。');}finally{setBusy(false);}
+   const changeId=crypto.randomUUID(),ack=await bridge.save({document:version,baseRevision:revision,epoch,changeId,notes:candidate,...(focusRevision===undefined?{}:{focusRevision}),...(capture?{capture}:captureRequested?{captureFailed:true}:{})});if(ack.error)throw Error(ack.error);if(ack.changeId!==changeId)throw Error('confirmation_mismatch');notes=ack.notes;revision=ack.revision;epoch=ack.epoch;editor=undefined;notify();}catch(e){setError(e instanceof Error?e.message:'批注保存尚未确认，输入已保留。');}finally{setBusy(false);}
  }
  const editorTarget=editor&&target(editor);
  const rect=editorTarget?.getBoundingClientRect();

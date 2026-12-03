@@ -1,5 +1,5 @@
 import{createContext,useEffect,useId,useLayoutEffect,useRef,useState}from'react';
-import type{BrowserPage,BrowserPreviewBridge,BrowserAnnotationState,BrowserAnnotationChange,BrowserCaptureRegion,PreviewLinkResult,PreviewWebOrigin}from'../src/browser-preview';
+import type{BrowserPage,BrowserPreviewBridge,BrowserAnnotationState,BrowserAnnotationChange,PreviewLinkResult,PreviewWebOrigin}from'../src/browser-preview';
 import{referenceKey,referencesOf,type PreviewSource,type PreviewRequest,type PreviewAnnotation}from'../src/preview-reference';
 import{useAnnotationDraft,type AnnotationDraft}from'./annotation-draft';
 import{connectionFetch}from'./web-connection-client';
@@ -10,7 +10,11 @@ import{PreviewToolbar}from'./preview-toolbar';
 import{AnnotationButton}from'./annotation-button';
 import{attachmentMoreItems,attachmentResourceItems,localMoreItems,PreviewMoreMenu,runPreviewMore,type PreviewMoreItem}from'./preview-more';
 declare global{interface Window{homerBrowserPreview?:BrowserPreviewBridge;}}
-export const BrowserPreviewContext=createContext<{openLink:(url:string,trigger:HTMLAnchorElement)=>boolean;openReference:(reference:PreviewRequest,id?:string,history?:boolean,trigger?:HTMLElement)=>void;pairedFile?:boolean;pairedHtmlAvailable?:boolean;pairedHtmlReadEpoch?:string;pairedTransfer?:boolean;openHtmlAttachment?:(messageId:string,asset:import('../src/media-store.js').MediaView,trigger:HTMLElement)=>void}>({openLink:()=>false,openReference:()=>{}});
+export const BrowserPreviewContext=createContext<{openLink:(url:string,trigger:HTMLAnchorElement)=>boolean;openReference:(reference:PreviewRequest,id?:string,history?:boolean,trigger?:HTMLElement)=>void;openDraftImage?:(tab:import('./canvas-panel').DraftImageTab,trigger?:HTMLElement)=>void;
+ openLinkedImage?:(src:string,title:string,trigger:HTMLElement)=>void;
+ openInlineImage?:(messageId:string,destination:string,title:string,trigger:HTMLElement)=>void;
+ openImageAttachment?:(messageId:string,asset:import('../src/media-store.js').MediaView,trigger:HTMLElement,history?:import('./preview-image-editor').ImagePreviewNotes)=>void;
+ pairedFile?:boolean;pairedHtmlAvailable?:boolean;pairedHtmlReadEpoch?:string;pairedTransfer?:boolean;openHtmlAttachment?:(messageId:string,asset:import('../src/media-store.js').MediaView,trigger:HTMLElement)=>void}>({openLink:()=>false,openReference:()=>{}});
 export function previewTargetProps(source:PreviewSource,target?:string){
  const destination=target??(source.kind==='message-file'?source.destination:
   source.kind==='attachment'?'/api/media/'+[source.messageId,source.assetId,source.revision].map(encodeURIComponent).join('/'):source.url);
@@ -35,7 +39,7 @@ export function useBrowserPages(threadId:string){
 }
 type LocationPanel={scope:string;session:symbol;grants?:string[];history?:boolean;busy?:boolean;notice?:string};
 const locationLabel=(type:string)=>type==='geolocation-approximate'?'近似位置':'位置';
-type Props={page:BrowserPage;annotationDraft:AnnotationDraft;onReference:(reference:PreviewRequest,file?:File,isCurrent?:()=>boolean,htmlNotes?:undefined,capture?:BrowserCaptureRegion)=>Promise<void>;enabled:boolean;focusId?:string;focusKey?:string;focusRequest?:string;historyNote?:PreviewAnnotation;suspended?:boolean;isCurrent?:()=>boolean;onLocationApproval?:(id:string)=>void;onSourceView?:(page:BrowserPage)=>void};
+type Props={page:BrowserPage;annotationDraft:AnnotationDraft;onReference:import('./preview-reference').SavePreviewReference;enabled:boolean;focusId?:string;focusKey?:string;focusRequest?:string;historyNote?:PreviewAnnotation;suspended?:boolean;isCurrent?:()=>boolean;onLocationApproval?:(id:string)=>void;onSourceView?:(page:BrowserPage)=>void};
 let layoutRevision=0;
 export function BrowserPreview({page,annotationDraft,onReference,enabled:referenceEnabled,focusId:requestedFocus,focusKey,focusRequest,historyNote,suspended=false,isCurrent=()=>true,onLocationApproval,onSourceView}:Props){
  const enabled=referenceEnabled&&!page.resource&&!(page.source.kind==='message-file'&&page.source.messageId==='local-preview')&&(page.source.kind!=='browser'||!!(page.source.requestId||page.source.messageId));
@@ -63,19 +67,27 @@ export function BrowserPreview({page,annotationDraft,onReference,enabled:referen
   const off=bridge.onAnnotation((change:BrowserAnnotationChange)=>{
    if(change.pageId!==page.id)return;
    void(async()=>{
-    const current=latest.current,before=annotationDraft.read();let error:string|undefined;
+    const current=latest.current,before=annotationDraft.read();
+    let error:string|undefined,handoff:import('./preview-reference').PreviewSaveHandoff|undefined;
     try{
      if(!current.enabled||!current.isCurrent()||change.document!==current.page.document||change.baseRevision!==before.revision||change.epoch!==before.epoch)throw Error('页面或草稿已变化，输入已保留，请重新保存。');
      const p=current.page;
      const {capture}=change;
      const fresh=()=>Date.now()<change.expiresAt&&latest.current.isCurrent()&&latest.current.page.document===change.document&&annotationDraft.read().epoch===before.epoch&&annotationDraft.read().revision===before.revision;
      const file=capture?annotationDraft.imageFile(JSON.stringify([p.id,p.document,key,capture.hash]),new File([Uint8Array.from(atob(capture.data),char=>char.charCodeAt(0))],'网页批注.png',{type:'image/png'})):undefined;
-     await current.onReference({kind:'web',source:p.source,page:{id:p.id,url:p.url,title:p.title},annotations:change.notes},file,fresh,undefined,capture);
+     const saved=referencesOf(before).find(ref=>ref.kind==='web'&&referenceKey(ref)===key);
+     const removing=saved?.kind==='web'&&saved.annotations.some(note=>!change.notes.some(candidate=>candidate.id===note.id));
+     const focus=await current.onReference({kind:'web',source:p.source,page:{id:p.id,url:p.url,title:p.title},annotations:change.notes},file,fresh,undefined,capture);
+     if(!removing)handoff=focus;
      if(change.captureFailed)setNotice('批注已保存，截图未附上。');
     }catch(e){error=e instanceof Error?e.message:'草稿保存尚未确认，输入已保留。';setNotice(error);}
     const after=annotationDraft.read(),p=latest.current.page;
     const saved=referencesOf(after).find(r=>r.kind==='web'&&referenceKey(r)===key);
-    await bridge.reply({pageId:page.id,changeId:change.changeId,state:{document:p.document,active:currentState.current.active,revision:after.revision,epoch:after.epoch,notes:saved?.kind==='web'?saved.annotations:[],...(error?{error}:{})}}).catch(()=>setNotice('草稿确认未送达，请重新核对保存结果。'));
+    try{
+     const focusComposer=!error&&p.document===change.document&&latest.current.isCurrent()&&handoff?.current();
+     const transferred=await bridge.reply({pageId:page.id,changeId:change.changeId,...(focusComposer?{focusComposer:true}:{}),state:{document:p.document,active:currentState.current.active,revision:after.revision,epoch:after.epoch,notes:saved?.kind==='web'?saved.annotations:[],...(error?{error}:{})}});
+     if(transferred)handoff?.focus();
+    }catch{setNotice('草稿确认未送达，请重新核对保存结果。');}
    })();
   });return off;
  },[page.id,key,annotationDraft]);

@@ -674,7 +674,7 @@ test('production quote removal restores editor focus without changing text; succ
 
 test('Lexical focus registers only for the mounted editor, skips scrolling, respects disabled input and cleans up',()=>{
  const focus={current:null},calls=[];let cleanup,editable=true;
- const editor={isEditable:()=>editable,update(fn,options){calls.push(options);fn();},focus(){calls.push('focus');}};
+ const editor={isEditable:()=>editable,getRootElement:()=>null,update(fn,options){calls.push(options);fn();},focus(){calls.push('focus');}};
  const plugin=productionFunction(new URL('../ui/homer-composer-input.tsx',import.meta.url),'HomerFocusPlugin',{
   useLexicalComposerContext:()=>[editor],useContext:()=>focus,ComposerInputFocusContext:{},useLayoutEffect:fn=>{cleanup=fn();},
   $addUpdateTag:tag=>calls.push(tag),SKIP_SCROLL_INTO_VIEW_TAG:'skip-scroll-into-view',
@@ -818,12 +818,12 @@ test('late original upload cannot recreate mixed annotations after the draft epo
  const gate=deferred(),f=fixture({request:()=>gate.promise});await tick();f.render();f.preview().appendQuote(ordinaryQuote);f.render();f.render();
  const picture={kind:'image',source:{...textReference.source,messageId:'message-late',title:'Image.png'},width:20,height:10,annotations:[{id:'i',region:{x:1,y:1,width:2,height:2},comment:'image note'}]};
  const saving=f.preview().add(picture,new File(['image'],'Image.png',{type:'image/png'}));
- f.render();assert.ok(f.annotationDraft.read().preparingImages);f.annotationDraft.clear();f.preview().appendQuote({messageId:'new',text:'new quote'});f.runtime.text='new body';f.render();
+ f.render();assert.equal(f.annotationDraft.read().preparingImages,undefined);f.annotationDraft.clear();f.preview().appendQuote({messageId:'new',text:'new quote'});f.runtime.text='new body';f.render();
  gate.resolve({ok:true,json:async()=>({...asset,assetId:'asset-00000000-0000-4000-8000-000000000001'})});
- await assert.rejects(saving,/原草稿已经结束/);f.render();assert.equal(references.referencesOf(f.annotationDraft.read()).length,0);assert.ok(draftQuotesOf(f).some(q=>q.messageId==='new'));assert.equal(f.runtime.text,'new body');f.close();
+ await assert.rejects(saving,/草稿或批注已变化/);f.render();assert.equal(references.referencesOf(f.annotationDraft.read()).length,0);assert.ok(draftQuotesOf(f).some(q=>q.messageId==='new'));assert.equal(f.runtime.text,'new body');f.close();
 });
 
-test('original upload rechecks the live mixed budget before confirming Canvas-registered pending notes',async()=>{
+test('finishing an image rechecks the live mixed budget before writing its notes',async()=>{
  const gate=deferred(),f=fixture({text:'x'.repeat(10000),request:()=>gate.promise});await tick();f.render();
  const large={...textReference,annotations:[{id:'big',text:'中'.repeat(16000),comment:'中'.repeat(10000)}]};await f.preview().add(large);f.render();
  const picture={kind:'image',source:{...textReference.source,messageId:'message-race',title:'Image.png'},width:20,height:10,annotations:[{id:'i',region:{x:1,y:1,width:2,height:2},comment:'image note'}]};
@@ -832,7 +832,7 @@ test('original upload rechecks the live mixed budget before confirming Canvas-re
  f.runtime.text='中'.repeat(10000);f.render();
  gate.resolve({ok:true,json:async()=>({...asset,assetId:'asset-00000000-0000-4000-8000-000000000001'})});
  await assert.rejects(saving,/96KiB/);f.render();
- assert.deepEqual(f.annotationDraft.read().resourceReferences,[large]);assert.ok(f.annotationDraft.read().preparingImages[key]);assert.equal(f.runtime.text,'中'.repeat(10000));
+ assert.deepEqual(f.annotationDraft.read().resourceReferences,[large]);assert.equal(f.annotationDraft.read().preparingImages,undefined);assert.equal(f.runtime.text,'中'.repeat(10000));
  f.runtime.text='short';f.render();await f.preview().add(picture,file);f.render();
  assert.equal(f.annotationDraft.read().resourceReferences.length,2);assert.equal(f.calls.length,1,'confirmed original reused after budget correction');f.close();
 });

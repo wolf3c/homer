@@ -5,7 +5,7 @@ import {attachmentAsset,type HomerAttachment} from './homer-attachment-adapter';
 import {AttachmentUI} from './vendor/assistant-ui/attachment';
 import {connectionFetch} from './web-connection-client';
 
-const Controls=createContext({blocked:false,busy:false,removing:(_busy:boolean)=>{},removed:(_id:string)=>{},annotationCount:(_asset:{assetId:string;revision:number}):number=>0,edit:undefined as (()=>void)|undefined});
+const Controls=createContext({blocked:false,busy:false,removing:(_busy:boolean)=>{},removed:(_id:string)=>{},annotationCount:(_asset:{assetId:string;revision:number}):number=>0,edit:undefined as ((trigger:HTMLElement)=>void)|undefined});
 export async function readDraftAttachmentImage(attachment:HomerAttachment,signal:AbortSignal):Promise<Blob>{
  const {file,homer}=attachment;
  if(file.size)return file;
@@ -36,6 +36,6 @@ function DraftAttachment(){
   removeLabel={asset&&controls.annotationCount(asset)?`移除原图及 ${controls.annotationCount(asset)} 条批注` :undefined}
   description={description}/><div className="context-attachment-copy"><span title={attachment.name}>{attachment.name}</span><span>{attachment.type==='image'?'图片附件':'文件附件'} · {description}</span></div></ReferenceCard>;
 }
-export function HomerAttachmentByIndex({index,blocked,busy,removing,removed,annotationCount,edit}:{index:number;annotationCount:(asset:{assetId:string;revision:number})=>number;blocked:boolean;busy:boolean;removing:(busy:boolean)=>void;removed:(id:string)=>void;edit?:()=>void}){
+export function HomerAttachmentByIndex({index,blocked,busy,removing,removed,annotationCount,edit}:{index:number;annotationCount:(asset:{assetId:string;revision:number})=>number;blocked:boolean;busy:boolean;removing:(busy:boolean)=>void;removed:(id:string)=>void;edit?:(trigger:HTMLElement)=>void}){
  return <Controls.Provider value={{blocked,busy,removing,removed,annotationCount,edit}}><ComposerPrimitive.AttachmentByIndex index={index} components={{Attachment:DraftAttachment}}/></Controls.Provider>;
 }

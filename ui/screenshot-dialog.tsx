@@ -9,9 +9,9 @@ import type {PreviewImageAnnotation,WindowAXNode} from '../src/preview-reference
 const ImageAnnotation=lazy(()=>import('./image-annotation'));
 type ScreenshotAction=(notes:PreviewImageAnnotation[],ax?:WindowAXNode[])=>Promise<void>;
 
-export default function ScreenshotDialog({file,attachment,annotations,ax,focusAnnotation,onDone,onCancel,focusInput,imageEditor,onImageLoad,initialError='',floating=false}:{
+export default function ScreenshotDialog({file,attachment,annotations,ax,focusAnnotation,onDone,onCancel,focusInput,returnFocusTo,imageEditor,onImageLoad,initialError='',floating=false}:{
  file:File;attachment?:HomerAttachment;annotations?:PreviewImageAnnotation[];ax?:WindowAXNode[];focusAnnotation?:string;
- onDone:ScreenshotAction;onCancel:()=>Promise<void>;focusInput:()=>void;imageEditor?:typeof import('./image-annotation').default;
+ onDone:ScreenshotAction;onCancel:()=>Promise<void>;focusInput?:()=>void;returnFocusTo?:()=>HTMLElement|false;imageEditor?:typeof import('./image-annotation').default;
  onImageLoad?:()=>void;initialError?:string;floating?:boolean;
 }){
  const ImageEditor=imageEditor??ImageAnnotation;
@@ -60,7 +60,7 @@ export default function ScreenshotDialog({file,attachment,annotations,ax,focusAn
  }}>
   <DialogContent className={floating?'capture-dialog flex':'flex max-h-[calc(100dvh-2rem)]'}
    style={{flexDirection:'column',maxWidth:floating?'none':'min(80rem, calc(100% - 2rem))'}} showCloseButton={false}
-   initialFocus={floating?region:undefined} finalFocus={()=>{focusInput();return false;}}
+   initialFocus={floating?region:undefined} finalFocus={focusInput?()=>{focusInput();return false;}:returnFocusTo??false}
    onKeyDown={event=>{
     if(!floating||event.defaultPrevented||event.key!=='Enter')return;
     const target=event.target instanceof Element?event.target.closest('button,a[href],summary,input,textarea,select,[contenteditable]:not([contenteditable=false])'):null;

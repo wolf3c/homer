@@ -9,7 +9,10 @@ try{void localStorage.length;}catch{
 }
 type Controller=Parameters<NonNullable<AgentationProps['onDraftController']>>[0];
 let token='',sourceKey='',mounted=false,notes:Annotation[]=[],active:boolean|undefined,revision=0,epoch=0,controller:Controller=null;
-let pending:{id:string;timer:ReturnType<typeof setTimeout>}|undefined;
+let pending:{id:string;timer:ReturnType<typeof setTimeout>;interacted?:true}|undefined;
+const interacted=(event:Event)=>{if(pending&&!(event instanceof KeyboardEvent&&event.repeat))pending.interacted=true;};
+addEventListener('pointerdown',interacted,true);
+addEventListener('keydown',interacted,true);
 const send=(type:string,fields:object={})=>{if(token)parent.postMessage({type,token,sourceKey,...fields},'*');};
 function changed(candidate:Annotation[]){
  if(!token||pending)return;
@@ -49,9 +52,11 @@ addEventListener('message',event=>{
  const newEpoch=data.epoch!==epoch;
  if(newEpoch){controller?.cancelPending();if(pending){clearTimeout(pending.timer);pending=undefined;}}
  const settled=!!data.changeId&&!!pending;
+ const saved=settled&&!data.error&&!pending?.interacted;
  if(settled){clearTimeout(pending!.timer);pending=undefined;}
  revision=data.revision;epoch=data.epoch;notes=data.notes;
  controller?.replaceAnnotations(notes,{settled,error:data.error});
+ if(saved)send('homer-preview-saved',{changeId:data.changeId});
  if(data.focusId){
   const note=notes.find(n=>n.id===data.focusId);
   const targets=note?[...document.querySelectorAll<HTMLElement>('body *')].filter(el=>!el.closest('[data-agentation-portal],[data-homer-annotation]')&&getElementPath(el)===note.elementPath):[];

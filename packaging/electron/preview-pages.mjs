@@ -76,6 +76,18 @@ motion.addEventListener('change',hideHint);
 export function registerPreviewScheme(){protocol.registerSchemesAsPrivileged([{scheme:'homer-preview',privileges:{standard:true,secure:true,supportFetchAPI:true}}]);}
 export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,uiCaller,fetchAttachment,fetchAttachmentOriginal,fetchMessageFile,actOnMessageFile,readLocalFile,readLocalFileResource,resolvePreviewFileLink,checkPreviewResourcePath,fileCanOpen=()=>false,permissionFile,permissionEvent}){
  const pages=new Map(),pending=new Map();let selected,cover,layoutFrame,layoutRevision=0;
+ let focusRevision=0,focusWindow;
+ const focusChanged=()=>{focusRevision++;};
+ const keyChanged=(_event,input)=>{if(input?.type==='keyDown'&&!input.isAutoRepeat)focusChanged();};
+ function watchFocus(){
+  const w=window();
+  if(!w||w===focusWindow)return;
+  focusWindow=w;
+  w.on('blur',focusChanged);
+  w.webContents.on('focus',focusChanged);
+  w.webContents.on('before-input-event',keyChanged);
+  w.webContents.on('before-mouse-event',(_event,input)=>{if(input.type==='mouseDown')focusChanged();});
+ }
  const locked=p=>!!p.lockTurn;
  const canUseLocalHtml=(p,actor)=>p.source.kind!=='message-file'||!p.directFile||p.agentAssigned&&!!actor.requestId&&p.claimRequest===actor.requestId;
  async function openFile(path,expected){
@@ -215,10 +227,16 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
   const id='page-'+randomUUID();
   const view=new WebContentsView({...options,webPreferences:{...options.webPreferences,...preferences,...(localSource(source)?{session:localSession}:{})}});
   const p={id,threadId,owner,source,view,document:0,operation:0,control:'user',closed:false,busy:false};pages.set(id,p);window().contentView.addChildView(view);
-  view.webContents.on('before-input-event',event=>{if(locked(p))event.preventDefault();});
+  view.webContents.on('before-input-event',(event,input)=>{
+   if(locked(p))event.preventDefault();
+   if(selected===id)keyChanged(event,input);
+  });
   view.webContents.on('focus',()=>{if(selected===id&&locked(p))window()?.webContents.focus();});
   view.webContents.on('before-mouse-event',(_event,input)=>{
-   if(selected===id&&input.type==='mouseDown')window().webContents.send('homer:preview:native-pointer',id);
+   if(selected===id&&input.type==='mouseDown'){
+    focusChanged();
+    window().webContents.send('homer:preview:native-pointer',id);
+   }
   });
   const area=window().getContentBounds();view.setBounds({x:0,y:0,width:Math.max(320,area.width),height:Math.max(240,area.height)});view.setVisible(false);
   view.webContents.on('did-start-navigation',details=>{if(details.isMainFrame&&!details.isSameDocument){p.document++;p.loading=true;p.runtime=undefined;p.annotations=undefined;settle(p,'preview_document_changed');changed();}});
@@ -365,7 +383,17 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
   event.returnValue=forward();
  });
  ipcMain.handle('homer:preview:annotation-read',event=>{const p=contentCaller(event);return {document:p.document,active:false,revision:0,epoch:0,notes:[],...p.annotations};});
- ipcMain.handle('homer:preview:annotation-begin',async event=>{const p=contentCaller(event);if(locked(p))throw Error('preview_user_control');p.control='user';await p.inFlight?.catch(()=>{});changed();});
+ ipcMain.handle('homer:preview:annotation-begin',async(event,save)=>{
+  const p=contentCaller(event);
+  if(locked(p))throw Error('preview_user_control');
+  if(save===true){
+   watchFocus();
+   return focusRevision;
+  }
+  p.control='user';
+  await p.inFlight?.catch(()=>{});
+  changed();
+ });
  ipcMain.handle('homer:preview:annotation-capture',async(event,document)=>{
   const p=contentCaller(event);
   const current=()=>p.id===selected&&!p.closed&&!p.loading&&!locked(p)&&p.control==='user'&&p.document===document&&p.annotations?.active;
@@ -382,7 +410,7 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
   if(typeof input.changeId!=='string'||input.changeId.length>100||!Array.isArray(input.notes)||input.notes.length>20||JSON.stringify(input.notes).length>100000||input.capture&&(!/^[a-f0-9]{64}$/.test(input.capture.hash)||typeof input.capture.data!=='string'||input.capture.data.length>Math.ceil(8*1024*1024/3)*4))throw Error('invalid_resource_reference');
   if(pending.has(input.changeId))throw Error('preview_save_pending');
   const expiresAt=Date.now()+15000;
-  return new Promise(resolve=>{const timer=setTimeout(()=>{pending.delete(input.changeId);resolve({changeId:input.changeId,error:'草稿保存尚未确认，输入已保留。'});},15000);pending.set(input.changeId,{page:p,resolve,timer});window().webContents.send('homer:preview:annotation',{...input,pageId:p.id,expiresAt});});
+  return new Promise(resolve=>{const timer=setTimeout(()=>{pending.delete(input.changeId);resolve({changeId:input.changeId,error:'草稿保存尚未确认，输入已保留。'});},15000);pending.set(input.changeId,{page:p,resolve,timer,focusRevision:input.focusRevision});window().webContents.send('homer:preview:annotation',{...input,pageId:p.id,expiresAt});});
  });
  function currentMorePage(threadId,stamp){
   const p=page(stamp?.pageId);
@@ -708,8 +736,15 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
   }
   const call=pending.get(input.changeId);if(!call||call.page!==p)return;
   clearTimeout(call.timer);pending.delete(input.changeId);
-  if(input.state.document===p.document)p.annotations=input.state;
-  call.resolve(input.state.document===p.document?{...input.state,changeId:input.changeId}:{changeId:input.changeId,error:'preview_document_changed'});
+  if(input.state.document!==p.document)return call.resolve({changeId:input.changeId,error:'preview_document_changed'});
+  p.annotations=input.state;
+  call.resolve({...input.state,changeId:input.changeId});
+  const w=window();
+  if(input.focusComposer===true&&!input.state.error&&call.focusRevision===focusRevision&&p.id===selected&&!locked(p)
+    &&w?.isFocused()&&(p.view.webContents.isFocused()||w.webContents.isFocused())){
+   if(!w.webContents.isFocused())w.webContents.focus();
+   return true;
+  }
  });
  async function execute(actor,action,input){
   const turn=actor.turnId;

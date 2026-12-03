@@ -20,7 +20,7 @@ import {previewIntentTooLong} from '../src/user-intent';
 import {Group,Panel,Separator} from 'react-resizable-panels';
 import {Bookmark,Clock3,CornerDownRight,ListTodoIcon,LoaderCircle,MessageCirclePlus,PanelRightIcon,Play,Square} from 'lucide-react';
 import {isDraftImageReference,parseResourceReference,parseResourceReferences,referenceKey,referencesOf,webScreenshotIds,type DraftImageReference,type PreviewImageAnnotation,type ResourceReference,type WindowAXNode} from '../src/preview-reference';
-import {PreviewActionsContext,ResourceReferenceBlock,AnnotationCard,AnnotationChips,type PreviewComposer,type PreviewRequest} from './preview-reference';
+import {PreviewActionsContext,ResourceReferenceBlock,AnnotationCard,AnnotationChips,imageNotes,type PreviewComposer,type PreviewRequest,type PreviewSaveHandoff,type SavePreviewReference} from './preview-reference';
 import {TaskStatusPopover} from './task-status';
 import {MobileSettings} from './mobile-settings';
 import type {StartFeedback} from './settings-about';
@@ -40,7 +40,8 @@ import {showMainProcessing,serviceActivityNotice} from './waiting-status';
 import {connectionFetch as fetch,ConnectionEvents,mobileView} from "./web-connection-client";
 import {markMobileRecovery} from "./mobile-connection";
 import {FileList} from './file-list';
-import {CanvasPanel, type CanvasArtifact,type PreviewTab} from "./canvas-panel";
+import type {ImagePreviewNotes} from './preview-image-editor';
+import {CanvasPanel, type CanvasArtifact,type DraftImageTab,type PreviewTab} from "./canvas-panel";
 import{BrowserPreviewContext,openBrowserPreview,openPreviewLink,previewTargetProps,useBrowserPages}from'./browser-preview';
 import type{BrowserPage}from'../src/browser-preview';
 import {flushSync} from "react-dom";
@@ -60,7 +61,7 @@ import rehypeKatex from 'rehype-katex';
 import 'katex/dist/katex.min.css';
 import { ComposerInputFocusContext, HomerComposerInput, useComposerInputFocus } from './homer-composer-input';
 import { ComposerIcon } from './composer-icons';
-import {HomerAttachmentByIndex} from './homer-attachments';
+import {HomerAttachmentByIndex,readDraftAttachmentImage} from './homer-attachments';
 import ScreenshotDialog from './screenshot-dialog';
 import {ScheduledMessages,ScheduleChip,ScheduleDetail} from './scheduled-messages';
 import {ContextOrder,contextKey} from './composer-context-order';
@@ -97,7 +98,7 @@ import "./syntax-theme.css";
 type CaptureScope={threadId:string;requestId:string;epoch:number};
 type CaptureResult={kind:'image';png:Uint8Array<ArrayBuffer>;width:number;height:number;ax?:WindowAXNode[];
   draft?:{id:string;action:'add'|'send';annotations:PreviewImageAnnotation[]}}|{kind:'too-large'|'unavailable'};
-type ScreenshotEdit={scope:CaptureScope;file:File;width:number;height:number;ax?:WindowAXNode[];attachment?:HomerAttachment;reference?:DraftImageReference;focusAnnotation?:string;upload?:HomerAttachment;cancelled?:boolean;committing?:boolean;joining?:boolean;annotations?:PreviewImageAnnotation[];error?:string};
+type ScreenshotEdit={scope:CaptureScope;file:File;width:number;height:number;ax?:WindowAXNode[];attachment?:HomerAttachment;reference?:DraftImageReference;focusAnnotation?:string;returnFocusTo?:HTMLElement;upload?:HomerAttachment;cancelled?:boolean;committing?:boolean;joining?:boolean;annotations?:PreviewImageAnnotation[];error?:string};
 declare global{interface Window{homerDesktopFiles?:{select(input:{threadId:string;requestId:string}):Promise<MediaView[]>;drop?(files:File[],input:{threadId:string;requestId:string}):Promise<MediaView[]>|undefined};homerDesktopUpdate?:{
   state():Promise<DesktopUpdateState>;check?():Promise<DesktopUpdateState>;dismiss():Promise<DesktopUpdateState>;restart():Promise<DesktopUpdateState>;
   onChange(callback:()=>void):()=>void;
@@ -152,17 +153,23 @@ const MessageMarkdownLink:NonNullable<Components['a']>=({children,href,node})=>{
   return <a href={href} data-preview-target={href&&/^https?:/i.test(href)?href:undefined} target="_blank" rel="noreferrer noopener" onClick={event=>{if(event.isTrusted&&href&&!event.metaKey&&!event.ctrlKey&&!event.shiftKey&&!event.altKey&&browser.openLink(href,event.currentTarget))event.preventDefault();}}>{children}</a>;
 };
 const MessageMarkdownImage:NonNullable<Components['img']>=({src,alt,node})=>{
-  const {pairedFile}=useContext(BrowserPreviewContext);
+  const {pairedFile,openInlineImage,openLinkedImage}=useContext(BrowserPreviewContext);
   const message=useAuiState(s=>s.message.metadata.custom.original) as WebState['messages'][number]|undefined;
   const destination=node?.properties.homerImageDestination;
   if(typeof destination!=='string'){
     if(!src||!/^(?:https?:\/\/|\/)/i.test(src))return <span>{alt}</span>;
-    return <LazyMarkdownImage src={src} alt={alt}/>;
+    const image=<LazyMarkdownImage src={src} alt={alt}/>;
+    return openLinkedImage?<button type="button" className="message-image-action" aria-label={alt?'预览 '+alt:'预览图片'}
+      onClick={event=>openLinkedImage(src,alt||'图片',event.currentTarget)}>{image}</button>:image;
   }
   if(message?.status==='running')return <span>{alt}</span>;
   if(message?.status==='completed'){
-    if(pairedFile||!mobileView&&window.homerBrowserPreview)return <LazyMarkdownImage src="/api/preview/message-file" alt={alt}
-      body={JSON.stringify({threadId:message.threadId,messageId:message.id,destination,inlineImage:true})}/>;
+    if(pairedFile||!mobileView&&window.homerBrowserPreview){
+      const image=<LazyMarkdownImage src="/api/preview/message-file" alt={alt}
+        body={JSON.stringify({threadId:message.threadId,messageId:message.id,destination,inlineImage:true})}/>;
+      return openInlineImage?<button type="button" className="message-image-action" aria-label={alt?'预览 '+alt:'预览图片'}
+        onClick={event=>openInlineImage(message.id,destination,alt||'图片',event.currentTarget)}>{image}</button>:image;
+    }
   }
   return <span role="status">{alt?alt+' · ':''}{mobileView?'图片无法在手机上显示，请在电脑端查看':'图片不可用'}</span>;
 };
@@ -195,23 +202,30 @@ function ResourceDownload({path,filename,mimeType,size,downloadInPreview}:{path:
  <FileDownload data={new URL(path,location.href).href} sourceType="url" filename={filename} mimeType={mimeType} onClick={event=>{event.preventDefault();void download();}}/>}
  {error&&<span role="status">{error}</span>}</>;
 }
-function MediaAttachment({asset,messageId,index,ratio='4:3'}:{asset:MediaView;messageId:string;index:number;ratio?:'auto'|'4:3'}){
+function MediaAttachment({asset,messageId,index,history,ratio='4:3'}:{asset:MediaView;messageId:string;index:number;history?:ImagePreviewNotes;ratio?:'auto'|'4:3'}){
  const labels:Record<string,string>={received:'等待下载',downloading:'准备中',retryable_failed:'等待重试',failed:'准备失败',expired:'已过期',deleted:'已清理',revoked:'已撤回'};
  const path='/api/media/'+messageId+'/'+asset.assetId+'/'+asset.revision;
  const previewPath=path;
- const {openHtmlAttachment:openHtml,pairedFile,pairedTransfer}=useContext(BrowserPreviewContext);
- const canOpenHtml=!!openHtml&&asset.state==='ready'&&(pairedFile||!!window.homerBrowserPreview&&(asset.mime?.startsWith('text/html')||/\.html?$/i.test(asset.filename)));
+ const {openHtmlAttachment:openHtml,openImageAttachment,pairedFile,pairedTransfer}=useContext(BrowserPreviewContext);
+ const canOpenHtml=!!openHtml&&asset.kind!=='image'&&asset.state==='ready'&&(pairedFile||!!window.homerBrowserPreview&&(asset.mime?.startsWith('text/html')||/\.html?$/i.test(asset.filename)));
  const localUnavailable=asset.local&&!window.homerDesktopFiles;
+ const canOpenImage=!!openImageAttachment&&asset.kind==='image'&&asset.state==='ready'&&!!asset.sha256&&(!localUnavailable||pairedFile);
  const previewable=!localUnavailable&&asset.state==='ready'&&(asset.kind==='image'||asset.kind==='video'||asset.kind==='voice');
  const image=previewable&&asset.kind==='image';
  const [failedPath,setFailedPath]=useState(''),imageFailed=failedPath===previewPath;
  const previewError=useCallback(()=>setFailedPath(previewPath),[previewPath]);
  const previewStatus=useCallback((status:'loaded'|'error')=>setFailedPath(previous=>status==='error'?previewPath:previous===previewPath?'':previous),[previewPath]);
- const preview=previewable&&<LazyMedia key={previewPath} path={previewPath} kind={asset.kind as 'image'|'video'|'voice'} onError={image?previewError:undefined}>{url=>image?<ImageZoom src={url} alt={asset.filename}><ImagePreview src={url} alt={asset.filename} ratio={ratio} onStatusChange={previewStatus}/></ImageZoom>:asset.kind==='voice'?<audio controls preload="none" src={url} aria-label={'语音附件 '+(index+1)} onError={previewError}/>:<video controls preload="metadata" src={url} aria-label={'视频附件 '+(index+1)}/>}</LazyMedia>;
+ const previewImage=(url:string)=>{
+  const picture=<ImagePreview src={url} alt={asset.filename} ratio={ratio} onStatusChange={previewStatus}/>;
+  return openImageAttachment&&asset.sha256?<button type="button" className="message-image-action" aria-label={'预览 '+asset.filename}
+    aria-controls="canvas-panel" onClick={event=>openImageAttachment(messageId,asset,event.currentTarget,history)}>{picture}</button>:<ImageZoom src={url} alt={asset.filename}>{picture}</ImageZoom>;
+ };
+ const preview=previewable&&<LazyMedia key={previewPath} path={previewPath} kind={asset.kind as 'image'|'video'|'voice'} onError={image?previewError:undefined}>{url=>image?previewImage(url):asset.kind==='voice'?<audio controls preload="none" src={url} aria-label={'语音附件 '+(index+1)} onError={previewError}/>:<video controls preload="metadata" src={url} aria-label={'视频附件 '+(index+1)}/>}</LazyMedia>;
  return <ReferenceCard as="figure" className="message-attachment">
   {image?<ImageRoot className="homer-image-attachment">{preview}</ImageRoot>:preview}
   {asset.kind==='voice'&&imageFailed&&<span role="status">当前设备无法播放此音频</span>}
   {(!image||imageFailed)&&<figcaption><FileRoot className="homer-media-file"><FileIconDisplay mimeType={asset.mime??undefined}/><FileName title={asset.filename}>{asset.filename}</FileName>{asset.size>0&&<FileSize bytes={asset.size}/>}
+   {canOpenImage&&!image&&<button type="button" onClick={event=>openImageAttachment(messageId,asset,event.currentTarget,history)}>在预览中打开</button>}
    {canOpenHtml&&<button type="button" data-preview-target={path} data-preview-message={messageId} onClick={event=>openHtml(messageId,asset,event.currentTarget)}>在预览中打开</button>}
    {localUnavailable&&!pairedFile&&<span>在 Homer 桌面打开原件</span>}
    {!localUnavailable&&asset.state==='ready'&&<ResourceDownload key={path} path={path} filename={asset.filename} size={asset.size} mimeType={asset.mime??'application/octet-stream'} downloadInPreview={pairedTransfer&&canOpenHtml}/>}</FileRoot>
@@ -219,7 +233,7 @@ function MediaAttachment({asset,messageId,index,ratio='4:3'}:{asset:MediaView;me
  </ReferenceCard>;
 }
 function MediaAttachments({media,messageId,references=[],hideScreenshotDetails}:{media:MediaView[];messageId:string;references?:ResourceReference[];hideScreenshotDetails?:boolean}){
- const paired=new Set<number>();
+ const paired=new Set<number>(),{openImageAttachment}=useContext(BrowserPreviewContext);
  return <>{references.map(reference=>{
   const index=reference.kind==='image'&&(reference.annotations?.length??1)>0?media.findIndex((asset,index)=>!paired.has(index)&&asset.kind==='image'&&asset.state==='ready'&&asset.assetId===reference.image.assetId&&asset.revision===reference.image.revision):-1;
   if(index>=0)paired.add(index);
@@ -231,7 +245,23 @@ function MediaAttachments({media,messageId,references=[],hideScreenshotDetails}:
    paired.add(frame);
    webScreenshots.set(screenshot.assetId+'@'+screenshot.revision,'/api/media/'+messageId+'/'+screenshot.assetId+'/'+screenshot.revision);
   }
-  return <ResourceReferenceBlock key={referenceKey(reference)} reference={reference} hideScreenshotDetails={hideScreenshotDetails} webScreenshots={webScreenshots}>{index>=0&&<MediaAttachment asset={media[index]} index={index} messageId={messageId} ratio="auto"/>}</ResourceReferenceBlock>;
+  const openWebScreenshot=reference.kind==='web'&&openImageAttachment?(id:string,trigger:HTMLElement)=>{
+   const frame=reference.annotations.find(note=>note.id===id)?.screenshot;
+   if(!frame)return;
+   const asset=media.find(item=>item.assetId===frame.assetId&&item.revision===frame.revision);
+   if(!asset)return;
+   const related=reference.annotations.flatMap(({id,comment,screenshot},index)=>
+    screenshot?.assetId===frame.assetId&&screenshot.revision===frame.revision&&screenshot.width===frame.width&&screenshot.height===frame.height
+     ?[{id,comment,region:screenshot.region,number:index+1}]:[]);
+   openImageAttachment(messageId,asset,trigger,{width:frame.width,height:frame.height,notes:related,numbers:related.map(note=>note.number),highlight:id});
+  }:undefined;
+  const openImageNote=index>=0&&reference.kind==='image'&&openImageAttachment?(id:string,trigger:HTMLElement)=>{
+   openImageAttachment(messageId,media[index]!,trigger,{width:reference.width,height:reference.height,notes:imageNotes(reference),highlight:id});
+  }:undefined;
+  return <ResourceReferenceBlock key={referenceKey(reference)} reference={reference} hideScreenshotDetails={hideScreenshotDetails} webScreenshots={webScreenshots} openWebScreenshot={openWebScreenshot} openImageNote={openImageNote}>
+   {index>=0&&reference.kind==='image'&&<MediaAttachment asset={media[index]} index={index} messageId={messageId} ratio="auto"
+    history={{width:reference.width,height:reference.height,notes:imageNotes(reference)}}/>}
+  </ResourceReferenceBlock>;
  })}<div className="message-attachments">{media.map((asset,index)=>paired.has(index)?null:<MediaAttachment key={asset.assetId} asset={asset} index={index} messageId={messageId}/>)}</div></>;
 }
 const ArtifactsContext=createContext<{files:WebArtifact[];selectedId?:string;open:(file:CanvasArtifact,trigger?:HTMLElement,annotation?:{key:string;id:string})=>void}>({files:[],open:()=>{}});
@@ -640,7 +670,7 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
   function dismissQuote(returnToInput=false){
     const trigger=quoteEditorRef.current?.trigger;quoteEditorRef.current=null;setQuoteEditor(null);
     if(!returnToInput&&trigger?.isConnected)trigger.focus({preventScroll:true});
-    else focusInput();
+    else if(!mobileView)focusInput();
   }
   function appendQuote(quote:MessageQuote){if(!canQuoteMessage())return;const next=[...quotesRef.current,{...quote,annotation:''}];try{checkQuotes(next);replaceQuotes(next);}catch(error){setDraftNotice((error as Error).message);}}
   function openQuote(snapshot:SourceQuoteSelection,trigger?:HTMLElement){
@@ -666,7 +696,7 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
     if(editor.existing&&!quotesRef.current.some(q=>q.draftId===editor.draftId)){dismissQuote();return;}
     const value={...editor.quote,annotation:editor.annotation,draftId:editor.draftId};
     const next=editor.existing?quotesRef.current.map(q=>q.draftId===editor.draftId?value:q):[...quotesRef.current,value];
-    try{checkQuotes(next);replaceQuotes(next);dismissQuote(true);setDraftNotice('');}catch(error){const next={...editor,error:(error as Error).message};quoteEditorRef.current=next;setQuoteEditor(next);}
+    try{checkQuotes(next);replaceQuotes(next);dismissQuote(!mobileView);setDraftNotice('');}catch(error){const next={...editor,error:(error as Error).message};quoteEditorRef.current=next;setQuoteEditor(next);}
   }
   const restored = useRef(false), submitting = useRef(false),pendingRef=useRef<UnconfirmedInput[]>([]);
   const sending=useRef(new Set<UnconfirmedInput>()),reconciled=useRef(new WeakSet<UnconfirmedInput>());
@@ -763,10 +793,12 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
     const refs=referencesOf(input);
     const fileSourceError=rejectedFileSource(error);
     const textError=fileSourceError&&refs.some(ref=>ref.kind==='text');
+    const hasAnnotatedImage=refs.some(ref=>ref.kind==='image'||ref.kind==='web'&&ref.annotations.some(note=>note.screenshot));
+    const imageError=hasAnnotatedImage&&(fileSourceError||['preview_image_missing','invalid_attachments','media_derivative_missing'].includes(error));
     if(item.taskScope){
       // Only a confirmed rejection unlocks the original editable snapshot.
       if(!pendingRef.current.includes(item))return;
-      if(!textError&&!['task_reference_stale','task_reference_scope_denied','request_too_large','quote_source_mismatch','invalid_quote','invalid_attachments','invalid_message',
+      if(!textError&&!imageError&&!['task_reference_stale','task_reference_scope_denied','request_too_large','quote_source_mismatch','invalid_quote','invalid_attachments','invalid_message',
         'invalid_resource_reference','preview_source_mismatch','media_scope_denied','media_asset_not_found','media_not_ready','service_not_ready','history_epoch_changed','queue_thread_conflict','service_generation_changed'].includes(error)){
         onScopedReceipt?.({state:'pending',input,code:error||'unconfirmed'});return;
       }
@@ -776,7 +808,6 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
     }
     const localImage=refs.some(ref=>ref.kind==='image'&&ref.source.kind==='message-file');
     const localFileError=localImage&&fileSourceError;
-    const imageError=(localImage||refs.some(isDraftImageReference))&&['preview_source_mismatch','preview_image_missing','invalid_resource_reference','invalid_attachments','media_scope_denied','media_asset_not_found','media_not_ready','media_derivative_missing'].includes(error);
     const staleTask=error==='task_reference_stale'||error==='task_reference_scope_denied';
     const staleSchedule=error==='schedule_reference_unavailable'||error==='invalid_schedule_reference';
     const rejectedResume=!!item.pauseId&&(item.resumeRejected||['main_pause_conflict','main_pause_stopping','main_engine_unavailable',
@@ -1105,13 +1136,60 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
     const input=prepareMessage(text,protocolQuotes(quotesRef.current),undefined,()=>draftRequest.current,[...assets,...originals],undefined,refs);
     if(new TextEncoder().encode(JSON.stringify(input)).length>96*1024)throw Error('整条消息超过96KiB，请缩短引用或减少内容后保存；原输入已保留。');
   }
+  const {openDraftImage}=useContext(BrowserPreviewContext);
+  const draftImageBlocked=useRef(false);
+  draftImageBlocked.current=blocked;
+  function previewDraftImage(attachment:HomerAttachment,reference?:Extract<ResourceReference,{kind:'image'}>,focusAnnotation?:string,trigger?:HTMLElement){
+    const asset=attachmentAsset(attachment);
+    if(!asset||asset.kind!=='image'||!openDraftImage||answerRef.current||screenshotRef.current)return;
+    const scope=screenshotScope(),image={assetId:asset.assetId,revision:asset.revision};
+    const attached=()=>!screenshotCurrent(scope)?undefined:(aui.composer().getState().attachments as readonly HomerAttachment[]).find(item=>{
+      const current=attachmentAsset(item);
+      return item.id===attachment.id&&current?.assetId===image.assetId&&current.revision===image.revision;
+    });
+    const referenceFor=()=>referencesOf(annotationDraft.read()).find((item):item is Extract<ResourceReference,{kind:'image'}>=>
+      item.kind==='image'&&item.image.assetId===image.assetId&&item.image.revision===image.revision);
+    openDraftImage({kind:'draft-image',id:JSON.stringify(['draft-image',scope.requestId,image.assetId,image.revision]),title:attachment.name,
+      draft:reference&&{width:reference.width,height:reference.height,notes:imageNotes(reference),highlight:focusAnnotation},
+      read:signal=>{
+        const item=attached();
+        if(!item)throw Error('原图不可用。');
+        return readDraftAttachmentImage(item,signal);
+      },
+      save:async(annotations,size,current)=>{
+        const canFocus=()=>screenshotCurrent(scope)&&scopeCurrent()&&!draftImageBlocked.current
+          &&!quoteEditorRef.current&&!screenshotRef.current&&!answerRef.current;
+        if(!current()||!attached()||draftImageBlocked.current||uploadingRef.current||annotationDraft.read().frozen)
+          throw Error('当前草稿或原图已变化，请重新打开。');
+        const previous=referenceFor();
+        if(previous&&!isDraftImageReference(previous)&&!annotations.length){
+          await addReference({kind:'image',source:previous.source,...size,annotations},undefined,current);
+          return;
+        }
+        const ax=previous&&isDraftImageReference(previous)?previous.ax:undefined;
+        const next=annotations.length||ax?parseResourceReference({kind:'image',source:previous?.source??{kind:'draft-image'},image,...size,annotations,ax}):undefined;
+        const replace=(refs:ResourceReference[])=>{
+          const position=previous?refs.findIndex(item=>referenceKey(item)===referenceKey(previous)):-1;
+          if(position<0)return next?[...refs,next]:refs;
+          return next?refs.map((item,index)=>index===position?next:item):refs.filter((_,index)=>index!==position);
+        };
+        checkCandidate(replace(annotationValidationReferences(annotationDraft.read())),[image]);
+        annotationDraft.replace(replace(referencesOf(annotationDraft.read())));
+        setDraftNotice('');
+        return mobileView?undefined:{current:canFocus,focus:()=>requestAnimationFrame(()=>{
+          if(document.hasFocus()&&canFocus())focusInput();
+        })};
+      }},trigger);
+  }
   function openScreenshot(reference:DraftImageReference,focusAnnotation?:string){
     if(blocked||uploadingRef.current||answerRef.current||screenshotRef.current||quoteEditorRef.current)return;
     const attachment=(aui.composer().getState().attachments as readonly HomerAttachment[]).find(item=>{
       const asset=attachmentAsset(item);return asset?.assetId===reference.image.assetId&&asset.revision===reference.image.revision;
     });
     if(!attachment){setDraftNotice('找不到这张截图的草稿附件。');return;}
-    setScreenshot({scope:screenshotScope(),file:attachment.file,width:reference.width,height:reference.height,ax:reference.ax,reference,attachment,focusAnnotation});
+    if(openDraftImage){previewDraftImage(attachment,reference,focusAnnotation);return;}
+    const returnFocusTo=document.activeElement?.closest<HTMLElement>('.composer-reference-strip button')??undefined;
+    setScreenshot({scope:screenshotScope(),file:attachment.file,width:reference.width,height:reference.height,ax:reference.ax,reference,attachment,focusAnnotation,returnFocusTo});
   }
   function readCaptureDraft(){
     const composer=composerRuntime.getState();
@@ -1120,7 +1198,7 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
   async function finishScreenshot(editor:ScreenshotEdit,annotations:PreviewImageAnnotation[],ax?:WindowAXNode[],approved?:ReturnType<typeof readCaptureDraft>){
     const current=()=>screenshotRef.current===editor&&screenshotCurrent(editor.scope);
     if(!current()||blocked||uploadingRef.current)throw Error('当前草稿不可用，请核对后重试。');
-    const close=()=>{if(screenshotRef.current===editor){setScreenshot(null);focusInput();}};
+    const close=()=>{if(screenshotRef.current===editor){setScreenshot(null);if(!mobileView)focusInput();}};
     const updatedReferences=(image:AttachmentRef)=>{
       const {width,height}=editor;
       const next=annotations.length||ax?parseResourceReference({kind:'image',source:{kind:'draft-image'},image,width,height,annotations,ax}):undefined;
@@ -1180,7 +1258,7 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
     editor.cancelled=true;
     if(uploadingRef.current)return;
     if(editor.upload?.homer.attempted){await finishScreenshot(editor,[]);return;}
-    if(screenshotRef.current===editor){setScreenshot(null);focusInput();}
+    if(screenshotRef.current===editor){setScreenshot(null);if(!mobileView)focusInput();}
   }
   async function selectAttachments(files?:File[]){
     const desktop=window.homerDesktopFiles;
@@ -1394,7 +1472,7 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
   }
   async function removeComposerNote(reference:PreviewRequest|ResourceReference,id:string){
     if(reference.kind==='web'&&(uploading||uploadingRef.current))throw Error('附件正在处理，请稍后重试。');
-    if(reference.kind==='image'&&reference.source.kind==='message-file'&&(reference.annotations?.length??1)===1){
+    if(reference.kind==='image'&&!isDraftImageReference(reference)&&(reference.annotations?.length??1)===1){
       await addReference({kind:'image',source:reference.source,width:reference.width,height:reference.height,annotations:[]});
     }else{
       const before=referencesOf(annotationDraft.read());
@@ -1407,7 +1485,7 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
     if(restoring||scopedPending||answerRef.current||!state.features?.previewReferenceCollections)throw Error('请先返回普通输入，或刷新支持批注集合的界面。');
     if(state.features?.previewReferenceCollections!==2&&quotesRef.current.length)throw Error('请先移除当前消息引用，再保存成果批注。');
     const requestId=draftRequest.current,epoch=annotationDraft.read().epoch;
-    const current=()=>composerMounted.current&&isCurrent()&&requestId===draftRequest.current&&epoch===annotationDraft.read().epoch&&!answerRef.current;
+    const current=()=>composerMounted.current&&isCurrent()&&requestId===draftRequest.current&&epoch===annotationDraft.read().epoch&&!annotationDraft.read().frozen&&!answerRef.current;
     if(!current())throw Error('来源或草稿已变化，请重新保存。');
     const key=referenceKey(reference);
     function merged(next:ResourceReference|undefined,validation=false){return [...(validation?annotationValidationReferences(annotationDraft.read()):referencesOf(annotationDraft.read())).filter(r=>referenceKey(r)!==key),...(next?[next]:[])].sort((a,b)=>{
@@ -1423,7 +1501,7 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
         setDraftNotice(failed?'批注已保存，截图未附上。':'');
       };
       checkCandidate(merged(parseResourceReference(reference)));
-      if(uploadIssue([file])){commit(reference,true);return;}
+      if(uploadIssue([file])){commit(reference,true);return true;}
       uploadingRef.current=true;setUploading(true);
       let staged:HomerAttachment|undefined;
       try{
@@ -1444,12 +1522,12 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
         if(staged)await detachWebScreenshot(staged);
         commit(reference,true);
       }finally{uploadingRef.current=false;setUploading(false);}
-      return;
+      return true;
     }
     if(!current())throw Error('页面或草稿已变化，输入已保留，请重新保存。');
     let next:ResourceReference|undefined;
     if(reference.annotations?.length===0){
-      if(reference.kind==='image'&&reference.source.kind==='message-file'){
+      if(reference.kind==='image'){
         if(uploadingRef.current)throw Error('图片附件正在处理，请稍后重试。');
         const refs=referencesOf(annotationDraft.read());
         const saved=refs.find(r=>referenceKey(r)===key);
@@ -1467,43 +1545,66 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
       const before=referencesOf(annotationDraft.read()),next=merged(undefined);
       const metadata={...annotationDraft.read().htmlMetadata};delete metadata[key];annotationDraft.replace(next,metadata);
       if(reference.kind==='web')releaseWebScreenshots(before,next);
-      return;
+      return false;
     }
     if(reference.kind==='image'){
       if(!file)throw Error('图片来源已失效，请重新打开成果。');
       const previous=referencesOf(annotationDraft.read()).find(r=>referenceKey(r)===key);
-      const asset=previous?.kind==='image'?previous.image:annotationDraft.read().imageAssets?.[key]??attachmentOwner.asset(file);
-      // Validate the full candidate before preparing its original image. This
-      // temporary identity never enters the draft, wire or attachment adapter.
+      const asset=previous?.kind==='image'?previous.image:annotationDraft.read().imageAssets?.[key];
       const candidate=parseResourceReference({...reference,image:asset??{assetId:'asset-00000000-0000-4000-8000-000000000000',revision:1}});
-      const candidates=merged(candidate,true);
-      checkCandidate(candidates);
-      let local:MediaView|undefined;
-      if(!asset&&reference.source.kind==='message-file'&&!reference.source.resource&&window.homerDesktopFiles){
-        const response=await fetch('/api/uploads/local-image',{method:'POST',headers:{'Content-Type':'application/json'},
-          body:JSON.stringify({threadId:state.threadId,requestId,source:reference.source})});
-        const result=await response.json();
-        if(!response.ok)throw Error(result.error??'preview_image_missing');
-        if(!current())throw Error('草稿或批注已变化，未写回旧编辑，请重新保存。');
-        local=result;
-        await aui.composer().addAttachment(attachmentOwner.restore(local!));
-      }else if(!asset){if(uploadingRef.current)throw Error('原图正在准备，请稍后重试保存。');const issue=uploadIssue([file]);if(issue)throw Error(issue);annotationDraft.prepareImage(reference);await uploadFiles([file]);
-        if(!composerMounted.current||requestId!==draftRequest.current||epoch!==annotationDraft.read().epoch)throw Error('原草稿已经结束，未写回旧批注。');
-        if(!annotationDraft.read().preparingImages?.[key])return;
+      checkCandidate(merged(candidate,true));
+      if(asset)next={...reference,image:asset};
+      else{
+        if(uploadingRef.current)throw Error('原图正在准备，请稍后重试保存。');
+        const local=reference.source.kind==='message-file'&&!reference.source.resource&&!!window.homerDesktopFiles;
+        if(!local){const issue=uploadIssue([file]);if(issue)throw Error(issue);}
+        uploadingRef.current=true;setUploading(true);
+        let staged:HomerAttachment|undefined,original=file,joining=false;
+        try{
+          if(local){
+            const response=await fetch('/api/uploads/local-image',{method:'POST',headers:{'Content-Type':'application/json'},
+              body:JSON.stringify({threadId:state.threadId,requestId,source:reference.source})});
+            const result=await response.json();
+            if(!response.ok)throw Error(result.error??'preview_image_missing');
+            if(!current()){
+              await post('/api/uploads/discard',{threadId:state.threadId,requestId,assetId:result.assetId,revision:result.revision});
+              throw Error('草稿或批注已变化，原图未加入草稿。');
+            }
+            original=attachmentOwner.restore(result);
+          }
+          for await(const item of attachmentOwner.add({file:original}))staged=item;
+          if(!current())throw Error('草稿或批注已变化，原图未加入草稿。');
+          const ready=staged&&attachmentAsset(staged);
+          if(!ready)throw Error('原图上传尚未确认，请重试上传后保存。');
+          const saved={...reference,image:{assetId:ready.assetId,revision:ready.revision}};
+          checkCandidate(merged(saved,true));
+          joining=true;
+          await aui.composer().addAttachment(original);
+          if(!current())throw Error('草稿或批注已变化，原图未加入草稿。');
+          checkCandidate(merged(saved,true));
+          annotationDraft.confirmImage(key,saved.image,saved);setDraftNotice('');return true;
+        }catch(error){
+          if(staged&&(!current()||joining||local)){
+            const attached=aui.composer().getState().attachments.find(item=>item.id===staged?.id);
+            if(attached)await aui.composer().attachment({id:attached.id}).remove();
+            else await attachmentOwner.remove(staged);
+          }
+          throw error;
+        }finally{uploadingRef.current=false;if(composerMounted.current)setUploading(false);}
       }
-      if(!current())throw Error('草稿或批注已变化，未写回旧编辑，请重新保存。');
-      const confirmed=asset??local??attachmentOwner.asset(file);
-      if(!confirmed)throw Error('原图上传尚未确认，请重试上传后保存。');
-      next={...reference,image:{assetId:confirmed.assetId,revision:confirmed.revision}};
     }else next=reference;
     next=parseResourceReference(next);
     if(!current())throw Error('草稿或来源已变化，请重新保存。');
     checkCandidate(merged(next,true));
+    if(next.kind==='image'&&!isDraftImageReference(next)){
+      annotationDraft.confirmImage(key,next.image,next);setDraftNotice('');return true;
+    }
     const refs=merged(next).map(parseResourceReference);
     const metadata={...annotationDraft.read().htmlMetadata};if(htmlNotes)metadata[key]=Object.fromEntries(htmlNotes.map(({id,isFixed,selectedText,isMultiSelect,elementBoundingBoxes})=>[id,{isFixed,selectedText,isMultiSelect,elementBoundingBoxes}]));
     const before=referencesOf(annotationDraft.read());
     annotationDraft.replace(refs,metadata);setDraftNotice('');
     if(reference.kind==='web')releaseWebScreenshots(before,refs);
+    return true;
   }
   useLayoutEffect(()=>{
     bindFeedback(closeSettings=>{
@@ -1541,7 +1642,12 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
       revealInput?.();
     });
     focusInput(true);
-  },add:addReference,canQuote:canQuoteMessage,appendQuote,openQuote,quoteNotice:setQuoteNotice});return()=>bindPreview(null);});
+  },add:addReference,annotationFocusScope:()=>{
+    const requestId=draftRequest.current,epoch=annotationDraft.read().epoch;
+    return ()=>scopeCurrent()&&draftRequest.current===requestId&&annotationDraft.read().epoch===epoch
+      &&!quoteEditorRef.current&&!screenshotRef.current&&!answerRef.current
+      &&!!composerBody.current?.querySelector('.composer-input [contenteditable="true"], .composer-input[contenteditable="true"]');
+  },canQuote:canQuoteMessage,appendQuote,openQuote,quoteNotice:setQuoteNotice});return()=>bindPreview(null);});
   const [quoteNotice,setQuoteNotice]=useState('');
   const intentReference=answerEditing?undefined:resourceReference;
   const accountRequired=!mobileView&&!!window.homerDesktopAccount&&state.upgrade.phase==='management'&&state.upgrade.code==='desktop_account_required';
@@ -1564,7 +1670,11 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
   const pendingContinue=mainControl&&pending.find(item=>item.pauseId&&!sending.current.has(item)&&(item.resumeRejected||!reconciled.current.has(item)));
   return <div className="composer-area" ref={composerBody}>
     {screenshot&&!screenshot.joining&&<ScreenshotDialog file={screenshot.file} attachment={screenshot.attachment} annotations={screenshot.reference?.annotations??screenshot.annotations} ax={screenshot.ax} focusAnnotation={screenshot.focusAnnotation} initialError={screenshot.error}
-      onDone={(notes,ax)=>finishScreenshot(screenshot,notes,ax)} onCancel={()=>cancelScreenshot(screenshot)} focusInput={focusInput}/>}
+      onDone={(notes,ax)=>finishScreenshot(screenshot,notes,ax)} onCancel={()=>cancelScreenshot(screenshot)} focusInput={mobileView?undefined:focusInput} returnFocusTo={mobileView?()=>{
+        const trigger=screenshot.returnFocusTo;
+        return trigger?.isConnected&&trigger.getClientRects().length&&!trigger.matches(':disabled,[aria-disabled="true"]')
+          ?trigger:composerBody.current?.querySelector<HTMLElement>('.composer-reference-strip')??false;
+      }:undefined}/>}
     {!boundTask&&(connected&&window.homerDesktopAccount||state.modelFailure)&&<ModelFailureNotice key={state.threadId} failure={state.modelFailure} onAccount={onAccount} onDismiss={focusInput}/>}
     <Popover.Root open={!!quoteEditor} onOpenChange={(open,details)=>{
       if(open||!quoteEditorRef.current)return;
@@ -1606,8 +1716,9 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
       }}/>);});
       draftAttachments.forEach((attachment,index)=>{
         const asset=attachmentAsset(attachment),key=contextKey('attachment',asset?.assetId??attachment.id);
-        const reference=savedReferences.filter(isDraftImageReference).find(ref=>ref.image.assetId===asset?.assetId&&ref.image.revision===asset.revision);
-        items.set(key,<HomerAttachmentByIndex key={key} index={index} edit={reference?()=>openScreenshot(reference):undefined}
+        const reference=savedReferences.find((ref):ref is Extract<ResourceReference,{kind:'image'}>=>
+          ref.kind==='image'&&ref.image.assetId===asset?.assetId&&ref.image.revision===asset.revision);
+        items.set(key,<HomerAttachmentByIndex key={key} index={index} edit={asset?.kind==='image'&&openDraftImage?trigger=>previewDraftImage(attachment,reference,undefined,trigger):reference&&isDraftImageReference(reference)?()=>openScreenshot(reference):undefined}
           annotationCount={asset=>savedReferences.filter(r=>r.kind==='image'&&r.image.assetId===asset.assetId&&r.image.revision===asset.revision).reduce((count,r)=>count+(r.annotations?.length??1),0)} blocked={blocked} busy={uploading} removing={attachmentRemoval} removed={id=>{contextOrder.current.remove(contextKey('attachment',id));focusInput();}}/>);
       });
       const ordered=contextOrder.current.snapshot().flatMap(key=>{const item=items.get(key);if(!item)return [];items.delete(key);return [item];});
@@ -2021,12 +2132,41 @@ function HomerApp() {
     if(canvasOpen&&page.threadId===state.threadId&&activeBrowser?.id===page.id)
       openDocumentLink(page.source,href,async()=> (await window.homerBrowserPreview?.list(page.threadId))?.some(item=>item.id===page.id&&item.document===page.document&&item.control==='user')===true,page);
   }),[state.threadId,previewTabs,canvasOpen]);
-  const addPreviewReference=useCallback(async(reference:PreviewRequest,file?:File,isCurrent:()=>boolean=()=>true,htmlNotes?:import('./vendor/agentation-3.1.2/index.mjs').Annotation[],capture?:BrowserCaptureRegion)=>{
-    if(!previewComposer.current)throw Error('输入框尚未就绪，请重试。');
-    const generation=previewScope.current.generation;
-    const current=()=>generation===previewScope.current.generation&&isCurrent();
-    await previewComposer.current.add(reference,file,current,htmlNotes,capture);
+  const previewFocusGesture=useRef(0);
+  useEffect(()=>{
+    if(mobileView)return;
+    const changed=(event:Event)=>{if(!(event instanceof KeyboardEvent&&event.repeat))previewFocusGesture.current++;};
+    document.addEventListener('pointerdown',changed,true);
+    document.addEventListener('keydown',changed,true);
+    const off=window.homerBrowserPreview?.onNativePointer?.(()=>{previewFocusGesture.current++;});
+    return ()=>{
+      document.removeEventListener('pointerdown',changed,true);
+      document.removeEventListener('keydown',changed,true);
+      off?.();
+    };
   },[]);
+  const addPreviewReference:SavePreviewReference=async(reference,file,isCurrent=()=>true,htmlNotes,capture)=>{
+    const composer=previewComposer.current;
+    if(!composer)throw Error('输入框尚未就绪，请重试。');
+    const generation=previewScope.current.generation,gesture=previewFocusGesture.current;
+    const draftIsCurrent=composer.annotationFocusScope(),startingFocus=document.activeElement;
+    const saved=await composer.add(reference,file,()=>generation===previewScope.current.generation&&isCurrent(),htmlNotes,capture);
+    if(!saved||mobileView)return;
+    const current=()=>{
+      const active=document.activeElement;
+      return generation===previewScope.current.generation&&gesture===previewFocusGesture.current&&draftIsCurrent()
+        &&(active===startingFocus||active===document.body||!!active?.closest('#canvas-panel'))
+        &&![...document.querySelectorAll('[role="dialog"],[role="alertdialog"]')].some(dialog=>!dialog.closest('#canvas-panel')&&dialog.getClientRects().length>0);
+    };
+    return {current,focus:()=>requestAnimationFrame(()=>{
+      if(!document.hasFocus()||!current())return;
+      if(document.querySelector('#canvas-panel[aria-modal="true"]')){
+        canvasTrigger.current=null;
+        flushSync(closeCanvas);
+      }
+      focusEditor.current?.();
+    })};
+  };
   const latestElicitations=useRef<WebState['elicitationInteractions']>(undefined);
   const [elicitationReceipt,setElicitationReceipt]=useState<{id:string;text:string}>();
   const nativeElicitationReceipt=!elicitationReceipt||elicitationReceipt.id===state.elicitationReceipt?.id?state.elicitationReceipt:undefined;
@@ -2665,14 +2805,18 @@ function HomerApp() {
   });
   const artifacts=state.artifacts??[];
   const closeCanvas=()=>{
-    updatePreviewScope(false,activePreviewTab?.id??null);setAnnotationFocus(undefined);captureAnchor();setCanvasOpen(false);
+    const tabs=previewTabs.tabs.filter(tab=>!('kind'in tab)||tab.kind!=='draft-image');
+    const draftTab=activePreviewTab&&'kind'in activePreviewTab&&activePreviewTab.kind==='draft-image'?activePreviewTab:undefined;
+    const activeId=draftTab?(draftTab.returnTo??tabs.at(-1)?.id??null):activePreviewTab?.id??null;
+    if(tabs.length!==previewTabs.tabs.length)setPreviewTabs(old=>({...old,tabs,activeId}));
+    updatePreviewScope(false,activeId);setAnnotationFocus(undefined);captureAnchor();setCanvasOpen(false);
   };
   const selectArtifact=(id:string)=>{
     const tab=previewTabs.tabs.find(tab=>tab.id===id);if(!tab||id===previewTabs.activeId)return;
     updatePreviewScope(true,id);canvasTrigger.current=tab.trigger??null;setAnnotationFocus(undefined);
     setPreviewTabs(old=>({...old,activeId:id}));
   };
-  const closeArtifact=async(id:string)=>{
+  const closeArtifact=async(id:string,handoff?:PreviewSaveHandoff)=>{
     const tab=previewTabs.tabs.find(tab=>tab.id===id);
     const page=tab&&'kind'in tab&&tab.kind==='browser'?tab.page:tab&&!('kind'in tab)&&!tab.resource?browser.pages.find(p=>!p.resource&&p.source.kind==='attachment'&&p.source.assetId===tab.assetId&&p.source.revision===tab.revision):undefined;
     if(page&&id===previewTabs.activeId)previewScope.current.generation++;
@@ -2684,13 +2828,17 @@ function HomerApp() {
       return {...old,tabs,activeId:id===old.activeId?(tabs.find(tab=>tab.id===old.tabs[at]?.returnTo)??tabs[Math.min(at,tabs.length-1)])?.id??null:old.activeId};
     };
     const {tabs,activeId}=remove(previewTabs);if(tabs===previewTabs.tabs)return;
+    const returnsFocus=handoff?.current()===true;
+    const closeForFocus=returnsFocus&&narrowPreview&&!tab?.returnTo;
     if(id===previewTabs.activeId&&scope===previewScope.current.generation){
-      updatePreviewScope(tabs.length>0,activeId);setAnnotationFocus(undefined);
-      if(activeId)canvasTrigger.current=tabs.find(tab=>tab.id===activeId)?.trigger??null;
-      else{captureAnchor();setCanvasOpen(false);}
+      updatePreviewScope(tabs.length>0&&!closeForFocus,activeId);setAnnotationFocus(undefined);
+      if(handoff)canvasTrigger.current=null;
+      else if(activeId)canvasTrigger.current=tabs.find(tab=>tab.id===activeId)?.trigger??null;
+      if(!activeId||closeForFocus){captureAnchor();setCanvasOpen(false);}
     }
     if(tab&&'kind'in tab&&tab.kind==='task')taskViews.current.delete(JSON.stringify([state.history?.readEpoch,tab.task.id]));
     setPreviewTabs(remove);
+    if(returnsFocus)handoff?.focus();
   };
   function claimPreviewOpen(){
     const generation=++previewScope.current.generation,scope=positionScope();
@@ -2749,7 +2897,7 @@ function HomerApp() {
   }
   const openArtifact=(input:CanvasArtifact,trigger?:HTMLElement,annotation?:{key:string;id:string;history?:PreviewRequest},fixedText=false)=>{
     const {kind:_kind,...file}=input as CanvasArtifact&{kind?:'attachment'};
-    const destination=window.homerBrowserPreview&&!mobileView&&!fixedText&&!file.sourceView?artifactOriginal(file):undefined;
+    const destination=window.homerBrowserPreview&&!mobileView&&!fixedText&&!file.sourceView&&!file.imageHistory?artifactOriginal(file):undefined;
     if(destination){
       openLocalFile(file.messageId,destination,file.title,trigger,annotation);
       return;
@@ -2767,12 +2915,12 @@ function HomerApp() {
     }
     claimPreviewOpen();
     setAnnotationFocus(annotation?{...annotation,nonce:crypto.randomUUID()}:undefined);
-    if(canvasOpen&&canvasArtifact?.id===file.id&&canvasArtifact.sourceView===file.sourceView)return;
+    if(canvasOpen&&canvasArtifact?.id===file.id&&canvasArtifact.sourceView===file.sourceView&&!file.imageHistory&&!canvasArtifact.imageHistory)return;
     if(!canvasOpen)captureAnchor();
     updatePreviewScope(true,file.id);
     setPreviewTabs(old=>{
       const existing=old.tabs.some(tab=>tab.id===file.id);
-      return {...old,tabs:existing?old.tabs.map(tab=>tab.id===file.id?{...tab,sourceView:file.sourceView,nativeSource:file.nativeSource,trigger:origin,returnTo}:tab):[...old.tabs,{...file,trigger:origin,returnTo}],activeId:file.id};
+      return {...old,tabs:existing?old.tabs.map(tab=>tab.id===file.id?{...tab,sourceView:file.sourceView,nativeSource:file.nativeSource,imageHistory:file.imageHistory,trigger:origin,returnTo}:tab):[...old.tabs,{...file,trigger:origin,returnTo}],activeId:file.id};
     });setCanvasOpen(true);
   };
   function showBrowser(page:BrowserPage,focus?:{key:string;id:string;history?:PreviewRequest},keepFileTab=false,returnTo?:string,trigger?:HTMLElement){
@@ -2790,14 +2938,14 @@ function HomerApp() {
       return {...old,tabs:tabs.some(tab=>tab.id===id)?tabs.map(tab=>tab.id===id&&(trigger||returnTo)?{...tab,...(trigger?{trigger,returnTo}:{returnTo})}:tab):[...tabs,{kind:'browser',id,title:page.title,page,trigger,returnTo}],activeId:id};
     });setCanvasOpen(true);
   }
-  function openLocalFile(messageId:string,destination:string,title:string,trigger?:HTMLElement,annotation?:{key:string;id:string;history?:PreviewRequest},resource?:string,sourceView?:true,nativeSource?:{pageId:string;document:number},navigation?:import('../src/browser-preview').PreviewFileNavigation,provider?:true){
+  function openLocalFile(messageId:string,destination:string,title:string,trigger?:HTMLElement,annotation?:{key:string;id:string;history?:PreviewRequest},resource?:string,sourceView?:true,nativeSource?:{pageId:string;document:number},navigation?:import('../src/browser-preview').PreviewFileNavigation,provider?:true,inlineImage?:true){
     claimPreviewOpen();
-    const id=JSON.stringify(['message-file',messageId,destination,resource]);
+    const id=JSON.stringify(['message-file',messageId,destination,resource,...(inlineImage?['inline-image']:[])]);
     if(trigger)canvasTrigger.current=trigger;
     updatePreviewScope(true,id);setAnnotationFocus(annotation?{...annotation,nonce:crypto.randomUUID()}:undefined);if(!canvasOpen)captureAnchor();
     setPreviewTabs(old=>{
       const existing=old.tabs.find(tab=>tab.id===id);
-      const tab={kind:'message-file' as const,id,title,trigger,sourceView,returnTo:taskOrigin(trigger),messageId,destination,resource,nativeSource,navigation,provider,reload:existing&&'kind'in existing&&existing.kind==='message-file'?existing.reload+1:0};
+      const tab={kind:'message-file' as const,id,title,trigger,sourceView,returnTo:taskOrigin(trigger),messageId,destination,resource,nativeSource,navigation,provider,inlineImage,reload:existing&&'kind'in existing&&existing.kind==='message-file'?existing.reload+1:0};
       return {...old,tabs:existing?old.tabs.map(item=>item.id===id?tab:item):[...old.tabs,tab],activeId:id};
     });setCanvasOpen(true);
   }
@@ -2863,6 +3011,33 @@ function HomerApp() {
       if(claimed())setPageNotice(error.message==='message_file_scope_denied'?'这个文件未单独交付或链接，无法在预览中打开。':'链接无法打开（'+error.message+'）。');
     });
   }
+  function openImageTab(tab:DraftImageTab|Extract<PreviewTab,{kind:'linked-image'}>,trigger?:HTMLElement){
+    const active=trigger??(document.activeElement instanceof HTMLElement?document.activeElement:undefined);
+    const returnTo=taskOrigin(active);
+    claimPreviewOpen();updatePreviewScope(true,tab.id);setAnnotationFocus(undefined);
+    canvasTrigger.current=active??null;
+    if(!canvasOpen)captureAnchor();
+    const source=tab.kind==='draft-image'?{...tab,save:async(...args:Parameters<DraftImageTab['save']>)=>{
+      const generation=previewScope.current.generation,gesture=previewFocusGesture.current;
+      const handoff=await tab.save(...args);
+      if(!handoff)return;
+      const current=()=>previewFocusGesture.current===gesture&&handoff.current();
+      return {current:()=>generation===previewScope.current.generation&&current(),focus:()=>{if(current())handoff.focus();}};
+    }}:tab;
+    setPreviewTabs(old=>({...old,tabs:[...old.tabs.filter(item=>item.id!==tab.id),{...source,trigger:active,returnTo}],activeId:tab.id}));
+    setCanvasOpen(true);
+  }
+  function openLinkedImage(src:string,title:string,trigger:HTMLElement){
+    openImageTab({kind:'linked-image',id:JSON.stringify(['linked-image',src]),title,src},trigger);
+  }
+  function openInlineImage(messageId:string,destination:string,title:string,trigger:HTMLElement){
+    openLocalFile(messageId,destination,title,trigger,undefined,undefined,undefined,undefined,undefined,true,true);
+  }
+  function openImageAttachment(messageId:string,asset:MediaView,trigger:HTMLElement,imageHistory?:ImagePreviewNotes){
+    if(asset.state!=='ready'||asset.kind!=='image'||!asset.sha256){setPageNotice('图片的原件版本不可用。');return;}
+    openArtifact({id:JSON.stringify([messageId,asset.assetId,asset.revision]),messageId,assetId:asset.assetId,revision:asset.revision,
+      sha256:asset.sha256,title:asset.filename,size:asset.size,imageHistory},trigger,undefined,true);
+  }
   function openHtmlAttachment(messageId:string,asset:MediaView,trigger:HTMLElement){
     if(asset.sha256||pairedFile){
       openArtifact({id:JSON.stringify([messageId,asset.assetId,asset.revision]),messageId,assetId:asset.assetId,revision:asset.revision,
@@ -2917,7 +3092,8 @@ function HomerApp() {
     const focus=id===undefined?undefined:{key:referenceKey(reference),id,...(history?{history:reference}:{})};
     if(reference.kind!=='web'&&reference.source.kind==='message-file'){
       const {messageId,destination,title}=reference.source;
-      openLocalFile(messageId,destination,title,trigger,focus,reference.source.resource,reference.kind==='text'?true:undefined);
+      openLocalFile(messageId,destination,title,trigger,focus,reference.source.resource,reference.kind==='text'?true:undefined,
+        undefined,undefined,reference.source.inlineImage,reference.source.inlineImage);
       return;
     }
     if(reference.source.kind==='attachment'){
@@ -2989,7 +3165,7 @@ function HomerApp() {
   },[]);
   useEffect(()=>{if(pairedFile&&state.features?.pairedTransfer===1)probePairedBridge();},[pairedFile,state.features?.pairedTransfer]);
   const pairedTransfer=pairedFile&&nativeFileBridge&&state.features?.pairedTransfer===1;
-  return <FavoritesProvider value={favorites}><BrowserPreviewContext.Provider value={{pairedFile,pairedTransfer,pairedHtmlAvailable:pairedFile&&nativeFileBridge&&state.features?.pairedHtml===1,pairedHtmlReadEpoch:pairedFile&&state.features?.pairedHtml===1?state.history?.readEpoch:undefined,openLink:openBrowserLink,openReference:openBrowserReference,openHtmlAttachment}}><QuoteNavigationContext.Provider value={quote=>locateMessage(quote.messageId,quote.whole===true?undefined:quote)}><TaskReferenceNavigationContext.Provider value={taskId=>setTaskLocation({taskId,threadId:state.threadId,readEpoch:state.history?.readEpoch})}><ScheduleNavigationContext.Provider value={connected?openScheduleDetail:undefined}><ArtifactsContext.Provider value={{files:artifacts,selectedId:canvasOpen?canvasArtifact?.id:undefined,open:openArtifact}}><AssistantRuntimeProvider runtime={runtime}><PreviewActionsContext.Provider value={{canQuote:()=>previewComposer.current?.canQuote()??false,openQuote:(snapshot,trigger)=>previewComposer.current?.openQuote(snapshot,trigger)??false,quoteNotice:message=>previewComposer.current?.quoteNotice(message),appendQuote:quote=>previewComposer.current?.appendQuote(quote)}}>
+  return <FavoritesProvider value={favorites}><BrowserPreviewContext.Provider value={{pairedFile,pairedTransfer,pairedHtmlAvailable:pairedFile&&nativeFileBridge&&state.features?.pairedHtml===1,pairedHtmlReadEpoch:pairedFile&&state.features?.pairedHtml===1?state.history?.readEpoch:undefined,openLink:openBrowserLink,openReference:openBrowserReference,openHtmlAttachment,openImageAttachment,openDraftImage:openImageTab,openLinkedImage,openInlineImage}}><QuoteNavigationContext.Provider value={quote=>locateMessage(quote.messageId,quote.whole===true?undefined:quote)}><TaskReferenceNavigationContext.Provider value={taskId=>setTaskLocation({taskId,threadId:state.threadId,readEpoch:state.history?.readEpoch})}><ScheduleNavigationContext.Provider value={connected?openScheduleDetail:undefined}><ArtifactsContext.Provider value={{files:artifacts,selectedId:canvasOpen?canvasArtifact?.id:undefined,open:openArtifact}}><AssistantRuntimeProvider runtime={runtime}><PreviewActionsContext.Provider value={{canQuote:()=>previewComposer.current?.canQuote()??false,openQuote:(snapshot,trigger)=>previewComposer.current?.openQuote(snapshot,trigger)??false,quoteNotice:message=>previewComposer.current?.quoteNotice(message),appendQuote:quote=>previewComposer.current?.appendQuote(quote)}}>
     <div className={canvasOpen?"app-shell canvas-open":"app-shell"} data-native-titlebar={nativeTitlebar||undefined} data-narrow-preview={narrowPreview||undefined}>
       {featureTour && <DesktopFeatureTour bridge={featureTour}
         ready={accountRequired || (connected && !!state.threadId && state.upgrade.phase === 'running')}
@@ -3091,7 +3267,7 @@ function HomerApp() {
         const composer=previewComposer.current;
         if(!composer)return '暂时无法输入，请稍后重试。';
         return composer.insertScheduleExample(example,narrowPreview?()=>{canvasTrigger.current=null;closeCanvas();}:undefined);
-      }} onReference={value=>{if(previewComposer.current?.selectSchedule(value)&&narrowPreview){canvasTrigger.current=null;closeCanvas();}}}/>:<p role="status" className="schedule-note">{connectionError||"正在连接荷马…"}</p>} artifact={canvasArtifact} onSelectArtifact={selectArtifact} onCloseArtifact={closeArtifact} isCurrent={isCurrentPreview} onOpenLink={openDocumentLink} onSourceView={openBrowserSource} onNativeFile={page=>showBrowser(page,annotationFocus,false,activePreviewTab?.returnTo,activePreviewTab?.trigger)} annotationFocus={annotationFocus} onLocationApproval={id=>{if(narrowPreview)closeCanvas();void readActivePage('interactions',activePages.current.interactions.cursor,id).then(found=>{if(found===true)setInteractionFocus(id);else setPageNotice('原请求已处理或失效。');});}} onClose={closeCanvas} returnFocusTo={()=>canvasTrigger.current??false} onReference={addPreviewReference} referencesEnabled={!!state.features?.previewReferenceCollections}/></Panel></>}</Group>
+      }} onReference={value=>{if(previewComposer.current?.selectSchedule(value)&&narrowPreview){canvasTrigger.current=null;closeCanvas();}}}/>:<p role="status" className="schedule-note">{connectionError||"正在连接荷马…"}</p>} artifact={canvasArtifact} onSelectArtifact={selectArtifact} onCloseArtifact={closeArtifact} isCurrent={isCurrentPreview} onOpenLink={openDocumentLink} onSourceView={openBrowserSource} onNativeFile={page=>showBrowser(page,annotationFocus,false,activePreviewTab?.returnTo,activePreviewTab?.trigger)} annotationFocus={annotationFocus} onLocationApproval={id=>{if(narrowPreview)closeCanvas();void readActivePage('interactions',activePages.current.interactions.cursor,id).then(found=>{if(found===true)setInteractionFocus(id);else setPageNotice('原请求已处理或失效。');});}} onClose={closeCanvas} onImageDone={handoff=>{if(handoff)handoff.focus();else closeCanvas();}} returnFocusTo={()=>canvasTrigger.current??false} onReference={addPreviewReference} referencesEnabled={!!state.features?.previewReferenceCollections}/></Panel></>}</Group>
     </div>
     {connected&&state.history&&<ScheduleDetail threadId={state.threadId} readEpoch={state.history.readEpoch} refreshKey={hostStateFrame.current} scheduleId={scheduleSelection?.readEpoch===state.history.readEpoch?scheduleSelection?.id:undefined} onClose={()=>setScheduleSelection(undefined)} finalFocus={()=>scheduleTrigger.current?.isConnected?scheduleTrigger.current:document.querySelector<HTMLElement>('.canvas-tab[aria-selected=true], .header-actions button[aria-label="定时任务"]')}/>}
   </PreviewActionsContext.Provider></AssistantRuntimeProvider></ArtifactsContext.Provider></ScheduleNavigationContext.Provider></TaskReferenceNavigationContext.Provider></QuoteNavigationContext.Provider></BrowserPreviewContext.Provider></FavoritesProvider>;

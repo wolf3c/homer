@@ -1472,19 +1472,18 @@ export class Homer {
       tasks:this.tasks.tasks(),
     };
   }
-  private validateResourceReference(threadId:string,input:ConversationInput,reference:ResourceReference){
+  private validateResourceReference(threadId:string,input:ConversationInput,reference:ResourceReference,dispatch=false){
     if(isDraftImageReference(reference)){
       const {image}=reference;
       if(!input.attachments?.some(ref=>ref.assetId===image.assetId&&ref.revision===image.revision))throw Error('preview_image_missing');
-      this.assertDraftImage(threadId,input.requestId,image);
+      this.validateAnnotationOriginal(image,this.assertDraftImage(threadId,input.requestId,image),dispatch);
       return;
     }
-    if(reference.kind==='web')for(const {screenshot} of reference.annotations){
-      if(!screenshot)continue;
-      if(!input.attachments?.some(ref=>ref.assetId===screenshot.assetId&&ref.revision===screenshot.revision))throw Error('preview_image_missing');
-      this.assertDraftImage(threadId,input.requestId,screenshot);
+    if(reference.kind==='web'&&!dispatch)for(const {screenshot} of reference.annotations){
+      if(screenshot)this.validateWebScreenshot(threadId,input,screenshot,false);
     }
-    const file=this.validateBrowserSource(threadId,reference.source,reference.kind!=='image');
+    const file=this.validateBrowserSource(threadId,reference.source,reference.kind!=='image',
+      reference.kind==='image'&&reference.source.kind==='attachment');
     if(!file)return;
     if(reference.kind==='text'){
       const bytes=Buffer.from(file.data,'base64'),mime=file.mime.split(';')[0]!.trim().toLowerCase();
@@ -1515,9 +1514,8 @@ export class Homer {
       if(!ref)throw Error('preview_image_missing');
       const image=this.media.asset(ref);
       if(image.kind!=='image'||image.hash!==file.sha256)throw Error('preview_source_mismatch');
-      if(reference.annotations){
-        if(image.bindingId!=='web:'+threadId)throw Error('media_scope_denied');
-      }
+      if(reference.annotations&&image.bindingId!=='web:'+threadId)throw Error('media_scope_denied');
+      this.validateAnnotationOriginal(ref,image,dispatch);
     }else if(!/\.html?$/i.test(file.filename)&&!file.mime.startsWith('text/html'))throw Error('preview_source_mismatch');
   }
   private previewDispatch(threadId:string,input:ConversationInput){
@@ -1527,21 +1525,28 @@ export class Homer {
         ?reference.annotations.flatMap(note=>note.screenshot?[note.screenshot.assetId]:[]):[];
       try{
         if(reference.source.kind==='message-file'){
-          this.resolveMessageFile({threadId,...reference.source});
-          if(reference.kind==='image'){
-            const {sourcePath}=this.media.asset(reference.image);
-            if(sourcePath){
-              let digest:string|undefined;
-              try{
-                digest=createHash('sha256').update(this.readLocalAttachment(sourcePath).bytes).digest('hex');
-              }catch{/* Codex handles unreadable image paths with the original annotation. */}
-              if(digest!==undefined&&digest!==reference.source.sha256)throw Error('preview_source_mismatch');
+          this.resolveMessageFile({threadId,...reference.source},reference.source.inlineImage===true);
+          if(reference.kind==='image')this.validateAnnotationOriginal(reference.image,this.media.asset(reference.image),true);
+        }else this.validateResourceReference(threadId,input,reference,true);
+        let verified=reference,missingScreenshot=false;
+        if(reference.kind==='web'){
+          verified={...reference,annotations:reference.annotations.map(note=>{
+            const {screenshot}=note;
+            if(!screenshot)return note;
+            try{
+              this.validateWebScreenshot(threadId,input,screenshot,true);
+              retained.add(screenshot.assetId);
+              return note;
+            }catch{
+              omitted.add(screenshot.assetId);
+              missingScreenshot=true;
+              return {...note,screenshot:undefined};
             }
-          }
-        }else this.validateResourceReference(threadId,input,reference);
-        for(const id of ids)retained.add(id);
+          })};
+        }else for(const id of ids)retained.add(id);
         return (label:(image:AttachmentRef)=>string)=>
-          (reference.source.kind==='message-file'?'本地文件引用，以下为批注时所见，当前定位需核对。\n':'')+resourceReferenceText(reference,label);
+          (reference.source.kind==='message-file'?'本地文件引用，以下为批注时所见，当前定位需核对。\n':'')+
+          (missingScreenshot?'批注截图不可用，已保留备注。\n':'')+resourceReferenceText(verified,label);
       }catch{
         for(const id of ids)omitted.add(id);
         const comments=reference.annotations?.map(note=>note.comment)??(reference.kind==='image'?[reference.comment]:[]);
@@ -2306,7 +2311,7 @@ export class Homer {
   useLocalAnnotationImage(value:unknown){
     const input=object(value),{threadId,requestId}=this.localDraftScope(input),source=parsePreviewSource(input.source);
     if(source.kind!=='message-file'||source.resource||!source.sha256)throw Error('preview_image_missing');
-    const original=this.resolveMessageFile({threadId,...source});
+    const original=this.resolveMessageFile({threadId,...source},source.inlineImage===true);
     return this.withMessageFilePath(original.path!,path=>this.store.transaction(()=>{
       const view=this.addLocalDraftFile(threadId,requestId,path),asset=this.media.asset(view);
       if(asset.kind!=='image'||asset.hash!==source.sha256)throw Error('preview_source_mismatch');
@@ -2319,6 +2324,23 @@ export class Homer {
     if(!upload)throw Error('media_scope_denied');
     const asset=this.media.asset(ref);
     if(asset.kind!=='image'||asset.requestId!==requestId||asset.bindingId!=='web:'+threadId||asset.hash!==upload.hash)throw Error('media_scope_denied');
+    return asset;
+  }
+  private validateWebScreenshot(threadId:string,input:ConversationInput,screenshot:AttachmentRef,dispatch:boolean){
+    if(!input.attachments?.some(ref=>ref.assetId===screenshot.assetId&&ref.revision===screenshot.revision))throw Error('preview_image_missing');
+    this.validateAnnotationOriginal(screenshot,this.assertDraftImage(threadId,input.requestId,screenshot),dispatch);
+  }
+  private validateAnnotationOriginal(ref:AttachmentRef,{sourcePath,hash}:ReturnType<MediaStore['asset']>,freezeLocal:boolean){
+    if(!sourcePath){this.media.readAttachment(ref);return;}
+    const file=this.readDraftLocalOriginal(sourcePath,hash);
+    if(freezeLocal)this.media.store(ref,file.bytes,file.mime,true);
+  }
+  private readDraftLocalOriginal(path:string,hash:string|null){
+    let file;
+    try{file=this.readLocalAttachment(path);}
+    catch{throw Error('preview_image_missing');}
+    if(createHash('sha256').update(file.bytes).digest('hex')!==hash)throw Error('preview_source_mismatch');
+    return file;
   }
   readDraftImage(value:unknown,desktop=false){
     const input=object(value);
@@ -2326,13 +2348,12 @@ export class Homer {
     if(input.threadId!==this.store.meta('mainThread')||typeof input.requestId!=='string'||! /^[\w:-]{1,100}$/.test(input.requestId)||typeof input.assetId!=='string'||! /^asset-[a-f0-9-]{36}$/.test(input.assetId)||!Number.isSafeInteger(input.revision)||Number(input.revision)<1)throw Error('media_scope_denied');
     if(this.store.db.prepare('SELECT 1 FROM conversation_inputs WHERE requestId=?').get(input.requestId))throw Error('media_scope_denied');
     const ref={assetId:input.assetId,revision:Number(input.revision)};
-    this.assertDraftImage(String(input.threadId),input.requestId,ref);
+    const draftAsset=this.assertDraftImage(String(input.threadId),input.requestId,ref);
     this.media.validate(input.requestId,[ref]);
     this.media.validateAttachments([ref]);
-    const original=this.media.asset(ref).sourcePath;
-    if(original){
+    if(draftAsset.sourcePath){
       if(!desktop)throw Error('media_local_original_requires_desktop');
-      const file=this.readLocalAttachment(original);
+      const file=this.readDraftLocalOriginal(draftAsset.sourcePath,draftAsset.hash);
       return {mime:file.mime,data:file.bytes.toString('base64')};
     }
     const {asset,bytes}=this.media.read(input.requestId,ref);
@@ -2831,7 +2852,7 @@ export class Homer {
         sourceLine:inlineImage?undefined:previewSourceLine(suffix??(process.platform==='win32'?source.target?.suffix:undefined))};
     });
     if(inlineImage&&(!inlineImageMimes.has(result.mime)||this.nativeGeneratedImagePath(source.path!)&&result.mime!=='image/png'))throw Error('file_preview_unsupported');
-    if(!inlineImage&&isPatchFile(result.filename,result.mime.split(';')[0]!))
+    if(inlineImage||isPatchFile(result.filename,result.mime.split(';')[0]!))
       return {...result,sha256:createHash('sha256').update(result.bytes).digest('hex')};
     return result;
   }

@@ -1,11 +1,13 @@
 import {readTestConversation} from './fixtures/read-test-conversation.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {unlinkSync,writeFileSync} from 'node:fs';
+import {readFileSync,rmSync,unlinkSync,writeFileSync} from 'node:fs';
 import {basename,dirname,join} from 'node:path';
 import {pathToFileURL} from 'node:url';
+import {parseResourceReference} from '../src/preview-reference.js';
 import {commitSyntheticMessage} from './fixtures/synthetic-message.js';
-import {fixture} from './fixtures/worker-chat-host.js';
+import {fixture,until} from './fixtures/worker-chat-host.js';
+import {fixture as webFixture} from './web-service-fixture.js';
 
 test('a native final retains its current file link without creating an attachment across restart',async()=>{
   const f=fixture();
@@ -181,22 +183,185 @@ test('dispatch checks the exact local image revision attached to a queued annota
     const resourceReference={kind:'image' as const,source,image,width:4,height:4,annotations:[{id:'note',comment:'Keep the original note',region:{x:1,y:1,width:2,height:2}}]};
     const input={requestId,text:'Review',attachments:[image],resourceReference};
     const project=()=>f.app['previewDispatch'](threadId,input);
-    assert.deepEqual(project().attachments,[image]);
-    assert.match(project().describe[0]!(()=> 'Image #1'),/Image #1/);
-    const originalDescription=project().describe[0]!(()=> 'Image #1');
     writeFileSync(path,Buffer.concat([bytes,Buffer.from('different')]));
     const replaced=project(),description=replaced.describe[0]!(()=> 'Image #1');
     assert.deepEqual(replaced.attachments,[]);
     assert.match(description,/Keep the original note/);
     assert.doesNotMatch(description,/Image #1|region/);
-
     unlinkSync(path);
-    const missing=project();
-    assert.deepEqual(missing.attachments,[image]);
-    assert.equal(f.app.media.originalPath(missing.attachments![0]!),path);
-    assert.equal(missing.describe[0]!(()=> 'Image #1'),originalDescription);
-    assert.deepEqual(f.app['previewDispatch'](threadId,{requestId,text:'Review',attachments:[image]}).attachments,[image]);
+    assert.deepEqual(project().attachments,[]);
+    writeFileSync(path,bytes);
+    assert.deepEqual(project().attachments,[image]);
+    assert.match(project().describe[0]!(()=> 'Image #1'),/Image #1/);
+    unlinkSync(path);
+    assert.deepEqual(readFileSync(f.app.media.originalPath(image)),bytes);
   }finally{await f.close();}
+});
+
+test('selected image annotations verify the original before submission and pin the exact dispatched bytes',async()=>{
+ const f=fixture();
+ try{
+  await f.app.start();
+  const threadId=f.app.store.meta('mainThread')!,requestId='direct-image-notes';
+  const path=join(f.app.config.workspace,'direct.gif');
+  const bytes=Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7','base64');
+  const replacement=Buffer.from(bytes);replacement[13]=15;
+  writeFileSync(path,bytes);
+  const [image]=f.app.selectLocalAttachments({threadId,requestId,paths:[path]});
+  const attachment={assetId:image!.assetId,revision:image!.revision};
+  const scope={threadId,requestId,...attachment};
+  const resourceReference={kind:'image' as const,source:{kind:'draft-image' as const},image:attachment,width:1,height:1,
+   annotations:[{id:'original',region:{x:0,y:0,width:1,height:1},comment:'Keep the source note'}]};
+  const input={requestId,text:'Annotate the original',attachments:[attachment],resourceReferences:[resourceReference]};
+  assert.equal(f.app.readDraftImage(scope,true).data,bytes.toString('base64'));
+  for(const changed of [replacement,undefined]){
+   if(changed)writeFileSync(path,changed);else unlinkSync(path);
+   const code=changed?/preview_source_mismatch/:/preview_image_missing/;
+   assert.throws(()=>f.app.readDraftImage(scope,true),code);
+   assert.throws(()=>f.app.submitMessage(input),code);
+   const projected=f.app['previewDispatch'](threadId,input);
+   assert.deepEqual(projected.attachments,[]);
+   assert.match(projected.describe[0]!(()=> 'Image #1'),/Keep the source note/);
+   assert.equal(f.app.history.inputs(threadId,[requestId]).has(requestId),false);
+  }
+  writeFileSync(path,bytes);
+  f.app.submitMessage(input);
+  await f.app.idle();
+  writeFileSync(path,replacement);
+  assert.deepEqual(readFileSync(f.app.media.originalPath(attachment)),bytes);
+  assert.equal(f.app.media.view(attachment).local,undefined);
+ }finally{await f.close();}
+});
+
+test('annotations on an authorized historical desktop attachment can submit the exact image version',async()=>{
+ const f=fixture();
+ try{
+  await f.app.start();
+  const threadId=f.app.store.meta('mainThread')!,originalRequest='historical-direct-image',requestId='historical-image-annotation';
+  const path=join(f.app.config.workspace,'history.gif');
+  const bytes=Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7','base64');
+  writeFileSync(path,bytes);
+  const [original]=f.app.selectLocalAttachments({threadId,requestId:originalRequest,paths:[path]});
+  f.app.submitMessage({requestId:originalRequest,text:'Share the original',attachments:[original!]});
+  await f.app.idle();
+  const messageId=f.app.history.inputs(threadId,[originalRequest]).get(originalRequest)!.id;
+  const image=await f.app.uploadAttachment({threadId,requestId,uploadId:'feedback-original',filename:'history.gif',data:bytes.toString('base64')});
+  const source={kind:'attachment' as const,messageId,assetId:original!.assetId,revision:original!.revision,sha256:original!.sha256!,title:original!.filename};
+  const reference={kind:'image' as const,source,image,width:1,height:1,annotations:[{id:'history',region:{x:0,y:0,width:1,height:1},comment:'Change the historical image'}]};
+  const input={requestId,text:'New feedback',attachments:[image],resourceReferences:[reference]};
+  assert.throws(()=>f.app.submitMessage({...input,resourceReferences:[{...reference,source:{...source,sha256:'f'.repeat(64)}}]}),/preview_source_mismatch/);
+  f.app.submitMessage(input);
+  await f.app.idle();
+  assert.deepEqual(readFileSync(f.app.media.originalPath(image)),bytes);
+  assert.match(f.inputs.at(-1)!,/Change the historical image/);
+ }finally{await f.close();}
+});
+
+test('managed image annotations reject invalid bytes before acceptance and retain just the note after acceptance',async()=>{
+ const f=webFixture();
+ try{
+  await f.app.start();
+  const threadId=f.app.store.meta('mainThread')!;
+  const bytes=Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7','base64');
+  const replacement=Buffer.from(bytes);replacement[13]=15;
+  const [history]=await f.attach('managed-image-source',[{filename:'original.gif',content:bytes}]);
+  const localPath=join(f.app.config.workspace,'original.gif'),destination=pathToFileURL(localPath).href;
+  f.app.history.record('managed-message-link',threadId,`[Original](<${destination}>)`);
+  const sources=[{kind:'draft-image' as const},history!,
+   {kind:'message-file' as const,messageId:'managed-message-link',destination,title:'original.gif',sha256:history!.sha256}];
+  const hold=f.app.message('stream','hold-managed-images');
+  void hold.catch(()=>{});
+  const main=f.engines.find(engine=>!engine.worker)!;
+  await until(()=>!!main.pending);
+  for(const source of sources)for(const changed of [replacement,undefined]){
+   const requestId=source.kind+'-'+(changed?'changed':'missing');
+   const upload=await f.app.uploadAttachment({threadId,requestId,uploadId:requestId,filename:'feedback.gif',data:bytes.toString('base64')});
+   const image={assetId:upload.assetId,revision:upload.revision};
+   const path=f.app.media.originalPath(image);
+   const invalidate=()=>changed?writeFileSync(path,changed):unlinkSync(path);
+   const input={requestId,text:'Process '+requestId,attachments:[image],resourceReferences:[parseResourceReference({
+    kind:'image',source,image,width:1,height:1,annotations:[{id:'region',comment:'Keep the user note',region:{x:0,y:0,width:1,height:1}}],
+   })]};
+   invalidate();
+   assert.throws(()=>f.app.submitMessage(input),changed?/media_integrity_failed/:/media_file_missing/);
+   assert.equal(f.app.history.inputs(threadId,[requestId]).has(requestId),false);
+   writeFileSync(path,bytes);
+   f.app.submitMessage(input);
+   assert.equal(f.app.history.inputs(threadId,[requestId]).has(requestId),true);
+   invalidate();
+  }
+  main.pending!({status:'completed',text:'Released held request'});
+  await hold;
+  await f.app.idle();
+  assert.equal(f.inputs.length,7);
+  for(const [index,text] of f.inputs.entries()){
+   if(index===0)continue;
+   assert.match(text,/来源不可用/);
+   assert.match(text,/Keep the user note/);
+   assert.doesNotMatch(text,/Image #|"region"/);
+   assert.deepEqual(f.nativeImages[index],[]);
+  }
+ }finally{await f.app.close();rmSync(f.base,{recursive:true,force:true});}
+});
+
+test('web and HTML screenshot failures reject before acceptance and omit only invalid images during dispatch',async()=>{
+ const f=webFixture();
+ try{
+  await f.app.start();
+  const threadId=f.app.store.meta('mainThread')!,url='https://example.com/preview';
+  const html='<html><body>Review this section</body></html>';
+  const [fixed]=await f.attach('html-screenshot-source',[{filename:'review.html',content:html}]);
+  const local={kind:'message-file' as const,messageId:'html-file-source',title:'review.html',
+   destination:pathToFileURL(join(f.app.config.workspace,'review.html')).href,sha256:fixed!.sha256};
+  f.app.history.record(local.messageId,threadId,`[HTML](<${local.destination}>)`);
+  f.app.history.record('web-screenshot-source',threadId,`[Page](${url})`, 'completed',null,'user');
+  const sources=[fixed!,local,{kind:'browser' as const,messageId:'web-screenshot-source',url,title:'Page'}];
+  const bytes=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEElEQVR4nGOI6tkCRwzEcQCU8hmhmgeEcAAAAABJRU5ErkJggg==','base64');
+  const hold=f.app.message('stream','hold-screenshot-queue');
+  void hold.catch(()=>{});
+  const main=f.engines.find(engine=>!engine.worker)!;
+  await until(()=>!!main.pending);
+  const validPaths=[];
+  for(const source of sources){
+   const requestId='screenshot-'+source.kind;
+   const attachments=[];
+   for(const id of ['missing','changed','valid']){
+    const {assetId,revision}=await f.app.uploadAttachment({threadId,requestId,uploadId:requestId+'-'+id,filename:id+'.png',data:bytes.toString('base64')});
+    attachments.push({assetId,revision});
+   }
+   const paths=attachments.map(ref=>f.app.media.originalPath(ref));
+   validPaths.push(paths[2]);
+   const annotations=attachments.map((ref,index)=>({
+    id:'note-'+index,element:'heading',elementPath:'#part-'+index,comment:'Keep screenshot note '+index,x:0,y:0,
+    screenshot:{...ref,width:4,height:4,region:{x:0,y:0,width:1,height:1}},
+   }));
+   const input={requestId,text:'Process '+requestId,attachments,resourceReferences:[{kind:'web' as const,source,annotations}]};
+   unlinkSync(paths[0]!);
+   assert.throws(()=>f.app.submitMessage(input),/media_file_missing/);
+   writeFileSync(paths[0]!,bytes);
+   const replacement=Buffer.from(bytes);replacement[replacement.length-1]=replacement[replacement.length-1]!^1;
+   writeFileSync(paths[1]!,replacement);
+   assert.throws(()=>f.app.submitMessage(input),/media_integrity_failed/);
+   assert.equal(f.app.history.inputs(threadId,[requestId]).has(requestId),false);
+   writeFileSync(paths[1]!,bytes);
+   f.app.submitMessage(input);
+   unlinkSync(paths[0]!);
+   writeFileSync(paths[1]!,replacement);
+  }
+  main.pending!({status:'completed',text:'Released held request'});
+  await hold;await f.app.idle();
+  assert.equal(f.inputs.length,4);
+  for(const [index,text] of f.inputs.slice(1).entries()){
+   assert.match(text,/批注截图不可用/);
+   assert.match(text,/Keep screenshot note 0/);
+   assert.match(text,/Keep screenshot note 1/);
+   assert.match(text,/Keep screenshot note 2/);
+   assert.equal((text.match(/截图附件：Image #1/g)??[]).length,1);
+   assert.doesNotMatch(text,/"number":[12],/);
+   assert.match(text,/"number":3,/);
+   assert.deepEqual(f.nativeImages[index+1],[{path:validPaths[index]}]);
+  }
+ }finally{await f.app.close();rmSync(f.base,{recursive:true,force:true});}
 });
 
 test('channel reads verify the original bytes of confirmed membership audio',async()=>{

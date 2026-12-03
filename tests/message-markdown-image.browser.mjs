@@ -55,6 +55,12 @@ try{
  await unavailable.waitFor();
  assert.ok(await unavailable.evaluate(node=>node.parentElement.getBoundingClientRect().height<40));
  assert.equal(requests.filter(input=>input.inlineImage).length,2);
+ await page.getByRole('button',{name:'预览 设置页',exact:true}).click();
+ const preview=page.locator('#canvas-panel');
+ await preview.locator('img[alt="settings.png"]').waitFor();
+ assert.ok(await preview.getByRole('button',{name:'批注',exact:true}).isEnabled());
+ assert.ok(requests.filter(input=>input.destination===url&&input.inlineImage).length>=2);
+ await preview.getByRole('button',{name:'收起预览'}).click();
  await page.locator('img[alt="公网图"]').scrollIntoViewIfNeeded();
  await page.waitForFunction(()=>document.querySelector('img[alt="公网图"]')?.naturalWidth===4);
  await page.getByRole('link',{name:'普通链接',exact:true}).click();

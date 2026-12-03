@@ -1,6 +1,6 @@
 const{ipcRenderer}=require('electron');
 if(process.isMainFrame)globalThis.homerAnnotationBridge={
- begin:()=>ipcRenderer.invoke('homer:preview:annotation-begin'),
+ begin:save=>ipcRenderer.invoke('homer:preview:annotation-begin',save),
  read:()=>ipcRenderer.invoke('homer:preview:annotation-read'),
  capture:document=>ipcRenderer.invoke('homer:preview:annotation-capture',document),
  save:input=>ipcRenderer.invoke('homer:preview:annotation-save',input),

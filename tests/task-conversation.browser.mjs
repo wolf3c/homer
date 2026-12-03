@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {readFileSync,unlinkSync,writeFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {fixture} from './web-history-followup-fixture.mjs';
 import {isolatedChrome} from './web-history-browser-cdp.mjs';
@@ -77,7 +78,7 @@ try{
    }
    db.prepare('UPDATE conversation_messages SET text=? WHERE id=?').run(Array.from({length:45},(_,i)=>'历史原文第 '+(i+1)+' 段').join('\n\n'),'user-9');
    const file=f.attach('',[{filename:'合成纪要.md',content:'# 合成文件正文'}],{taskId:a,taskVersion:1});
-   let disposition='stale',releaseUpload,releaseDiscard;
+   let disposition='stale',releaseUpload,releaseDiscard,imageRejection;
    const discarded=[];
    const uploaded=[],submitted=[];
    const previousState=f.bridge.history.state;
@@ -85,7 +86,8 @@ try{
    f.bridge.media.upload=async input=>{
     uploaded.push(input);
     await new Promise(resolve=>{releaseUpload=resolve;});
-    const asset=f.mediaOwner.snapshot('upload:'+input.uploadId,{filename:input.filename,kind:'file',mime:'text/plain',bytes:Buffer.from(input.data,'base64')});
+    const image=input.filename.endsWith('.png');
+    const asset=f.mediaOwner.snapshot('upload:'+input.uploadId,{filename:input.filename,kind:image?'image':'file',mime:image?'image/png':'text/plain',bytes:Buffer.from(input.data,'base64')});
     return f.mediaOwner.view(asset);
    };
    f.bridge.media.discard=async input=>{
@@ -99,6 +101,7 @@ try{
    f.bridge.submit=async (input,scope)=>{
     assert.deepEqual(scope,{threadId:thread,readEpoch:'synthetic-browser-epoch'});
     submitted.push(input);
+    if(imageRejection)imageRejection(input);
     if(disposition==='unknown')return {state:'stored'};
     if(disposition==='stale'){disposition='accept';db.prepare('UPDATE tasks SET title=? WHERE id=?').run('合成事项 A 修订',a);throw Error('task_reference_stale');}
     return inputs.accept(input);
@@ -189,6 +192,127 @@ try{
    const focus=async selector=>{await exists(selector);await page.evaluate(`document.querySelector(${JSON.stringify(selector)}).focus()`);};
    const focused=selector=>{expectedFocus=selector;return page.until(`document.activeElement.matches(${JSON.stringify(selector)})`,7000);};
    const closed=()=>page.until(()=>!document.querySelector('#canvas-panel'),7000);
+   if(process.env.HOMER_TASK_IMAGE_DRAFT==='1'){
+    await insert(primary,'主对话合成草稿');
+    await focus(title(messageA));
+    await key('Enter',13);
+    await exists(draft);
+    await insert(draft,'事项 A 草稿');
+    await page.evaluate(()=>{
+     const image=document.createElement('canvas');image.width=240;image.height=120;
+     image.getContext('2d').fillRect(20,20,200,80);
+     const bytes=Uint8Array.from(atob(image.toDataURL().split(',')[1]),char=>char.charCodeAt(0));
+     const input=document.querySelector('.task-conversation input[type=file]'),transfer=new DataTransfer();
+     transfer.items.add(new File([bytes],'事项图片.png',{type:'image/png'}));
+     input.files=transfer.files;input.dispatchEvent(new Event('change',{bubbles:true}));
+    });
+    for(let attempt=0;!releaseUpload&&attempt<70;attempt++)await new Promise(resolve=>setTimeout(resolve,30));
+    assert.ok(releaseUpload);releaseUpload();
+    const taskImage='.task-conversation button.aui-attachment-tile[aria-label*="事项图片.png"]';
+    await page.until(()=>!document.querySelector('.task-conversation .composer-upload-status'),7000);
+    await exists(taskImage);
+    await focus(taskImage);await key('Enter',13);
+    await page.until(()=>document.querySelector('#canvas-panel .image-annotation img')?.naturalWidth===240,7000);
+    await click('#canvas-panel .image-annotation-toggle');
+    const bounds=await page.evaluate(()=>document.querySelector('#canvas-panel .image-annotation img').getBoundingClientRect().toJSON());
+    const p={x:bounds.x+bounds.width*.22,y:bounds.y+bounds.height*.28};
+    await page.command('Input.dispatchMouseEvent',{type:'mousePressed',...p,button:'left',clickCount:1});
+    for(let i=1;i<=5;i++)await page.command('Input.dispatchMouseEvent',{type:'mouseMoved',x:p.x+bounds.width*.45*i/5,y:p.y+bounds.height*.35*i/5,button:'left',buttons:1});
+    await page.command('Input.dispatchMouseEvent',{type:'mouseReleased',x:p.x+bounds.width*.45,y:p.y+bounds.height*.35,button:'left',clickCount:1});
+    const comment='#canvas-panel .annotation-comment-form textarea';
+    await exists(comment);
+    await insert(comment,'只写入事项草稿的图片批注');
+    await key('Enter',13);
+    await exists('#canvas-panel .image-region-number');
+    await click('#canvas-panel .image-annotation-finish');
+    await focused(draft);
+    check((await text('.task-conversation .composer-context')).includes('只写入事项草稿的图片批注')&&
+     !(await text('.preview-main-panel .composer-context'))?.includes('只写入事项草稿的图片批注'),
+     'completing a task draft image reuses and focuses the same task draft');
+    check(uploaded.length===1,'task image annotation does not prepare another original');
+    check(await text(primary)==='主对话合成草稿'&&await text(draft)==='事项 A 草稿','both existing input bodies stay intact');
+    await page.screenshot('task-image-draft-'+width+'.png');
+    disposition='accept';
+    const scopedUpload=uploaded[0];
+    const asset=f.store.db.prepare("SELECT id,revision FROM media_assets WHERE originOperationKey=?").get('upload:'+scopedUpload.uploadId);
+    const original={assetId:asset.id,revision:asset.revision};
+    const path=f.mediaOwner.originalPath(original);
+    const expectedError=width===1440?'media_file_missing':width===390?'media_integrity_failed':'preview_image_missing';
+    if(width===390){
+     const changed=readFileSync(path);changed[changed.length-1]^=1;writeFileSync(path,changed);
+    }else unlinkSync(path);
+    imageRejection=input=>{
+     imageRejection=undefined;
+     const ref=input.resourceReferences[0].image;
+     assert.deepEqual(ref,original);
+     if(expectedError==='preview_image_missing')throw Error(expectedError);
+     f.mediaOwner.readAttachment(ref);
+     assert.fail('the invalid original should be rejected');
+    };
+    await click('.task-conversation .send-button');
+    await page.until(()=>document.querySelector('.task-conversation .draft-notice')?.textContent.includes('消息未获接收'),7000);
+    check(submitted.length===1&&submitted[0].taskReference.taskId===a&&submitted[0].resourceReferences[0].annotations.length===1,
+     'the actual task submit preserved the intended annotation before confirmed rejection');
+    check(await text(draft)==='事项 A 草稿'&&await text(primary)==='主对话合成草稿'&&
+     (await text('.task-conversation .composer-context')).includes('只写入事项草稿的图片批注'),
+     'confirmed source rejection unlocks the same task draft with its contents');
+    const remove='.task-conversation [aria-label="移除原图及 1 条批注"]';
+    await focus(remove);await key('Enter',13);
+    for(let attempt=0;!releaseDiscard&&attempt<70;attempt++)await new Promise(resolve=>setTimeout(resolve,30));
+    assert.ok(releaseDiscard);releaseDiscard();
+    await page.until(`!document.querySelector(${JSON.stringify(remove)})`,7000);
+    await insert(draft,'继续编辑');
+    await click('.task-conversation .send-button');
+    await page.until(()=>document.querySelector('.task-conversation [contenteditable=true]')?.textContent==='',7000);
+    check(submitted.length===2&&submitted[1].requestId===submitted[0].requestId&&submitted[1].text.includes('继续编辑')&&
+     !submitted[1].attachments?.length&&!submitted[1].resourceReferences?.length&&await text(primary)==='主对话合成草稿',
+     'removing the invalid original permits an edited retry on the same request and task');
+
+    if(width===320){
+     // Restore a previously saved task draft containing a webpage screenshot. Independent Preview writes to Main.
+     const shot=f.mediaOwner.snapshot('task-web-screenshot',{filename:'网页截图.png',kind:'image',mime:'image/png',
+      bytes:Buffer.from(scopedUpload.data,'base64')});
+     const shotPath=f.mediaOwner.originalPath(shot);
+     const webDraft={requestId:'task-web-screenshot-draft',text:'恢复事项网页草稿',attachments:[f.mediaOwner.view(shot)],resourceReferences:[{
+      kind:'web',source:{kind:'browser',messageId:messageA,title:'合成网页',url:'https://example.com/synthetic'},
+      annotations:[{id:'web',element:'heading',elementPath:'h1',comment:'保留网页截图对应的备注',x:0,y:0,
+       screenshot:{...shot,width:240,height:120,region:{x:0,y:0,width:20,height:20}}}],
+     }]};
+     const cacheKey='homer-draft:task:'+JSON.stringify([thread,a]);
+     await page.evaluate(`sessionStorage.setItem(${JSON.stringify(cacheKey)},${JSON.stringify(JSON.stringify(webDraft))})`);
+     await page.navigate();
+     await focus(title(messageA));await key('Enter',13);
+     const removeWeb='.task-conversation [aria-label="删除 合成网页 的批注 1"]';
+     await exists(removeWeb);
+     unlinkSync(shotPath);
+     imageRejection=input=>{
+      imageRejection=undefined;
+      const screenshot=input.resourceReferences[0].annotations[0].screenshot;
+      f.mediaOwner.readAttachment(screenshot);
+      assert.fail('the missing managed screenshot should be rejected');
+     };
+     await click('.task-conversation .send-button');
+     await page.until(()=>document.querySelector('.task-conversation .draft-notice')?.textContent.includes('消息未获接收'),7000);
+     check(submitted.length===3&&submitted[2].resourceReferences[0].kind==='web'&&
+      (await text('.task-conversation .composer-context')).includes('保留网页截图对应的备注'),
+      'a restored task draft with only a missing web screenshot receives a confirmed rejection and retains its note');
+     releaseDiscard=undefined;
+     await focus(removeWeb);await key('Enter',13);
+     for(let attempt=0;!releaseDiscard&&attempt<70;attempt++)await new Promise(resolve=>setTimeout(resolve,30));
+     assert.ok(releaseDiscard);releaseDiscard();
+     await page.until(`!document.querySelector(${JSON.stringify(removeWeb)})`,7000);
+     await insert(draft,'继续处理事项');
+     await page.until(()=>!document.querySelector('.task-conversation .send-button')?.disabled,7000);
+     await click('.task-conversation .send-button');
+     await page.until(()=>document.querySelector('.task-conversation [contenteditable=true]')?.textContent==='',7000);
+     check(submitted.length===4&&submitted[3].requestId===webDraft.requestId&&submitted[3].text.includes('继续处理事项')&&
+      !submitted[3].resourceReferences?.length&&!submitted[3].attachments?.length,
+      'the rejected web screenshot can be removed and the edited task draft sent with its original request ID');
+    }
+    assert.deepEqual(page.errors,[]);
+    assert.deepEqual(page.blocked,[]);
+    continue;
+   }
    if(previewLink){
     await click('#message-'+previewLink+' .markdown a');
     for(let attempt=0;!releaseBrowser&&attempt<70;attempt++)await new Promise(resolve=>setTimeout(resolve,30));
@@ -526,6 +650,15 @@ try{
    check(uploaded.length===1,'late upload restores to original task without replay');
    check(!(await page.evaluate(()=>document.querySelector('.preview-main-panel .composer-context')?.textContent.includes('事项上传.txt'))),'late task upload never enters main draft');
    check(await text(draft)==='事项 A 草稿','file close returns to source draft');
+   await click('.task-conversation button[aria-label="引用"]');
+   await click('.task-conversation button[aria-label="编辑引用 1"]');
+   await page.command('Input.insertText',{text:'只写入当前事项的消息批注'});
+   await key('Enter',13);
+   await focused(draft);
+   check((await text('.task-conversation .composer-context')).includes('只写入当前事项的消息批注')&&
+    !(await text('.preview-main-panel .composer-context'))?.includes('只写入当前事项的消息批注'),
+    'saving a task message annotation focuses its own editor and only updates its own draft');
+   await click('.task-conversation button[aria-label="删除引用 1"]');
    const viewport='.task-conversation .thread-viewport';
    const anchor=()=>page.evaluate(`(()=>{
     const view=document.querySelector(${JSON.stringify(viewport)}),top=view.getBoundingClientRect().top;

@@ -14,7 +14,7 @@ const built=buildSync({stdin:{contents:[
  'import {LazyMedia} from "./lazy-media";',
  'import {ImageRoot,ImageZoom,ImagePreview} from "./vendor/assistant-ui/image";',
  'import {FileRoot,FileIconDisplay,FileName,FileSize,FileDownload} from "./vendor/assistant-ui/file";',
- 'import {ResourceReferenceBlock} from "./preview-reference";',
+ 'import {ResourceReferenceBlock,imageNotes} from "./preview-reference";',
  'import {referenceKey} from "../src/preview-reference";',
  source.slice(source.indexOf('function ResourceDownload('),source.indexOf('const ArtifactsContext=')),
  'export {MediaAttachments,ResourceReferenceBlock};',

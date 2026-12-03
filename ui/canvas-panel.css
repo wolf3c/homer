@@ -335,3 +335,11 @@
  margin:0;
 }
 .canvas-image-stage .image-annotation .a9s-popup{max-width:calc(100cqw - 40px)}
+
+.preview-image-notes{list-style:none;margin:10px 0 0;padding:0}
+.preview-image-notes li+li{margin-top:4px}
+.preview-image-notes button{width:100%;text-align:start;white-space:pre-wrap;overflow-wrap:anywhere;padding:6px 8px}
+.preview-image-notes button[aria-pressed=true]{border-color:var(--annotation-active)}
+.preview-image-notes strong{margin-inline-end:4px;color:var(--annotation-active)}
+
+.image-preview-actions :has(>[data-slot="tooltip-content"]){pointer-events:none}

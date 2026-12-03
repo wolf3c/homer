@@ -7,7 +7,7 @@ export type BrowserAnnotationState={document:number;active:boolean;revision:numb
 export type BrowserCaptureImage={data:string;hash:string;width:number;height:number};
 export type BrowserCaptureRegion=Omit<PreviewScreenshot,'assetId'|'revision'>&{noteId:string;hash:string};
 export type BrowserAnnotationCapture=BrowserCaptureRegion&{data:string};
-export type BrowserAnnotationChange={pageId:string;document:number;baseRevision:number;epoch:number;changeId:string;notes:PreviewAnnotation[];expiresAt:number;capture?:BrowserAnnotationCapture;captureFailed?:true};
+export type BrowserAnnotationChange={pageId:string;document:number;baseRevision:number;epoch:number;changeId:string;notes:PreviewAnnotation[];expiresAt:number;focusRevision?:number;capture?:BrowserAnnotationCapture;captureFailed?:true};
 export type BrowserAnnotationReply=BrowserAnnotationState&{changeId?:string;error?:string};
 type PreviewDocument={pageId:string;document:number};
 export type PreviewFileNavigation=PreviewDocument&{ticket:string};
@@ -50,7 +50,7 @@ export type BrowserPreviewBridge={
  present(input:{pageId:string;threadId:string;revision:number;bounds:{x:number;y:number;width:number;height:number}|null}):Promise<boolean>;
  control(input:{pageId:string;threadId:string;action:'takeover'|'close'|'back'|'forward'|'reload'|'render'}):Promise<BrowserPage|void>;
  annotations(input:{pageId:string;threadId:string;state:BrowserAnnotationState}):Promise<void>;
- reply(input:{pageId:string;changeId:string;state:BrowserAnnotationReply}):Promise<void>;
+ reply(input:{pageId:string;changeId:string;state:BrowserAnnotationReply;focusComposer?:true}):Promise<true|void>;
  onChanged(listener:()=>void):()=>void;
  onAnnotation(listener:(change:BrowserAnnotationChange)=>void):()=>void;
  onShow(listener:(page:BrowserPage,origin?:{pageId:string;document:number})=>void):()=>void;

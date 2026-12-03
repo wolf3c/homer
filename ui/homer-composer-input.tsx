@@ -28,6 +28,9 @@ function HomerFocusPlugin() {
         if (atEnd === true) $getRoot().selectEnd();
         editor.focus();
       }, { discrete: true });
+      // Restoring the Lexical selection may leave DOM focus in the previous frame.
+      const root = editor.getRootElement();
+      if (root && !root.contains(root.ownerDocument.activeElement)) root.focus({ preventScroll: true });
     };
     focus.current = focusEditor;
     return () => { if (focus.current === focusEditor) focus.current = null; };
@@ -59,7 +62,11 @@ function HomerInputPlugin({ disabled = false, onKeyDown, onPaste, onDrop, onFile
       if (event.defaultPrevented) return true;
       if (!mobileView && event.key === 'Enter' && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
         const form = editor.getRootElement()?.closest('form');
-        if (form) { event.preventDefault(); form.requestSubmit(); return true; }
+        if (form) {
+          event.preventDefault();
+          if (!event.repeat) form.requestSubmit();
+          return true;
+        }
       }
       return false;
     }, COMMAND_PRIORITY_CRITICAL),

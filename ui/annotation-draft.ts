@@ -30,8 +30,8 @@ export function createAnnotationDraft(){
   restore:(value:ResourceReferences&{htmlMetadata?:Record<string,Record<string,HtmlMetadata>>;imageAssets?:Record<string,AttachmentRef>;preparingImages?:AnnotationDraftState['preparingImages']})=>publish({resourceReference:value.resourceReference,resourceReferences:value.resourceReferences,htmlMetadata:value.htmlMetadata??{},preparingImages:value.preparingImages,imageAssets:value.imageAssets??Object.fromEntries(referencesOf(value).flatMap(r=>r.kind==='image'?[[referenceKey(r),r.image]]:[])),epoch:state.epoch+1}),
   replace:(refs:ResourceReference[],htmlMetadata=state.htmlMetadata)=>publish({...state,resourceReference:undefined,resourceReferences:refs.length?refs:undefined,htmlMetadata}),
   prepareImage:(reference:Extract<PreviewRequest,{kind:'image'}>)=>publish({...state,preparingImages:{...state.preparingImages,[referenceKey(reference)]:structuredClone(reference)}}),
-  confirmImage:(key:string,asset:AttachmentRef)=>{
-   const reference=state.preparingImages?.[key];if(!reference)return;
+  confirmImage:(key:string,asset:AttachmentRef,reference=state.preparingImages?.[key])=>{
+   if(!reference)return;
    const refs=referencesOf(state),next={...reference,image:asset} as ResourceReference,at=refs.findIndex(r=>referenceKey(r)===key);
    const preparingImages={...state.preparingImages};delete preparingImages[key];
    publish({...state,resourceReference:undefined,resourceReferences:at<0?[...refs,next]:refs.map((r,i)=>i===at?next:r),preparingImages,imageAssets:{...state.imageAssets,[key]:asset}});

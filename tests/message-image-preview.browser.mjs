@@ -1,5 +1,6 @@
 // Actual Homer UI, isolated Chrome/profile and synthetic HTTP only; no account or model.
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import {mkdirSync,writeFileSync} from 'node:fs';
 import {resolve,join} from 'node:path';
 import {composerFixture} from './fixtures/composer-browser-server.mjs';
@@ -16,7 +17,8 @@ const fixture=await composerFixture({webDir,beforeDir:webDir,branding:resolve('a
  const [,id,revision]=url.pathname.match(/^\/api\/media\/attachment-fixture\/([^/]+)\/(\d+)$/)??[];
  if(!id){res.writeHead(404);res.end();return;}
  if(id==='fetch-error'||revision!=='1'){res.writeHead(503);res.end('synthetic unavailable');return;}
- res.writeHead(200,{'Content-Type':id==='document'?'text/plain':'image/png'});
+ const data=images.get(id)??png;
+ res.writeHead(200,{'Content-Type':id==='document'?'text/plain':'image/png','X-Homer-Artifact-Hash':createHash('sha256').update(data).digest('hex')});
  res.end(id==='decode-error'?Buffer.from('synthetic invalid image bytes'):id==='document'?Buffer.from('synthetic file'):images.get(id)??png);
 }});
 // Keep this synthetic browser away from the user's credential store as well as their profile.
@@ -125,6 +127,36 @@ try{
    await page.screenshot({path:join(destination,'image-long-note-'+width+'.png')});
    const longTrigger=longFrame.getByRole('button',{name:'放大图片'});await longFrame.scrollIntoViewIfNeeded();await longTrigger.scrollIntoViewIfNeeded();await longTrigger.focus();const source=await longFrame.locator('img').getAttribute('src');await page.keyboard.press('Enter');await page.waitForFunction(()=>document.querySelector('[data-slot="image-zoom-content"]')?.naturalHeight===4000);
    assert.equal(await page.locator('[data-slot="image-zoom-content"]').getAttribute('src'),source);assert.equal(await page.locator('[data-slot="image-zoom-overlay"] .image-reference-region').count(),0);await page.keyboard.press('Escape');assert.ok(await longTrigger.evaluate(e=>e===document.activeElement));checks.push({width,label:'zoom keeps original image without markers and restores keyboard focus'});
+   const screenshot={assetId:ids[0],revision:1,width:960,height:540,region:{x:120,y:140,width:240,height:170}};
+   const web={kind:'web',source:{kind:'browser',messageId:'attachment-fixture',url:'https://synthetic.invalid',title:'合成网页'},annotations:[
+    {id:'no-frame',element:'标题',elementPath:'h1',comment:'第一条无图',x:0,y:0},
+    {id:'with-frame',element:'按钮',elementPath:'button',comment:'第二条有图',x:120,y:140,screenshot}
+   ]};
+   const exact={...media(ids[0]),sha256:createHash('sha256').update(images.get(ids[0])).digest('hex')};
+   fixture.reset({features:{draftUpload:true,taskOverview:false,previewReferenceCollections:2},messages:[message([exact],[web])]});
+   await page.reload();
+   const thumb=page.getByRole('button',{name:'第 2 条批注截图',exact:true});
+   await thumb.click();
+   const preview=page.locator('#canvas-panel');
+   await preview.locator('.image-region-number').waitFor();
+   assert.equal(await preview.locator('.image-region-number').textContent(),'2');
+   assert.equal(await preview.getByRole('button',{name:'2 第二条有图'}).count(),1);
+   await page.screenshot({path:join(destination,'html-screenshot-preview-'+width+'.png')});
+   await preview.getByRole('button',{name:'批注',exact:true}).click();
+   assert.equal(await preview.locator('.image-region-number').count(),0);
+   await preview.getByRole('button',{name:'完成',exact:true}).click();
+   assert.ok(await preview.isVisible());
+   assert.equal(await preview.locator('.image-region-number').textContent(),'2');
+   assert.equal(await page.locator('.composer-area .aui-attachment-root').count(),0);
+   await preview.getByRole('button',{name:'收起预览'}).click();
+   const original=images.get(ids[0]);
+   images.set(ids[0],png);
+   await thumb.click();
+   await preview.getByText('此文件的交付版本不可用，请重新打开。').waitFor();
+   assert.equal(await preview.locator('.image-region-number').count(),0);
+   assert.equal(await preview.getByRole('button',{name:'批注',exact:true}).count(),0);
+   images.set(ids[0],original);
+   checks.push({width,label:'HTML uses original note numbers, begins an independent session, and refuses changed bytes'});
    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
    assert.deepEqual(errors,[]);assert.deepEqual(blocked,[]);assert.deepEqual(fixture.received.denied,[]);
   }catch(error){await page.screenshot({path:join(destination,'failure-'+width+'.png')});writeFileSync(join(destination,'failure-'+width+'.json'),JSON.stringify({error:error.stack,errors,dom:await page.locator('.user-message-bubble').evaluate(e=>e.outerHTML)},null,2));throw error;}

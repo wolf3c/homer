@@ -454,3 +454,5 @@ button.schedule-source>span{text-decoration:underline;text-underline-offset:3px}
 .mcp-form-choices button,.mcp-form-field button{width:fit-content}
 .mcp-elicitation [data-slot="elicitation-form"]>p,.mcp-link-address code{white-space:pre-wrap;overflow-wrap:anywhere}
 .mcp-elicitation [data-slot="elicitation-form"]>div:last-child>button:first-child{padding:0 10px;font-size:12px}
+
+.message-image-action{display:block;width:100%;padding:0;border:0;background:none;text-align:inherit;color:inherit;cursor:zoom-in}

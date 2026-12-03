@@ -165,24 +165,27 @@ export class MediaStore{
   this.store(ref,bytes,mime);
   return ref;
  }
- store(ref:AttachmentRef,bytes:Buffer,mime:string){
+ store(ref:AttachmentRef,bytes:Buffer,mime:string,freezeLocal=false){
   const row=this.asset(ref);
-  if(row.state!=='received'&&row.state!=='failed')throw Error('media_not_ready');
+  const hash=createHash('sha256').update(bytes).digest('hex');
+  if(freezeLocal){
+   if(row.state!=='ready'||!row.sourcePath||row.hash!==hash||row.size!==bytes.length||row.mime!==mime)throw Error('preview_source_mismatch');
+  }else if(row.state!=='received'&&row.state!=='failed')throw Error('media_not_ready');
   try{
-   if((!bytes.length&&row.kind!=='file')||bytes.length>(row.originOperationKey?MEDIA_POLICY.fileBytes:mediaLimit(row.kind)))throw Error('media_size_limit');
+   if((!bytes.length&&row.kind!=='file')||bytes.length>(row.originOperationKey||freezeLocal?MEDIA_POLICY.fileBytes:mediaLimit(row.kind)))throw Error('media_size_limit');
    if(this.diskUsage()+bytes.length>MEDIA_POLICY.diskBytes)throw Error('media_disk_quota');
    const messageSize=Number(this.db.prepare(`SELECT COALESCE(SUM(size),0) AS n FROM media_assets WHERE ${row.originOperationKey?'originOperationKey':'requestId'}=? AND state='ready'`).get(row.originOperationKey??row.requestId)!.n);
-   if(messageSize+bytes.length>MEDIA_POLICY.messageBytes)throw Error('media_message_size_limit');
+   if(messageSize+(freezeLocal?0:bytes.length)>MEDIA_POLICY.messageBytes)throw Error('media_message_size_limit');
    const path=this.path(row.id),temp=path+'.'+randomUUID()+'.part';
    try{
     writeFileSync(temp,bytes,{mode:0o600,flag:'wx'});
     renameSync(temp,path);
-    this.db.prepare("UPDATE media_assets SET state='ready',mime=?,size=?,hash=?,error=NULL WHERE id=? AND revision=?")
-      .run(mime,bytes.length,createHash('sha256').update(bytes).digest('hex'),row.id,ref.revision);
+    this.db.prepare("UPDATE media_assets SET state='ready',mime=?,size=?,hash=?,error=NULL,sourcePath=NULL WHERE id=? AND revision=?")
+      .run(mime,bytes.length,hash,row.id,ref.revision);
    }finally{try{unlinkSync(temp);}catch{}}
   }catch(error){
    const message=error instanceof Error&&/^media_\w+$/.test(error.message)?error.message:'media_prepare_failed';
-   this.db.prepare("UPDATE media_assets SET state='failed',error=? WHERE id=? AND revision=?").run(message,row.id,ref.revision);
+   if(!freezeLocal)this.db.prepare("UPDATE media_assets SET state='failed',error=? WHERE id=? AND revision=?").run(message,row.id,ref.revision);
    throw error;
   }
  }

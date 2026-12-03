@@ -343,13 +343,32 @@ async function runPreview(linksOnly,modalOnly=false,linesOnly=false,moreOnly=fal
     assert.ok(left>=-1&&top>=-1&&right<=width+1&&bottom<=height+1,JSON.stringify(bounds));
     return bounds;
    }
+   const focusNativePage=async()=>{
+    await electron.evaluate(({app})=>{
+     if(process.platform==='darwin')app.focus({steal:true});
+     globalThis.testWindow.focus();
+    });
+    await until(()=>electron.evaluate(()=>globalThis.testWindow.isFocused()));
+    await electron.evaluate(({webContents},url)=>{
+     webContents.getAllWebContents().find(contents=>contents.getURL()===url).focus();
+    },page.url());
+    await until(()=>electron.evaluate(({webContents},url)=>webContents.getAllWebContents().find(contents=>contents.getURL()===url).isFocused(),page.url()));
+   };
    await annotationMode(true);
+   await focusNativePage();
    await page.locator('#target').click();
    const small=await fittingEditor();
    assert.ok(Math.abs(small.top-(await page.locator('#target').evaluate(element=>element.getBoundingClientRect().bottom))-8)<2);
    await input.fill('普通网页对照');
+   await focusNativePage();
    await input.press('Enter');
    await host.locator('.annotation-chip').filter({hasText:'普通网页对照'}).waitFor();
+   const composer=host.getByRole('textbox',{name:'给荷马发消息'});
+   await until(()=>composer.evaluate(element=>document.hasFocus()&&element.contains(document.activeElement)));
+   await host.keyboard.insertText('网页保存后继续输入');
+   assert.equal(await composer.textContent(),'网页保存后继续输入');
+   await composer.fill('');
+   record('native page save hands the real keyboard back to the Composer');
    const originalSize=await electron.evaluate(()=>globalThis.testWindow.getContentSize());
    await electron.evaluate(()=>globalThis.testWindow.setContentSize(1160,410));
    await page.waitForFunction(()=>innerHeight>=270&&innerHeight<=345);
@@ -493,6 +512,47 @@ async function runPreview(linksOnly,modalOnly=false,linesOnly=false,moreOnly=fal
    await documentHost.getByRole('button',{name:'取消',exact:true}).click();
    assert.equal(await documentHost.evaluate(element=>element.hasAttribute('popover')),false);
    record('CSS portal keeps the existing body annotation path');
+   await page.locator('#portal-target').evaluate(element=>element.parentElement.remove());
+   await page.evaluate(()=>scrollTo(0,0));
+   await focusNativePage();
+   await electron.evaluate(({webContents},url)=>{
+    const source=webContents.getAllWebContents().find(contents=>contents.getURL()===url);
+    const capture=source.capturePage.bind(source);
+    source.capturePage=async (...args)=>{
+     source.capturePage=capture;
+     await new Promise(resolve=>{globalThis.releaseAnnotationCapture=resolve;});
+     return capture(...args);
+    };
+   },page.url());
+   await hoverMatch(page,'#heading');
+   await page.locator('#heading').click();
+   await input.fill('截图期间换焦点');
+   await focusNativePage();
+   await input.press('Enter');
+   await until(()=>electron.evaluate(()=>typeof globalThis.releaseAnnotationCapture==='function'));
+   await electron.evaluate(()=>globalThis.testWindow.webContents.focus());
+   const schedule=host.getByRole('button',{name:'定时任务',exact:true});
+   await schedule.focus();
+   await electron.evaluate(()=>globalThis.releaseAnnotationCapture());
+   await host.locator('.annotation-chip').filter({hasText:'截图期间换焦点'}).waitFor();
+   await input.waitFor({state:'detached'});
+   await host.evaluate(()=>new Promise(requestAnimationFrame));
+   assert.equal(await schedule.evaluate(element=>element===document.activeElement),true);
+   record('focus moved during the initial screenshot is kept after saving the annotation');
+   await electron.evaluate(()=>globalThis.testWindow.setContentSize(430,750));
+   await host.locator('#canvas-panel[aria-modal=true]').waitFor();
+   await page.evaluate(()=>scrollTo(0,0));
+   await focusNativePage();
+   await page.locator('#heading').click({timeout:5000});
+   await input.fill('窄窗原生网页回焦');
+   await focusNativePage();
+   await input.press('Enter');
+   await host.locator('.annotation-chip').filter({hasText:'窄窗原生网页回焦'}).waitFor();
+   await host.locator('#canvas-panel').waitFor({state:'detached'});
+   await until(()=>composer.evaluate(element=>document.hasFocus()&&element.contains(document.activeElement)));
+   await host.getByRole('button',{name:/^预览，已打开/}).click();
+   await host.getByRole('tab',{name:'合成业务页面'}).waitFor();
+   record('narrow native page save closes the modal and keeps the page tab');
    assert.deepEqual(errors,[]);
    const versions=await electron.evaluate(()=>({electron:process.versions.electron,chromium:process.versions.chrome}));
    await electron.close();const exit=await electronExit;assert.deepEqual(exit,{code:0,signal:null});

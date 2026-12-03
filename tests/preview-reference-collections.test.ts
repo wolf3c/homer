@@ -188,10 +188,10 @@ test('mixed intake rejects any forged source atomically while keeping independen
  const html:ResourceReference={kind:'web',source:{...source('html'),title:'Page.html'},annotations:[{id:'h',element:'h1',elementPath:'h1',comment:'HTML note',x:1,y:1}]};
  const image:ResourceReference={kind:'image',source:source('image'),image:asset,width:20,height:10,annotations:[{id:'i',region:{x:1,y:1,width:2,height:2},comment:'Image note'}]};
  let published=true,imageHash='a'.repeat(64),fileReads=0;
- const owner={validateBrowserSource:(Homer.prototype as any).validateBrowserSource,history:f.history,readAttachment:({messageId:id}:{messageId:string})=>{
+ const owner={validateBrowserSource:(Homer.prototype as any).validateBrowserSource,validateAnnotationOriginal:(Homer.prototype as any).validateAnnotationOriginal,history:f.history,readAttachment:({messageId:id}:{messageId:string})=>{
   fileReads++;if(!published)throw Error('media_scope_denied');
   return {sha256:'a'.repeat(64),filename:id==='html'?'Page.html':'同名.txt',mime:id==='html'?'text/html':'text/plain',data:Buffer.from('Trusted excerpt').toString('base64')};
- },media:{asset:()=>({kind:'image',hash:imageHash,bindingId:'web:'+thread})}};
+ },media:{asset:()=>({kind:'image',hash:imageHash,bindingId:'web:'+thread}),readAttachment:()=>{}}};
  const validate=(Homer.prototype as unknown as {validateResourceReference:(thread:string,input:ConversationInput,reference:ResourceReference)=>void}).validateResourceReference;
  const inputs=new MainInputs(f.tasks,f.history,input=>{f.history.validateQuotes(thread,input);for(const ref of referencesOf(input))validate.call(owner,thread,input,ref);});
  const input:ConversationInput={requestId,text:'Body',quote,resourceReferences:[text,html,image],attachments:[asset]};
@@ -261,7 +261,7 @@ test('web screenshots carry the same original reference and native input ordinal
   annotations:[{id:'n1',element:'address',elementPath:'#address',comment:'Keep my note',x:0,y:0,screenshot:{...image,width:800,height:600,region:{x:0,y:0,width:8,height:6}}}],
  }]});
  const prototype=Homer.prototype as any;
- const projected=prototype.previewDispatch.call({validateResourceReference(){}},'thread',input);
+ const projected=prototype.previewDispatch.call({validateResourceReference(){},validateWebScreenshot(){}},'thread',input);
  assert.deepEqual(projected.attachments,[image,other]);
  assert.match(projected.describe[0](()=> 'Image #1'),/Image #1/);
  assert.match(projected.describe[0](()=> 'Image #1'),/Keep my note/);

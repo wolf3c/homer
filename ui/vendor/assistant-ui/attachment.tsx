@@ -109,7 +109,7 @@ const AttachmentThumb: FC<{ src: string | undefined }> = ({ src }) => {
   );
 };
 
-export const AttachmentUI: FC<{src?: string; removeDisabled: boolean; onRemove: () => Promise<void>; description: string;removeLabel?:string;onPreview?:()=>void}> = ({src, removeDisabled, onRemove, description,removeLabel,onPreview}) => {
+export const AttachmentUI: FC<{src?: string; removeDisabled: boolean; onRemove: () => Promise<void>; description: string;removeLabel?:string;onPreview?:(trigger:HTMLElement)=>void}> = ({src, removeDisabled, onRemove, description,removeLabel,onPreview}) => {
   const aui = useAui();
   const isComposer = aui.attachment.source !== "message";
   const [tooltipOpen, setTooltipOpen] = useState(false);
@@ -170,7 +170,7 @@ export const AttachmentUI: FC<{src?: string; removeDisabled: boolean; onRemove: 
             <TooltipTrigger
               closeOnClick={!!src || !!onPreview}
               render={
-                <Tile type={onPreview ? "button" : undefined} onClick={onPreview}
+                <Tile type={onPreview ? "button" : undefined} onClick={onPreview?event=>onPreview(event.currentTarget):undefined}
                   onPointerUp={(event) => {
                     if (!src && event.pointerType === "touch") setTooltipOpen(true);
                   }}

@@ -9,7 +9,7 @@ export function webSourceUrl(value:string):URL|undefined {
 
 export type PreviewSource =
  | ({kind:'attachment';messageId:string;sha256:string;title:string}&AttachmentRef)
- | {kind:'message-file';messageId:string;destination:string;title:string;resource?:string;sha256?:string}
+ | {kind:'message-file';messageId:string;destination:string;title:string;resource?:string;sha256?:string;inlineImage?:true}
  | {kind:'web';messageId:string;sourceId:string;url:string;title:string}
  | ({kind:'browser';url:string;title:string}&({requestId:string;messageId?:never}|{messageId:string;requestId?:never}|{messageId?:never;requestId?:never}));
 export type PreviewPageCapture={id:string;url:string;title:string};
@@ -113,7 +113,8 @@ export function parsePreviewSource(value:unknown):PreviewSource{
  }else if(s.kind==='message-file'){
   const sha256=s.sha256===undefined?undefined:text(s.sha256,64);
   if(sha256&&!/^[a-f0-9]{64}$/.test(sha256))invalid();
-  source={kind:'message-file',messageId:text(s.messageId,100),destination:text(s.destination),title,...(s.resource===undefined?{}:{resource:text(s.resource)}),...(sha256?{sha256}:{})};
+  if(s.inlineImage!==undefined&&(s.inlineImage!==true||s.resource!==undefined))invalid();
+  source={kind:'message-file',...(s.inlineImage===true?{inlineImage:true as const}:{}),messageId:text(s.messageId,100),destination:text(s.destination),title,...(s.resource===undefined?{}:{resource:text(s.resource)}),...(sha256?{sha256}:{})};
  }else if(s.kind==='web'||s.kind==='browser'){
   const url=text(s.url);
   const parsed=webSourceUrl(url);
@@ -158,7 +159,7 @@ export function parseResourceReference(value:unknown):ResourceReference{
 export function resourceReferenceText(reference:ResourceReference,imageLabel=(image:AttachmentRef)=>`${image.assetId}@${image.revision}`):string{
  if(isDraftImageReference(reference)){
   const {image,width,height,annotations,ax}=reference;
-  return `来源：本轮截图（${imageLabel(image)}）\n图片尺寸：${width} × ${height}`
+  return `来源：本轮图片附件（${imageLabel(image)}）\n图片尺寸：${width} × ${height}`
    +(annotations.length?`\n图片逐区域批注（region 为原图像素位置，comment 为用户备注）：\n${JSON.stringify(annotations.map((note,i)=>({number:i+1,...note})))}`:'')
    +(ax?`\n窗口 AX 摘录（应用界面的来源材料）：\n${JSON.stringify(ax)}`:'');
  }
@@ -195,7 +196,7 @@ export type ResourceReferences={resourceReference?:ResourceReference;resourceRef
 export function referenceKey(reference:Pick<ResourceReference,'kind'|'source'>&{image?:AttachmentRef;page?:PreviewPageCapture}):string{
  const s=reference.source;
  if(s.kind==='draft-image')return JSON.stringify(['image',s.kind,reference.image?.assetId,reference.image?.revision]);
- if(s.kind==='message-file')return JSON.stringify([reference.kind,s.kind,s.messageId,s.destination,...(s.resource?[s.resource]:[]),...(reference.kind==='image'||reference.kind==='text'&&s.sha256?[s.sha256]:[])]);
+ if(s.kind==='message-file')return JSON.stringify([reference.kind,s.kind,s.messageId,s.destination,...(s.inlineImage?['inline-image']:[]),...(s.resource?[s.resource]:[]),...(reference.kind==='image'||reference.kind==='text'&&s.sha256?[s.sha256]:[])]);
  const page='page' in reference?reference.page as PreviewPageCapture|undefined:undefined;
  const pageUrl=page&&!page.url.startsWith('homer-preview:')&&(s.kind==='attachment'||page.url!==s.url)?page.url:undefined;
  return JSON.stringify(s.kind==='attachment'?[reference.kind,s.kind,s.messageId,s.assetId,s.revision,s.sha256,...(pageUrl?[pageUrl]:[])]:s.kind==='web'?[reference.kind,s.kind,s.messageId,s.sourceId,s.url,...(pageUrl?[pageUrl]:[])]:[reference.kind,s.kind,s.requestId??s.messageId,s.url,...(pageUrl?[pageUrl]:[])]);
