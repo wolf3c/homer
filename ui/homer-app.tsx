@@ -1553,13 +1553,14 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
   const hasDraft=!!(text.trim()||quotes.length||draftAttachments.length||chipReferences.length||taskReference||scheduleContext||uploading);
   const stopping=!!mainControl&&(pause?.phase==='stopping'||controllingMain);
   const resuming=!!pause&&!hasDraft;
-  const pausing=!pause&&!!activity;
+  const canSendDraft=canSubmitMessage(text,quotes,attachments,resourceReference,resourceReferences);
+  const pausing=!pause&&!!activity&&!canSendDraft;
   const controlButton=stopping||resuming||pausing;
   const sendLabel=answerEditing?'提交答复':stopping?'正在确认主对话状态':pause?.phase==='blocked'?'主对话恢复待核对':
     resuming?'继续主对话':pausing?'暂停主对话':pause?'发送并继续':state.isRunning?'排队发送':'发送消息';
   const sendDisabled=!!scopedStale||!!screenshot||(answerEditing?answerBlocked||!text.trim()||text.length>16000:
     blocked||stopping||pause?.phase==='blocked'||!!(controlButton||pause)&&state.upgrade.phase!=='running'||!controlButton&&(
-      uploading||preparingKeys.length>0||retryAttachments.length>0||!canSubmitMessage(text,quotes,attachments,resourceReference,resourceReferences)));
+      uploading||preparingKeys.length>0||retryAttachments.length>0||!canSendDraft));
   const pendingContinue=mainControl&&pending.find(item=>item.pauseId&&!sending.current.has(item)&&(item.resumeRejected||!reconciled.current.has(item)));
   return <div className="composer-area" ref={composerBody}>
     {screenshot&&!screenshot.joining&&<ScreenshotDialog file={screenshot.file} attachment={screenshot.attachment} annotations={screenshot.reference?.annotations??screenshot.annotations} ax={screenshot.ax} focusAnnotation={screenshot.focusAnnotation} initialError={screenshot.error}
@@ -1624,7 +1625,11 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
       {!answerEditing&&state.features?.draftUpload&&<><input ref={node=>{fileInput.current=node;if(node)node.oncancel=()=>pickerBusy(false);}} type="file" multiple hidden aria-label="选择附件" onChange={event=>{pickerBusy(false);void uploadFiles(Array.from(event.target.files??[]));}}/><button type="button" className="attach-button" aria-label="添加附件" title="添加附件" aria-busy={uploading} disabled={blocked||uploading||state.upgrade.phase!=='running'} onClick={()=>void selectAttachments()}><ComposerIcon name="paperclip"/></button></>}
       <div className="composer-actions">
       <button type={controlButton?'button':'submit'} className="send-button" aria-label={sendLabel} title={sendLabel} aria-busy={stopping||undefined} disabled={sendDisabled}
-        onClick={controlButton?()=>void controlMain():undefined}>
+        onClick={controlButton?event=>{
+          // A queued send can replace this button's action between clicks.
+          if(pausing&&event.detail>1)return;
+          void controlMain();
+        }:undefined}>
         {stopping?<LoaderCircle size={18} className="composer-loading" aria-hidden/>:pausing?<Square size={13} fill="currentColor" aria-hidden/>:
           resuming?<Play size={16} fill="currentColor" aria-hidden/>:<ComposerIcon name="arrow"/>}
       </button>

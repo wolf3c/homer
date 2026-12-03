@@ -61,7 +61,7 @@ function fixture({text='draft',draft,queueEditor,request,queueRead,collections=2
   const annotationDraft=createAnnotationDraft();annotationDraft.subscribe(()=>{dirty=true;});
   const ArtifactsContext={},BrowserPreviewContext={};const ComposerInputFocusContext={},inputRef={current:()=>{focuses++;}},useContext=context=>{if(context===ArtifactsContext)return {open(){}};if(context===BrowserPreviewContext)return {openLink:()=>false,openReference(){}};assert.equal(context,ComposerInputFocusContext);return inputRef;};
   const useComposerInputFocus=productionFunction(new URL('../ui/homer-composer-input.tsx',import.meta.url),'useComposerInputFocus',{useContext,ComposerInputFocusContext,useCallback:(callback,deps)=>useMemo(()=>callback,deps)});
-  const MainComposer=productionFunction(appPath,'MainComposer',{flushSync:callback=>callback(),...client,...references,CONVERSATION_VIEW,ReferenceCard,ScheduleChip:'schedule-chip',ScreenshotDialog:'screenshot-dialog',mobileView:false,ContextOrder,contextKey,previewIntentTooLong,annotationValidationReferences,Popover:{Root:'popover',Portal:'portal',Positioner:'positioner',Popup:'popup'},AnnotationCommentForm:'quote-form',QuoteBlock:{Root:'quote-block',Text:'quote-text'},completeSourceQuote:completeQuote,locateSourceQuote:async()=>undefined,AnnotationChips:'annotation-chips',MessageCirclePlus:'quote-icon',ExecutionUsage:'usage',QueueDraftRecovery:'legacy-panel',useAnnotationDraft:owner=>owner.read(),ArtifactsContext,BrowserPreviewContext,useState,useRef,useEffect,useLayoutEffect:useEffect,useMemo,useCallback:(callback,deps)=>useMemo(()=>callback,deps),useContext,interactionDraft:key=>({text:storage.read(key+':draft')??'',answers:{}}),ComposerInputFocusContext,useComposerInputFocus,useAui:()=>({composer:()=>composer}),useAuiState:selector=>selector({composer:runtime}),attachmentAsset,HomerAttachmentByIndex:'attachment',ComposerPrimitive:{Root:'form'},ComposerQuotePreview:{Root:'quote-root',Icon:'quote-icon',Text:'quote-text',Dismiss:'quote-dismiss'},requestAnimationFrame:fn=>fn(),Node:class {static [Symbol.hasInstance](node){return !!node&&typeof node==='object';}},document:{querySelector:()=>null},CSS:{escape:value=>value},HomerComposerInput:'editor',ComposerIcon:()=>null,storage,fetch,post,window:{homerDesktopCapture,homerMainDraft:mainDraft,addEventListener(){},removeEventListener(){}},URL:{createObjectURL:()=> 'blob:synthetic',revokeObjectURL:url=>revoked.push(url)}});
+  const MainComposer=productionFunction(appPath,'MainComposer',{flushSync:callback=>callback(),...client,...references,CONVERSATION_VIEW,ReferenceCard,ScheduleChip:'schedule-chip',ScreenshotDialog:'screenshot-dialog',mobileView:false,ContextOrder,contextKey,previewIntentTooLong,annotationValidationReferences,Popover:{Root:'popover',Portal:'portal',Positioner:'positioner',Popup:'popup'},AnnotationCommentForm:'quote-form',QuoteBlock:{Root:'quote-block',Text:'quote-text'},completeSourceQuote:completeQuote,locateSourceQuote:async()=>undefined,AnnotationChips:'annotation-chips',MessageCirclePlus:'quote-icon',ExecutionUsage:'usage',QueueDraftRecovery:'legacy-panel',useAnnotationDraft:owner=>owner.read(),ArtifactsContext,BrowserPreviewContext,useState,useRef,useEffect,useLayoutEffect:useEffect,useMemo,useCallback:(callback,deps)=>useMemo(()=>callback,deps),useContext,interactionDraft:key=>({text:storage.read(key+':draft')??'',answers:{}}),ComposerInputFocusContext,useComposerInputFocus,useAui:()=>({composer:()=>composer}),useAuiState:selector=>selector({composer:runtime}),attachmentAsset,HomerAttachmentByIndex:'attachment',ComposerPrimitive:{Root:'form'},ComposerQuotePreview:{Root:'quote-root',Icon:'quote-icon',Text:'quote-text',Dismiss:'quote-dismiss'},requestAnimationFrame:fn=>fn(),Node:class {static [Symbol.hasInstance](node){return !!node&&typeof node==='object';}},document:{querySelector:()=>null},CSS:{escape:value=>value},HomerComposerInput:'editor',Square:'square',ComposerIcon:()=>null,storage,fetch,post,window:{homerDesktopCapture,homerMainDraft:mainDraft,addEventListener(){},removeEventListener(){}},URL:{createObjectURL:()=> 'blob:synthetic',revokeObjectURL:url=>revoked.push(url)}});
   const composerRuntime={...composer,subscribe:listener=>{listeners.add(listener);return ()=>listeners.delete(listener);},getState:()=>runtime,getAttachmentByIndex:index=>composer.attachment({id:runtime.attachments[index].id})};
   const props={state,connected,desktopDraft,isDraftCurrent,annotationDraft,bindPreview(value){preview=value;},bindFeedback(value){startFeedback=value;},interactionsVerified:true,onAnswerTarget:item=>{props.answerTarget=item;dirty=true;},attachmentOwner,composerRuntime,bindAttachments:read=>{attachmentRead=read;},onSend:async(...args)=>{sends.push(args);return onSend?.(...args);}};
   const queueEvents=new EventTarget();
@@ -591,11 +591,29 @@ test('consecutive queued sends clear long text, quote and attachments while reta
   assert.equal(f.focuses,2);f.close();
 });
 
-test('production composer only offers queued send while a main reply is active',()=>{
-  const f=fixture();
-  const actions=f.find(node=>node.props.className==='composer-actions');
-  assert.deepEqual(nodes(actions).filter(node=>node.type==='button').map(node=>node.props['aria-label']),['排队发送']);
-  f.close();
+test('production composer queues a draft and ignores a repeated click on the pause action',t=>{
+  const quote={messageId:'source',text:'原文',annotation:''};
+  const f=fixture({draft:{text:'请核对',quotes:[quote]}});
+  t.after(()=>f.close());
+  Object.assign(f.state,{mainPause:null,mainActivity:{stage:'native',processId:'process',turnId:'turn'},history:{readEpoch:'epoch',page:{revision:1}}});
+  const action=(label,type)=>{
+    const buttons=nodes(f.find(node=>node.props.className==='composer-actions')).filter(node=>node.type==='button');
+    assert.deepEqual(buttons.map(node=>[node.props['aria-label'],node.props.type,node.props.disabled]),[[label,type,false]]);
+    return buttons[0].props;
+  };
+  assert.equal(action('排队发送','submit').onClick,undefined);
+  submit(f);
+  assert.equal(f.sends.length,1);
+  assert.equal(f.sends[0][0].text,'请核对');
+  assert.deepEqual(f.sends[0][0].quotes,[quote]);
+  assert.equal(f.calls.some(call=>call.path==='/api/main/control'),false);
+  const pause=action('暂停主对话','button');
+  pause.onClick({detail:2});
+  pause.onClick({detail:3});
+  assert.equal(f.calls.some(call=>call.path==='/api/main/control'),false);
+  pause.onClick({detail:1});
+  assert.deepEqual(JSON.parse(f.calls.find(call=>call.path==='/api/main/control').body),
+    {threadId:f.state.threadId,readEpoch:'epoch',action:'pause',processId:'process',turnId:'turn'});
 });
 
 test('production submit guards empty/quote only, upload busy, uncertain upload and acceptance fence',async()=>{
