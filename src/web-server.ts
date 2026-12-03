@@ -205,6 +205,10 @@ export async function createWebServer({ bridge, port = 4780, uiDirectory, logoPa
         if(!desktopAccess||!bridge.media?.useLocalAnnotationImage)return json(response,403,{error:'media_scope_denied'});
         return json(response,201,await bridge.media.useLocalAnnotationImage(input));
       }
+      if(path==='/api/uploads/check'){
+        if(!desktopAccess||!bridge.media?.checkDraft)return json(response,403,{error:'media_scope_denied'});
+        return json(response,200,await bridge.media.checkDraft(input));
+      }
       if(path==='/api/uploads/preview'){
         const preview=desktopAccess&&bridge.media?.previewDraft?await bridge.media.previewDraft(input,true):await chat('media.preview',input) as {mime:string;data:string};
         if(!['image/png','image/jpeg','image/gif','image/webp'].includes(preview.mime))throw Error('media_preview_unavailable');

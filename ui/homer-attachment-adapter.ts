@@ -4,7 +4,7 @@ import {PAIRED_UPLOAD_BYTES} from '../src/paired-transfer-contract.js';
 import {pairedUploadReceipt,uploadPairedFile} from './mobile-file-transfer.js';
 import {connectionFetch} from './web-connection-client.js';
 
-type Identity={threadId:string;requestId:string;uploadId:string;asset?:MediaView;attempted?:boolean;committing?:boolean};
+type Identity={threadId:string;requestId:string;uploadId:string;asset?:MediaView;attempted?:boolean;committing?:boolean;restored?:boolean};
 export type HomerAttachment=PendingAttachment & {homer:Identity};
 export type DraftContext={threadId:string;requestId:string;enabled:boolean;pairedUpload?:boolean;onPairedCommit?:(uploadId:string)=>void;notice:(text:string)=>void;removed?:(identity:Identity,file:File)=>void};
 export const attachmentAsset=(value:Attachment)=>(value as HomerAttachment).homer?.asset;
@@ -12,7 +12,7 @@ export const attachmentAsset=(value:Attachment)=>(value as HomerAttachment).home
 /** The composer owns the only draft collection. This adapter owns upload identity,
  * not a second queue. Its WeakMaps disappear with the draft's File objects. */
 export function createHomerAttachmentAdapter(context:()=>DraftContext,request:typeof connectionFetch=connectionFetch){
- const identities=new WeakMap<File,Identity>(),deferred=new WeakSet<File>(),submitted=new Set<string>();
+ const identities=new WeakMap<File,Identity>(),deferred=new WeakSet<File>(),unavailable=new WeakSet<File>(),submitted=new Set<string>();
  let pairedUpload:AbortController|undefined;
  const identityKey=(identity:Identity)=>JSON.stringify([identity.threadId,identity.requestId,identity.uploadId]);
  function identityFor(file:File):Identity{
@@ -32,9 +32,10 @@ export function createHomerAttachmentAdapter(context:()=>DraftContext,request:ty
    const identity=identities.get(file);
    if(identity)return pendingAttachment(file,identity,identity.asset?{type:'requires-action',reason:'composer-send'}:{type:'incomplete',reason:'upload-paused'});
   },
-  restore(asset:MediaView){
+  setUnavailable(file:File,value:boolean){if(value)unavailable.add(file);else unavailable.delete(file);},
+  restore(asset:MediaView,restored=false){
    const file=new File([],asset.filename,{type:asset.mime??''}),c=context();
-   identities.set(file,{threadId:c.threadId,requestId:c.requestId,uploadId:asset.assetId,asset});
+   identities.set(file,{threadId:c.threadId,requestId:c.requestId,uploadId:asset.assetId,asset,restored});
    return file;
   },
   defer(file:File){deferred.add(file);},
@@ -80,6 +81,7 @@ export function createHomerAttachmentAdapter(context:()=>DraftContext,request:ty
    // Runtime clients may return a decorated copy. Consume the handoff marker
    // by original upload identity, never by the current object reference.
    if(submitted.delete(identityKey(identity)))return;
+   if(unavailable.has(file)){context().removed?.(identity,file);return;}
    if(!identity.asset&&!identity.attempted)return;
    try{
     const response=await request('/api/uploads/discard',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({threadId:identity.threadId,requestId:identity.requestId,...(identity.asset?{assetId:identity.asset.assetId,revision:identity.asset.revision}:{uploadId:identity.uploadId})})});

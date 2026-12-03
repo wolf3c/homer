@@ -5,7 +5,8 @@ import {attachmentAsset,type HomerAttachment} from './homer-attachment-adapter';
 import {AttachmentUI} from './vendor/assistant-ui/attachment';
 import {connectionFetch} from './web-connection-client';
 
-const Controls=createContext({blocked:false,busy:false,removing:(_busy:boolean)=>{},removed:(_id:string)=>{},annotationCount:(_asset:{assetId:string;revision:number}):number=>0,edit:undefined as ((trigger:HTMLElement)=>void)|undefined});
+export type DraftAttachmentCheck='checking'|'available'|'unavailable'|'unconfirmed';
+const Controls=createContext({recheck:undefined as (()=>void)|undefined,check:undefined as DraftAttachmentCheck|undefined,blocked:false,busy:false,removing:(_busy:boolean)=>{},removed:(_id:string)=>{},annotationCount:(_asset:{assetId:string;revision:number}):number=>0,edit:undefined as ((trigger:HTMLElement)=>void)|undefined});
 export async function readDraftAttachmentImage(attachment:HomerAttachment,signal:AbortSignal):Promise<Blob>{
  const {file,homer}=attachment;
  if(file.size)return file;
@@ -20,22 +21,24 @@ function DraftAttachment(){
  const controls=useContext(Controls),[preview,setPreview]=useState('');
  const asset=attachmentAsset(attachment);
  useEffect(()=>{
-  if(!attachment.file?.type.startsWith('image/'))return;
+  if(!attachment.file?.type.startsWith('image/')||controls.check&&controls.check!=='available')return;
   const controller=new AbortController();let url='';
   setPreview('');
   const show=(blob:Blob)=>{if(controller.signal.aborted)return;url=URL.createObjectURL(blob);setPreview(url);};
   void readDraftAttachmentImage(attachment,controller.signal).then(show).catch(()=>{});
   return()=>{controller.abort();if(url)URL.revokeObjectURL(url);};
- },[attachment.id]);
+ },[attachment.id,controls.check]);
  async function remove(){controls.removing(true);try{await aui.attachment().remove();controls.removed(asset?.assetId??attachment.id);}catch{/* Adapter reports the error; runtime retains the exact attachment. */}finally{controls.removing(false);}}
  // The installed Remove primitive drops its Promise; keep rejection handling
  // here so a failed discard retains the exact attachment and original identity.
- const description=asset?'已准备 · '+(asset.size/1024).toFixed(1)+' KB':attachment.status.type==='running'?'正在准备':'准备未确认';
+ const check=controls.check;
+ const description=check==='unavailable'?'原件不可用 · 请移除或重新选择':check==='unconfirmed'?'暂无法核验原件':
+  check==='checking'?'正在核验原件':asset?'已准备 · '+(asset.size/1024).toFixed(1)+' KB':attachment.status.type==='running'?'正在准备':'准备未确认';
  return <ReferenceCard compact className="context-attachment-item"><AttachmentUI src={preview||undefined} removeDisabled={controls.busy||controls.blocked} onRemove={remove}
-  onPreview={controls.edit}
+  onPreview={check&&check!=='available'?undefined:controls.edit}
   removeLabel={asset&&controls.annotationCount(asset)?`移除原图及 ${controls.annotationCount(asset)} 条批注` :undefined}
-  description={description}/><div className="context-attachment-copy"><span title={attachment.name}>{attachment.name}</span><span>{attachment.type==='image'?'图片附件':'文件附件'} · {description}</span></div></ReferenceCard>;
+  description={description}/><div className="context-attachment-copy"><span title={attachment.name}>{attachment.name}</span><span>{attachment.type==='image'?'图片附件':'文件附件'} · {description}</span>{controls.recheck&&<button type="button" disabled={controls.busy||controls.blocked} onClick={controls.recheck}>重新核验附件</button>}</div></ReferenceCard>;
 }
-export function HomerAttachmentByIndex({index,blocked,busy,removing,removed,annotationCount,edit}:{index:number;annotationCount:(asset:{assetId:string;revision:number})=>number;blocked:boolean;busy:boolean;removing:(busy:boolean)=>void;removed:(id:string)=>void;edit?:(trigger:HTMLElement)=>void}){
- return <Controls.Provider value={{blocked,busy,removing,removed,annotationCount,edit}}><ComposerPrimitive.AttachmentByIndex index={index} components={{Attachment:DraftAttachment}}/></Controls.Provider>;
+export function HomerAttachmentByIndex({index,blocked,busy,removing,removed,annotationCount,edit,check,recheck}:{index:number;recheck?:()=>void;check?:DraftAttachmentCheck;annotationCount:(asset:{assetId:string;revision:number})=>number;blocked:boolean;busy:boolean;removing:(busy:boolean)=>void;removed:(id:string)=>void;edit?:(trigger:HTMLElement)=>void}){
+ return <Controls.Provider value={{blocked,busy,removing,removed,annotationCount,edit,check,recheck}}><ComposerPrimitive.AttachmentByIndex index={index} components={{Attachment:DraftAttachment}}/></Controls.Provider>;
 }

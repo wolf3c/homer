@@ -2342,22 +2342,37 @@ export class Homer {
     if(createHash('sha256').update(file.bytes).digest('hex')!==hash)throw Error('preview_source_mismatch');
     return file;
   }
-  readDraftImage(value:unknown,desktop=false){
+  private readDraftAsset(value:unknown,desktop:boolean,imageOnly:boolean){
     const input=object(value);
     if(this.closing||this.closed)throw Error('application_closing');
     if(input.threadId!==this.store.meta('mainThread')||typeof input.requestId!=='string'||! /^[\w:-]{1,100}$/.test(input.requestId)||typeof input.assetId!=='string'||! /^asset-[a-f0-9-]{36}$/.test(input.assetId)||!Number.isSafeInteger(input.revision)||Number(input.revision)<1)throw Error('media_scope_denied');
     if(this.store.db.prepare('SELECT 1 FROM conversation_inputs WHERE requestId=?').get(input.requestId))throw Error('media_scope_denied');
     const ref={assetId:input.assetId,revision:Number(input.revision)};
-    const draftAsset=this.assertDraftImage(String(input.threadId),input.requestId,ref);
+    const draftAsset=imageOnly?this.assertDraftImage(String(input.threadId),input.requestId,ref):this.media.asset(ref);
+    if(draftAsset.bindingId!=='web:'+input.threadId)throw Error('media_scope_denied');
     this.media.validate(input.requestId,[ref]);
     this.media.validateAttachments([ref]);
     if(draftAsset.sourcePath){
       if(!desktop)throw Error('media_local_original_requires_desktop');
-      const file=this.readDraftLocalOriginal(draftAsset.sourcePath,draftAsset.hash);
-      return {mime:file.mime,data:file.bytes.toString('base64')};
+      return this.readDraftLocalOriginal(draftAsset.sourcePath,draftAsset.hash);
     }
     const {asset,bytes}=this.media.read(input.requestId,ref);
-    return {mime:asset.mime!,data:bytes.toString('base64')};
+    return {mime:asset.mime!,bytes};
+  }
+
+  readDraftImage(value:unknown,desktop=false){
+    const {mime,bytes}=this.readDraftAsset(value,desktop,true);
+    return {mime,data:bytes.toString('base64')};
+  }
+
+  checkDraftAttachment(value:unknown){
+    try{this.readDraftAsset(value,true,false);return {available:true};}
+    catch(error){
+      if(error instanceof Error&&['media_asset_not_found','media_file_missing','media_file_denied','media_integrity_failed',
+        'media_scope_denied','preview_image_missing','preview_source_mismatch','EACCES','EPERM'].includes(
+          (error as NodeJS.ErrnoException).code??error.message))return {available:false};
+      throw error;
+    }
   }
   discardAttachment(value:unknown){
     const input={...object(value)};

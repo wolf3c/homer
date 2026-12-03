@@ -61,13 +61,14 @@ import rehypeKatex from 'rehype-katex';
 import 'katex/dist/katex.min.css';
 import { ComposerInputFocusContext, HomerComposerInput, useComposerInputFocus } from './homer-composer-input';
 import { ComposerIcon } from './composer-icons';
-import {HomerAttachmentByIndex,readDraftAttachmentImage} from './homer-attachments';
+import {HomerAttachmentByIndex,readDraftAttachmentImage,type DraftAttachmentCheck} from './homer-attachments';
 import ScreenshotDialog from './screenshot-dialog';
 import {ScheduledMessages,ScheduleChip,ScheduleDetail} from './scheduled-messages';
 import {ContextOrder,contextKey} from './composer-context-order';
 import {HomerMessageQueue} from './homer-message-queue';
 import type {LegacyQueueEditSession} from './queue-draft-recovery';
 import {useQueueOperations} from './queue-operations';
+import {openDesktopComposerDrafts,type DesktopComposerDrafts,type SavedAnswerDraft} from './desktop-composer-drafts';
 import {createHomerAttachmentAdapter,attachmentAsset,type HomerAttachment,type HomerAttachmentAdapter,type DraftContext} from './homer-attachment-adapter';
 import { MessageBubble,MessageDetails,TaskMessageOriginContext,hasRuntimeMessageActions,visibleMessageSources } from './message-details';
 import { ProcessMessageContent,InactiveInteractionNotes,processStartFailure } from './process-nodes';
@@ -105,9 +106,9 @@ declare global{interface Window{homerDesktopFiles?:{select(input:{threadId:strin
 };homerDesktopCapture?:{setReady(scope:CaptureScope|null,panel?:true):Promise<boolean>;acceptDraft?(id:string):Promise<boolean>;onResult(callback:(scope:CaptureScope,result:CaptureResult)=>void):()=>void}&Partial<CaptureShortcutBridge>;}}
 
 const empty: WebState = { threadId: "", messages: [], isRunning: false, activeMessageId: null, work: [], interactions: [], upgrade: { phase: "starting" } };
-const taskDraftKey=(threadId:string,taskId:string)=>'homer-draft:task:'+JSON.stringify([threadId,taskId]);
+function taskDraftKey(threadId:string,taskId:string){return 'homer-draft:task:'+JSON.stringify([threadId,taskId]);}
 type ScopedReceipt={state:'pending'|'accepted'|'rejected';input:ConversationInput;code?:string};
-type SubmitScoped=(input:ConversationInput,taskScope:string)=>void;
+type SubmitScoped=(input:ConversationInput,taskScope:string,snapshot?:import("./conversation-client").PendingDraftSnapshot)=>void;
 type ScopedSendOwner={send:SubmitScoped;check:()=>void};
 type TaskUpload={requestId:string;pending:boolean;attachments?:HomerAttachment[];removed?:MediaView};
 type TaskUploads={active:Map<string,TaskUpload>;revision:number;notify:()=>void};
@@ -117,11 +118,41 @@ const storage = {
 };
 function interactionDraft(key:string){
   const draft=storage.read<string|{text?:string;answers?:Record<string,string>}>(key+':draft');
-  let legacy:Record<string,string>={};
-  try{const value:unknown=JSON.parse(localStorage.getItem(key+':questions')??'{}');if(value&&typeof value==='object'&&!Array.isArray(value))legacy=Object.fromEntries(Object.entries(value).filter(([,v])=>typeof v==='string'));}catch{}
+  const text=typeof draft==='string'?draft:typeof draft?.text==='string'?draft.text:'';
+  let legacyValues:Record<string,unknown>={},legacyRaw:string|null=null;
+  try{
+    legacyRaw=localStorage.getItem(key+':questions');
+    const value:unknown=JSON.parse(legacyRaw??'{}');
+    if(value&&typeof value==='object'&&!Array.isArray(value))legacyValues=value as Record<string,unknown>;
+  }catch{}
   const values=typeof draft==='object'?draft?.answers:undefined;
-  const answers=values&&typeof values==='object'&&!Array.isArray(values)?Object.fromEntries(Object.entries(values).filter(([,value])=>typeof value==='string')):legacy;
-  return {text:typeof draft==='string'?draft:typeof draft?.text==='string'?draft.text:'',answers,legacy};
+  const sessionAnswers=values&&typeof values==='object'&&!Array.isArray(values)?values:undefined;
+  const strings=(entries:Record<string,unknown>)=>Object.fromEntries(Object.entries(entries)
+    .filter((entry):entry is [string,string]=>typeof entry[1]==='string'));
+  const unconsumed=(entries:Record<string,unknown>)=>Object.fromEntries(Object.entries(entries).filter(([,v])=>typeof v!=='string'));
+  const legacy=strings(legacyValues),filtered=sessionAnswers?strings(sessionAnswers):{};
+  const useSessionAnswers=Object.keys(filtered).length>0;
+  const answers=useSessionAnswers?filtered:legacy;
+  return {text,answers,legacy,consume(){
+    if(text||useSessionAnswers){
+      if(JSON.stringify(storage.read(key+':draft'))!==JSON.stringify(draft))return;
+      const remaining=typeof draft==='object'?{...draft}:{};
+      if(text)delete remaining.text;
+      else if(sessionAnswers){
+        const retained=unconsumed(sessionAnswers);
+        if(Object.keys(retained).length)Object.assign(remaining,{answers:retained});
+        else delete remaining.answers;
+      }
+      storage.write(key+':draft',Object.keys(remaining).length?remaining:undefined);
+      return;
+    }
+    try{
+      if(legacyRaw===null||localStorage.getItem(key+':questions')!==legacyRaw)return;
+      const retained=unconsumed(legacyValues);
+      if(Object.keys(retained).length)localStorage.setItem(key+':questions',JSON.stringify(retained));
+      else localStorage.removeItem(key+':questions');
+    }catch{}
+  }};
 }
 async function post(path: string, value: unknown) {
   const response = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(value) });
@@ -140,9 +171,9 @@ const messageUrlTransform:UrlTransform=(url,key,node)=>{
   }
   return defaultUrlTransform(url);
 };
-const rejectedFileSource=(error:string)=>['preview_source_mismatch','artifact_missing','artifact_changed','artifact_source_unavailable','message_file_scope_denied',
+function rejectedFileSource(error:string){return ['preview_source_mismatch','artifact_missing','artifact_changed','artifact_source_unavailable','message_file_scope_denied',
       'artifact_path_denied','file_type_or_size_denied','file_preview_unsupported','media_preview_unavailable','media_scope_denied',
-      'media_asset_not_found','media_not_ready','media_file_missing','media_file_denied','media_integrity_failed','invalid_resource_reference'].includes(error);
+      'media_asset_not_found','media_not_ready','media_file_missing','media_file_denied','media_integrity_failed','invalid_resource_reference'].includes(error);}
 const MessageMarkdownLink:NonNullable<Components['a']>=({children,href,node})=>{
   const browser=useContext(BrowserPreviewContext);
   const destination=node?.properties.homerFileDestination;
@@ -583,22 +614,19 @@ function HomerSelectionToolbar({viewport,splitPreview}:{viewport:React.RefObject
     </Popover.Positioner></Popover.Portal>
   </Popover.Root>;
 }
-type MainDraftScope={generation:number;key?:string};
-declare global{interface Window{homerMainDraft?:{
-  scope:()=>Promise<MainDraftScope>;
-  read:(generation:number,thread:string)=>Promise<string|false|undefined>;
-  write:(generation:number,thread:string,text:string)=>Promise<boolean>;
-  onScope:(callback:(scope:MainDraftScope)=>void)=>()=>void;
-};}}
-
-function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connected, onSend,editDraft,attachmentOwner,composerRuntime,bindAttachments,queueContent,onQueueBusy,answerTarget,onAnswerTarget,interactionsVerified,onAccount,captureShortcutRecording,splitPreview,boundTask,scopeReceipts,submitScoped,bindScopedSend,onScopedReceipt,onTaskStale,checkScoped,taskUploads,desktopDraft,isDraftCurrent }: {
+type ComposerSnapshot={
+  text:string;taskReference?:TaskReference;scheduleContext?:ScheduleContext;quote?:MessageQuote;quotes?:AnnotatedQuote[];
+  resourceReference?:ResourceReference;resourceReferences?:ResourceReference[];requestId?:string;attachments?:MediaView[];
+  unconfirmedUploads?:boolean;answerItem?:WebInteraction;contextOrder?:string[];
+}&Pick<AnnotationDraftState,'htmlMetadata'|'imageAssets'|'preparingImages'>;
+function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connected, onSend,editDraft,attachmentOwner,composerRuntime,bindAttachments,queueContent,onQueueBusy,answerTarget,onAnswerTarget,interactionsVerified,onAccount,captureShortcutRecording,splitPreview,boundTask,scopeReceipts,submitScoped,bindScopedSend,onScopedReceipt,onTaskStale,checkScoped,taskUploads,desktopDraft }: {
   annotationDraft:AnnotationDraft;bindPreview:(value:PreviewComposer|null)=>void;state: WebState; connected: boolean;
   bindFeedback:(start:StartFeedback|null)=>void;
   editDraft?: {text:string;id:string;source?:'welcome'};
   answerTarget?:WebInteraction;onAnswerTarget:(item:WebInteraction|undefined)=>void;interactionsVerified:boolean;
   attachmentOwner:HomerAttachmentAdapter;composerRuntime:ThreadComposerRuntime;bindAttachments:(read:()=>DraftContext)=>void;
   onSend: (input: ConversationInput,target?:UnconfirmedInput['target'],scope?:WebSendScope,isCurrent?:()=>boolean,resume?:{pauseId:string;onResumed:()=>void}) => Promise<void>;
-  desktopDraft?:MainDraftScope;isDraftCurrent?:(scope:MainDraftScope)=>boolean;
+  desktopDraft?:DesktopComposerDrafts;
   queueContent?:ReactNode;onQueueBusy?:(busy:boolean)=>void;onAccount?:()=>void;captureShortcutRecording?:boolean;splitPreview:boolean;boundTask?:TaskReference;
   scopeReceipts?:ReadonlyMap<string,ScopedReceipt>;submitScoped?:SubmitScoped;bindScopedSend?:(owner:ScopedSendOwner|null)=>void;
   onScopedReceipt?:(receipt:ScopedReceipt)=>void;onTaskStale?:()=>void;checkScoped?:()=>void;taskUploads?:TaskUploads;
@@ -631,6 +659,39 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
   const draftAttachments=useAuiState(s=>s.composer.attachments) as readonly HomerAttachment[];
   const attachments=draftAttachments.flatMap(value=>{const asset=attachmentAsset(value);return asset?[asset]:[];});
   const retryAttachments=draftAttachments.filter(value=>!attachmentAsset(value)&&value.status.type!=='running');
+  const attachmentChecks=useRef(new WeakMap<File,DraftAttachmentCheck>());
+  const [,refreshAttachmentChecks]=useState(0);
+  const restoredAttachments=draftAttachments.filter(item=>item.homer?.restored);
+  const attachmentCheck=(item:HomerAttachment)=>item.homer?.restored
+    ?attachmentChecks.current.get(item.file)??(connected?'checking':'unconfirmed'):undefined;
+  const attachmentUnavailable=restoredAttachments.some(item=>attachmentCheck(item)!=='available');
+  const attachmentCheckKey=JSON.stringify(restoredAttachments.map(item=>[item.homer.requestId,item.id]));
+  const attachmentCheckAbort=useRef<AbortController|null>(null);
+  function checkRestoredAttachment({file,homer}:HomerAttachment,signal:AbortSignal){
+    const {threadId,requestId,asset}=homer;
+    if(!asset||signal.aborted)return;
+    const update=(check:DraftAttachmentCheck)=>{
+      if(signal.aborted)return;
+      attachmentOwner.setUnavailable(file,check==='unavailable');
+      attachmentChecks.current.set(file,check);
+      refreshAttachmentChecks(value=>value+1);
+    };
+    update('checking');
+    void fetch('/api/uploads/check',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({threadId,requestId,assetId:asset.assetId,revision:asset.revision}),signal})
+      .then(async response=>{
+        if(!response.ok){update('unconfirmed');return;}
+        const {available}=await response.json();
+        update(available===true?'available':available===false?'unavailable':'unconfirmed');
+      }).catch(()=>update('unconfirmed'));
+  }
+  useEffect(()=>{
+    if(!connected||!restoredAttachments.length)return;
+    const controller=new AbortController();
+    attachmentCheckAbort.current=controller;
+    for(const attachment of restoredAttachments)checkRestoredAttachment(attachment,controller.signal);
+    return ()=>{attachmentCheckAbort.current=null;controller.abort();};
+  },[connected,attachmentCheckKey,attachmentOwner]);
   const [uploading,setUploading]=useState(false),[restoring,setRestoring]=useState(true);
   const uploadingRef=useRef(false);
   const draftRequest=useRef<string>(crypto.randomUUID()),fileInput=useRef<HTMLInputElement>(null);
@@ -702,76 +763,89 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
   const sending=useRef(new Set<UnconfirmedInput>()),reconciled=useRef(new WeakSet<UnconfirmedInput>());
   const clearing=useRef<{requestId:string;wait:Promise<void>}|null>(null);
   const receiptReader=useRef<{controller:AbortController;again:boolean}|null>(null);
-  const sessionScope=desktopDraft?state.threadId+':'+(desktopDraft.key??'unconfirmed:'+desktopDraft.generation):state.threadId;
-  const key=boundTask?taskDraftKey(state.threadId,boundTask.taskId):'homer-draft:'+sessionScope;
-  const pendingKey='homer-unconfirmed:'+sessionScope,editorKey='homer-queue-editor:'+sessionScope;
-  const bodyTimer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined);
-  const savedBody=useRef<string|undefined>(undefined);
-  const pendingBody=useRef<{text:string}|undefined>(undefined);
-  const needsBodySave=(body:string)=>body!==(pendingBody.current?.text??savedBody.current);
-  const scopeCurrent=()=>composerMounted.current&&(!desktopDraft||!!isDraftCurrent?.(desktopDraft));
-  async function saveBody(body:string){
-    clearTimeout(bodyTimer.current);
-    if(!desktopDraft||!state.threadId)return true;
-    if(!scopeCurrent())return false;
-    const write=pendingBody.current={text:body};
-    savedBody.current=undefined;
-    try{
-      const saved=await window.homerMainDraft!.write(desktopDraft.generation,state.threadId,body);
-      if(pendingBody.current===write&&scopeCurrent()){
-        if(!saved)setDraftNotice(body?'正文跨退出保存未确认。':'正文跨退出清理未确认。');
-        else if(desktopDraft.key)savedBody.current=body;
-      }
-      return saved;
-    }catch{
-      if(pendingBody.current===write&&scopeCurrent())setDraftNotice(body?'正文跨退出保存未确认。':'正文跨退出清理未确认。');
-      return scopeCurrent();
-    }finally{
-      if(pendingBody.current===write)pendingBody.current=undefined;
-    }
-  }
+  const mainKey='homer-draft:'+state.threadId;
+  const key=boundTask?taskDraftKey(state.threadId,boundTask.taskId):mainKey;
+  const pendingKey='homer-unconfirmed:'+state.threadId,editorKey='homer-queue-editor:'+state.threadId;
+  const durableKey=boundTask?'task:'+boundTask.taskId:'main';
+  const scopeCurrent=()=>composerMounted.current;
   useLayoutEffect(()=>{
-    if(!desktopDraft)return;
+    if(!desktopDraft||boundTask)return;
     aui.composer().setText('');aui.composer().setQuote(undefined);
-    // Detach the old account's attachments without discarding its session draft assets.
     attachmentOwner.markSubmitted(composerRuntime.getState().attachments);
     void aui.composer().clearAttachments();
   },[desktopDraft]);
-  function savePending(items:UnconfirmedInput[]){pendingRef.current=items;setPending(items);const saved=storage.write(pendingKey,items.length?items:undefined);if(!saved)setDraftNotice('未确认请求仅本次页面保留，请在当前页面核对或重试。');return saved;}
+  const readDraft=<T,>()=>desktopDraft?desktopDraft.read<T>(durableKey):storage.read<T>(key);
+  function writeDraft(value:ComposerSnapshot|undefined){
+    if(desktopDraft)void desktopDraft.write(durableKey,value);
+    else if(!storage.write(key,value))setDraftNotice('草稿保存失败，已保存批注仅本次页面保留。');
+  }
+  const readPending=()=>desktopDraft?desktopDraft.read<UnconfirmedInput[]>('pending'):storage.read<UnconfirmedInput[]>(pendingKey);
+  function savePending(items:UnconfirmedInput[],changes:Parameters<DesktopComposerDrafts['update']>[0]=[]){
+    pendingRef.current=items;setPending(items);
+    if(desktopDraft)return desktopDraft.update([...changes,['pending',items.length?items:null]]);
+    const saved=storage.write(pendingKey,items.length?items:undefined);
+    if(!saved)setDraftNotice('未确认请求仅本次页面保留，请在当前页面核对或重试。');
+    return Promise.resolve(saved);
+  }
+  async function pendingPersisted(item:UnconfirmedInput,saved?:Promise<boolean>){
+    if(desktopDraft&&!await (saved??desktopDraft.confirm('pending'))){
+      if(scopeCurrent())setDraftNotice('本地待确认记录未保存，消息未发送。');
+      return false;
+    }
+    return scopeCurrent()&&pendingRef.current.includes(item);
+  }
+  const legacyAnswerSources=useRef(new Map<string,()=>void>());
+  function consumeLegacyAnswer(id:string){
+    legacyAnswerSources.current.get(id)?.();
+    legacyAnswerSources.current.delete(id);
+  }
+  const answerDraftKey=(id:string)=>'homer-interaction:'+state.threadId+':'+id;
+  function saveAnswer(id:string,text:string){
+    if(!desktopDraft){storage.write(answerDraftKey(id)+':draft',text);return;}
+    const key='answer:'+id,previous=desktopDraft.read<SavedAnswerDraft>(key);
+    if(text!== (previous?.text??''))void desktopDraft.write(key,text?{text,revision:crypto.randomUUID()}:undefined)
+      .then(success=>{if(success)consumeLegacyAnswer(id);});
+    return desktopDraft.read<SavedAnswerDraft>(key);
+  }
   useEffect(()=>{
     const sync=()=>{const data=annotationDraft.read(),pending=data.preparingImages??{};
       const refs=[...referencesOf(data).filter(r=>!pending[referenceKey(r)]),...Object.values(pending)];
       contextOrder.current.reconcile('ref',refs.flatMap(ref=>(ref.annotations??[{id:'legacy'}]).map(note=>contextKey('ref',referenceKey(ref),note.id))));};
     const unsubscribe=annotationDraft.subscribe(sync);sync();return unsubscribe;
   },[annotationDraft]);
+  async function restoreSnapshot(single:ReturnType<typeof singleComposerDraft>,draft?:ComposerSnapshot){
+    contextOrder.current=new ContextOrder(draft?.contextOrder);
+    setScheduleContext(single.scheduleContext);setTaskReference(single.taskReference);
+    annotationDraft.restore({...single,htmlMetadata:draft?.htmlMetadata,imageAssets:draft?.imageAssets,preparingImages:draft?.preparingImages});
+    aui.composer().setText(single.text);replaceQuotes(single.quotes);aui.composer().setQuote(undefined);
+    if(single.requestId)draftRequest.current=single.requestId;
+    setDraftNotice(single.notice??'');
+    try{
+      for(const asset of single.attachments??[]){
+        if(!scopeCurrent())return;
+        await aui.composer().addAttachment(attachmentOwner.restore(asset,!!desktopDraft));
+      }
+    }catch{if(scopeCurrent())setDraftNotice('部分附件暂无法恢复，请核对附件。');}
+  }
   useEffect(() => {
     if (!state.threadId || restored.current) return;
     restored.current=true;
     const initialize=async()=>{
       const legacyKey='homer-pending:'+state.threadId,legacy=boundTask||desktopDraft?undefined:storage.read<ConversationInput>(legacyKey);
       if(!boundTask){
-        const cached=storage.read<UnconfirmedInput[]>(pendingKey)??(legacy?[{input:legacy}]:[]);
-        acknowledge(cached,state.acceptedRequestIds??[]);if(!desktopDraft)storage.write(legacyKey,undefined);
+        const cached=readPending()??(legacy?[{input:legacy}]:[]);
+        acknowledge(cached,state.acceptedRequestIds??[]);
+        if(!desktopDraft)storage.write(legacyKey,undefined);
       }
-      const draft=storage.read<{text:string;taskReference?:TaskReference;scheduleContext?:ScheduleContext;quote?:MessageQuote;quotes?:AnnotatedQuote[];resourceReference?:ResourceReference;resourceReferences?:ResourceReference[];htmlMetadata?:import('./annotation-draft').AnnotationDraftState['htmlMetadata'];imageAssets?:import('./annotation-draft').AnnotationDraftState['imageAssets'];preparingImages?:import('./annotation-draft').AnnotationDraftState['preparingImages'];requestId?:string;attachments?:MediaView[];unconfirmedUploads?:boolean;answerItem?:WebInteraction;contextOrder?:string[]}>(key);
+      const draft=readDraft<ComposerSnapshot>();
       const editing=boundTask?undefined:storage.read<LegacyQueueEditSession>(editorKey);
-      let durable:string|undefined;
-      if(!draft&&!editing&&desktopDraft?.key){
-        let previous=composerRuntime.getState().text,edited=!!previous;
-        const stop=composerRuntime.subscribe(()=>{
-          const current=composerRuntime.getState().text;
-          edited||=current!==previous;previous=current;
-        });
-        try{
-          const body=await window.homerMainDraft!.read(desktopDraft.generation,state.threadId);
-          if(body!==false&&scopeCurrent()){savedBody.current=body??'';durable=body;}
-        }catch{if(scopeCurrent())setDraftNotice('正文草稿未能读取。');}
-        finally{stop();}
-        if(!scopeCurrent())return;
-        if(edited)durable=undefined;
+      const restore=restoreComposerDraft(draft??editing?.original,legacy,!!legacy&&!!state.acceptedRequestIds?.includes(legacy.requestId));
+      if(restore){
+        const loading=restoreSnapshot(singleComposerDraft(restore),draft);
+        if(restore.attachments?.length)await loading;
       }
-      const restore=restoreComposerDraft(draft??editing?.original??(durable===undefined?undefined:{text:durable}),legacy,!!legacy&&!!state.acceptedRequestIds?.includes(legacy.requestId));
-      if(restore){contextOrder.current=new ContextOrder(draft?.contextOrder);const single=singleComposerDraft(restore);setScheduleContext(single.scheduleContext);setTaskReference(single.taskReference);annotationDraft.restore({...single,htmlMetadata:draft?.htmlMetadata,imageAssets:draft?.imageAssets,preparingImages:draft?.preparingImages});aui.composer().setText(single.text);replaceQuotes(single.quotes);aui.composer().setQuote(undefined);if(single.requestId)draftRequest.current=single.requestId;setDraftNotice(single.notice??'');void (async()=>{for(const asset of single.attachments??[]){if(!scopeCurrent())return;await aui.composer().addAttachment(attachmentOwner.restore(asset));}if(scopeCurrent())setRestoring(false);})();}else{setRestoring(false);}
+      if(!scopeCurrent())return;
+      setRestoring(false);
       if(draft?.answerItem)onAnswerTarget(draft.answerItem);
       if(draft?.unconfirmedUploads&&!taskUploads?.active.has(key))setDraftNotice('上次未确认的附件需重新选择；已确认附件仍保留。');
     };
@@ -779,12 +853,27 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
   }, [state.threadId, aui, key, pendingKey, state.acceptedRequestIds]);
   function acknowledge(items:UnconfirmedInput[],ids:readonly string[]){
     const next=unconfirmedInputs(items,ids);
-    for(const item of items)if(item.taskScope&&!next.includes(item)){
-      const draft=storage.read<{requestId?:string}>(item.taskScope);
-      if(draft?.requestId===item.input.requestId)storage.write(item.taskScope,undefined);
-      onScopedReceipt?.({state:'accepted',input:item.input});
+    const changes:Parameters<DesktopComposerDrafts['update']>[0]=[];
+    for(const item of items){
+      if(next.includes(item))continue;
+      if(item.taskScope){
+        if(desktopDraft&&item.input.taskReference){
+          const key='task:'+item.input.taskReference.taskId;
+          if(desktopDraft.read<ComposerSnapshot>(key)?.requestId===item.input.requestId)changes.push([key,null]);
+        }else if(storage.read<ComposerSnapshot>(item.taskScope)?.requestId===item.input.requestId)storage.write(item.taskScope,undefined);
+        onScopedReceipt?.({state:'accepted',input:item.input});
+      }
+      const id=item.input.interactionId;
+      if(id&&item.answerRevision&&desktopDraft){
+        const session=answerRef.current;
+        const current=session?.item.id===id?saveAnswer(id,aui.composer().getState().text):desktopDraft.read<SavedAnswerDraft>('answer:'+id);
+        if(current?.revision===item.answerRevision){
+          if(session?.item.id===id)closeAnswer(false);
+          changes.push(['answer:'+id,null]);
+        }
+      }
     }
-    if(next.length!==pendingRef.current.length||items!==pendingRef.current)savePending(next);
+    if(next.length!==pendingRef.current.length||items!==pendingRef.current)void savePending(next,changes);
   }
   useEffect(()=>{if(!boundTask&&restored.current)acknowledge(pendingRef.current,state.acceptedRequestIds??[]);},[state.acceptedRequestIds]);
   useEffect(() => {if(!selected)return;if(answerRef.current)setDraftNotice('当前编辑不能添加新引用；原普通草稿已保留。');else appendQuote(selected as MessageQuote);aui.composer().setQuote(undefined);},[selected,aui]);
@@ -802,7 +891,10 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
         'invalid_resource_reference','preview_source_mismatch','media_scope_denied','media_asset_not_found','media_not_ready','service_not_ready','history_epoch_changed','queue_thread_conflict','service_generation_changed'].includes(error)){
         onScopedReceipt?.({state:'pending',input,code:error||'unconfirmed'});return;
       }
-      savePending(pendingRef.current.filter(value=>value!==item));
+      const key=item.input.taskReference&&'task:'+item.input.taskReference.taskId;
+      const displaced=draft?.snapshot&&key&&desktopDraft?.read<ComposerSnapshot>(key)?.requestId!==input.requestId;
+      void savePending(displaced?pendingRef.current.map(value=>value===item?{...item,rejected:true}:value):
+        pendingRef.current.filter(value=>value!==item));
       onScopedReceipt?.({state:'rejected',input,code:error});
       return;
     }
@@ -813,38 +905,36 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
     const rejectedResume=!!item.pauseId&&(item.resumeRejected||['main_pause_conflict','main_pause_stopping','main_engine_unavailable',
       'history_epoch_changed','service_upgrading','service_not_ready','draft_scope_changed'].includes(error));
     if(restoring||!draft||!restoreSaved&&reconciled.current.has(item)||!pendingRef.current.includes(item)
-      ||!unsent&&error!=='request_too_large'&&error!=='quote_source_mismatch'&&!staleTask&&!staleSchedule&&!rejectedResume&&!localFileError&&!imageError&&!textError)return;
-    reconciled.current.add(item);
+      ||!restoreSaved&&!unsent&&error!=='request_too_large'&&error!=='quote_source_mismatch'&&!staleTask&&!staleSchedule&&!rejectedResume&&!localFileError&&!imageError&&!textError)return;
+    if(!unsent)reconciled.current.add(item);
     if(clearing.current?.requestId===input.requestId)await clearing.current.wait;
     if(!scopeCurrent()||!pendingRef.current.includes(item))return;
     const composer=aui.composer().getState(),resources=annotationDraft.read();
-    if(unsent)savePending(pendingRef.current.filter(value=>value!==item));
     const restore=!unsent?.edited&&!answerRef.current&&!quoteEditorRef.current&&!screenshotRef.current&&!Object.keys(resources.preparingImages??{}).length&&
       restoreRejectedSourceDraft({taskReference:taskReferenceRef.current,scheduleContext:scheduleRef.current,text:composer.text,quotes:quotesRef.current,requestId:restoreSaved?draft.clearedRequestId:draftRequest.current,attachments:composer.attachments,uploading:uploadingRef.current,...resources},input,draft.clearedRequestId);
-    if(!restore&&unsent){
-      if(unsent.edited&&!composer.text&&!answerRef.current&&needsBodySave(''))await saveBody('');
-      if(scopeCurrent())setDraftNotice(savedBody.current===''?'消息未发送，当前输入已保留。':'消息未发送，当前输入已保留，跨退出清理未确认。');
-      return;
-    }
-    if(!restore&&rejectedResume){
-      if(!item.resumeRejected)savePending(pendingRef.current.map(value=>value===item?{...item,resumeRejected:true}:value));
-      setDraftNotice('本次继续未获接收，原消息和当前草稿均已保留。');
+    if(!restore&&unsent){setDraftNotice('消息未发送，原请求和当前草稿均已保留。');return;}
+    if(!restore&&(rejectedResume||desktopDraft&&!unsent)){
+      if(!item.resumeRejected&&!item.rejected)void savePending(pendingRef.current.map(value=>value===item
+        ?{...item,...(item.pauseId?{resumeRejected:true as const}:{rejected:true as const})}:value));
+      setDraftNotice('原请求未获接收，原消息和当前草稿均已保留。');
       return;
     }
     if(!restore){setDraftNotice(error==='request_too_large'?'原请求超出96KiB，原请求内容及当前草稿已保留。':'原请求未获接收，已保留原请求内容及当前草稿。');return;}
     if(unsent)restore.text=unsent.body;
+    const snapshot=draft.snapshot??{...restore,quotes:draft.quotes,attachments:draft.attachments,contextOrder:draft.contextOrder,...draft.resources};
+    if(desktopDraft)void savePending(pendingRef.current.filter(value=>value!==item),[['main',snapshot]]);
     setRestoring(true);try{
-      setScheduleContext(restore.scheduleContext);setTaskReference(restore.taskReference);draftRequest.current=restore.requestId;contextOrder.current=new ContextOrder(draft.contextOrder);
-      annotationDraft.restore({...draft.resources,...restore});aui.composer().setText(restore.text);replaceQuotes(draft.quotes);
-      if(desktopDraft?.key)void saveBody(restore.text);
+      setScheduleContext(snapshot.scheduleContext);setTaskReference(snapshot.taskReference);
+      draftRequest.current=snapshot.requestId??input.requestId;contextOrder.current=new ContextOrder(snapshot.contextOrder);
+      annotationDraft.restore(snapshot);aui.composer().setText(snapshot.text);replaceQuotes(snapshot.quotes);
       const restoredResources=annotationDraft.read();
-      for(const [index,asset] of draft.attachments.entries()){
+      for(const [index,asset] of (snapshot.attachments??[]).entries()){
         const current=aui.composer().getState();
-        if(!composerMounted.current||uploadingRef.current||draftRequest.current!==input.requestId||current.text!==restore.text||annotationDraft.read()!==restoredResources||current.attachments.length!==index||JSON.stringify(protocolQuotes(quotesRef.current))!==JSON.stringify(protocolQuotes(restore.quotes)))break;
-        await aui.composer().addAttachment(attachmentOwner.restore(asset));
+        if(!composerMounted.current||uploadingRef.current||draftRequest.current!==input.requestId||current.text!==snapshot.text||annotationDraft.read()!==restoredResources||current.attachments.length!==index||JSON.stringify(protocolQuotes(quotesRef.current))!==JSON.stringify(protocolQuotes(snapshot.quotes)))break;
+        await aui.composer().addAttachment(attachmentOwner.restore(asset,!!desktopDraft));
       }
-      if(rejectedResume)savePending(pendingRef.current.filter(value=>value!==item));
-      setDraftNotice(rejectedResume?'本次继续未获接收，草稿已恢复。':unsent?'正文跨退出清理未完成，消息未发送，原草稿已恢复。':error==='request_too_large'?'整条消息超过96KiB，请缩短引用或减少内容后发送；正文、引用和附件已保留。':staleTask?'事项引用已变化或不可用。草稿已保留，请重新选择或移除引用。':staleSchedule?'定时任务引用已变化或不可用。草稿已保留，请重新选择或移除引用。':localFileError?'本地图片来源无法核验。草稿已保留，可移除旧图片附件后重新圈选，或只保留备注。':'引用来源未通过校验，原草稿和请求标识已保留，请重新核对引用。');
+      if(rejectedResume&&!desktopDraft)void savePending(pendingRef.current.filter(value=>value!==item));
+      setDraftNotice(rejectedResume?'本次继续未获接收，草稿已恢复。':unsent?'本地草稿写入未确认，消息未发送，原草稿已恢复。':error==='request_too_large'?'整条消息超过96KiB，请缩短引用或减少内容后发送；正文、引用和附件已保留。':staleTask?'事项引用已变化或不可用。草稿已保留，请重新选择或移除引用。':staleSchedule?'定时任务引用已变化或不可用。草稿已保留，请重新选择或移除引用。':localFileError?'本地图片来源无法核验。草稿已保留，可移除旧图片附件后重新圈选，或只保留备注。':'引用来源未通过校验，原草稿和请求标识已保留，请重新核对引用。');
     }finally{if(composerMounted.current)setRestoring(false);}
   }
   async function keepLocalImageComments(){
@@ -869,7 +959,7 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
     }finally{uploadingRef.current=false;setUploading(false);}
   }
   function checkReceipts(){
-    const needsReceipt=(item:UnconfirmedInput)=>!sending.current.has(item)&&!reconciled.current.has(item);
+    const needsReceipt=(item:UnconfirmedInput)=>!sending.current.has(item)&&!reconciled.current.has(item)&&!item.rejected;
     if(boundTask||!connected||!state.history||!composerMounted.current||!pendingRef.current.some(needsReceipt))return;
     if(receiptReader.current){receiptReader.current.again=true;return;}
     const reader={controller:new AbortController(),again:false};
@@ -897,14 +987,23 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
   }
   useLayoutEffect(()=>{
     if(!bindScopedSend||boundTask)return;
-    bindScopedSend({check:checkReceipts,send:(input,taskScope)=>{
-      if(!state.history||pendingRef.current.some(item=>item.input.requestId===input.requestId))return;
-      const item:UnconfirmedInput={input,taskScope};
+    bindScopedSend({check:checkReceipts,send:(input,taskScope,snapshot)=>{
+      if(!state.history||pendingRef.current.some(item=>item.input.requestId===input.requestId&&!item.rejected))return;
+      const item:UnconfirmedInput={input,taskScope,...(snapshot?{draft:{snapshot,clearedRequestId:input.requestId}}:{})};
       sending.current.add(item);
-      savePending([...pendingRef.current,item]);
+      const saved=savePending([...pendingRef.current.filter(value=>value.input.requestId!==input.requestId),item],snapshot&&input.taskReference?[['task:'+input.taskReference.taskId,snapshot]]:[]);
       onScopedReceipt?.({state:'pending',input});
       const scope={threadId:state.threadId,readEpoch:state.history.readEpoch};
-      void onSend(input,undefined,scope).catch(error=>{
+      const send=async()=>{
+        if(desktopDraft&&!await pendingPersisted(item,saved)){
+          if(!scopeCurrent())return;
+          void savePending(pendingRef.current.filter(value=>value!==item));
+          onScopedReceipt?.({state:'rejected',input,code:'desktop_draft_unavailable'});
+          return;
+        }
+        if(scopeCurrent())await onSend(input,undefined,scope);
+      };
+      void send().catch(error=>{
         if(composerMounted.current)return recoverRejectedSource(item,error instanceof Error?error.message:'');
       }).finally(()=>{sending.current.delete(item);checkReceipts();});
     }});
@@ -924,13 +1023,18 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
   }
   useEffect(()=>{
     if(!state.threadId||!restored.current||restoring||screenshotRef.current?.committing)return;
-    if(answerEditing){storage.write('homer-interaction:'+state.threadId+':'+answerEditing.item.id+':draft',text);return;}
-    const pendingIds=pendingUploadIds(storage.read<UploadDraft>(key)).filter(id=>
+    if(answerEditing){if(answerRef.current===answerEditing)saveAnswer(answerEditing.item.id,text);return;}
+    if(boundTask&&scopeReceipts?.get(draftRequest.current)?.state==='accepted')return;
+    const pendingIds=pendingUploadIds(readDraft<UploadDraft>()).filter(id=>
       !draftAttachments.some(attachment=>attachment.homer.uploadId===id&&attachmentAsset(attachment)));
-    if(!storage.write(key,{text,quotes,scheduleContext,taskReference,resourceReference,resourceReferences,htmlMetadata:resourceState.htmlMetadata,
+    const unconfirmedUploads=uploading||retryAttachments.length>0;
+    const storedTaskReference=desktopDraft&&boundTask?undefined:taskReference;
+    const snapshot={text,quotes,scheduleContext,taskReference:storedTaskReference,resourceReference,resourceReferences,htmlMetadata:resourceState.htmlMetadata,
       imageAssets:resourceState.imageAssets,preparingImages:resourceState.preparingImages,requestId:draftRequest.current,attachments,
-      contextOrder:contextOrder.current.snapshot(),unconfirmedUploads:uploading||retryAttachments.length>0,
-      ...(pendingIds.length?{pendingUploadIds:pendingIds}:{})}))setDraftNotice('草稿保存失败，已保存批注仅本次页面保留。');
+      contextOrder:contextOrder.current.snapshot(),unconfirmedUploads,...(pendingIds.length?{pendingUploadIds:pendingIds}:{})};
+    const hasDraft=!!(text||quotes.length||scheduleContext||storedTaskReference||referencesOf(snapshot).length
+      ||Object.keys(resourceState.preparingImages??{}).length||attachments.length||unconfirmedUploads||pendingIds.length);
+    writeDraft(desktopDraft&&!hasDraft?undefined:snapshot);
   },[state.threadId,key,text,quotes,scheduleContext,taskReference,resourceState,draftAttachments,uploading,restoring,answerEditing]);
   useEffect(()=>{
     if(!mobileView||!connected||state.features?.pairedTransfer!==1||restoring||uploading||answerEditing)return;
@@ -956,42 +1060,39 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
     return()=>{active=false;};
   },[state.threadId,state.features?.pairedTransfer,key,connected,restoring,uploading,answerEditing]);
   useEffect(()=>{
-    if(!desktopDraft?.key||!restored.current||restoring||answerEditing||!needsBodySave(text))return;
-    const timer=bodyTimer.current=setTimeout(()=>{
-      if(scopeCurrent()&&!answerRef.current){
-        const body=aui.composer().getState().text;
-        if(needsBodySave(body))void saveBody(body);
-      }
-    },150);
-    return ()=>clearTimeout(timer);
-  },[desktopDraft,restoring,answerEditing,text]);
-  useEffect(()=>{
     if(!answerTarget||restoring||uploading)return;
     if(screenshotRef.current){setDraftNotice('请先完成或取消截图。');onAnswerTarget(undefined);return;}
     if(quoteEditorRef.current){setDraftNotice('请先保存或取消引用批注。');onAnswerTarget(undefined);return;}
     if(answerRef.current){if(answerRef.current.item.id!==answerTarget.id){setDraftNotice('请先退出当前答复，再回答另一问题。');onAnswerTarget(answerRef.current.item);}return;}
     const original={text:aui.composer().getState().text,quotes,scheduleContext:scheduleRef.current,resourceReference,resourceReferences,htmlMetadata:resourceState.htmlMetadata,imageAssets:resourceState.imageAssets,preparingImages:resourceState.preparingImages,requestId:draftRequest.current,contextOrder:contextOrder.current.snapshot()};
-    if(desktopDraft?.key&&needsBodySave(original.text))void saveBody(original.text);
-    storage.write(key,{...original,attachments,unconfirmedUploads:retryAttachments.length>0,answerItem:answerTarget});
-    const draft=interactionDraft('homer-interaction:'+state.threadId+':'+answerTarget.id);
-    const saved=draft.text||Object.entries(draft.answers).map(([id,value])=>{const q=answerTarget.questions?.find(q=>q.id===id);return answerTarget.questions?.length===1?value:(q?.question??'旧版答复')+'：'+value;}).join('\n\n');
+    if(!desktopDraft)storage.write(key,{...original,attachments,unconfirmedUploads:retryAttachments.length>0,answerItem:answerTarget});
+    const draft=interactionDraft(answerDraftKey(answerTarget.id));
+    const answerKey='answer:'+answerTarget.id;
+    const savedAnswer=desktopDraft?.read<SavedAnswerDraft>(answerKey);
+    const saved=savedAnswer?.text??(draft.text||Object.entries(draft.answers).map(([id,value])=>{const q=answerTarget.questions?.find(q=>q.id===id);return answerTarget.questions?.length===1?value:(q?.question??'旧版答复')+'：'+value;}).join('\n\n'));
+    if(desktopDraft&&!savedAnswer&&saved){
+      legacyAnswerSources.current.set(answerTarget.id,draft.consume);
+      saveAnswer(answerTarget.id,saved);
+    }
     setScheduleContext(undefined);setAnswerEditing({item:answerTarget,original});aui.composer().setText(saved);aui.composer().setQuote(undefined);setDraftNotice('');focusInput();
   },[answerTarget?.id,restoring,uploading]);
-  function closeAnswer(){
+  function closeAnswer(store=true){
     const session=answerRef.current;if(!session)return;
-    storage.write('homer-interaction:'+state.threadId+':'+session.item.id+':draft',aui.composer().getState().text);
-    storage.write(key,{...session.original,attachments,unconfirmedUploads:retryAttachments.length>0});
+    answerRef.current=null;
+    if(store)saveAnswer(session.item.id,aui.composer().getState().text);
+    if(!desktopDraft)storage.write(key,{...session.original,attachments,unconfirmedUploads:retryAttachments.length>0});
     setScheduleContext(session.original.scheduleContext);aui.composer().setText(session.original.text);replaceQuotes(session.original.quotes);aui.composer().setQuote(undefined);draftRequest.current=session.original.requestId;
     setAnswerEditing(null);onAnswerTarget(undefined);setDraftNotice('');focusInput();
   }
   const answerItem=answerEditing?state.interactions.find(item=>item.id===answerEditing.item.id):undefined;
   const answerKey=answerEditing?'homer-interaction:'+state.threadId+':'+answerEditing.item.id:undefined;
-  const answerPending=answerKey?storage.read<ConversationInput>(answerKey+':pending'):undefined;
+  const answerPending=desktopDraft?pending.find(item=>item.input.interactionId===answerEditing?.item.id&&item.answerRevision)?.input:
+    answerKey?storage.read<ConversationInput>(answerKey+':pending'):undefined;
   const answerBlocked=!!answerEditing&&(!connected||!interactionsVerified||state.upgrade.phase!=='running'||!answerItem||!!answerPending);
 
   const scopedReceipt=boundTask?scopeReceipts?.get(draftRequest.current):undefined;
   const scopedPending=!!boundTask&&(scopedReceipt?.state==='pending'||!scopedReceipt&&
-    !!storage.read<UnconfirmedInput[]>(pendingKey)?.some(item=>item.input.requestId===draftRequest.current&&item.taskScope===key));
+    !!readPending()?.some(item=>item.input.requestId===draftRequest.current&&item.taskScope===key&&!item.rejected));
   const scopedStale=scopedReceipt?.code==='task_reference_stale'&&scopedReceipt.input.taskReference?.version===boundTask?.version&&scopedReceipt.input.taskReference?.title===boundTask?.title;
   const removal=useRef<TaskUpload|null>(null);
   const scopedUpload=taskUploads?.active.get(key);
@@ -1107,10 +1208,10 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
       if(!boundTask||!identity.asset||!removal.current)return;
       const asset=identity.asset;
       removal.current.removed=asset;
-      const stored=storage.read<{requestId:string;attachments?:MediaView[];resourceReference?:ResourceReference;resourceReferences?:ResourceReference[]}&Pick<AnnotationDraftState,'imageAssets'|'preparingImages'>>(key);
+      const stored=readDraft<ComposerSnapshot>();
       if(stored?.requestId!==identity.requestId)return;
       const matches=(ref:{assetId:string;revision:number})=>ref.assetId===asset.assetId&&ref.revision===asset.revision;
-      storage.write(key,{...stored,...withoutDraftImage(stored,asset,keys),attachments:stored.attachments?.filter(ref=>!matches(ref))});
+      writeDraft({...stored,...withoutDraftImage(stored,asset,keys),attachments:stored.attachments?.filter(ref=>!matches(ref))});
     }}));
   useEffect(()=>{onQueueBusy?.(uploading||restoring||!!answerEditing);},[uploading,restoring,!!answerEditing]);
   useEffect(()=>{if(editDraft){if(answerRef.current){setDraftNotice(editDraft.source==='welcome'?'请先退出当前答复，再选择示例。':'请先退出当前编辑，再把历史文字加入新草稿。');return;}const current=aui.composer().getState().text;aui.composer().setText(current.trim()?current+'\n\n'+editDraft.text:editDraft.text);setDraftNotice(editDraft.source==='welcome'?'示例已加入输入框，确认后发送。':'已复制原消息到草稿，编辑后将作为新消息发送；历史记录保留。');}},[editDraft?.id,aui]);
@@ -1313,11 +1414,11 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
           const retained=new Map((composerRuntime.getState().attachments as readonly HomerAttachment[]).map(item=>[item.id,item]));
           for(const file of files){const snapshot=attachmentOwner.snapshot(file);if(snapshot)retained.set(snapshot.id,snapshot);}
           transfer.attachments=[...retained.values()];
-          const current=storage.read<{requestId:string;attachments?:MediaView[]}>(key);
+          const current=readDraft<ComposerSnapshot>();
           if(current?.requestId===uploadRequest){
             const attachments=new Map((current.attachments??[]).map(asset=>[asset.assetId,asset]));
             for(const item of transfer.attachments)if(item.homer.asset)attachments.set(item.homer.asset.assetId,item.homer.asset);
-            storage.write(key,{...current,attachments:[...attachments.values()]});
+            writeDraft({...current,attachments:[...attachments.values()]});
           }
         }
         taskUploads.notify();
@@ -1355,11 +1456,25 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
   function retryContinue(item:UnconfirmedInput){
     if(sending.current.has(item))return;
     sending.current.add(item);setMainControlPending(true);
-    void sendAndContinue(item).catch(error=>{
+    void (async()=>{if(await pendingPersisted(item))await sendAndContinue(item);})().catch(error=>{
       if(['main_pause_conflict','main_pause_stopping','main_engine_unavailable'].includes(error.message))return recoverRejectedSource(item,error.message);
     }).finally(()=>{
       sending.current.delete(item);if(composerMounted.current)setMainControlPending(false);checkReceipts();
     });
+  }
+  function sendDesktopAnswer(item:UnconfirmedInput,saved?:Promise<boolean>){
+    sending.current.add(item);submitting.current=true;
+    void (async()=>{
+      if(!await pendingPersisted(item,saved)){if(saved&&scopeCurrent())void savePending(pendingRef.current.filter(value=>value!==item));return;}
+      if(item.input.interactionId)consumeLegacyAnswer(item.input.interactionId);
+      await onSend(item.input);
+      if(scopeCurrent())acknowledge(pendingRef.current,[item.input.requestId]);
+    })().catch(error=>{
+      if(!scopeCurrent())return;
+      if(['interaction_answer_scope','invalid_message','interaction_response_kind','interaction_not_live'].includes(error.message))
+        void savePending(pendingRef.current.filter(value=>value!==item));
+      setDraftNotice('答复尚未确认，输入已保留；请核对原答复。');
+    }).finally(()=>{sending.current.delete(item);submitting.current=false;if(scopeCurrent())setPending([...pendingRef.current]);checkReceipts();});
   }
   function submit(){
     if(screenshotRef.current)return;
@@ -1370,7 +1485,14 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
       let response:{text:string;questionAnswers?:Record<string,string[]>};
       try{response=current.questions?.length===1?questionReply(current.questions,{[current.questions[0]!.id]:text},!!state.features?.nativeQuestionAnswers):{text};}catch{setDraftNotice('答复不符合当前问题，请核对后发送。');return;}
       const input=prepareInteractionResponse(response.text,current.id,undefined,()=>crypto.randomUUID(),response.questionAnswers);
-      submitting.current=true;storage.write(answerKey!+':pending',input);savePending([...pendingRef.current,{input}]);
+      if(desktopDraft){
+        const answer=saveAnswer(current.id,text);
+        if(!answer)return;
+        const item={input,answerRevision:answer.revision};
+        sendDesktopAnswer(item,savePending([...pendingRef.current,item]));
+        return;
+      }
+      submitting.current=true;storage.write(answerKey!+':pending',input);void savePending([...pendingRef.current,{input}]);
       void onSend(input).then(()=>{
         savePending(pendingRef.current.filter(item=>item.input.requestId!==input.requestId));
         if(answerRef.current===session){
@@ -1391,7 +1513,7 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
     if(submitting.current||blocked||controllingMain||pause&&(pause.phase!=='paused'||state.upgrade.phase!=='running')||answerRef.current||quoteEditorRef.current
       ||(capture?screenshotRef.current!==capture||!screenshotCurrent(capture.scope)||captureShortcutRecording||state.upgrade.phase!=='running'
         :screenshotRef.current||uploading||uploadingRef.current)
-      ||Object.keys(resourceState.preparingImages??{}).length||draftAttachments.length!==attachments.length
+      ||attachmentUnavailable||Object.keys(resourceState.preparingImages??{}).length||draftAttachments.length!==attachments.length
       ||!canSubmitMessage(text,quotes,attachments,resourceReference,resourceReferences)){
       if(capture)setDraftNotice('截图已加入草稿。请核对后发送。');
       return;
@@ -1406,39 +1528,49 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
     if(schedule&&state.features?.scheduleReference)input.scheduleReference=schedule;
     if(new TextEncoder().encode(JSON.stringify(input)).length>96*1024){setDraftNotice('整条消息超过96KiB，请缩短引用或减少内容后发送；正文、引用和附件已保留。');return;}
     try{checkQuotes(quotes);}catch(error){setDraftNotice((error as Error).message);return;}
-    if(boundTask){if(!scopedStale)submitScoped?.(input,key);return;}
+    const snapshot=desktopDraft?{text,quotes:[...quotes],requestId:input.requestId,attachments:[...attachments],
+      taskReference:boundTask?undefined:taskReferenceRef.current,scheduleContext:schedule,resourceReference,resourceReferences,
+      htmlMetadata:resourceState.htmlMetadata,imageAssets:resourceState.imageAssets,contextOrder:contextOrder.current.snapshot()}:undefined;
+    if(boundTask){if(!scopedStale)submitScoped?.(input,key,snapshot);return;}
     submitting.current=true;
     const clearedRequestId=crypto.randomUUID();
-    const item:UnconfirmedInput={input,...(pause?{pauseId:pause.id}:{}),draft:{clearedRequestId,attachments:[...attachments],quotes:[...quotesRef.current],contextOrder:contextOrder.current.snapshot(),resources:{htmlMetadata:resourceState.htmlMetadata,imageAssets:resourceState.imageAssets}}};
+    const item:UnconfirmedInput={input,...(pause?{pauseId:pause.id}:{}),draft:snapshot?{snapshot,clearedRequestId}:{clearedRequestId,attachments:[...attachments],quotes:[...quotesRef.current],contextOrder:contextOrder.current.snapshot(),resources:{htmlMetadata:resourceState.htmlMetadata,imageAssets:resourceState.imageAssets}}};
     sending.current.add(item);
     if(item.pauseId)setMainControlPending(true);
-    const pendingSaved=savePending([...pendingRef.current.filter(entry=>entry.input.requestId!==input.requestId),item]);
+    setDraftNotice('');
+    const pendingSaved=savePending([...pendingRef.current.filter(entry=>entry.input.requestId!==input.requestId),item],
+      desktopDraft?[['main',null]]:[]);
     attachmentOwner.markSubmitted(draftAttachments);
     clearing.current={requestId:input.requestId,wait:aui.composer().clearAttachments()};
-    setDraftNotice(pendingSaved?'':'未确认请求仅本次页面保留，请在当前页面核对或重试。');
     const send=()=>(item.pauseId?sendAndContinue(item):desktopDraft?onSend(input,undefined,undefined,scopeCurrent):onSend(input))
       .catch(error=>{
         if(item.pauseId&&scopeCurrent())setDraftNotice('发送并继续尚未确认，原消息已保留。');
         return recoverRejectedSource(item,error instanceof Error?error.message:'');
       });
-    const cleared=clearOrdinaryDraft(clearedRequestId,false);
+    clearOrdinaryDraft(clearedRequestId,false);
     const unsent={body:text,edited:false};
     const stopWatching=desktopDraft?composerRuntime.subscribe(()=>{unsent.edited||=!!composerRuntime.getState().text;}):undefined;
-    const handoff=desktopDraft?cleared.then(async current=>{
+    const handoff=desktopDraft?pendingPersisted(item,pendingSaved).then(async current=>{
       try{
         if(!scopeCurrent())return;
         if(!current){await recoverRejectedSource(item,'',unsent);return;}
       }finally{stopWatching?.();submitting.current=false;}
       return send();
     }):send();
-    void handoff.finally(()=>{sending.current.delete(item);if(item.pauseId&&composerMounted.current)setMainControlPending(false);checkReceipts();}).catch(()=>{});
+    void handoff.finally(()=>{
+      sending.current.delete(item);
+      if(scopeCurrent()){
+        if(item.pauseId)setMainControlPending(false);
+        if(desktopDraft)setPending([...pendingRef.current]);
+      }
+      checkReceipts();
+    }).catch(()=>{});
     focusInput();if(!desktopDraft)queueMicrotask(()=>{submitting.current=false;});
   }
   function clearOrdinaryDraft(requestId:string,clearAttachments=true){
     if(clearAttachments)void aui.composer().clearAttachments();
     setScheduleContext(undefined);setTaskReference(undefined);aui.composer().setText('');aui.composer().setQuote(undefined);
-    replaceQuotes([]);annotationDraft.clear();contextOrder.current=new ContextOrder();draftRequest.current=requestId;storage.write(key,undefined);
-    return saveBody('');
+    replaceQuotes([]);annotationDraft.clear();contextOrder.current=new ContextOrder();draftRequest.current=requestId;writeDraft(undefined);
   }
   function canQuoteMessage(){
     if(restoring||scopedPending||answerRef.current)return false;
@@ -1656,6 +1788,7 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
   const rangeBody=range&&sourceQuoteBody(range.startContainer);
   const quoteBoundary=splitPreview?composerBody.current?.closest<HTMLElement>(boundTask?'#canvas-panel':'.conversation-panel')??undefined:undefined;
   const quoteAnchor=quoteEditor&&quoteLine&&rangeBody?.isConnected?{contextElement:rangeBody,getBoundingClientRect:()=>quoteLine}:quoteEditor?.existing&&quoteEditor.trigger?.isConnected?quoteEditor.trigger:composerBody;
+  const hasEditableDraft=!!(text||quotes.length||draftAttachments.length||chipReferences.length||(!boundTask&&taskReference)||scheduleContext||uploading);
   const hasDraft=!!(text.trim()||quotes.length||draftAttachments.length||chipReferences.length||taskReference||scheduleContext||uploading);
   const stopping=!!mainControl&&(pause?.phase==='stopping'||controllingMain);
   const resuming=!!pause&&!hasDraft;
@@ -1666,8 +1799,28 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
     resuming?'继续主对话':pausing?'暂停主对话':pause?'发送并继续':state.isRunning?'排队发送':'发送消息';
   const sendDisabled=!!scopedStale||!!screenshot||(answerEditing?answerBlocked||!text.trim()||text.length>16000:
     blocked||stopping||pause?.phase==='blocked'||!!(controlButton||pause)&&state.upgrade.phase!=='running'||!controlButton&&(
-      uploading||preparingKeys.length>0||retryAttachments.length>0||!canSendDraft));
+      uploading||preparingKeys.length>0||retryAttachments.length>0||attachmentUnavailable||!canSendDraft));
   const pendingContinue=mainControl&&pending.find(item=>item.pauseId&&!sending.current.has(item)&&(item.resumeRejected||!reconciled.current.has(item)));
+  const retainedMessages=desktopDraft&&!boundTask?pending.filter(item=>item.draft&&!item.taskScope&&!item.pauseId&&!sending.current.has(item)):[];
+  const retainedTaskMessages=desktopDraft&&boundTask?(readPending()??[]).filter(item=>item.taskScope===key&&item.draft?.snapshot&&item.input.requestId!==draftRequest.current):[];
+  async function restoreTaskMessage(item:UnconfirmedInput){
+    const snapshot=item.draft?.snapshot;
+    const current=aui.composer().getState();
+    if(!snapshot||!readPending()?.includes(item)||blocked||current.text||current.attachments.length||quotesRef.current.length||scheduleRef.current||
+      referencesOf(annotationDraft.read()).length||uploadingRef.current||quoteEditorRef.current||screenshotRef.current)return;
+    setRestoring(true);
+    writeDraft(snapshot);
+    try{await restoreSnapshot(snapshot,snapshot);}
+    finally{if(scopeCurrent())setRestoring(false);}
+  }
+  const retainedAnswer=desktopDraft&&answerPending&&pending.find(item=>item.input===answerPending&&!sending.current.has(item));
+  function retryMessage(item:UnconfirmedInput){
+    if(sending.current.has(item))return;
+    sending.current.add(item);
+    void (async()=>{if(await pendingPersisted(item))await onSend(item.input,undefined,undefined,scopeCurrent);})()
+      .catch(error=>recoverRejectedSource(item,error instanceof Error?error.message:''))
+      .finally(()=>{sending.current.delete(item);checkReceipts();});
+  }
   return <div className="composer-area" ref={composerBody}>
     {screenshot&&!screenshot.joining&&<ScreenshotDialog file={screenshot.file} attachment={screenshot.attachment} annotations={screenshot.reference?.annotations??screenshot.annotations} ax={screenshot.ax} focusAnnotation={screenshot.focusAnnotation} initialError={screenshot.error}
       onDone={(notes,ax)=>finishScreenshot(screenshot,notes,ax)} onCancel={()=>cancelScreenshot(screenshot)} focusInput={mobileView?undefined:focusInput} returnFocusTo={mobileView?()=>{
@@ -1692,7 +1845,7 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
      </Popover.Positioner></Popover.Portal>
     </Popover.Root>
     {queueContent}
-    {answerEditing&&<div className="composer-answer-target"><span>回答：{answerEditing.item.questions?.[0]?.question??answerEditing.item.question}</span><button type="button" onClick={closeAnswer}>退出答复</button></div>}
+    {answerEditing&&<div className="composer-answer-target"><span>回答：{answerEditing.item.questions?.[0]?.question??answerEditing.item.question}</span><button type="button" onClick={()=>closeAnswer()}>退出答复</button></div>}
     <ComposerPrimitive.Root className={'composer'+(blocked?' is-blocked':'')} onSubmit={event=>{event.preventDefault();submit();}}
       onDragOver={event=>{if(Array.from(event.dataTransfer.types).includes('Files')){event.preventDefault();event.dataTransfer.dropEffect=blocked||uploading||!state.features?.draftUpload||state.upgrade.phase!=='running'?'none':'copy';}}}
       onDrop={event=>{if(event.defaultPrevented)return;const files=Array.from(event.dataTransfer.files);if(files.length){event.preventDefault();void selectAttachments(files);}}}>
@@ -1718,7 +1871,11 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
         const asset=attachmentAsset(attachment),key=contextKey('attachment',asset?.assetId??attachment.id);
         const reference=savedReferences.find((ref):ref is Extract<ResourceReference,{kind:'image'}>=>
           ref.kind==='image'&&ref.image.assetId===asset?.assetId&&ref.image.revision===asset.revision);
-        items.set(key,<HomerAttachmentByIndex key={key} index={index} edit={asset?.kind==='image'&&openDraftImage?trigger=>previewDraftImage(attachment,reference,undefined,trigger):reference&&isDraftImageReference(reference)?()=>openScreenshot(reference):undefined}
+        items.set(key,<HomerAttachmentByIndex key={key} index={index} check={attachmentCheck(attachment)}
+          recheck={connected&&attachmentCheck(attachment)==='unconfirmed'?()=>{
+            const signal=attachmentCheckAbort.current?.signal;
+            if(signal&&attachmentCheck(attachment)==='unconfirmed')checkRestoredAttachment(attachment,signal);
+          }:undefined} edit={asset?.kind==='image'&&openDraftImage?trigger=>previewDraftImage(attachment,reference,undefined,trigger):reference&&isDraftImageReference(reference)?()=>openScreenshot(reference):undefined}
           annotationCount={asset=>savedReferences.filter(r=>r.kind==='image'&&r.image.assetId===asset.assetId&&r.image.revision===asset.revision).reduce((count,r)=>count+(r.annotations?.length??1),0)} blocked={blocked} busy={uploading} removing={attachmentRemoval} removed={id=>{contextOrder.current.remove(contextKey('attachment',id));focusInput();}}/>);
       });
       const ordered=contextOrder.current.snapshot().flatMap(key=>{const item=items.get(key);if(!item)return [];items.delete(key);return [item];});
@@ -1752,6 +1909,19 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
       onClick={()=>void recoverRejectedSource(pendingContinue,'',undefined,true)}>恢复原草稿</button></p>
     :<p className="draft-notice">发送并继续等待接收确认。<button type="button" disabled={blocked||stopping||state.upgrade.phase!=='running'}
       onClick={()=>retryContinue(pendingContinue)}>核对并重试原消息</button></p>)}
+  {retainedMessages.map(retainedMessage=><details key={retainedMessage.input.requestId} className="queue-draft-recovery"><summary>已保留的原消息</summary>
+    <p style={{whiteSpace:'pre-wrap'}}>{retainedMessage.draft?.snapshot?.text??retainedMessage.input.text}</p>
+    {retainedMessage.rejected?<button type="button" disabled={blocked||hasDraft}
+      onClick={()=>void recoverRejectedSource(retainedMessage,'',undefined,true)}>恢复原草稿</button>
+      :<button type="button" disabled={blocked} onClick={()=>retryMessage(retainedMessage)}>核对并重试原消息</button>}
+  </details>)}
+  {retainedTaskMessages.map(item=><details key={item.input.requestId} className="queue-draft-recovery"><summary>已保留的事项草稿</summary>
+    <p style={{whiteSpace:'pre-wrap'}}>{item.draft?.snapshot?.text}</p>
+    <button type="button" disabled={blocked||hasEditableDraft} onClick={()=>void restoreTaskMessage(item)}>恢复事项草稿</button>
+  </details>)}
+  {retainedAnswer&&<p className="draft-notice">原答复等待接收确认。<button type="button"
+    disabled={!connected||!answerItem||!interactionsVerified||state.upgrade.phase!=='running'}
+    onClick={()=>sendDesktopAnswer(retainedAnswer)}>核对并重试原答复</button></p>}
   {notice&&<p className="draft-notice" role="status">{notice}
     {scopedStale&&<button type="button" onClick={onTaskStale}>重新核对事项</button>}
     {scopedPending&&<button type="button" disabled={!connected} onClick={checkScoped}>核对接收</button>}
@@ -1966,11 +2136,11 @@ type TaskReaderProps={
   page:Pick<import('../src/web-history-pages').HistoryPage,'messages'|'artifacts'>;view:React.RefObject<HTMLDivElement|null>;
   locate:(id:string,quote?:MessageQuote)=>void; original:(id:string,source:HTMLElement,onUnavailable:()=>void)=>Promise<void>|void;task:OverviewTask;
   state:WebState;connected:boolean;onSend:(input:ConversationInput)=>Promise<void>;submitScoped:SubmitScoped;checkScoped:()=>void;taskUploads:TaskUploads;
-  scopeReceipts:ReadonlyMap<string,ScopedReceipt>;refresh:()=>void;onScroll:()=>void;onRows:()=>void;
+  desktopDraft?:DesktopComposerDrafts;scopeReceipts:ReadonlyMap<string,ScopedReceipt>;refresh:()=>void;onScroll:()=>void;onRows:()=>void;
   openFile:(file:CanvasArtifact,trigger?:HTMLElement,focus?:{key:string;id:string})=>void;
   openLink:(link:string,trigger:HTMLAnchorElement,resources:WebArtifact[])=>boolean;
 };
-function TaskReader({page,view,locate,original,task,state,connected,onSend,submitScoped,checkScoped,taskUploads,scopeReceipts,refresh,onScroll,onRows,openFile,openLink}:TaskReaderProps){
+function TaskReader({page,view,locate,original,task,state,connected,onSend,submitScoped,checkScoped,taskUploads,desktopDraft,scopeReceipts,refresh,onScroll,onRows,openFile,openLink}:TaskReaderProps){
  const context=useRef<()=>DraftContext>(()=>({threadId:'',requestId:'',enabled:false,notice:()=>{}}));
  const attachmentOwner=useMemo(()=>createHomerAttachmentAdapter(()=>context.current()),[]);
  const annotationDraft=useMemo(()=>createAnnotationDraft(),[]);
@@ -1997,7 +2167,7 @@ function TaskReader({page,view,locate,original,task,state,connected,onSend,submi
      <FavoriteMessageScope messages={page.messages}><TaskMessageOriginContext.Provider value={origin.actions}><TaskMessageRows onRows={onRows}/></TaskMessageOriginContext.Provider></FavoriteMessageScope>
     </MessageTimestamps></div>
    </div>
-   <MainComposer state={state} connected={connected} onSend={onSend}
+   <MainComposer state={state} connected={connected} onSend={onSend} desktopDraft={desktopDraft}
     boundTask={{taskId:task.id,version:task.headVersion,title:taskName(task).text}} scopeReceipts={scopeReceipts} submitScoped={submitScoped} checkScoped={checkScoped} taskUploads={taskUploads} onTaskStale={refresh}
     composerRuntime={runtime.thread.composer} attachmentOwner={attachmentOwner} annotationDraft={annotationDraft}
     bindAttachments={read=>{context.current=read;}} bindPreview={value=>{composer.current=value;}} bindFeedback={()=>{}} onAnswerTarget={()=>{}} interactionsVerified={false} splitPreview/>
@@ -2056,23 +2226,25 @@ function HomerApp() {
   const [statusPinned,setStatusPinned]=useState(true);
   const splitNativePreview=!!window.homerBrowserPreview&&canvasOpen&&!narrowPreview;
   const [state, setState] = useState<WebState>(empty);
-  const [desktopDraft,setDesktopDraft]=useState<MainDraftScope|null|undefined>(()=>!mobileView&&window.homerMainDraft?null:undefined);
-  const draftScopeRef=useRef(desktopDraft);
-  useLayoutEffect(()=>{
-    const bridge=!mobileView&&window.homerMainDraft;
-    if(!bridge)return;
+  const draftBridge=mobileView?undefined:window.homerMainDraft;
+  const draftScope=useMemo(()=>({threadId:state.threadId}),[state.threadId]);
+  const [loadedDraft,setLoadedDraft]=useState<{scope:typeof draftScope;store?:DesktopComposerDrafts}>();
+  const [draftStorageNotice,setDraftStorageNotice]=useState('');
+  const draftReady=!draftBridge||loadedDraft?.scope===draftScope;
+  const desktopDraft=draftReady?loadedDraft?.store:undefined;
+  useEffect(()=>{
+    if(!draftBridge||!draftScope.threadId)return;
     let alive=true;
-    const update=(scope:MainDraftScope)=>{
-      if(!alive||scope.generation<=(draftScopeRef.current?.generation??-1))return;
-      if(draftScopeRef.current){
-        setEditDraft(undefined);setAnswerTarget(undefined);
-      }
-      draftScopeRef.current=scope;setDesktopDraft(scope);
-    };
-    const unsubscribe=bridge.onScope(update);
-    void bridge.scope().then(update,()=>update({generation:0}));
-    return ()=>{alive=false;unsubscribe();};
-  },[]);
+    setDraftStorageNotice('');
+    void openDesktopComposerDrafts(draftBridge,draftScope.threadId,saved=>{
+      if(alive)setDraftStorageNotice(saved?'':'本地草稿写入未确认。重开后以最后一次成功保存为准。');
+    }).then(store=>{
+      if(alive)setLoadedDraft({scope:draftScope,store});
+    },()=>{
+      if(alive){setLoadedDraft({scope:draftScope});setDraftStorageNotice('本地草稿未能读取。当前输入仅在本次页面保留。');}
+    });
+    return ()=>{alive=false;};
+  },[draftBridge,draftScope]);
 
   const statusDocked=!narrowPreview&&statusPinned&&!!state.features?.taskOverview;
   const [scheduleSelection,setScheduleSelection]=useState<{id:string;readEpoch:string}>();
@@ -2103,7 +2275,7 @@ function HomerApp() {
   },[browser.pages,state.threadId]);
   const activeBrowser=activePreviewTab&&'kind'in activePreviewTab&&activePreviewTab.kind==='browser'?activePreviewTab.page:undefined;
   const canvasArtifact=activePreviewTab&&!('kind' in activePreviewTab)?activePreviewTab:activeBrowser?.source.kind==='attachment'?{...activeBrowser.source,id:JSON.stringify([activeBrowser.source.messageId,activeBrowser.source.assetId,activeBrowser.source.revision])}:null;
-  const annotationDraft=useMemo(()=>createAnnotationDraft(),[state.threadId,desktopDraft]);
+  const annotationDraft=useMemo(()=>createAnnotationDraft(),[state.threadId]);
   const [annotationFocus,setAnnotationFocus]=useState<{key:string;id:string;nonce:string;history?:PreviewRequest}>();
   const focusEditor=useMemo<{current:((atEnd?:boolean)=>void)|null}>(()=>({current:null}),[state.threadId]);
   const previewScope=useRef({key:'',generation:0});
@@ -3138,6 +3310,12 @@ function HomerApp() {
     const text=[...new Set([draft.text,...Object.values(draft.answers),pending?.text??''].filter(value=>value.trim()))].join('\n\n');
     return text?[{id:item.id,text,expired:true}]:[];
   });
+  for(const draft of desktopDraft?.answers()??[]){
+    if(!draft.text||state.interactions.some(item=>item.id===draft.id))continue;
+    const known=questionDrafts.find(item=>item.id===draft.id);
+    if(known)known.text=draft.text;
+    else questionDrafts.push({id:draft.id,text:draft.text,expired:false});
+  }
   try{
     const prefix='homer-interaction:'+state.threadId+':';
     for(let n=0;n<localStorage.length;n++){
@@ -3225,7 +3403,7 @@ function HomerApp() {
             {!state.features?.queueDispatch&&state.history?.moreQueue&&<button type="button" disabled={activePages.current.queue.checking} onClick={()=>loadMore('queue')}>还有待发送记录，查看下一页</button>}
             {state.history?.moreInteractions&&<button type="button" disabled={activePages.current.interactions.checking} onClick={()=>loadMore('interactions')}>还有待答事项，查看下一页</button>}
             {queueDrafts.map(draft=><details className="queue-draft-recovery" key={draft.key}><summary>未提交的排队编辑草稿</summary><p style={{whiteSpace:'pre-wrap'}}>{draft.text}</p><MessageQuotes quotes={draftQuotes(draft)}/>{referencesOf(draft).map(reference=><ResourceReferenceBlock key={referenceKey(reference)} reference={reference}/>)} {!!draft.attachments?.length&&<p>已保留 {draft.attachments.length} 个原附件引用；如另发消息，请重新添加文件。</p>}<button type="button" onClick={()=>setEditDraft({text:[draft.text,...draftQuotes(draft).map(quote=>quote.text+(quote.annotation?'\n批注：'+quote.annotation:''))].filter(Boolean).join('\n\n'),id:crypto.randomUUID()})}>{referencesOf(draft).length?'复制正文到输入草稿':'复制文字与引用到输入草稿'}</button></details>)}
-            {questionDrafts.map(draft=><details className="queue-draft-recovery" key={draft.id}><summary>已保留的答复内容</summary><p>{draft.expired?'原问题已失效':'旧版问题状态需要核对'}；内容不会自动发送，接收情况以原请求回执为准。</p><p style={{whiteSpace:'pre-wrap'}}>{draft.text}</p><button type="button" onClick={()=>setEditDraft({text:draft.text,id:crypto.randomUUID()})}>复制到普通消息草稿</button></details>)}
+            {questionDrafts.map(draft=><details className="queue-draft-recovery" key={draft.id}><summary>已保留的答复内容</summary><p>{draft.expired?'原问题已失效':'当前未找到有效的原问题'}；内容不会自动发送，接收情况以原请求回执为准。</p><p style={{whiteSpace:'pre-wrap'}}>{draft.text}</p><button type="button" onClick={()=>setEditDraft({text:draft.text,id:crypto.randomUUID()})}>复制到普通消息草稿</button></details>)}
             <div className="interaction-list">{state.interactions.map(item => <InteractionCard key={state.threadId+':'+item.id} verified={connected&&!activePages.current.interactions.checking} item={item} threadId={state.threadId} messages={state.messages} acceptedRequestIds={state.acceptedRequestIds??[]} onError={setError} onNotLive={interactionNotLive} onAnswer={item=>setAnswerTarget({...item,historyThreadId:state.threadId})} onReveal={card=>claimPosition()(()=>card.scrollIntoView({block:'nearest',behavior:'instant'}))} onShowPreview={window.homerBrowserPreview?id=>{const page=browser.pages.find(value=>value.id===id);if(page)showBrowser(page);else setPageNotice('原网页已关闭。');}:undefined} structuredAnswers={!!state.features?.nativeQuestionAnswers} />)}{state.elicitationInteractions?.map(item=>item.elicitation&&
               <McpElicitationCard key={state.threadId+':'+item.id} id={item.id} form={item.elicitation} workTitle={item.workTitle} claimed={item.elicitationClaimed} verified={connected}
                 isCurrent={()=>latestElicitations.current?.some(current=>current.id===item.id)===true}
@@ -3242,17 +3420,18 @@ function HomerApp() {
             <span className="sr-only" role="status">AI 正在处理</span>
             <img ref={indicator.sprite} className="processing-sprite" data-docked={indicator.docked} src={homerProcessing} width={40} height={40} alt=""/>
           </>}
-          {desktopDraft!==null&&<MainComposer desktopDraft={desktopDraft} isDraftCurrent={scope=>draftScopeRef.current===scope} splitPreview={splitNativePreview} captureShortcutRecording={captureShortcutRecording} onAccount={!mobileView&&window.homerDesktopAccount?()=>accountSettings.current?.openAccount():undefined} annotationDraft={annotationDraft} bindPreview={value=>{previewComposer.current=value;}} bindFeedback={start=>{feedbackDraft.current=start;}} bindScopedSend={send=>{scopedSend.current=send;}}
+          {draftStorageNotice&&<p className="draft-notice" role="status">{draftStorageNotice}</p>}
+          {draftReady&&<MainComposer desktopDraft={desktopDraft} splitPreview={splitNativePreview} captureShortcutRecording={captureShortcutRecording} onAccount={!mobileView&&window.homerDesktopAccount?()=>accountSettings.current?.openAccount():undefined} annotationDraft={annotationDraft} bindPreview={value=>{previewComposer.current=value;}} bindFeedback={start=>{feedbackDraft.current=start;}} bindScopedSend={send=>{scopedSend.current=send;}}
            onScopedReceipt={result=>setScopeReceipts(old=>{
             const previous=old.get(result.input.requestId);
             if(previous?.input===result.input&&previous.state===result.state&&previous.code===result.code)return old;
             const next=new Map([...old].filter(([id,receipt])=>id===result.input.requestId||receipt.input.taskReference?.taskId!==result.input.taskReference?.taskId));
             next.set(result.input.requestId,result);return next;
-           })} key={desktopDraft?JSON.stringify([state.threadId,desktopDraft.generation]):state.threadId} answerTarget={answerTarget?.historyThreadId===state.threadId?answerTarget:undefined} onAnswerTarget={item=>setAnswerTarget(item?{...item,historyThreadId:state.threadId}:undefined)} interactionsVerified={connected&&!activePages.current.interactions.checking} attachmentOwner={attachmentOwner} composerRuntime={runtime.thread.composer} bindAttachments={read=>{attachmentContext.current=read;}} state={state} connected={connected} onSend={sendInput} editDraft={editDraft} onQueueBusy={setComposerBusy} queueContent={<HomerMessageQueue processing={processing?{docked:indicator.docked,anchor:indicator.setQueueAnchor}:undefined} state={state} connected={connected} operations={queueOperations} editorBusy={composerBusy||(!state.features?.queueDispatch&&activePages.current.queue.checking)}/>}/>}
+           })} key={state.threadId} answerTarget={answerTarget?.historyThreadId===state.threadId?answerTarget:undefined} onAnswerTarget={item=>setAnswerTarget(item?{...item,historyThreadId:state.threadId}:undefined)} interactionsVerified={connected&&!activePages.current.interactions.checking} attachmentOwner={attachmentOwner} composerRuntime={runtime.thread.composer} bindAttachments={read=>{attachmentContext.current=read;}} state={state} connected={connected} onSend={sendInput} editDraft={editDraft} onQueueBusy={setComposerBusy} queueContent={<HomerMessageQueue processing={processing?{docked:indicator.docked,anchor:indicator.setQueueAnchor}:undefined} state={state} connected={connected} operations={queueOperations} editorBusy={composerBusy||(!state.features?.queueDispatch&&activePages.current.queue.checking)}/>}/>}
           <HomerSelectionToolbar key={'quote-'+state.threadId} viewport={viewport} splitPreview={splitNativePreview} />
         </ThreadPrimitive.Root></ComposerInputFocusContext.Provider>
       </main><div className="status-aside-slot" ref={setStatusContainer}/></div></div></Panel>{canvasOpen&&<><Separator className="preview-separator"/><Panel id="preview" className="preview-side-panel" minSize={narrowPreview?'0px':'181px'}><CanvasPanel narrow={narrowPreview} annotationDraft={annotationDraft} key={state.threadId} threadId={state.threadId} tabs={previewTabs.tabs} activeId={previewTabs.activeId} taskContent={tab=>{
-       if(!state.history)return null;
+       if(!state.history||!draftReady)return null;
        const historyKey=JSON.stringify([state.history.readEpoch,tab.task.id]);
        let cache=taskViews.current.get(historyKey);
        if(!cache){cache={pages:[],before:null,revision:-1,details:false,task:tab.task};taskViews.current.set(historyKey,cache);}
@@ -3261,7 +3440,7 @@ function HomerApp() {
         onTask={task=>setPreviewTabs(old=>({...old,tabs:old.tabs.map(item=>item.id===tab.id&&'kind'in item&&item.kind==='task'&&(item.task.revision!==task.revision||item.title!==taskName(task).text)?{...item,task,title:taskName(task).text}:item)}))}
         onOriginal={original} render={(page,view,locate,task,refresh,onScroll,onRows)=><TaskReceiptNavigationContext.Provider value={canOpenTask?openTaskConversation:undefined}><TaskReader key={task.id} page={page} view={view} locate={locate}
          original={(id,source,onUnavailable)=>locateMessage(id,undefined,{generation:previewScope.current.generation,source,onUnavailable})} task={task} state={state}
-         connected={connected} onSend={sendInput} submitScoped={(input,scope)=>scopedSend.current?.send(input,scope)} checkScoped={()=>scopedSend.current?.check()} taskUploads={uploads} scopeReceipts={scopeReceipts} refresh={refresh} onScroll={onScroll} onRows={onRows} openFile={openArtifact} openLink={openBrowserLink}/></TaskReceiptNavigationContext.Provider>}/>;
+         connected={connected} onSend={sendInput} submitScoped={(input,scope,snapshot)=>scopedSend.current?.send(input,scope,snapshot)} checkScoped={()=>scopedSend.current?.check()} taskUploads={uploads} desktopDraft={desktopDraft} scopeReceipts={scopeReceipts} refresh={refresh} onScroll={onScroll} onRows={onRows} openFile={openArtifact} openLink={openBrowserLink}/></TaskReceiptNavigationContext.Provider>}/>;
       }} favoriteContent={<FavoriteReader openFile={openArtifact} openLink={openBrowserLink} original={(id,source,onUnavailable)=>
         locateMessage(id,undefined,{generation:previewScope.current.generation,source,onUnavailable,favorite:true})}/>} scheduleContent={connected&&state.history?<ScheduledMessages key={state.history.readEpoch} threadId={state.threadId} readEpoch={state.history.readEpoch} refreshKey={hostStateFrame.current} onDetails={openScheduleDetail} onExample={example=>{
         const composer=previewComposer.current;

@@ -98,15 +98,8 @@ if(process.isMainFrame===true){
   },
  });
  contextBridge.exposeInMainWorld('homerMainDraft',{
-  scope:()=>ipcRenderer.invoke('homer:main-draft:scope'),
-  read:(generation,thread)=>ipcRenderer.invoke('homer:main-draft:read',generation,thread),
-  write:(generation,thread,text)=>ipcRenderer.invoke('homer:main-draft:write',generation,thread,text),
-  onScope:callback=>{
-   if(typeof callback!=='function')throw new TypeError('desktop_draft_callback');
-   const listener=(_event,scope)=>callback(scope);
-   ipcRenderer.on('homer:main-draft:scope',listener);
-   return ()=>ipcRenderer.removeListener('homer:main-draft:scope',listener);
-  },
+  read:thread=>ipcRenderer.invoke('homer:main-draft:read',thread),
+  write:(thread,changes)=>ipcRenderer.invoke('homer:main-draft:write',thread,changes),
  });
  contextBridge.exposeInMainWorld('homerDesktopAccount',{
   ...Object.fromEntries(['state','connect','cancel','reopen','refresh','openWebsite','disconnect','restart','nativeConnect','nativeCancel','nativeReopen','nativeModels','memberModels','nativeUsage','applyWebsite'].map(name=>[name,(...args)=>invoke('homer:account:'+name,args)])),

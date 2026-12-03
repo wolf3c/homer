@@ -41,6 +41,17 @@ test('Web binary upload -> scoped history -> original thread, safe retry/remove/
   assert.equal(emptyResponse.status,201);const empty=await emptyResponse.json() as {assetId:string;revision:number;filename:string};
   assert.equal(empty.filename,'空'.repeat(100)+'.txt');assert.equal(app.media.read('empty-request',empty).bytes.length,0);
   const response=await upload();assert.equal(response.status,201);const ref=await response.json() as {assetId:string;revision:number};
+  const scope={threadId:metadata['X-Homer-Thread'],requestId:metadata['X-Homer-Request'],...ref};
+  assert.deepEqual(app.checkDraftAttachment(scope),{available:true});
+  const checkBody=JSON.stringify(scope);
+  assert.equal((await fetch(web.url+'/api/uploads/check',{method:'POST',headers:{Origin:web.url,'Content-Type':'application/json'},body:checkBody})).status,403);
+  const token='a'.repeat(64),desktop=await createWebServer({port:0,bridge:homerWebBridge(app),desktopAccessToken:token});
+  try{
+   const check=(token?:string)=>fetch(desktop.url+'/api/uploads/check',{method:'POST',
+    headers:{Origin:desktop.url,'Content-Type':'application/json',...(token?{'X-Homer-Desktop-Access':token}:{})},body:checkBody});
+   assert.equal((await check()).status,401);
+   assert.deepEqual(await (await check(token)).json(),{available:true});
+  }finally{await desktop.close();}
   assert.equal((await upload()).status,201);assert.deepEqual(await (await upload()).json(),app.media.view(ref));
   assert.equal(turns.length,0);
   const input={requestId:metadata['X-Homer-Request'],text:'',attachments:[{assetId:ref.assetId,revision:ref.revision}]};
@@ -57,6 +68,7 @@ test('Web binary upload -> scoped history -> original thread, safe retry/remove/
   const sent=await fetch(web.url+'/api/messages',{method:'POST',headers:{Origin:web.url,'Content-Type':'application/json'},body:JSON.stringify(input)});assert.equal(sent.status,202);
   await app.idle();assert.ok(inspection);await inspection;
   assert.equal(turns.length,1);
+  assert.deepEqual(app.checkDraftAttachment(scope),{available:false});
   assert.doesNotMatch(turns[0]!.text,/inspect_attachment/);
   assert.ok(turns[0]!.text.includes(ref.assetId));
   assert.doesNotMatch(turns[0]!.text,/青铜风车七十六/);

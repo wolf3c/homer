@@ -711,7 +711,7 @@ export function homerWebBridge(app: Homer,{draftUpload=true}:{draftUpload?:boole
       }
     },
     readPreviewOriginal:input=>app.readPreviewOriginal(input),
-    media:{read:async input=>app.readAttachment(input),origin,reveal:input=>revealAttachmentFile(app.revealAttachment(input)),...(draftUpload?{upload:(input:import('./web-upload.js').WebUpload)=>app.uploadAttachment(input),discard:async(input:unknown)=>app.discardAttachment(input),selectLocal:async(input:unknown)=>app.selectLocalAttachments(input),useLocalAnnotationImage:async(input:unknown)=>app.useLocalAnnotationImage(input),previewDraft:async(input:unknown,desktop?:boolean)=>app.readDraftImage(input,desktop)}:{})},
+    media:{read:async input=>app.readAttachment(input),origin,reveal:input=>revealAttachmentFile(app.revealAttachment(input)),...(draftUpload?{upload:(input:import('./web-upload.js').WebUpload)=>app.uploadAttachment(input),discard:async(input:unknown)=>app.discardAttachment(input),selectLocal:async(input:unknown)=>app.selectLocalAttachments(input),useLocalAnnotationImage:async(input:unknown)=>app.useLocalAnnotationImage(input),previewDraft:async(input:unknown,desktop?:boolean)=>app.readDraftImage(input,desktop),checkDraft:async(input:unknown)=>app.checkDraftAttachment(input)}:{})},
     mainControl:async input=>app.controlMain(input),
     submit: async (input,scope) => {
       if(scope){epoch(scope.readEpoch);if(scope.threadId!==app.store.meta('mainThread'))throw Error('queue_thread_conflict');}

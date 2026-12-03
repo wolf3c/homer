@@ -214,10 +214,14 @@ test('selected image annotations verify the original before submission and pin t
    annotations:[{id:'original',region:{x:0,y:0,width:1,height:1},comment:'Keep the source note'}]};
   const input={requestId,text:'Annotate the original',attachments:[attachment],resourceReferences:[resourceReference]};
   assert.equal(f.app.readDraftImage(scope,true).data,bytes.toString('base64'));
+  assert.deepEqual(f.app.checkDraftAttachment(scope),{available:true});
+  assert.deepEqual(f.app.checkDraftAttachment({...scope,revision:scope.revision+1}),{available:false});
+  assert.deepEqual(f.app.checkDraftAttachment({...scope,requestId:'other-request'}),{available:false});
   for(const changed of [replacement,undefined]){
    if(changed)writeFileSync(path,changed);else unlinkSync(path);
    const code=changed?/preview_source_mismatch/:/preview_image_missing/;
    assert.throws(()=>f.app.readDraftImage(scope,true),code);
+   assert.deepEqual(f.app.checkDraftAttachment(scope),{available:false});
    assert.throws(()=>f.app.submitMessage(input),code);
    const projected=f.app['previewDispatch'](threadId,input);
    assert.deepEqual(projected.attachments,[]);

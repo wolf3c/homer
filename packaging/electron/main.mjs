@@ -116,7 +116,6 @@ async function preparePowerUpdate(){
  powerUpdateReady=true;
 }
 let desktopProfile,modelSource='codex',switchSource,nativeStatus,nativeError,nativeSequence=0,nativeRead;
-let draftIdentity,draftIdentityRevision=0,draftAccountRequested=false;
 const nativeRequests=new Map();
 function nativeAccount(action,input){
  if(!child||closed||quitPending)return Promise.reject(Error('native_account_unconfirmed'));
@@ -127,13 +126,8 @@ function nativeAccount(action,input){
  });
 }
 async function readNativeAccount(action='state'){
- const revision=++draftIdentityRevision;
  try{nativeStatus=await nativeAccount(action);nativeError=undefined;}
  catch{nativeStatus=undefined;nativeError='Codex 登录状态未能确认，请重试。';}
- if(revision===draftIdentityRevision){
-  draftIdentity=nativeStatus?.phase!=='logout_unconfirmed'?nativeStatus?.chatgptIdentity:undefined;
-  updateDraftScope();
- }
  return accountState();
 }
 function getNativeAccountState(){
@@ -151,42 +145,35 @@ const memberSettingsActive=()=>modelSource==='website'&&connectionReady(activeCo
  !pendingConnection&&!quitPending&&connectionError!=='TOKEN_UNAVAILABLE'&&walletError!=='TOKEN_UNAVAILABLE'&&(!wallet?.expiresAt||wallet.expiresAt>Date.now()/1000);
 const accountCode=error=>['INVALID_REQUEST','UNAUTHORIZED','FORBIDDEN','ACCOUNT_UNAVAILABLE','CONFLICT','RATE_LIMITED','UNAVAILABLE','ACCOUNT_MISMATCH','CONNECTION_FILE_INVALID','CONNECTION_WRITE_FAILED','CONNECTION_CANCELLED','MODEL_CONFIG_UNAVAILABLE','TOKEN_UNAVAILABLE','USAGE_UNAVAILABLE','NOT_CONNECTED'].includes(error?.message)?error.message:'UNAVAILABLE';
 const accountState=()=>({supported:!!dailyTokenFile,configured:!!accountOrigins,source:modelSource,memberRevision:accountRevision,websiteReady:connectionReady(connection),native:nativeStatus?{account:nativeStatus.account,connected:nativeStatus.connected,phase:nativeStatus.phase,pending:!!nativeStatus.loginId,canReopen:!!nativeStatus.authUrl}:undefined,nativeError,connection:connectionKind(connection),active:connectionKind(modelSource==='website'?activeConnection:null),pending:!!pendingConnection,canReopen:!!pendingConnection&&!!pendingLoginUrl,needsRestart:connectionReady(connection)&&JSON.stringify(connection)!==JSON.stringify(activeConnection),error:connectionError,...(wallet?{wallet,updatedAt:walletUpdatedAt}:{}),walletError,stale:walletDirty||!!wallet?.expiresAt&&wallet.expiresAt<=Date.now()/1000});
-let draftScope={generation:0,key:undefined};
-function updateDraftScope(){
- const subject=modelSource==='website'
-  ?(connectionReady(activeConnection)&&activeConnection.subject===connection?.subject?activeConnection.subject:undefined)
-  :draftIdentity;
- const key=subject?createHash('sha256').update(JSON.stringify([modelSource,subject])).digest('hex'):undefined;
- if(key===draftScope.key)return;
- draftScope={generation:draftScope.generation+1,key};
- const frame=window?.webContents.mainFrame;
- if(permissionCaller({sender:window?.webContents,senderFrame:frame},frame))frame.send('homer:main-draft:scope',draftScope);
-}
 function registerMainDraft(profile){
- ipcMain.handle('homer:main-draft:scope',async(event)=>{
-  const frame=event.senderFrame,navigation=permissionNavigation;
-  if(!permissionCaller(event,frame))throw Error('desktop_draft_forbidden');
-  draftAccountRequested=true;
-  if(desktopProfile&&modelSource==='codex'&&!draftScope.key)await getNativeAccountState();
-  if(navigation!==permissionNavigation||!permissionCaller(event,frame))throw Error('desktop_draft_forbidden');
-  return draftScope;
- });
- for(const operation of ['read','write'])ipcMain.handle('homer:main-draft:'+operation,(event,generation,thread,text)=>{
-  if(!permissionCaller(event,event.senderFrame)||!Number.isSafeInteger(generation)||typeof thread!=='string'||!thread||thread.length>256
-   ||(operation==='write'?(typeof text!=='string'||text.length>96*1024):text!==undefined))throw Error('desktop_draft_forbidden');
-  if(quitPending||closed||generation!==draftScope.generation)return false;
-  const {key}=draftScope;
-  if(!key)return operation==='write'?true:undefined;
-  if(operation==='write'&&text){saveMainComposerDraft(profile,{key,thread,text});return true;}
-  const saved=readMainComposerDraft(profile);
-  const matches=saved?.key===key&&saved.thread===thread;
-  if(operation==='read')return matches&&typeof saved.text==='string'?saved.text:undefined;
-  if(matches)saveMainComposerDraft(profile,undefined);
-  return true;
+ for(const operation of ['read','write'])ipcMain.handle('homer:main-draft:'+operation,(event,thread,changes)=>{
+  if(!permissionCaller(event,event.senderFrame)||typeof thread!=='string'||! /^[\w:-]{1,256}$/.test(thread)
+    ||(operation==='write'&&(!Array.isArray(changes)||changes.length>1000||changes.some(entry=>
+      !Array.isArray(entry)||entry.length!==2||typeof entry[0]!=='string'||! /^(main|pending|(task|answer):[\w:.-]{1,256})$/.test(entry[0])
+        ||entry[1]!==null&&(!entry[1]||typeof entry[1]!=='object'))
+      ||Buffer.byteLength(JSON.stringify(changes))>8*1024*1024)))throw Error('desktop_draft_forbidden');
+  if(quitPending||closed)throw Error('desktop_draft_unavailable');
+  try{
+   const saved=readMainComposerDraft(profile);
+   if(saved?.version!==undefined&&saved.version!==1)throw Error();
+   const threads=saved?.version===1?new Map(Object.entries(saved.threads)):new Map();
+   const legacy=saved?.version===1?saved.legacy:typeof saved?.text==='string'&&saved.text?{thread:saved.thread,text:saved.text}:undefined;
+   const records=new Map(Object.entries(threads.get(thread)??(legacy?.thread===thread?{main:{text:legacy.text}}:{})));
+   if(operation==='read')return Object.fromEntries(records);
+   for(const [key,value] of changes){
+    if(value===null)records.delete(key);
+    else records.set(key,value);
+   }
+   if(records.size)threads.set(thread,Object.fromEntries(records));
+   else threads.delete(thread);
+   const remaining=legacy?.thread!==thread?legacy:undefined;
+   saveMainComposerDraft(profile,threads.size||remaining
+     ?{version:1,threads:Object.fromEntries(threads),...(remaining?{legacy:remaining}:{})}:undefined);
+   return true;
+  }catch{throw Error('desktop_draft_unavailable');}
  });
 }
 function accountChanged(reason){
- updateDraftScope();
  if(!window||window.isDestroyed()||!origin)return;
  const frame=window.webContents.mainFrame,event={sender:window.webContents,senderFrame:frame};
  if(permissionCaller(event,frame)){
@@ -1384,7 +1371,7 @@ try{
   registerMainDraft(profile);
   app.setAboutPanelOptions({applicationName:'荷马',applicationVersion:app.getVersion(),version:String(manifest.build),copyright:'本机候选 · Electron / Node 22.22.0 / Codex 0.171.0-alpha.7'});
   createWindow();
-  if(dailyTokenFile){try{await loadWebsiteConnection();}catch(error){connectionError=accountCode(error);}activeConnection=connectionReady(connection)?connection:null;updateDraftScope();}
+  if(dailyTokenFile){try{await loadWebsiteConnection();}catch(error){connectionError=accountCode(error);}activeConnection=connectionReady(connection)?connection:null;}
   if(daily&&modelSource==='website'&&activeConnection&&accountOrigins)void accountActions.refresh();
   const runtime=spawn(process.platform==='win32'?join(resources,'node.exe'):join(bundle,'Contents/MacOS/node'),['--disable-warning=ExperimentalWarning',join(resources,'homer/scripts/desktop-runtime.mjs'),'--profile',profile,...(test?['--test-profile']:[]),...(deepseek?['--deepseek-daily']:[])],{cwd:profile,env:{...(process.platform==='win32'?{SystemRoot:process.env.SystemRoot,LOCALAPPDATA:process.env.LOCALAPPDATA,APPDATA:app.getPath('appData'),USERPROFILE:userHome,TEMP:join(profile,'tmp'),TMP:join(profile,'tmp')}:{ }),PATH:process.platform==='win32'?resources+';'+join(process.env.SystemRoot,'System32'):join(bundle,'Contents/MacOS')+':/usr/bin:/bin:/usr/sbin:/sbin',HOME:userHome,TMPDIR:join(profile,'tmp'),LANG:'zh_CN.UTF-8'},stdio:['pipe','pipe','ignore',...(deepseek?['pipe']:[])]});
   if(deepseek){runtime.stdio[3].on('error',()=>{});runtime.stdio[3].end(JSON.stringify(activeConnection));}
@@ -1416,9 +1403,7 @@ try{
      }catch{void showError('电源状态未能确认，当前任务会沿原流程继续。');}
     }
     else if(value.kind==='native-account-changed'||value.kind==='native-account-disconnected'){
-     draftIdentityRevision++;draftIdentity=undefined;
      accountChanged(value.kind);
-     if(draftAccountRequested&&value.kind==='native-account-changed'&&modelSource==='codex')void readNativeAccount();
     }
     else if(value.kind==='member-models-changed')accountChanged(value.kind);
     else if(value.kind==='account_usage_dirty'){walletRevision++;walletDirty=true;accountChanged();}

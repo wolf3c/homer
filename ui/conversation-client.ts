@@ -24,10 +24,13 @@ function sameQuoteContent(a:readonly AnnotatedQuote[],b:readonly AnnotatedQuote[
  return JSON.stringify(protocolQuotes(a).map(quoteContent))===JSON.stringify(protocolQuotes(b).map(quoteContent));
 }
 export function singleComposerDraft(draft:ComposerDraft):ComposerDraft&{notice?:string}{return draft;}
-export type UnconfirmedInput={input:ConversationInput;taskScope?:string;pauseId?:string;resumeRejected?:true;target?:{messageId:string;generationId:string};draft?:{
-  clearedRequestId:string;attachments:NonNullable<ComposerDraft['attachments']>;quotes:QuoteDraft[];contextOrder:string[];
-  resources:Pick<import('./annotation-draft.js').AnnotationDraftState,'htmlMetadata'|'imageAssets'>;
-}};
+export type PendingDraftSnapshot=ComposerDraft & Pick<import('./annotation-draft.js').AnnotationDraftState,'htmlMetadata'|'imageAssets'> & {contextOrder:string[]};
+export type UnconfirmedInput={input:ConversationInput;taskScope?:string;answerRevision?:string;pauseId?:string;rejected?:true;resumeRejected?:true;target?:{messageId:string;generationId:string};draft?:{
+  clearedRequestId:string;
+} & ({snapshot:PendingDraftSnapshot} | {
+  snapshot?:undefined;attachments:NonNullable<ComposerDraft['attachments']>;quotes:QuoteDraft[];contextOrder:string[];
+  resources:Pick<PendingDraftSnapshot,'htmlMetadata'|'imageAssets'>;
+})};
 export function unconfirmedInputs(items:readonly UnconfirmedInput[],accepted:readonly (string|{role:string;requestId?:string|null})[]):UnconfirmedInput[]{
   const ids=new Set(accepted.flatMap(item=>typeof item==='string'?[item]:item.role==='user'&&item.requestId?[item.requestId]:[]));
   return items.filter(item=>!ids.has(item.input.requestId));

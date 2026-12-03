@@ -3,13 +3,15 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
 import ts from 'typescript';
+import {sourceQuoteBody} from '../ui/message-source-selection.ts';
+import {openDesktopComposerDrafts} from '../ui/desktop-composer-drafts.ts';
 import * as client from '../ui/conversation-client.ts';
 import {CONVERSATION_VIEW} from '../src/web-contract.ts';
 import {previewIntentTooLong} from '../src/user-intent.ts';
 import {messageQuoteText,previewQuoteText,hasMessageBody,sourceQuote,sourceMessageText} from '../src/message-quote.ts';
 import {createAnnotationDraft} from '../ui/annotation-draft.ts';
 import * as references from '../src/preview-reference.ts';
-import {annotationValidationReferences} from '../ui/annotation-draft.ts';
+import {annotationValidationReferences,withoutDraftImage} from '../ui/annotation-draft.ts';
 import {ContextOrder,contextKey} from '../ui/composer-context-order.ts';
 import {createHomerAttachmentAdapter,attachmentAsset} from '../ui/homer-attachment-adapter.ts';
 import {historyFixture} from './web-history-loading-fixture.ts';
@@ -35,10 +37,10 @@ const ReferenceCard=productionFunction(new URL('../ui/reference-card.tsx',import
 function nodes(tree){if(tree?.type===ReferenceCard)return nodes(ReferenceCard(tree.props));return !tree||typeof tree!=='object'?[]:Array.isArray(tree)?tree.flatMap(nodes):[tree,...nodes(tree.props?.children)];}
 const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return {promise,resolve,reject};};
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
-function fixture({text='draft',draft,queueEditor,request,queueRead,collections=2,capture=false,acceptCapture=async()=>true,staleAttachmentSnapshot=false,connected=true,running=true,upgrade={phase:'running'},pending=[],desktopDraft,mainDraft,onSend,isDraftCurrent=()=>true,completeQuote=async value=>value.quote}={}){
+function fixture({text='draft',draft,queueEditor,request,queueRead,collections=2,capture=false,acceptCapture=async()=>true,staleAttachmentSnapshot=false,connected=true,running=true,upgrade={phase:'running'},pending=[],desktopDraft,legacyQuestions=new Map(),composerProps={},onSend,completeQuote=async value=>value.quote}={}){
   const state={threadId:'synthetic-composer',conversationView:CONVERSATION_VIEW,messages:[],isRunning:running,activeMessageId:running?'active':null,generation:running?{messageId:'active',generationId:'generation'}:null,work:[],interactions:[],features:{draftUpload:true,previewReferenceCollections:collections},upgrade};
   const cache=new Map(),calls=[],sends=[],hooks=[],effects=[],revoked=[];let cursor=0,dirty=false,tree,focuses=0,preview,startFeedback;
-  if(draft)cache.set('homer-draft:'+state.threadId+(desktopDraft?':'+desktopDraft.key:''),draft);
+  if(draft)cache.set('homer-draft:'+state.threadId,draft);
   if(queueEditor)cache.set('homer-queue-editor:'+state.threadId,queueEditor);
   if(pending.length)cache.set('homer-unconfirmed:'+state.threadId,pending);
   let previousAttachments;
@@ -61,9 +63,9 @@ function fixture({text='draft',draft,queueEditor,request,queueRead,collections=2
   const annotationDraft=createAnnotationDraft();annotationDraft.subscribe(()=>{dirty=true;});
   const ArtifactsContext={},BrowserPreviewContext={};const ComposerInputFocusContext={},inputRef={current:()=>{focuses++;}},useContext=context=>{if(context===ArtifactsContext)return {open(){}};if(context===BrowserPreviewContext)return {openLink:()=>false,openReference(){}};assert.equal(context,ComposerInputFocusContext);return inputRef;};
   const useComposerInputFocus=productionFunction(new URL('../ui/homer-composer-input.tsx',import.meta.url),'useComposerInputFocus',{useContext,ComposerInputFocusContext,useCallback:(callback,deps)=>useMemo(()=>callback,deps)});
-  const MainComposer=productionFunction(appPath,'MainComposer',{flushSync:callback=>callback(),...client,...references,CONVERSATION_VIEW,ReferenceCard,ScheduleChip:'schedule-chip',ScreenshotDialog:'screenshot-dialog',mobileView:false,ContextOrder,contextKey,previewIntentTooLong,annotationValidationReferences,Popover:{Root:'popover',Portal:'portal',Positioner:'positioner',Popup:'popup'},AnnotationCommentForm:'quote-form',QuoteBlock:{Root:'quote-block',Text:'quote-text'},completeSourceQuote:completeQuote,locateSourceQuote:async()=>undefined,AnnotationChips:'annotation-chips',MessageCirclePlus:'quote-icon',ExecutionUsage:'usage',QueueDraftRecovery:'legacy-panel',useAnnotationDraft:owner=>owner.read(),ArtifactsContext,BrowserPreviewContext,useState,useRef,useEffect,useLayoutEffect:useEffect,useMemo,useCallback:(callback,deps)=>useMemo(()=>callback,deps),useContext,interactionDraft:key=>({text:storage.read(key+':draft')??'',answers:{}}),ComposerInputFocusContext,useComposerInputFocus,useAui:()=>({composer:()=>composer}),useAuiState:selector=>selector({composer:runtime}),attachmentAsset,HomerAttachmentByIndex:'attachment',ComposerPrimitive:{Root:'form'},ComposerQuotePreview:{Root:'quote-root',Icon:'quote-icon',Text:'quote-text',Dismiss:'quote-dismiss'},requestAnimationFrame:fn=>fn(),Node:class {static [Symbol.hasInstance](node){return !!node&&typeof node==='object';}},document:{querySelector:()=>null},CSS:{escape:value=>value},HomerComposerInput:'editor',Square:'square',ComposerIcon:()=>null,storage,fetch,post,window:{homerDesktopCapture,homerMainDraft:mainDraft,addEventListener(){},removeEventListener(){}},URL:{createObjectURL:()=> 'blob:synthetic',revokeObjectURL:url=>revoked.push(url)}});
+  const MainComposer=productionFunction(appPath,'MainComposer',{ListTodoIcon:'task-icon',LoaderCircle:'spinner',Play:'play',sourceQuoteBody,withoutDraftImage,taskDraftKey:productionFunction(appPath,'taskDraftKey',{}),rejectedFileSource:productionFunction(appPath,'rejectedFileSource',{}),flushSync:callback=>callback(),...client,...references,CONVERSATION_VIEW,ReferenceCard,ScheduleChip:'schedule-chip',ScreenshotDialog:'screenshot-dialog',mobileView:false,ContextOrder,contextKey,previewIntentTooLong,annotationValidationReferences,Popover:{Root:'popover',Portal:'portal',Positioner:'positioner',Popup:'popup'},AnnotationCommentForm:'quote-form',QuoteBlock:{Root:'quote-block',Text:'quote-text'},completeSourceQuote:completeQuote,locateSourceQuote:async()=>undefined,AnnotationChips:'annotation-chips',MessageCirclePlus:'quote-icon',ExecutionUsage:'usage',QueueDraftRecovery:'legacy-panel',useAnnotationDraft:owner=>owner.read(),ArtifactsContext,BrowserPreviewContext,useState,useRef,useEffect,useLayoutEffect:useEffect,useMemo,useCallback:(callback,deps)=>useMemo(()=>callback,deps),useContext,interactionDraft:productionFunction(appPath,'interactionDraft',{storage,localStorage:{getItem:key=>legacyQuestions.get(key)??null,removeItem:key=>legacyQuestions.delete(key),setItem:(key,value)=>legacyQuestions.set(key,value)}}),ComposerInputFocusContext,useComposerInputFocus,useAui:()=>({composer:()=>composer}),useAuiState:selector=>selector({composer:runtime}),attachmentAsset,HomerAttachmentByIndex:'attachment',ComposerPrimitive:{Root:'form'},ComposerQuotePreview:{Root:'quote-root',Icon:'quote-icon',Text:'quote-text',Dismiss:'quote-dismiss'},requestAnimationFrame:fn=>fn(),cancelAnimationFrame:()=>{},Node:class {static [Symbol.hasInstance](node){return !!node&&typeof node==='object';}},document:{querySelector:()=>null},CSS:{escape:value=>value},HomerComposerInput:'editor',Square:'square',ComposerIcon:()=>null,storage,fetch,post,window:{homerDesktopCapture,addEventListener(){},removeEventListener(){}},URL:{createObjectURL:()=> 'blob:synthetic',revokeObjectURL:url=>revoked.push(url)}});
   const composerRuntime={...composer,subscribe:listener=>{listeners.add(listener);return ()=>listeners.delete(listener);},getState:()=>runtime,getAttachmentByIndex:index=>composer.attachment({id:runtime.attachments[index].id})};
-  const props={state,connected,desktopDraft,isDraftCurrent,annotationDraft,bindPreview(value){preview=value;},bindFeedback(value){startFeedback=value;},interactionsVerified:true,onAnswerTarget:item=>{props.answerTarget=item;dirty=true;},attachmentOwner,composerRuntime,bindAttachments:read=>{attachmentRead=read;},onSend:async(...args)=>{sends.push(args);return onSend?.(...args);}};
+  const props={state,connected,desktopDraft,annotationDraft,bindPreview(value){preview=value;},bindFeedback(value){startFeedback=value;},interactionsVerified:true,onAnswerTarget:item=>{props.answerTarget=item;dirty=true;},attachmentOwner,composerRuntime,bindAttachments:read=>{attachmentRead=read;},onSend:async(...args)=>{sends.push(args);return onSend?.(...args);},...composerProps};
   const queueEvents=new EventTarget();
   const queueModule={};
   if(queueRead){
@@ -89,105 +91,247 @@ const ok=value=>({ok:true,json:async()=>value});
 const captureHandoff=(action='send')=>({...screenshotResult,draft:{id:'floating-capture',action,annotations:[screenshotNote]}});
 
 
-for(const error of [undefined,'quote_source_mismatch','web_request_failed'])test('desktop body waits for clear before handoff and restores only confirmed rejection: '+error,async t=>{
- const scope={generation:1,key:'synthetic-a'},clear=deferred(),writes=[],body='  保存我\n第二行  ';
- const f=fixture({desktopDraft:scope,mainDraft:{read:async()=>body,write:async(_generation,_thread,text)=>{writes.push(text);return text?true:await clear.promise;}},onSend:()=>{if(error)throw Error(error);}});
+function draftDisk(initial, beforeWrite=async()=>true){
+ const records=new Map(Object.entries(initial)),writes=[],reports=[];
+ const bridge={read:async()=>structuredClone(Object.fromEntries(records)),write:async(_thread,changes)=>{
+   writes.push(structuredClone(changes));
+   // Apply immediately as the main process does. The gate controls only the reply.
+   const result=beforeWrite(changes);
+   if(result===false)return false;
+   for(const [key,value] of changes)if(value===null)records.delete(key);else records.set(key,structuredClone(value));
+   return result;
+ }};
+ return {records,writes,reports,open:()=>openDesktopComposerDrafts(bridge,'synthetic-composer',saved=>reports.push(saved))};
+}
+
+for(const error of [undefined,'quote_source_mismatch','web_request_failed'])test('desktop send retains an atomic restart copy until the receipt: '+error,async t=>{
+ const gate=deferred(),body='  原稿\n第二行  ',requestId='original';
+ const disk=draftDisk({main:{text:body,requestId}},changes=>changes.some(([key,value])=>key==='pending'&&value)?gate.promise:true);
+ const f=fixture({desktopDraft:await disk.open(),onSend:()=>{if(error)throw Error(error);}});
  t.after(()=>f.close());
  await tick();f.render();assert.equal(f.runtime.text,body);assert.equal(f.sends.length,0);
- submit(f);assert.deepEqual(writes,['']);assert.equal(f.sends.length,0);
- clear.resolve(true);await tick();f.render();await tick();f.render();
+ submit(f);
+ assert.equal(f.runtime.text,'');assert.equal(f.sends.length,0);
+ assert.equal(disk.records.has('main'),false);
+ assert.equal(disk.records.get('pending')[0].draft.snapshot.text,body);
+ assert.equal(disk.records.get('pending')[0].input.requestId,requestId);
+ const reopened=fixture({desktopDraft:await disk.open(),request:async()=>ok({acceptedRequestIds:[]})});t.after(()=>reopened.close());
+ reopened.state.history={page:{revision:1}};await tick();reopened.render();
+ assert.equal(reopened.sends.length,0);
+ assert.deepEqual(JSON.parse(reopened.calls.find(call=>call.path==='/api/history/receipts').body),{threadId:'synthetic-composer',requestIds:[requestId]});
+ reopened.find(node=>node.type==='summary'&&node.props.children==='已保留的原消息');
+ gate.resolve(true);await tick();f.render();await tick();f.render();
  assert.equal(f.sends.length,1);
  assert.equal(f.runtime.text,error==='quote_source_mismatch'?body:'');
- assert.deepEqual(writes,error==='quote_source_mismatch'?['',body]:['']);
-});
-test('desktop body preserves session text and skips delayed restore after a newer edit or scope change',async t=>{
- const scope={generation:1,key:'synthetic-a'},read=deferred();let reads=0;
- const f=fixture({desktopDraft:scope,mainDraft:{read:()=>{reads++;return read.promise;},write:async()=>true}});
- t.after(()=>f.close());
- f.runtime.text='new typing';f.runtime.text='';read.resolve('old text');await tick();f.render();
- assert.equal(f.runtime.text,'');assert.equal(reads,1);
- const session=fixture({desktopDraft:scope,draft:{text:''},mainDraft:{read:async()=>{assert.fail('empty session draft has precedence');},write:async()=>true}});
- t.after(()=>session.close());assert.equal(session.runtime.text,'');
- const late=deferred();
- const obsolete=fixture({desktopDraft:scope,mainDraft:{read:()=>late.promise,write:async()=>assert.fail('obsolete write')}});
- t.after(()=>obsolete.close());
- // Unmount the old scope while its read is still pending.
- obsolete.close();late.resolve('old account');await tick();
- assert.equal(obsolete.runtime.text,'');
+ if(error==='quote_source_mismatch'){assert.equal(disk.records.get('main').text,body);assert.equal(disk.records.has('pending'),false);}
 });
 
-test('desktop body coalesces typing and never lets a pending save follow the send clear',async t=>{
- const writes=[],scope={generation:1,key:'synthetic-a'};
- const f=fixture({desktopDraft:scope,mainDraft:{read:async()=>undefined,write:async(_generation,_thread,text)=>{writes.push(text);return true;}}});
- t.after(()=>f.close());
+test('desktop clear and newer saves survive an older IPC response',async t=>{
+ const late=deferred(),disk=draftDisk({},changes=>changes.some(([key,value])=>key==='main'&&value?.text==='old')?late.promise:true);
+ const f=fixture({desktopDraft:await disk.open(),text:''});t.after(()=>f.close());
+ assert.deepEqual(disk.writes,[]);
+ f.runtime.text='old';f.render();f.runtime.text='newer';f.render();f.runtime.text='';f.render();
+ await tick();late.resolve(false);await tick();
+ assert.equal(disk.records.has('main'),false);
+ assert.deepEqual(disk.reports,[true]);
+});
+
+for(const newer of [false,true])test('desktop submission write failure preserves original and newer text: '+newer,async t=>{
+ const body=' original \n ',disk=draftDisk({main:{text:body,requestId:'original'}},changes=>!changes.some(([key,value])=>key==='pending'&&value));
+ const f=fixture({desktopDraft:await disk.open()});t.after(()=>f.close());
+ await tick();f.render();submit(f);
+ if(newer){f.runtime.text='newer';f.render();}
  await tick();f.render();
- f.runtime.text='a';f.render();f.runtime.text='abc';f.render();
- assert.deepEqual(writes,[]);
- await new Promise(resolve=>setTimeout(resolve,180));assert.deepEqual(writes,['abc']);
- f.runtime.text='next';f.render();submit(f);
- await new Promise(resolve=>setTimeout(resolve,180));
- assert.deepEqual(writes,['abc','']);assert.equal(f.sends[0][0].text,'next');
-});
-test('desktop clear failures surface a notice and keep existing send semantics',async t=>{
- const f=fixture({desktopDraft:{generation:1,key:'synthetic-a'},mainDraft:{read:async()=>'body',write:async()=>{throw Error('PRIVATE_STORAGE_FAILURE');}}});
- t.after(()=>f.close());
- await tick();f.render();submit(f);await tick();f.render();
- assert.equal(f.sends.length,1);
- f.find(node=>node.props?.children?.includes?.('正文跨退出清理未确认。'));
-});
-
-for(const newer of [undefined,'newer',''])test('desktop clear refusal preserves unsent or newer text: '+JSON.stringify(newer),async t=>{
- const clear=deferred(),original='  latest body\nnext line  ';
- const f=fixture({desktopDraft:{generation:1,key:'synthetic-a'},mainDraft:{read:async()=>'old disk copy',write:async(_generation,_thread,body)=>body?true:clear.promise}});
- t.after(()=>f.close());
- await tick();f.render();f.runtime.text=original;f.render();submit(f);
- if(newer!==undefined){f.runtime.text='newer';f.runtime.text=newer;f.render();}
- clear.resolve(false);await tick();f.render();
  assert.equal(f.sends.length,0);
- assert.equal(f.runtime.text,newer??original);
- assert.equal(f.cache.has('homer-unconfirmed:synthetic-composer:synthetic-a'),false);
- f.find(node=>node.props?.children?.some?.(child=>typeof child==='string'&&child.includes('消息未发送')));
+ assert.equal(f.runtime.text,newer?'newer':body);
+ if(newer)assert.equal(f.props.desktopDraft.read('pending')[0].draft.snapshot.text,body);
+ else assert.equal(disk.records.get('main').text,body);
 });
 
-test('desktop clear refusal leaves a newer explicit clear durable on cold start',async t=>{
- const firstClear=deferred(),scope={generation:1,key:'synthetic-a'};
- let disk='old disk copy',clears=0;
- const mainDraft={read:async()=>disk,write:async(_generation,_thread,body)=>{
-   if(!body&&++clears===1)return firstClear.promise;
-   disk=body||undefined;return true;
- }};
- const f=fixture({desktopDraft:scope,mainDraft});t.after(()=>f.close());
- await tick();f.render();submit(f);
- f.runtime.text='new text';f.render();f.runtime.text='';f.render();
- firstClear.resolve(false);await tick();f.render();
- await new Promise(resolve=>setTimeout(resolve,220));
- assert.equal(f.sends.length,0);assert.equal(f.runtime.text,'');assert.equal(disk,undefined);assert.equal(clears,2);
- const reopened=fixture({desktopDraft:scope,mainDraft});t.after(()=>reopened.close());
- await tick();reopened.render();assert.equal(reopened.runtime.text,'');
-});
-
-test('desktop body ignores a late write acknowledgement after a newer body was saved',async t=>{
- const firstWrite=deferred(),writes=[],scope={generation:1,key:'synthetic-a'};
- const f=fixture({desktopDraft:scope,mainDraft:{read:async()=>undefined,write:async(_generation,_thread,body)=>{
-   writes.push(body);return writes.length===1?firstWrite.promise:true;
- }}});
- t.after(()=>f.close());await tick();f.render();
- const enter=async body=>{f.runtime.text=body;f.render();await new Promise(resolve=>setTimeout(resolve,180));};
- await enter('older');await enter('newer');firstWrite.resolve(true);await tick();
- await enter('older');
- assert.deepEqual(writes,['older','newer','older']);
-});
-
-test('same-thread account change prevents a send waiting for durable clear',async t=>{
- const clear=deferred(),writes=[];let current=true;
- const f=fixture({desktopDraft:{generation:1,key:'synthetic-a'},isDraftCurrent:()=>current,mainDraft:{read:async()=>'original',write:(_generation,_thread,body)=>{writes.push(body);return clear.promise;}}});
- t.after(()=>f.close());
- await tick();f.render();submit(f);
- f.runtime.text='new text';f.render();f.runtime.text='';f.render();
- current=false;clear.resolve(false);await tick();
- await new Promise(resolve=>setTimeout(resolve,180));
+for(const resume of [false,true])test('desktop retry waits for durable pending after write failure: '+resume,async t=>{
+ let writable=false;
+ const original='original',disk=draftDisk({main:{text:'first draft',requestId:original}},changes=>
+   writable||!changes.some(([key,value])=>key==='pending'&&value));
+ const f=fixture({desktopDraft:await disk.open(),onSend:()=>{assert.equal(disk.records.get('pending')[0].input.requestId,original);}});t.after(()=>f.close());
+ if(resume){f.state.mainPause={phase:'paused',id:'pause'};f.state.history={readEpoch:'epoch',page:{revision:1}};}
+ submit(f);f.runtime.text='new draft';f.render();await tick();f.render();
  assert.equal(f.sends.length,0);
- assert.deepEqual(writes,['']);
+ f.button('核对并重试原消息').props.onClick();await tick();f.render();
+ assert.equal(f.sends.length,0);assert.equal(disk.records.has('pending'),false);
+ writable=true;
+ f.button('核对并重试原消息').props.onClick();await tick();f.render();
+ assert.equal(f.sends.length,1);assert.equal(f.sends[0][0].requestId,original);
+ assert.equal(f.runtime.text,'new draft');assert.equal(disk.records.get('main').text,'new draft');
+});
+
+test('desktop task keeps displaced original and restores it in its own empty composer',async t=>{
+ const id='initial-task-draft',text='  task\n original  ',scope='homer-draft:task:'+JSON.stringify(['synthetic-composer','a']);
+ const quote={messageId:'original-message',text:'quote',annotation:'note',draftId:'quote-id'};
+ const snapshot={text,requestId:id,quotes:[quote],contextOrder:[contextKey('quote',quote.draftId)],htmlMetadata:{test:{}}};
+ const target={taskId:'a',version:2,title:'A'};
+ const disk=draftDisk({'task:a':snapshot});
+ const store=await disk.open();let owner;
+ const main=fixture({desktopDraft:store,onSend:()=>new Promise(()=>{}),composerProps:{bindScopedSend:value=>{owner=value;}}});t.after(()=>main.close());
+ main.state.history={readEpoch:'epoch',page:{revision:1}};main.render();
+ owner.send({requestId:id,text,taskReference:target},scope,snapshot);
+ await tick();
+ assert.deepEqual(disk.records.get('pending')[0].draft.snapshot,snapshot);
+ main.close();
+ const reopened=fixture({desktopDraft:await disk.open(),composerProps:{boundTask:target}});t.after(()=>reopened.close());
+ await tick();reopened.render();
+ reopened.button('另写一条').props.onClick();reopened.render();
+ reopened.runtime.text='new draft';reopened.render();
+ assert.equal(reopened.button('恢复事项草稿').props.disabled,true);
+ assert.deepEqual(disk.records.get('pending')[0].draft.snapshot,snapshot);
+ reopened.runtime.text='';reopened.render();
+ reopened.button('恢复事项草稿').props.onClick();await tick();reopened.render();
+ assert.equal(reopened.runtime.text,text);
+ assert.equal(disk.records.get('task:a').quotes[0].draftId,quote.draftId);
+ assert.equal(reopened.editor().props.disabled,true,'an unresolved original still requires a receipt');
+ assert.equal(reopened.sends.length,0);
+});
+
+for(const changed of [false,true])test('desktop migration consumes only the original session answer after persistence: '+changed,async t=>{
+ const gate=deferred(),disk=draftDisk({main:{text:'regular'}},changes=>
+   changes.some(([key])=>key==='answer:question')?gate.promise:true);
+ const f=fixture({desktopDraft:await disk.open()});t.after(()=>f.close());
+ const key='homer-interaction:'+f.state.threadId+':question:draft',item={id:'question',question:'Question?',kind:'question'};
+ f.cache.set(key,'legacy answer');f.state.interactions=[item];f.props.answerTarget=item;f.render();
+ assert.equal(f.runtime.text,'legacy answer');assert.equal(f.cache.get(key),'legacy answer');
+ if(changed)f.cache.set(key,'new session value');
+ gate.resolve(true);await tick();f.render();
+ assert.equal(f.cache.get(key),changed?'new session value':undefined);
+ submit(f);await tick();f.render();
+ assert.equal(disk.records.get('answer:question'),undefined);
+ f.props.answerTarget=item;f.render();
+ assert.equal(f.runtime.text,changed?'new session value':'');
+});
+
+test('desktop migration keeps unselected answers when session text takes precedence',async t=>{
+ const disk=draftDisk({main:{text:'ordinary'}}),legacyQuestions=new Map();
+ const f=fixture({desktopDraft:await disk.open(),legacyQuestions});t.after(()=>f.close());
+ const key='homer-interaction:'+f.state.threadId+':question',item={id:'question',kind:'question'};
+ const local=JSON.stringify({legacy:'local-only answer'});
+ legacyQuestions.set(key+':questions',local);
+ const metadata={version:2};
+ f.cache.set(key+':draft',{text:'session text',answers:{saved:'session-only answer',metadata}});
+ f.state.interactions=[item];f.props.answerTarget=item;f.render();await tick();
+ assert.equal(f.runtime.text,'session text');
+ assert.equal(disk.records.get('answer:question').text,'session text');
+ assert.deepEqual(f.cache.get(key+':draft'),{answers:{saved:'session-only answer',metadata}});
+ assert.equal(legacyQuestions.get(key+':questions'),local);
+ submit(f);await tick();f.render();assert.equal(disk.records.has('answer:question'),false);
+ f.props.answerTarget=item;f.render();await tick();
+ assert.equal(f.runtime.text,'旧版答复：session-only answer');
+ assert.deepEqual(f.cache.get(key+':draft'),{answers:{metadata}});
+ assert.equal(legacyQuestions.get(key+':questions'),local);
+ submit(f);await tick();f.render();assert.equal(disk.records.has('answer:question'),false);
+ f.props.answerTarget=item;f.render();await tick();
+ assert.equal(f.runtime.text,'旧版答复：local-only answer');
+ assert.equal(legacyQuestions.has(key+':questions'),false);
+ assert.deepEqual(f.cache.get(key+':draft'),{answers:{metadata}});
+});
+
+test('desktop attachment transient check can be retried without reconnecting or uploading',async t=>{
+ const disk=draftDisk({main:{text:'body',requestId:'draft-request',attachments:[screenshotAsset]}});
+ let calls=0;
+ const f=fixture({desktopDraft:await disk.open(),request:async()=>++calls===1?{ok:false}:ok({available:true})});t.after(()=>f.close());
+ await tick();f.render();await tick();f.render();
+ const card=()=>f.find(node=>node.type==='attachment');
+ assert.equal(card().props.check,'unconfirmed');
+ assert.equal(f.button('排队发送').props.disabled,true);
+ card().props.recheck();await tick();f.render();
+ assert.equal(card().props.check,'available');assert.equal(f.button('排队发送').props.disabled,false);
+ assert.equal(f.calls.length,2);
+ assert.deepEqual(f.calls.map(call=>[call.path,JSON.parse(call.body)]),Array.from({length:2},()=>
+  ['/api/uploads/check',{threadId:f.state.threadId,requestId:'draft-request',assetId:screenshotAsset.assetId,revision:screenshotAsset.revision}]));
+});
+
+for(const newer of [false,true])test('desktop cold receipt clears only its matching task draft: '+newer,async t=>{
+ const original='original-task-request',scope='homer-draft:task:'+JSON.stringify(['synthetic-composer','a']);
+ const item={input:{text:'earlier',requestId:original,taskReference:{taskId:'a',version:1,title:'A'}},taskScope:scope};
+ const disk=draftDisk({
+  main:{text:'Main'},
+  'task:a':{text:newer?'new A':'earlier',requestId:newer?'new-request':original},
+  'task:b':{text:'',requestId:'b',attachments:[asset]},
+  pending:[item],
+ });
+ const store=await disk.open();
+ const main=fixture({desktopDraft:store,request:async()=>ok({acceptedRequestIds:[original]})});t.after(()=>main.close());
+ main.state.history={page:{revision:1}};main.render();await tick();main.render();
+ assert.equal(main.sends.length,0);assert.equal(disk.records.has('pending'),false);
+ assert.equal(disk.records.get('task:a')?.text,newer?'new A':undefined);
+ assert.equal(disk.records.get('main').text,'Main');assert.equal(disk.records.get('task:b').attachments[0].assetId,asset.assetId);
+});
+
+test('desktop task stays locked after reopening until the original request is acknowledged',async t=>{
+ const original='original-task-request',receipt=deferred();
+ const boundTask={taskId:'a',version:2,title:'Current title'};
+ const item={input:{text:'task draft',requestId:original,taskReference:{...boundTask,version:1}},
+  taskScope:JSON.stringify(['synthetic-composer','a'])};
+ const disk=draftDisk({'task:a':{text:'task draft',requestId:original},pending:[{
+  ...item,taskScope:'homer-draft:task:'+item.taskScope,
+ }]});
+ const store=await disk.open();
+ const task=fixture({desktopDraft:store,composerProps:{boundTask}});t.after(()=>task.close());
+ const main=fixture({desktopDraft:store,request:()=>receipt.promise,composerProps:{
+  onScopedReceipt(result){task.props.scopeReceipts=new Map([[result.input.requestId,result]]);},
+ }});t.after(()=>main.close());
+ main.state.history={page:{revision:1}};main.render();
+ assert.equal(task.runtime.text,'task draft');assert.equal(task.editor().props.disabled,true);
+ assert.equal(task.sends.length+main.sends.length,0);
+ receipt.resolve(ok({acceptedRequestIds:[original]}));await tick();main.render();task.render();
+ assert.equal(task.runtime.text,'');assert.equal(task.editor().props.disabled,false);
+ assert.equal(disk.records.has('task:a'),false);assert.equal(disk.records.has('pending'),false);
+});
+
+for(const replaced of [false,true])test('late desktop task upload only updates the originating request: '+replaced,async t=>{
+ const asset={assetId:'late-upload',revision:1,filename:'late.txt',kind:'file',mime:'text/plain',size:4,state:'ready'};
+ const disk=draftDisk({'task:a':{text:'original',requestId:'original'}});
+ const store=await disk.open(),upload=deferred(),transfers={active:new Map(),revision:0,notify(){}};
+ const f=fixture({desktopDraft:store,composerProps:{boundTask:{taskId:'a',version:1,title:'A'},taskUploads:transfers},
+   request:()=>upload.promise});
+ t.after(()=>f.close());
+ f.editor().props.onFiles([new File(['late'],'late.txt',{type:'text/plain'})]);f.render();await tick();f.render();
+ f.close();
+ if(replaced)await store.write('task:a',{text:'new',requestId:'replacement'});
+ upload.resolve(ok(asset));await tick();
+ assert.equal(disk.records.get('task:a').requestId,replaced?'replacement':'original');
+ assert.deepEqual(disk.records.get('task:a').attachments,replaced?undefined:[asset]);
+});
+
+test('desktop task with unavailable attachment still restores its text, quote, card order and removability',async t=>{
+ const quote={messageId:'original-message',text:'original quotation',annotation:'keep this',draftId:'stable-quote'};
+ const order=[contextKey('attachment',screenshotAsset.assetId),contextKey('quote',quote.draftId)];
+ const disk=draftDisk({'task:a':{text:'  A\n ',requestId:'original',quotes:[quote],attachments:[screenshotAsset],contextOrder:order}});
+ const f=fixture({desktopDraft:await disk.open(),composerProps:{boundTask:{taskId:'a',version:2,title:'Renamed'}},
+  request:async path=>{assert.equal(path,'/api/uploads/check');return ok({available:false});}});t.after(()=>f.close());
+ await tick();f.render();await tick();f.render();
+ assert.equal(f.runtime.text,'  A\n ');
+ assert.equal(f.find(node=>node.type==='attachment').props.check,'unavailable');
+ assert.equal(f.button('排队发送').props.disabled,true);
+ assert.equal(f.sends.length,0);
+ assert.deepEqual(disk.records.get('task:a').contextOrder.filter(key=>order.includes(key)),order);
+ await f.remove(screenshotAsset.filename);f.render();
+ assert.equal(disk.records.get('task:a').text,'  A\n ');
+ assert.equal(disk.records.get('task:a').quotes[0].draftId,quote.draftId);
+ assert.deepEqual(disk.records.get('task:a').attachments,[]);
+});
+
+for(const newer of [false,true])test('desktop answer receipt clears only the submitted revision: '+newer,async t=>{
+ const receipt=deferred(),disk=draftDisk({main:{text:'ordinary'},'answer:question':{text:' saved reply ',revision:'earlier'}});
+ const store=await disk.open(),f=fixture({desktopDraft:store,onSend:()=>receipt.promise});t.after(()=>f.close());
+ const item={id:'question',question:'What next?',kind:'question'};
+ f.state.interactions=[item];f.props.answerTarget=item;f.render();
+ assert.equal(f.runtime.text,' saved reply ');
+ submit(f);await tick();f.render();
+ assert.equal(disk.records.get('pending')[0].answerRevision,'earlier');
+ if(newer){f.runtime.text='new reply';f.render();f.button('退出答复').props.onClick();f.render();}
+ receipt.resolve();await tick();f.render();
+ assert.equal(f.runtime.text,'ordinary');
+ assert.equal(disk.records.get('answer:question')?.text,newer?'new reply':undefined);
+ assert.equal(disk.records.has('pending'),false);
+ assert.deepEqual((await disk.open()).answers().map(value=>value.text),newer?['new reply']:[]);
 });
 
 test('feedback prefills the ordinary draft without sending and requires feedback content',()=>{
@@ -914,7 +1058,7 @@ test('late source rejection cannot replace a newer unsaved quote editor generati
 
 test('message quoting is refused while an unsaved quote comment owns the current selection',async()=>{
  const f=fixture({text:'keep text'});await tick();f.render();
- f.preview().openQuote({quote:ordinaryQuote,range:{startContainer:{parentElement:{isConnected:false}}}});await tick();f.render();
+ f.preview().openQuote({quote:ordinaryQuote,range:{startContainer:{parentElement:{isConnected:false,closest:()=>null}}}});await tick();f.render();
  assert.equal(f.preview().canQuote(),false);f.preview().appendQuote({messageId:'new-source',text:'new source'});f.render();
  assert.deepEqual(draftQuotesOf(f),[]);assert.equal(f.runtime.text,'keep text');assert.ok(f.find(n=>n.type==='quote-form'));f.close();
 });
