@@ -975,11 +975,11 @@ export class Homer {
       ready: id => {if(!this.mainApprovals?.owns(id))this.scheduleInputs();},
       waiting: id => {const slot=this.workers.get(id);if(slot)this.syncInteractionWaiting(slot);},
     });
-    this.history = new ConversationHistory(this.store.db);
-    this.processes = new MainProcessHistory(this.store.db);
-    this.mainApprovals = new MainNativeApprovals(this.interactions,this.history);
-    this.media=new MediaStore(this.store.db,join(config.runtime,'media'));
     try {
+      this.history = new ConversationHistory(this.store.db);
+      this.processes = new MainProcessHistory(this.store.db);
+      this.mainApprovals = new MainNativeApprovals(this.interactions,this.history);
+      this.media=new MediaStore(this.store.db,join(config.runtime,'media'));
       indexWorkingMainProcesses(this.store.db);
       this.tasks=new RecursiveTasks(this.store,this.files,{
         operationConfirmed:(actor,key,kind,response)=>this.recordWorkerDelegation(actor,key,kind,response),

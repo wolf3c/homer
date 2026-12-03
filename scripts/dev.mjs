@@ -192,7 +192,6 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
         return acceptInput(input);
       },
         queue:{edit:input=>invokeWeb('queue.edit',input),cancel:input=>invokeWeb('queue.cancel',input),move:input=>invokeWeb('queue.move',input),interrupt:(input,target)=>invokeWeb('queue.interrupt',{input,target})},
-        feedback: (messageId, value) => invokeWeb("feedback", { messageId, value }),
         respond: (id, input) => invokeWeb("respond", { ...input, id }),
       },
     });

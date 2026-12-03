@@ -14,7 +14,7 @@ export const WEB_CHAT_POST:Readonly<Record<string,{op:string;status:number}>>={
   '/api/uploads/preview':{op:'media.preview',status:200},
   '/api/uploads/discard':{op:'media.discard',status:200},'/api/messages':{op:'messages.submit',status:202},
   '/api/main/control':{op:'main.control',status:200},
-  '/api/messages/feedback':{op:'messages.feedback',status:200},'/api/messages/interrupt':{op:'messages.interrupt',status:202},
+  '/api/messages/interrupt':{op:'messages.interrupt',status:202},
   '/api/messages/edit':{op:'messages.edit',status:200},'/api/messages/cancel':{op:'messages.cancel',status:200},
   '/api/messages/move':{op:'messages.move',status:200},
 };
@@ -128,7 +128,6 @@ export type WebBridge = {
     move?(input:QueueMove):Promise<unknown>;
     interrupt(input:ConversationInput,target:{messageId:string;generationId:string}):Promise<unknown>;
   };
-  feedback?(messageId: string, value: 'up' | 'down' | null): Promise<unknown>;
   respondElicitation?(id:string, input:import('./mcp-elicitation.js').McpElicitationInput): unknown;
   respond(id: string, input: Pick<ConversationInput,'requestId'|'text'|'questionAnswers'>|{requestId:string;optionId:string}): Promise<unknown>;
 };

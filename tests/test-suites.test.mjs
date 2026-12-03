@@ -115,7 +115,6 @@ const explicitSuites={
   "deepseek-isolated.test.mjs",
   "dev-fixture-wait.test.mjs",
   "dev-upgrade.development.test.mjs",
-  "web-feedback-host.development.test.ts",
   "electron-package.development.test.mjs",
   "first-launch-distribution.development.test.mjs",
   "prompts.development.test.ts"

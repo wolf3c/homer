@@ -760,13 +760,14 @@ VM 验证仅证明产品控制流，真实命令专项仅证明产品签名参�
 | 原混合文件 | 默认保留 | 移出的文件 |
 | --- | --- | --- |
 | `dev-upgrade.test.mjs` | 监视排除范围 | `dev-upgrade.development.test.mjs` |
-| `web-feedback-host.test.ts` | 反馈协议、身份、冻结及合成流式 fixture | `web-feedback-host.development.test.ts` |
 | `electron-package.test.mjs` | 合成清单及打包钩子契约 | `electron-package.development.test.mjs` |
 | `first-launch-distribution.test.mjs` | Skill 分发及用户文件/链接保护 | `first-launch-distribution.development.test.mjs` |
 | `task-status-css.test.mjs` | CSS 范围、动画、无障碍及状态渲染 | `task-status-css.vendor.test.mjs` |
 | `prompts.test.ts` | 读取、缺失、快照及合成同线程恢复 | `prompts.development.test.ts` |
 
 提示词案例复用 `prompt-resources-fixture.ts`。六份原文件中的 29 个测试体及 163 处 assert 调用逐字保留；其中 19 个案例留在默认，10 个移到专项。31 份整文件仅调整收集归属，未改其内容。网关禁用令牌案例、历史调查脚本等待确认删除/转移项全部保留。
+
+2026-12-03 单条消息赞踩移除后，评分专用测试退役。`chat-ui-enrichment.test.ts` 验证旧 HTTP 入口返回 404，`database-migration-preview.test.ts` 验证旧评分表删除、其余数据保留及备份恢复。开发专项的 `reception-ipc.test.ts` 和 `reception-gateway.test.mjs` 核对旧入口拒绝请求。
 
 2026-11-02 本轮静态核对及离线定向验证结果：
 

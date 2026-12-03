@@ -54,14 +54,20 @@ export async function previewMigration(snapshot:string,directory:string){
  }catch(e){error=e instanceof Error&&/^[a-z][a-z0-9_]{1,90}$/.test(e.message)?e.message:'migration_preview_failed';}
  finally{store?.close();}
  const migrated=new DatabaseSync(candidate,{readOnly:true});
- const comparisons=Object.fromEntries(Object.entries(original.tables).map(([table,prior])=>{
-  const after=fingerprint(migrated,table,prior.columns);return [table,{countBefore:prior.count,countAfter:after.count,unchanged:prior.count===after.count&&prior.sha256===after.sha256,beforeHash:prior.sha256,afterHash:after.sha256}];
- }));
  const current=capture(migrated);
+ // The history migration intentionally retires only the message rating table.
+ const removedTables=stages.includes('history')&&Object.hasOwn(original.tables,'conversation_feedback')&&
+  !Object.hasOwn(current.tables,'conversation_feedback')?['conversation_feedback']:[];
+ const comparisons=Object.fromEntries(Object.entries(original.tables).map(([table,prior])=>{
+  const after=Object.hasOwn(current.tables,table)?fingerprint(migrated,table,prior.columns):undefined;
+  return [table,{countBefore:prior.count,countAfter:after?.count??null,unchanged:!!after&&prior.count===after.count&&prior.sha256===after.sha256,beforeHash:prior.sha256,afterHash:after?.sha256??null}];
+ }));
  const oldMetaPreserved=original.meta.every(row=>current.meta.some(after=>after.key===row.key&&after.value===row.value));
  const schemaVersions=Object.fromEntries(['recursiveSchemaVersion'].map(key=>[key,migrated.prepare('SELECT value FROM meta WHERE key=?').get(key)?.value??null]));
  const currentObjects=migrated.prepare('SELECT type,name,tbl_name,sql FROM sqlite_master ORDER BY type,name').all(),candidateSchemaHash=sha(currentObjects);
- const originalSchemaRetained=originalObjects.every(row=>currentObjects.some(after=>sha(after)===sha(row)));
+ const objectRetained=(row:(typeof originalObjects)[number])=>currentObjects.some(after=>sha(after)===sha(row));
+ const originalSchemaRetained=originalObjects.every(objectRetained);
+ const requiredSchemaRetained=originalObjects.every(row=>removedTables.includes(String(row.tbl_name))||objectRetained(row));
  const integrityAfter=migrated.prepare('PRAGMA quick_check').get()?.quick_check;
  const foreignKeyViolations=migrated.prepare('PRAGMA foreign_key_check').all().length;
  const counts=Object.fromEntries(['tasks','operations'].filter(t=>has(migrated,t)).map(t=>[t,migrated.prepare('SELECT count(*) n FROM '+quote(t)).get()?.n]));
@@ -72,17 +78,17 @@ export async function previewMigration(snapshot:string,directory:string){
  const rollbackSchemaUnchanged=sha(restored.prepare('SELECT type,name,tbl_name,sql FROM sqlite_master ORDER BY type,name').all())===originalSchema;
  const rollbackFacts=capture(restored);restored.close();
  const receipt={at:new Date().toISOString(),offline:true,originalSchemaHash:originalSchema,candidateSchemaHash,schemaUnchanged:originalSchema===candidateSchemaHash,noEngineChannelOrKeychain:true,stages,error:error??null,integrityBefore,integrityAfter,foreignKeyViolations,schemaVersions,counts,
-  mainThreadPreserved:current.thread===original.thread,originalMetadataPreserved:oldMetaPreserved,allowedMetadataChanges:[],originalSchemaRetained,tables:comparisons,
+  mainThreadPreserved:current.thread===original.thread,originalMetadataPreserved:oldMetaPreserved,allowedMetadataChanges:[],originalSchemaRetained,removedTables,tables:comparisons,
   rollback:{fileBytesMatch:fileHash(before)===fileHash(rollback),schemaUnchanged:rollbackSchemaUnchanged,factsUnchanged:sha(rollbackFacts)===sha(original)},
   permissions:{directory:statSync(directory).mode&0o777,before:statSync(before).mode&0o777,candidate:statSync(candidate).mode&0o777,rollback:statSync(rollback).mode&0o777},
   beforeFileHash:fileHash(before),candidateFileHash:fileHash(candidate),automaticActivationAllowed:false,
-  passed:!error&&integrityBefore==='ok'&&integrityAfter==='ok'&&!foreignKeyViolations&&oldMetaPreserved&&originalSchemaRetained&&current.thread===original.thread&&Object.values(comparisons).every(v=>v.unchanged)};
+  passed:!error&&integrityBefore==='ok'&&integrityAfter==='ok'&&!foreignKeyViolations&&oldMetaPreserved&&requiredSchemaRetained&&current.thread===original.thread&&Object.entries(comparisons).every(([table,comparison])=>comparison.unchanged||removedTables.includes(table))};
  writeFileSync(join(directory,'migration-preview-receipt.json'),JSON.stringify(receipt,null,2),{mode:0o600});
  return receipt;
 }
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
  const [snapshot,directory]=process.argv.slice(2);if(!snapshot||!directory)throw Error('migration_preview_requires_snapshot_and_new_directory');
  const receipt=await previewMigration(snapshot,directory);
- process.stdout.write(JSON.stringify({passed:receipt.passed,error:receipt.error,stages:receipt.stages,mainThreadPreserved:receipt.mainThreadPreserved,changedTables:Object.entries(receipt.tables).filter(([,v])=>!v.unchanged).map(([name])=>name),rollback:receipt.rollback})+'\n');
+ process.stdout.write(JSON.stringify({passed:receipt.passed,error:receipt.error,stages:receipt.stages,mainThreadPreserved:receipt.mainThreadPreserved,removedTables:receipt.removedTables,changedTables:Object.entries(receipt.tables).filter(([,v])=>!v.unchanged).map(([name])=>name),rollback:receipt.rollback})+'\n');
  if(!receipt.passed)process.exitCode=1;
 }

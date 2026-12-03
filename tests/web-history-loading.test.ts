@@ -96,7 +96,7 @@ test('initialization failure rolls back its whole TEMP schema and leaves origina
 test('exact hydration drives supplied IDs rather than scanning the thread for ORDER BY',()=>{
  const f=historyFixture(100);try{
   const reader=new WebHistoryPages(f.history,f.processes,f.inputs),prepare=f.store.db.prepare.bind(f.store.db),plans:string[]=[];
-  f.store.db.prepare=sql=>{const statement=prepare(sql);if(sql.includes('feedbackValue FROM')){const original=statement.all.bind(statement);statement.all=((...args:Parameters<typeof original>)=>{plans.push(...prepare('EXPLAIN QUERY PLAN '+sql).all(...args).map(row=>String(row.detail)));return original(...args);}) as typeof statement.all;}return statement;};
+  f.store.db.prepare=sql=>{const statement=prepare(sql);if(sql.includes('FROM json_each(?) wanted CROSS JOIN conversation_messages')){const original=statement.all.bind(statement);statement.all=((...args:Parameters<typeof original>)=>{plans.push(...prepare('EXPLAIN QUERY PLAN '+sql).all(...args).map(row=>String(row.detail)));return original(...args);}) as typeof statement.all;}return statement;};
   reader.read('synthetic-history');assert.ok(plans.some(plan=>plan.includes('sqlite_autoindex_conversation_messages_1 (id=?)')),plans.join('\n'));
   assert.ok(!plans.some(plan=>plan.includes('conversation_insert_order (threadId=?)')),plans.join('\n'));
  }finally{f.close();}

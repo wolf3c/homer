@@ -49,11 +49,64 @@ test('unversioned and future schema remain offline; recovery uses the exact pre-
 test('offline preview includes every existing source table in preservation checks',async(t)=>{
  const f=fixture();t.after(()=>rmSync(f.directory,{recursive:true,force:true}));
  new RecursiveTasks(f.store,new Files(join(f.directory,'workspace'))).migrate();
+ const db=f.store.db,thread='synthetic-kept-thread',history=new ConversationHistory(db);
+ const message=history.list(thread).find(row=>row.role==='assistant'&&row.text)!;
+ const attachments=[{assetId:'asset-00000000-0000-0000-0000-000000000000',revision:1}];
+ assert.equal(db.prepare("SELECT name FROM sqlite_schema WHERE tbl_name='conversation_feedback'").get(),undefined);
+ db.exec(`CREATE TABLE conversation_feedback(messageId TEXT PRIMARY KEY REFERENCES conversation_messages(id),value TEXT CHECK(value IN ('up','down')),updatedAt INTEGER NOT NULL);
+   CREATE TABLE conversation_tools(messageId TEXT NOT NULL REFERENCES conversation_messages(id),id TEXT NOT NULL,label TEXT NOT NULL,status TEXT NOT NULL,PRIMARY KEY(messageId,id));`);
+ db.prepare("INSERT INTO conversation_feedback VALUES(?, 'up', 1)").run(message.id);
+ db.prepare("INSERT INTO conversation_tools VALUES(?, 'synthetic-tool', 'Synthetic tool', 'running')").run(message.id);
+ db.prepare('INSERT INTO conversation_favorites VALUES(?)').run(message.id);
+ db.prepare('INSERT INTO conversation_attachments VALUES(?,?)').run(message.id,JSON.stringify(attachments));
+ const before=history.list(thread);
  const tables=f.store.db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all().map(row=>String(row.name));f.store.close();
  const r=await previewMigration(f.snapshot,join(f.directory,'source-preview'));
  assert.equal(r.passed,true);assert.ok(tables.filter(table=>table!=='meta').every(table=>table in r.tables),'all existing data owners must be checked');
+ assert.deepEqual(r.removedTables,['conversation_feedback']);assert.equal(r.originalSchemaRetained,false);
+ assert.equal(r.tables.conversation_feedback!.countBefore,1);assert.equal(r.tables.conversation_feedback!.countAfter,null);
+ assert.ok(Object.entries(r.tables).every(([table,result])=>table==='conversation_feedback'||result.unchanged));
  const inputs=r.tables.conversation_inputs,messages=r.tables.conversation_messages;assert.ok(inputs);assert.ok(messages);
  assert.equal(inputs.countBefore,1);assert.equal(inputs.unchanged,true);assert.equal(messages.unchanged,true);
+ const migrated=new DatabaseSync(join(f.directory,'source-preview/candidate.sqlite'));
+ const restored=new DatabaseSync(join(f.directory,'source-preview/rollback-restored.sqlite'),{readOnly:true});
+ try{
+  const schema=()=>migrated.prepare("SELECT name FROM sqlite_schema WHERE tbl_name='conversation_feedback'").all();
+  assert.deepEqual(schema(),[]);
+  const next=new ConversationHistory(migrated);
+  assert.deepEqual(schema(),[]);
+  assert.deepEqual(next.list(thread),before);
+  assert.deepEqual(next.byIds(thread,[message.id]),before.filter(row=>row.id===message.id));
+  assert.ok(next.list(thread).every(row=>!Object.hasOwn(row,'feedback')));
+  assert.deepEqual(r.rollback,{fileBytesMatch:true,schemaUnchanged:true,factsUnchanged:true});
+  assert.equal(restored.prepare('SELECT value FROM conversation_feedback WHERE messageId=?').get(message.id)?.value,'up');
+ }finally{migrated.close();restored.close();}
+});
+
+test('a commit failure rolls back removal of legacy ratings and releases the write lock',t=>{
+ const f=fixture();t.after(()=>{f.store.close();rmSync(f.directory,{recursive:true,force:true});});
+ const db=f.store.db,messageId=new ConversationHistory(db).list('synthetic-kept-thread')[0]!.id;
+ db.exec("CREATE TABLE conversation_feedback(messageId TEXT PRIMARY KEY REFERENCES conversation_messages(id),value TEXT CHECK(value IN ('up','down')),updatedAt INTEGER NOT NULL)");
+ db.prepare("INSERT INTO conversation_feedback VALUES(?, 'up', 1)").run(messageId);
+ const schema=()=>db.prepare('SELECT type,name,sql FROM sqlite_schema ORDER BY type,name').all();
+ const before=schema(),exec=db.exec.bind(db),failure=Error('synthetic_history_commit_failure');
+ db.exec=sql=>{
+  const commit=sql.lastIndexOf('COMMIT');
+  if(commit<0)return exec(sql);
+  if(commit>0)exec(sql.slice(0,commit));
+  assert.equal(db.prepare("SELECT name FROM sqlite_schema WHERE name='conversation_feedback'").get(),undefined);
+  throw failure;
+ };
+ try{assert.throws(()=>new ConversationHistory(db),error=>error===failure);}
+ finally{db.exec=exec;}
+ assert.equal(db.isTransaction,false);
+ assert.deepEqual(schema(),before);
+ assert.equal(db.prepare('SELECT value FROM conversation_feedback WHERE messageId=?').get(messageId)?.value,'up');
+ const other=new DatabaseSync(f.snapshot);
+ try{other.exec('BEGIN IMMEDIATE');other.exec('ROLLBACK');}
+ finally{other.close();}
+ new ConversationHistory(db);
+ assert.equal(db.prepare("SELECT name FROM sqlite_schema WHERE name='conversation_feedback'").get(),undefined);
 });
 
 function schema2Fixture(){

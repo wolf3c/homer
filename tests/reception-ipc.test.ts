@@ -5,7 +5,7 @@ import { mkdtempSync,mkdirSync,rmSync } from 'node:fs';
 import { join,resolve } from 'node:path';
 import { once } from 'node:events';
 const until=async(check:()=>boolean)=>{const end=Date.now()+8000;while(!check()){if(Date.now()>end)throw Error('synthetic_ipc_timeout');await new Promise(r=>setTimeout(r,5));}};
-test('real host IPC: dedicated notifications survive filtered output; GET is pure; feedback invalidates; payload contains no content',async()=>{
+test('real host IPC: dedicated notifications survive filtered output; GET is pure; payload contains no content',async()=>{
  const parent=resolve('.codex/scratch/main-agent-reception-optimization');mkdirSync(parent,{recursive:true});const base=mkdtempSync(join(parent,'ipc-host-'));mkdirSync(join(base,'runtime'));
  const child=fork(resolve('dist/dev-host.js'),[],{stdio:['ignore','ignore','ignore','ipc'],execArgv:['--disable-warning=ExperimentalWarning']});
  const exited=once(child,'exit'),messages:any[]=[];let next=0;
@@ -26,8 +26,7 @@ test('real host IPC: dedicated notifications survive filtered output; GET is pur
   assert.deepEqual(detail.items.filter((item:any)=>item.phase==='final_answer').map((item:any)=>item.text),['Synthetic final answer']);
   await new Promise(r=>setTimeout(r,100));const before=messages.filter(message=>message.kind==='state_invalidated').length;
   await Promise.all([rpc('history.state'),rpc('history.state')]);await new Promise(r=>setTimeout(r,180));assert.equal(messages.filter(message=>message.kind==='state_invalidated').length,before);
-  await rpc('feedback',{messageId:process.messageId,value:'up'});await until(()=>messages.filter(message=>message.kind==='state_invalidated').length>before);
-  assert.equal((await rpc('history.state')).messages.find((item:any)=>item.id===process.messageId).feedback,'up');
+  await assert.rejects(rpc('feedback',{messageId:process.messageId,value:'up'}),/web_method_denied/);
  }finally{if(child.connected)child.send({kind:'stop'});await exited;rmSync(base,{recursive:true,force:true});}
 });
 

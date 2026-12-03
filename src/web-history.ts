@@ -33,7 +33,6 @@ export type ConversationMessage = {
   attachments?: AttachmentRef[];
   media?:MediaView[];
   sources?: MessageSource[];
-  feedback?: 'up' | 'down' | null;
 };
 export type ConversationReceipt = { fresh: boolean; replyId: string };
 export type ConversationAcceptance = { source?: string; optionId?:string; persist: (receipt: ConversationReceipt) => void };
@@ -136,20 +135,25 @@ export class ConversationHistory {
     const attachments = db.prepare("PRAGMA table_info(conversation_attachments)").all();
     if ((messages.length && ["taskId", "taskVersion", "operationKey", "audience", "revokedAt"].some(name => !messages.some(column => column.name === name))) ||
         (attachments.length && !attachments.some(column => column.name === "messageId"))) throw Error("conversation_schema_unsupported");
-    db.exec(`BEGIN IMMEDIATE;
-      CREATE TABLE IF NOT EXISTS conversation_inputs(requestId TEXT PRIMARY KEY,threadId TEXT NOT NULL,hash TEXT NOT NULL,replyId TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS conversation_messages(id TEXT PRIMARY KEY,threadId TEXT NOT NULL,requestId TEXT,role TEXT NOT NULL,text TEXT NOT NULL,status TEXT NOT NULL,quote TEXT,createdAt INTEGER NOT NULL,taskId TEXT,taskVersion INTEGER,operationKey TEXT,audience TEXT NOT NULL DEFAULT 'user' CHECK(audience IN ('user','internal')),revokedAt INTEGER,scheduleReferenceJson TEXT);
-      ${messages.length&&!messages.some(column=>column.name==='scheduleReferenceJson')?'ALTER TABLE conversation_messages ADD COLUMN scheduleReferenceJson TEXT;':''}
-      CREATE INDEX IF NOT EXISTS conversation_thread ON conversation_messages(threadId,createdAt);
-      CREATE INDEX IF NOT EXISTS conversation_request_user ON conversation_messages(threadId,requestId,role,createdAt);
-      CREATE INDEX IF NOT EXISTS conversation_task_message ON conversation_messages(threadId,taskId) WHERE taskId IS NOT NULL;
-      CREATE UNIQUE INDEX IF NOT EXISTS conversation_message_operation ON conversation_messages(operationKey) WHERE operationKey IS NOT NULL;
-      CREATE TABLE IF NOT EXISTS conversation_attachments(messageId TEXT PRIMARY KEY REFERENCES conversation_messages(id),refsJson TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS conversation_favorites(messageId TEXT PRIMARY KEY NOT NULL REFERENCES conversation_messages(id) ON DELETE CASCADE);
-      CREATE TABLE IF NOT EXISTS conversation_feedback(messageId TEXT PRIMARY KEY REFERENCES conversation_messages(id),value TEXT CHECK(value IN ('up','down')),updatedAt INTEGER NOT NULL);
-      COMMIT;`);
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.exec(`CREATE TABLE IF NOT EXISTS conversation_inputs(requestId TEXT PRIMARY KEY,threadId TEXT NOT NULL,hash TEXT NOT NULL,replyId TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS conversation_messages(id TEXT PRIMARY KEY,threadId TEXT NOT NULL,requestId TEXT,role TEXT NOT NULL,text TEXT NOT NULL,status TEXT NOT NULL,quote TEXT,createdAt INTEGER NOT NULL,taskId TEXT,taskVersion INTEGER,operationKey TEXT,audience TEXT NOT NULL DEFAULT 'user' CHECK(audience IN ('user','internal')),revokedAt INTEGER,scheduleReferenceJson TEXT);
+        ${messages.length&&!messages.some(column=>column.name==='scheduleReferenceJson')?'ALTER TABLE conversation_messages ADD COLUMN scheduleReferenceJson TEXT;':''}
+        CREATE INDEX IF NOT EXISTS conversation_thread ON conversation_messages(threadId,createdAt);
+        CREATE INDEX IF NOT EXISTS conversation_request_user ON conversation_messages(threadId,requestId,role,createdAt);
+        CREATE INDEX IF NOT EXISTS conversation_task_message ON conversation_messages(threadId,taskId) WHERE taskId IS NOT NULL;
+        CREATE UNIQUE INDEX IF NOT EXISTS conversation_message_operation ON conversation_messages(operationKey) WHERE operationKey IS NOT NULL;
+        CREATE TABLE IF NOT EXISTS conversation_attachments(messageId TEXT PRIMARY KEY REFERENCES conversation_messages(id),refsJson TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS conversation_favorites(messageId TEXT PRIMARY KEY NOT NULL REFERENCES conversation_messages(id) ON DELETE CASCADE);
+        DROP TABLE IF EXISTS main.conversation_feedback;`);
+      db.exec('COMMIT');
+    } catch (error) {
+      if (db.isTransaction) db.exec('ROLLBACK');
+      throw error;
+    }
   }
-  // Execution reads raw user input only, never assistant links/tools/feedback.
+  // Execution reads raw user input only.
   inputs(threadId: string, requestIds: readonly string[]): Map<string, ConversationMessage> {
     const result = new Map<string, ConversationMessage>();
     for (let offset = 0; offset < requestIds.length; offset += 500) {
@@ -164,11 +168,10 @@ export class ConversationHistory {
     return result;
   }
   list(threadId: string): ConversationMessage[] {
-    const rows = this.db.prepare(`SELECT m.*,a.refsJson,f.value AS feedbackValue FROM conversation_messages m
+    const rows = this.db.prepare(`SELECT m.*,a.refsJson FROM conversation_messages m
       LEFT JOIN conversation_attachments a ON a.messageId=m.id
-      LEFT JOIN conversation_feedback f ON f.messageId=m.id
-      WHERE m.threadId=? ORDER BY m.rowid`).all(threadId) as unknown as (Row & {refsJson:string|null;feedbackValue:'up'|'down'|null})[];
-    return rows.map(({refsJson,feedbackValue,...row})=>({...parse(row),...(refsJson?{attachments:JSON.parse(refsJson)}:{}),...(row.role==='assistant'?{sources:messageLinks(row.text),feedback:feedbackValue??null}:{})}));
+      WHERE m.threadId=? ORDER BY m.rowid`).all(threadId) as unknown as (Row & {refsJson:string|null})[];
+    return rows.map(({refsJson,...row})=>({...parse(row),...(refsJson?{attachments:JSON.parse(refsJson)}:{}),...(row.role==='assistant'?{sources:messageLinks(row.text)}:{})}));
   }
   acceptedRequestIds(threadId: string): string[] {
     return this.db.prepare('SELECT requestId FROM conversation_inputs WHERE threadId=? ORDER BY rowid').all(threadId).map(row=>String(row.requestId));
@@ -177,11 +180,10 @@ export class ConversationHistory {
   byIds(threadId:string, ids:readonly string[]):ConversationMessage[]{
     if(!ids.length)return [];
     if(ids.length>HISTORY_ID_BATCH_LIMIT)throw Error('history_ids_limit');
-    const rows=this.db.prepare(`SELECT m.*,a.refsJson,f.value feedbackValue FROM json_each(?) wanted CROSS JOIN conversation_messages m ON m.id=wanted.value
+    const rows=this.db.prepare(`SELECT m.*,a.refsJson FROM json_each(?) wanted CROSS JOIN conversation_messages m ON m.id=wanted.value
       LEFT JOIN conversation_attachments a ON a.messageId=m.id
-      LEFT JOIN conversation_feedback f ON f.messageId=m.id
-      WHERE m.threadId=? ORDER BY m.rowid`).all(JSON.stringify([...new Set(ids)]),threadId) as unknown as (Row&{refsJson:string|null;feedbackValue:'up'|'down'|null})[];
-    return rows.map(({refsJson,feedbackValue,...row})=>({...parse(row),...(refsJson?{attachments:JSON.parse(refsJson)}:{}),...(row.role==='assistant'?{sources:messageLinks(row.text),feedback:feedbackValue??null}:{})}));
+      WHERE m.threadId=? ORDER BY m.rowid`).all(JSON.stringify([...new Set(ids)]),threadId) as unknown as (Row&{refsJson:string|null})[];
+    return rows.map(({refsJson,...row})=>({...parse(row),...(refsJson?{attachments:JSON.parse(refsJson)}:{}),...(row.role==='assistant'?{sources:messageLinks(row.text)}:{})}));
   }
   // Internal exact identity lookup. Public callers must scope the message first.
   message(id: string): ConversationMessage | undefined {
@@ -227,13 +229,6 @@ export class ConversationHistory {
     }
     if (attachments.length) this.db.prepare("INSERT INTO conversation_attachments VALUES(?,?)").run(id, JSON.stringify(attachments));
     return id;
-  }
-  feedback(threadId: string, messageId: string, value: unknown) {
-    if (value !== 'up' && value !== 'down' && value !== null) throw Error('invalid_feedback');
-    const message = this.db.prepare("SELECT role FROM conversation_messages WHERE id=? AND threadId=?").get(messageId, threadId);
-    if (message?.role !== 'assistant') throw Error('feedback_message_not_found');
-    this.db.prepare('INSERT INTO conversation_feedback VALUES(?,?,?) ON CONFLICT(messageId) DO UPDATE SET value=excluded.value,updatedAt=excluded.updatedAt').run(messageId, value, Date.now());
-    return { messageId, value };
   }
   validateQuotes(threadId: string, input: ConversationInput) {
     const quotes=input.quotes??(input.quote?[input.quote]:[]);if(!quotes.length)return;

@@ -144,11 +144,6 @@ export function createWebChat(bridge:WebBridge){
        Object.keys(input).some(key=>!['input','scope'].includes(key)))throw Error('task_reference_scope_denied');
     return bridge.submit(message,scope);
   }
-  if (path === '/api/messages/feedback') {
-    if (!bridge.feedback) throw Error('feedback_unavailable');
-    if (typeof input?.messageId !== 'string' || !/^[\w:-]{1,100}$/.test(input.messageId) || !['up','down',null].includes(input.value)) throw Error('invalid_feedback');
-    return (await bridge.feedback(input.messageId, input.value));
-  }
   if(path==='/api/messages/interrupt'){
     if(!bridge.queue)throw Error('queue_unavailable');
     const target=input?.target;

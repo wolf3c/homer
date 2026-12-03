@@ -718,7 +718,6 @@ export function homerWebBridge(app: Homer,{draftUpload=true}:{draftUpload?:boole
       return app.submitMessage(input);
     },
     queue:{edit:async input=>app.editQueued(input),cancel:async input=>app.cancelQueued(input),move:async input=>app.moveQueued(input),interrupt:async(input,target)=>app.submitMessage(input,undefined,target)},
-    feedback: async (id, value) => app.history.feedback(app.store.meta('mainThread')!, id, value),
     respondElicitation: (id, input) => {
       if(app.interactions.inspect(id).details.historyThreadId!==app.store.meta('mainThread'))throw Error('interaction_scope_denied');
       return app.respondMcpElicitation(id,input);

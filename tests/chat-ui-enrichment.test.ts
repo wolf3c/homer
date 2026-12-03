@@ -12,19 +12,17 @@ test('links are actual markdown links, deduplicated and never extracted from cod
   assert.deepEqual(links.map(x=>[x.title,x.url,x.kind]),[['Docs','https://example.com/docs','reply-link'],['ref','https://example.org/reference','reply-link']]);
 });
 
-test('reply sources and feedback survive history recovery and feedback is scoped to its thread', () => {
+test('reply sources survive history recovery and exact reads remain scoped to their thread', () => {
   const db=new DatabaseSync(':memory:');
   try {
     const history=new ConversationHistory(db), receipt=history.accept('thread-a',{requestId:'q',text:'Question'});
     history.append(receipt.replyId,'See [docs](https://example.com)');
-    assert.throws(()=>history.feedback('thread-b',receipt.replyId,'up'),/feedback_message_not_found/);
-    assert.throws(()=>history.feedback('thread-a',receipt.replyId,'other'),/invalid_feedback/);
-    history.feedback('thread-a',receipt.replyId,'up');
     const next=new ConversationHistory(db);next.reconcile();
     const reply=next.list('thread-a')[1]!;
-    assert.equal(reply.feedback,'up');assert.equal(reply.sources?.[0]?.url,'https://example.com/');
+    assert.equal(reply.sources?.[0]?.url,'https://example.com/');
     assert.equal(reply.status,'interrupted');
-    next.feedback('thread-a',receipt.replyId,null);assert.equal(next.list('thread-a')[1]?.feedback,null);
+    assert.deepEqual(next.byIds('thread-a',[receipt.replyId]),[reply]);
+    assert.deepEqual(next.byIds('thread-b',[receipt.replyId]),[]);
   } finally { db.close(); }
 });
 
@@ -34,15 +32,11 @@ test('native question wrapper projects only whitelisted choices and rejects ambi
   assert.equal(projectQuestions('question',{questions:[{...q,options:[{label:'PDF'},{label:'PDF'}]}]}),undefined);
 });
 
-test('feedback route requires authenticated same-origin mutation, validates and forwards an explicit null', async () => {
-  let value:unknown;
-  const bridge:WebBridge={submit:async()=>{},respond:async()=>{},feedback:async(id,rating)=>{value={id,rating};return value;}};
+test('the retired message rating route is absent for an authenticated same-origin caller', async () => {
+  const bridge:WebBridge={submit:async()=>{},respond:async()=>{}};
   const web=await createWebServer({bridge,port:0});
   try {
-    const post=(payload:unknown,origin?:string)=>fetch(web.url+'/api/messages/feedback',{method:'POST',headers:{'Content-Type':'application/json',...(origin?{Origin:origin}:{})},body:JSON.stringify(payload)});
-    assert.equal((await post({messageId:'m',value:'up'})).status,403);
-    assert.equal((await post({messageId:'m',value:'forged'},web.url)).status,409);
-    assert.equal((await post({messageId:'m',value:null},web.url)).status,200);
-    assert.deepEqual(value,{id:'m',rating:null});
+    const response=await fetch(web.url+'/api/messages/feedback',{method:'POST',headers:{'Content-Type':'application/json',Origin:web.url},body:JSON.stringify({messageId:'m',value:'up'})});
+    assert.equal(response.status,404);
   } finally { await web.close(); }
 });

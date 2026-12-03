@@ -317,7 +317,6 @@ async function receive(raw: unknown) {
       else if(m.method === 'media.preview'){if(!bridge.media?.previewDraft)throw Error('web_upload_unavailable');value=await bridge.media.previewDraft(m.input);}
       else if(m.method === 'media.discard'){if(!bridge.media?.discard)throw Error('web_upload_unavailable');value=await bridge.media.discard(m.input);}
       else if (m.method === "submit") value = await bridge.submit(m.input);
-      else if (m.method === "feedback") value = await bridge.feedback!(m.input.messageId, m.input.value);
       else if(m.method==='queue.edit')value=await bridge.queue!.edit(m.input);
       else if(m.method==='queue.cancel')value=await bridge.queue!.cancel(m.input);
       else if(m.method==='queue.move')value=await bridge.queue!.move!(m.input);

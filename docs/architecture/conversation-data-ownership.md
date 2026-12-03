@@ -58,6 +58,14 @@ Codex 保存原生执行历史，Homer 保存接单、协作和正式交付事�
 
 新建宿主库省略 `conversation_tools`。已有库保留原表、主键索引及全部行，宿主不再更新旧活动状态。消息中断恢复继续在 `conversation_messages` 中收敛，现行工具过程和未知结果继续由 `MainProcessHistory` 保存与恢复。消息投影省略旧 `toolActivities` 字段。 [消息存储与恢复](../../src/web-history.ts) · [过程恢复](../../src/main-process.ts#L255)
 
+### 单条消息赞踩移除
+
+宿主移除了单条消息赞踩的 Web 和 IPC 入口、历史读取字段以及评分变更触发器。设置中的「问题反馈」仍通过普通输入草稿发起。 [消息接口](../../src/web-contract.ts) · [设置入口](../../ui/settings-about.tsx)
+
+宿主初始化对话历史时，在现有 schema 事务内执行 `DROP TABLE IF EXISTS main.conversation_feedback`。首次使用新版打开兼容的旧库时，旧评分和更新时间随表删除。离线迁移预演在 `removedTables` 记录这张表，仍逐表核对其余数据和 schema。合成旧库验证了重复初始化、历史读取、附件、收藏、旧工具表保留和备份恢复。提交失败时回滚本次历史 schema 事务。宿主初始化失败会关闭数据库并释放运行锁。 [对话历史](../../src/web-history.ts) · [离线预演](../../scripts/database-migration-preview.ts) · [迁移回归](../../tests/database-migration-preview.test.ts)
+
+用安装版 0.2.1 build 319 的历史模块验证，旧版初始化已迁移的合成库时会补建空评分表，消息仍可读。原评分可从迁移前的匹配备份恢复。表删除会改变存储 schema 指纹，使用旧 schema 生成的固定回退清单会拒绝直接使用迁移后的库。日常运行库、整机升级及整机回退未验。 [固定回退校验](../../scripts/pinned-build.mjs#L129)
+
 合成新库及含旧表的合成库已验证。旧表的 schema、记录顺序和各状态值在重复恢复后保持原样。用安装版 0.2.1 build 319 的历史模块在内存库验证，旧版初始化会为新库补建空表，随后可读取消息并恢复旧活动。固定版本回退仍校验存储 schema 指纹。按旧表存在状态生成的固定清单是否适用于新库，需要单独核对。已安装应用的整机升级与回退尚未验证。 [回归](../../tests/official-sources-history.test.ts) · [固定回退校验](../../scripts/pinned-build.mjs#L129)
 
 ## 关联影响与落地顺序

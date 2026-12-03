@@ -49,8 +49,7 @@ for(const json of [true,false])test('real gateway: SSE sees mutations without st
   assert.equal(settled.messages.find(item=>item.role==='user'&&item.requestId==='synthetic-hold').inputState,'interrupted');
   assert.equal(settled.messages.find(message=>message.process?.replyMessageId===receipt.replyId).process.status,'interrupted');
   const message=snapshots.at(-1).messages.find(item=>item.role==='assistant'&&item.status==='completed');
-  assert.equal((await post('/api/messages/feedback',{messageId:message.id,value:'up'})).status,200);
-  await until(()=>snapshots.at(-1)?.messages.some(item=>item.id===message.id&&item.feedback==='up'));
+  assert.equal((await post('/api/messages/feedback',{messageId:message.id,value:'up'})).status,404);
   for(const close of readers.splice(0))await close();await delay(200);
   const disconnected=await buildCount();assert.equal((await post('/api/messages',{requestId:'synthetic-offline',text:'Synthetic accepted with no page'})).status,202);await delay(500);assert.equal(await buildCount(),disconnected,'no client must mean no background snapshot');
   await connect();await until(()=>snapshots.at(-1)?.messages.some(item=>item.role==='user'&&item.requestId==='synthetic-offline'&&item.inputState==='completed'));
