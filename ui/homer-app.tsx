@@ -12,7 +12,7 @@ import {PAIRED_UPLOAD_BYTES} from '../src/paired-transfer-contract';
 import {MOBILE_DOWNLOAD_LIMIT_NOTICE,mobileDownloadNotice,saveBlob} from './file-download';
 import {isViewportAtBottom,observeContentResize} from '@assistant-ui/store/client';
 import {remarkPreviewMath} from './preview-selection';
-import {captureSourceQuoteSelection,completeSourceQuote,locateSourceQuote,resolveSourceQuote,visibleQuoteLine,type SourceQuoteSelection} from './message-source-selection';
+import {captureSourceQuoteSelection,completeSourceQuote,locateSourceQuote,resolveSourceQuote,sourceQuoteBody,visibleQuoteLine,type SourceQuoteSelection} from './message-source-selection';
 import {Popover} from '@base-ui/react/popover';
 import {AnnotationCommentForm} from './annotation-comment-form';
 import {createAnnotationDraft,useAnnotationDraft,annotationValidationReferences,withoutDraftImage,type AnnotationDraft,type AnnotationDraftState} from './annotation-draft';
@@ -627,7 +627,7 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
   useLayoutEffect(()=>{
     const range=quoteEditor?.range;
     if(!range)return;
-    const viewport=range.startContainer.parentElement?.closest<HTMLElement>('.thread-viewport');
+    const viewport=sourceQuoteBody(range.startContainer)?.closest<HTMLElement>('.thread-viewport');
     let frame=0;
     function update(){
       frame=0;
@@ -1547,7 +1547,7 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
   const accountRequired=!mobileView&&!!window.homerDesktopAccount&&state.upgrade.phase==='management'&&state.upgrade.code==='desktop_account_required';
   const notice=handedUpload?'正在保留该事项的附件草稿。':scopedPending?'发送结果待核对，草稿和附件已保留。':blocked?(accountRequired?'请先连接账号，重启并应用后即可开始。':connected?'当前暂不接收输入，草稿会保留。':'连接恢复后继续发送，草稿会保留。'):previewIntentTooLong({text,quotes,resourceReference:intentReference,resourceReferences:answerEditing?undefined:resourceReferences})?'整体要求与批注合计过长，请缩短后再发送。':draftNotice||quoteNotice;
   const range=quoteEditor?.range;
-  const rangeBody=range?.startContainer.parentElement;
+  const rangeBody=range&&sourceQuoteBody(range.startContainer);
   const quoteBoundary=splitPreview?composerBody.current?.closest<HTMLElement>(boundTask?'#canvas-panel':'.conversation-panel')??undefined:undefined;
   const quoteAnchor=quoteEditor&&quoteLine&&rangeBody?.isConnected?{contextElement:rangeBody,getBoundingClientRect:()=>quoteLine}:quoteEditor?.existing&&quoteEditor.trigger?.isConnected?quoteEditor.trigger:composerBody;
   const hasDraft=!!(text.trim()||quotes.length||draftAttachments.length||chipReferences.length||taskReference||scheduleContext||uploading);

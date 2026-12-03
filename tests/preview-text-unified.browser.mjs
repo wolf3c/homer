@@ -101,6 +101,33 @@ try{
   try{
    if(width===390)await page.command('Emulation.setTouchEmulationEnabled',{enabled:true});
    await page.navigate();await until(()=>!!document.querySelector('.file-list-open'));
+   if(width===1440){
+    // Test exact DOM boundary points using the actual conversation attachment DOM.
+    for(const [end,offset,backward,accepted] of [
+     ['title',0,false,true],['text',0,true,true],['text',1,false,false],['second',0,true,false],['time',0,false,false],['other',1,false,false],
+    ]){
+     await ev(`((kind,offset,backward)=>{
+      const link=document.querySelector('.file-list-open[aria-label="预览 review.patch"]');
+      const bubble=link.closest('.assistant-message-bubble'),body=bubble.querySelector('[data-aui-quote-selectable]');
+      const title=link.querySelector('[data-slot=file-name]');
+      const end={title,text:title.firstChild,second:bubble.querySelectorAll('[data-slot=file-name]')[1],
+       time:bubble.querySelector('time'),other:document.querySelector('[data-conversation-message="source-live-patch"] .markdown a').firstChild}[kind];
+      body.scrollIntoView({block:'center'});
+      const selection=getSelection();
+      if(backward)selection.setBaseAndExtent(end,offset,body,0);
+      else selection.setBaseAndExtent(body,0,end,offset);
+     })(${JSON.stringify(end)},${offset},${backward})`);
+     await ev(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+     await until(accepted?()=>!!document.querySelector('[data-slot=selection-toolbar-quote]'):
+      ()=>!document.querySelector('[data-slot=selection-toolbar-quote]')&&document.querySelector('.draft-notice')?.textContent.includes('同一条消息的正文'));
+     if(accepted){
+      await click('[data-slot=selection-toolbar-quote]');
+      await until(()=>!!document.querySelector('.message-quote-editor textarea:focus'));
+      assert.equal(await ev(()=>document.querySelector('.message-quote-editor blockquote').textContent),'合成文件预览');
+      await click('.message-quote-editor button[type=button]');
+     }
+    }
+   }
    await open('review.patch','[data-preview-text=diff]');
    const removal=rows+'"0:0"]',addition=rows+'"0:1"]',wrapped=rows+'"0:3"]';
    if(width===1440){
@@ -155,6 +182,69 @@ try{
     assert.equal((await find(name+' 批注')).anchor.representation,view);
    }
    await open('说明.md','[data-preview-text=markdown]');
+   if(width===1440){
+    await ev(()=>{
+     const root=document.querySelector('[data-preview-text=markdown]'),panel=document.querySelector('#canvas-panel');
+     const unrelated=panel.nextElementSibling.cloneNode();
+     panel.nextElementSibling.after(unrelated);
+     getSelection().setBaseAndExtent(root.querySelector('p'),0,unrelated,0);
+    });
+    await ev(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+    assert.equal(await ev(()=>!!document.querySelector('[data-slot=selection-toolbar-quote]')),false);
+    await ev(()=>{
+     const root=document.querySelector('[data-preview-text=markdown]'),guard=document.querySelector('#canvas-panel').nextElementSibling;
+     getSelection().removeAllRanges();
+     guard.nextElementSibling.remove();
+     const button=document.createElement('button');
+     button.textContent='Intervening control';root.after(button);
+     getSelection().setBaseAndExtent(root.querySelector('p'),0,guard,0);
+    });
+    await ev(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+    assert.match(await ev(()=>getSelection().toString()),/Intervening control/);
+    assert.equal(await ev(()=>!!document.querySelector('[data-slot=selection-toolbar-quote]')),false);
+    await ev(()=>{
+     getSelection().removeAllRanges();document.querySelector('[data-preview-text=markdown]').nextElementSibling.remove();
+    });
+   }
+   for(const backward of [false,true]){
+    await ev(`(backward=>{
+     const paragraph=document.querySelector('[data-preview-text=markdown] p');
+     const guard=document.querySelector('#canvas-panel').nextElementSibling;
+     if(!guard?.matches('[data-base-ui-focus-guard][data-type=inside]'))throw Error('missing trailing Preview focus guard');
+     if(backward)getSelection().setBaseAndExtent(guard,0,paragraph,0);
+     else getSelection().setBaseAndExtent(paragraph,0,guard,0);
+    })(${backward})`);
+    await until(()=>{
+     const button=document.querySelector('[data-slot=selection-toolbar-quote]');
+     if(!button)return false;
+     const rect=button.getBoundingClientRect();
+     return button.contains(document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2));
+    });
+    // The exact synthetic guard endpoint is created by script. Exercise
+    // keyboard activation in the narrow dialog and mouse activation at desktop width.
+    if(width===390)await activate('[data-slot=selection-toolbar-quote]');
+    else await click('[data-slot=selection-toolbar-quote]');
+    await until(()=>document.activeElement===document.querySelector('.annotation-comment-form textarea'));
+    assert.equal(await ev(()=>getSelection().isCollapsed),true,'opening consumes the accepted guard selection');
+    if(backward){
+     await page.command('Input.insertText',{text:'末段边界'});
+     await page.screenshot('markdown-end-editor-'+width+'.png');
+    }
+    await ev(()=>{
+     const text=document.querySelector('[data-preview-text=markdown] h1').firstChild;
+     getSelection().setBaseAndExtent(text,0,text,text.length);
+    });
+    if(backward){
+     await ev(()=>document.querySelector('.annotation-comment-form').requestSubmit());
+     await until(()=>!document.querySelector('.annotation-comment-form'));
+     assert.match((await find('末段边界')).text,/^渲染正文 与 /);
+    }else{
+     await ev(()=>document.querySelector('.annotation-comment-form button[type=button]').click());
+     await until(()=>!document.querySelector('.annotation-comment-form'));
+    }
+    assert.equal(await ev(()=>getSelection().toString()),'合成标题','closing the editor preserves a later selection');
+   }
+   await ev(()=>getSelection().removeAllRanges());
    await click('.canvas-source-location button');await until(()=>!!document.querySelector('[data-preview-text=source]'));
    await select('[data-preview-text=source]','**渲染正文**');await note('Markdown 源码');
    await close();await click('.annotation-chip-open[aria-label*="Markdown 源码"]');

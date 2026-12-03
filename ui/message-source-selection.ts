@@ -1,21 +1,40 @@
 import {captureTextAnchor,previewTextFlow,restoreTextRange} from './preview-text-anchor';
 import {previewSelectionText} from './preview-selection';
 import type {MessageQuote} from '../src/web-history';
+
+const elementOf=(node:Node)=>node.nodeType===1?node as Element:node.parentElement;
+
+export function sourceQuoteBody(node:Node){
+ const body=elementOf(node)?.closest<HTMLElement>('[data-aui-quote-selectable]');
+ return body?.getAttribute('data-aui-quote-selectable')==='false'?undefined:body;
+}
+
+function isBodyEnd(range:Range,body:HTMLElement){
+ if(range.endOffset!==0)return false;
+ const next=body.nextSibling;
+ if(!(next instanceof Element))return false;
+ const bookmark=next?.matches('button.message-bookmark')?next:null;
+ const time=bookmark?bookmark.nextSibling:next;
+ const title=next?.matches('[data-slot="file-list"]')
+   ?next.firstElementChild?.querySelector('.file-list-open [data-slot="file-name"]'):null;
+ const atStart=(element:Element|null|undefined)=>!!element&&
+   (range.endContainer===element||
+    (element.firstChild?.nodeType===3&&range.endContainer===element.firstChild));
+ return atStart(bookmark)||(time instanceof Element&&time.matches('time.message-timestamp')&&atStart(time))||atStart(title);
+}
+
 export function resolveSourceQuote(selection:Selection|null,onReject?:(message:string)=>void){
  if(!selection||selection.isCollapsed||selection.rangeCount!==1)return;
- const raw=selection.getRangeAt(0),element=(node:Node)=>node.nodeType===1?node as Element:node.parentElement;
- const start=element(raw.startContainer),end=element(raw.endContainer);
+ const raw=selection.getRangeAt(0),start=elementOf(raw.startContainer),end=elementOf(raw.endContainer);
  const root=start?.closest<HTMLElement>('[data-conversation-message]');
- const body=start?.closest('[data-aui-quote-selectable]');
- if(!root||!body||body.getAttribute('data-aui-quote-selectable')==='false')return;
+ const body=sourceQuoteBody(raw.startContainer);
+ if(!root||!body)return;
  const reject=(message:string)=>{onReject?.(message);return undefined;};
  const outside=()=>reject('请在同一条消息的正文内选择。');
  if(root!==end?.closest('[data-conversation-message]'))return outside();
  let range=raw;
  if(body!==end?.closest('[data-aui-quote-selectable]')){
-   const time=body.nextSibling;
-   if(!(time instanceof HTMLElement)||!time.matches('time.message-timestamp')||raw.endOffset!==0||
-      (raw.endContainer!==time&&raw.endContainer!==time.firstChild))return outside();
+   if(!isBodyEnd(raw,body))return outside();
    range=raw.cloneRange();
    range.setEnd(body,body.childNodes.length);
  }

@@ -9,12 +9,14 @@ const destination=resolve(process.env.HOMER_BROWSER_EVIDENCE);
 const fixture=await composerFixture({webDir,beforeDir:webDir,branding:resolve('assets/branding/odysseus-20261030/homer-odysseus-256.png')});
 const paragraphs=['Start **formatted** 🙂 text.',...Array.from({length:45},(_,i)=>'Selected paragraph '+i+'.')];
 const message=(id,text)=>({id,role:'assistant',text,status:'completed',threadId:'composer-review',createdAt:1700000000000});
-fixture.reset({messages:[message('before','Before the selection.'),message('long',paragraphs.join('\n\n')),message('tail','After the selection.\n\n'.repeat(30))],features:{draftUpload:true,previewReferenceCollections:2}});
+const table='| First | Second | Third | Fourth | Fifth |\n| --- | --- | --- | --- | --- |\n| cell start | B | C | D | final cell |\n\nAfter the table.';
+const features={draftUpload:true,previewReferenceCollections:2};
 let chrome;
 const tool='[data-slot="selection-toolbar-quote"]';
 try{
  chrome=await isolatedChrome(destination,{mockKeychain:true});
  for(const width of [1440,390,320]){
+  fixture.reset({messages:[message('before','Before the selection.'),message('long',paragraphs.join('\n\n')),message('tail','After the selection.\n\n'.repeat(30))],features});
   const page=await chrome.page(fixture.url,width);
   const wait=predicate=>page.until('Boolean(('+String(predicate)+')())',6000);
   const settle=()=>page.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(done)))));
@@ -120,6 +122,12 @@ try{
     assert.equal(await page.evaluate(()=>!!document.querySelector('[data-slot="selection-toolbar-quote"]')),false);
     await page.command('Input.dispatchMouseEvent',{type:'mouseReleased',button:'left',buttons:0,clickCount:1,...end});
     await wait(()=>!!document.querySelector('[data-slot="selection-toolbar-quote"]')&&/paragraph/.test(getSelection().toString()));
+    for(const count of [1,2]){
+     for(const type of ['mousePressed','mouseReleased']){
+      await page.command('Input.dispatchMouseEvent',{type,button:'left',clickCount:count,...start});
+     }
+    }
+    await wait(()=>!!document.querySelector('[data-slot="selection-toolbar-quote"]')&&/Selected/.test(getSelection().toString()));
     await center(23);await settle();
    }
    await select('outside');await settle();
@@ -142,6 +150,55 @@ try{
     assert.equal(sent.quotes[0].messageId,'long');
     assert.equal(sent.quotes[0].text,excerpt);
     assert.equal(sent.quotes[0].annotation,'合成批注');
+   }
+   if(width!==320){
+    fixture.reset({threadId:'table-review',messages:[{...message('table',table),threadId:'table-review'}],features});
+    await page.navigate();
+    await wait(()=>!!document.querySelector('#message-table td'));
+    await settle();
+    for(const backward of [false,true]){
+     await page.evaluate(`(backward=>{
+      const start=document.querySelector('#message-table td:first-child').firstChild;
+      const end=document.querySelector('#message-table .markdown p').firstChild;
+      if(backward)getSelection().setBaseAndExtent(end,5,start,0);
+      else getSelection().setBaseAndExtent(start,0,end,5);
+     })(${backward})`);
+     await wait(()=>!!document.querySelector('[data-slot="selection-toolbar-quote"]'));
+     await click(tool);
+     await wait(()=>{
+      const editor=document.querySelector('.message-quote-editor textarea:focus'),positioner=editor?.closest('.preview-selection-positioner');
+      return positioner&&!positioner.hasAttribute('data-anchor-hidden')&&getComputedStyle(editor).visibility==='visible';
+     });
+     assert.match(await page.evaluate(()=>document.querySelector('.message-quote-editor blockquote').textContent),/final cell\s+After/);
+     if(width===390&&!backward){
+      assert.ok(await page.evaluate(()=>{
+       const table=document.querySelector('#message-table table');
+       table.scrollLeft=table.scrollWidth;
+       return table.scrollLeft>0;
+      }));
+      await settle();
+      assert.equal(await page.evaluate(()=>getComputedStyle(document.querySelector('.message-quote-editor textarea')).visibility),'visible');
+      await page.evaluate(()=>{document.querySelector('#message-table table').scrollLeft=0;});
+     }
+     if(backward){
+      await click('.message-quote-editor button[type="button"]');
+     }else{
+      await page.command('Input.insertText',{text:'表格混选'});
+      await page.screenshot('quote-table-'+width+'.png');
+      await click('.message-quote-editor button[type="submit"]');
+      await wait(()=>document.querySelector('.annotation-chip-open')?.textContent.includes('表格混选'));
+     }
+    }
+    await page.navigate();
+    const chip='.annotation-chip-open';
+    await wait(()=>document.querySelector('.annotation-chip-open')?.textContent.includes('表格混选'));
+    await page.evaluate(()=>document.querySelector('#message-table').scrollIntoView({block:'center'}));
+    await settle();
+    await click(chip);
+    await wait(()=>{
+     const editor=document.querySelector('.message-quote-editor textarea:focus');
+     return editor?.value==='表格混选'&&getComputedStyle(editor).visibility==='visible';
+    });
    }
   }catch(error){console.error(page.errors);await page.screenshot('quote-failure-'+width+'.png');throw error;}finally{await page.close();}
  }
