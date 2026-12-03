@@ -80,6 +80,8 @@
 
 2026-11-20 事项更新与 Worker 管理分开。Homer 更新目标，独立发消息或中断 Worker；固定 Codex 本地回环验证了运行中调整当前轮、轮末拒收后不重发、确认空闲后沿原线程续谈。[事项版本与 Worker 会话](main-worker-chat-architecture.md#worker-会话工具)
 
+2026-12-03 [事项暂停回执的 Worker 分工](main-worker-chat-architecture.md#事项暂停回执的-worker-分工)已在隔离候选实现。复用本轮派工记录返回分工标题和原文引用，便于 Main 逐个判断中断范围。独立代码审查未发现代码阻塞，文档澄清待复核，正式集成待办。
+
 2026-11-21 Worker 续办首轮源码已接入迟到命令终态的按需对账。固定版与宿主的完整隔离回环及定向检查通过，安装版待验。Steer 到 Start 的自动回退留待单独评审。[实施计划与验收](main-worker-chat-architecture.md#worker-续办状态对账与安全恢复)
 
 2026-11-25 Worker 续办源码补齐已确认停止的迟到命令终态对账，隔离回归通过，安装版及原线程续办待验。[停止场景与回归](main-worker-chat-architecture.md#worker-续办状态对账与安全恢复)

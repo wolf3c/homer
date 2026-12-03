@@ -1,6 +1,6 @@
 import {recordConfirmedUserTaskRelations} from './conversation-message-tasks.js';
 import {nativeImageOutputReport} from './native-generated-files.js';
-import {readWorkAssignments} from './task-overview.js';
+import {readRunAssignments,readWorkAssignments} from './task-overview.js';
 import {INTERACTION_LIMITS} from './interaction-limits.js';
 import {createHash,randomUUID} from 'node:crypto';
 import type {DatabaseSync} from 'node:sqlite';
@@ -485,12 +485,19 @@ export class RecursiveTasks{
     this.details(key,{action:'resume',taskId:task.id});
     return {taskId:task.id,version:task.headVersion,revision:task.revision+1,state:'open',targets:[]};
    }
-   const blockers:{reason:string;id?:string;workerId?:string;runId?:string;status?:string;phase?:string}[]=this.runs(task.id)
+   const blockers:{reason:string;id?:string;workerId?:string;runId?:string;status?:string;phase?:string;workTitle?:string;assignmentMessageId?:string}[]=this.runs(task.id)
     .filter(run=>active(run)||this.stopExitUnconfirmed(run)).map(run=>({reason:run.stopRequestedAt!==null?'worker_stop_requested':'run_not_closed',workerId:run.workerId,runId:run.id,status:run.status,phase:run.phase}));
    for(const {run} of this.workers(task.id))if(this.workerEffectUnconfirmed(run))blockers.push({reason:'worker_effect_unconfirmed',workerId:run.workerId,runId:run.id});
    const operation=this.unresolved(task.id,key),interaction=this.unresolvedInteractions(task.id);
    if(operation)blockers.push({reason:'operation_unresolved',id:operation.id});
    if(interaction)blockers.push({reason:'interaction_unresolved',id:interaction.id});
+   const assignments=readRunAssignments(this.db,task.id,blockers.flatMap(({runId})=>runId?[runId]:[]));
+   for(const blocker of blockers){
+    const assignment=blocker.runId&&assignments.get(blocker.runId);
+    if(!assignment)continue;
+    blocker.assignmentMessageId=assignment.messageId;
+    if(assignment.title)blocker.workTitle=assignment.title;
+   }
    this.details(key,{action:input.action,taskId:task.id});
    const changed=this.sql("UPDATE tasks SET state='paused',revision=revision+1,updatedAt=? WHERE id=? AND state='open'",Date.now(),task.id);
    return {taskId:task.id,version:task.headVersion,revision:task.revision+Number(changed.changes),state:'paused',blockers,targets:[]};

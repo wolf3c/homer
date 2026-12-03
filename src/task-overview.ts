@@ -19,9 +19,15 @@ export type TaskDetail={taskId:string;historyState?:OverviewTask['historyState']
 const assignmentRows=`SELECT assigned.workerId,assigned.id runId,m.id messageId,json_extract(m.payloadJson,'$.workTitle') title
   FROM agent_messages m JOIN runs assigned ON assigned.id=m.targetRunId AND assigned.taskId=m.taskId AND assigned.version=m.taskVersion
   JOIN operations o ON o.id=m.operationKey AND o.kind IN ('worker_open','worker_message') AND o.state='confirmed'
-  WHERE m.kind='worker_input' AND m.recipientAgentId='worker:'||assigned.workerId AND json_type(m.payloadJson,'$.workTitle')='text'`;
+  WHERE m.kind='worker_input' AND m.recipientAgentId='worker:'||assigned.workerId`;
 export function readWorkAssignments(db:DatabaseSync,taskId:string,limit=-1):WorkAssignment[]{
- return db.prepare(`${assignmentRows} AND m.taskId=? ORDER BY m.seq LIMIT ?`).all(taskId,limit) as WorkAssignment[];
+ return db.prepare(`${assignmentRows} AND m.taskId=? AND json_type(m.payloadJson,'$.workTitle')='text' ORDER BY m.seq LIMIT ?`).all(taskId,limit) as WorkAssignment[];
+}
+export function readRunAssignments(db:DatabaseSync,taskId:string,runIds:readonly string[]){
+ if(!runIds.length)return new Map<string,{messageId:string;title:string|null}>();
+ const rows=db.prepare(`${assignmentRows} AND m.taskId=? AND assigned.id IN (SELECT value FROM json_each(?))`)
+  .all(taskId,JSON.stringify(runIds)) as (Omit<WorkAssignment,'title'>&{title:string|null})[];
+ return new Map(rows.map(({runId,messageId,title})=>[runId,{messageId,title:typeof title==='string'?title:null}]));
 }
 const recentTime='coalesce((SELECT max(r.startedAt) FROM runs r WHERE r.taskId=t.id),t.createdAt)';
 function decodeOverviewCursor(cursor:string,scope:OverviewRead):OverviewBoundary{
@@ -76,7 +82,7 @@ export function readTaskOverview(db:DatabaseSync,page:OverviewPage={},taskId?:st
  const runs=db.prepare(`SELECT r.id,r.taskId,r.workerId,r.version,r.status,r.phase,r.epoch,r.sourceRequestId,r.createdAt,r.startedAt,r.endedAt,r.stopRequestedAt,r.replacesRunId,r.errorCode,r.threadId,r.turnId,substr(first.prompt,1,80) AS title
  FROM tasks t JOIN runs r ON r.taskId=t.id JOIN runs first ON first.id=r.workerId WHERE ${inPage} AND NOT EXISTS(SELECT 1 FROM runs next WHERE next.workerId=r.workerId AND next.rowid>r.rowid) ORDER BY first.rowid`).all(ids) as (OverviewRun&{title:string})[];
  const assignmentsByWorker=new Map<string,WorkAssignment[]>();
- const assignmentPage=runs.length?db.prepare(`${assignmentRows} AND m.taskId IN (SELECT value FROM json_each(?)) ORDER BY m.seq`).iterate(ids) as Iterable<WorkAssignment>:[];
+ const assignmentPage=runs.length?db.prepare(`${assignmentRows} AND json_type(m.payloadJson,'$.workTitle')='text' AND m.taskId IN (SELECT value FROM json_each(?)) ORDER BY m.seq`).iterate(ids) as Iterable<WorkAssignment>:[];
  for(const {workerId,runId,messageId,title} of assignmentPage){
   const assignment={workerId,runId,messageId,title},existing=assignmentsByWorker.get(workerId);
   if(existing)existing.push(assignment);else assignmentsByWorker.set(workerId,[assignment]);

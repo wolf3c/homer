@@ -207,6 +207,63 @@ test('task controls reject goal edits with pause or resume and reopen from a bac
   } finally {f.close();}
 });
 
+test('pause identifies only each blocking run’s own initial assignment', async () => {
+  const f = fixture(); try {
+    const {taskId} = await f.create();
+    const call = (name: string, args: object, id: string) => f.tools.call(f.actor, name, args, id) as Promise<any>;
+    const open = (message: string, workTitle?: string) =>
+      call('worker_open', {taskId, message, ...(workTitle ? {workTitle} : {})}, message);
+    const start = (runId: string) => {
+      const run = f.tasks.claim(runId)!;
+      f.tasks.bind(runId, run.epoch, 'thread:' + run.workerId, 'turn:' + runId);
+      return run;
+    };
+    const implementation = await open('Integrate candidate', 'Integrate');
+    const investigation = await open('Inspect only', 'Inspect');
+    const previous = await open('Earlier assignment', 'Earlier title');
+    const missing = await open('Legacy assignment');
+    const previousRun = start(previous.runId);
+    f.tasks.endSegment(previousRun.id, previousRun.epoch, {status:'completed', text:'Done'}, true);
+    const followup = await call('worker_message', {workerId:previous.workerId, message:'Continue checking'}, 'followup');
+    start(implementation.runId);
+    start(investigation.runId);
+    start(followup.runId);
+    const steer = await call('worker_message', {workerId:implementation.workerId, message:'Additional detail'}, 'steer');
+    f.tasks.markSteer(steer.operationKey, 'dispatching');
+    f.tasks.markSteer(steer.operationKey, 'received');
+    f.store.db.prepare('UPDATE agent_messages SET targetRunId=NULL WHERE id=?').run(missing.messageId);
+    await call('task_update', {taskId, goal:'Revised synthetic goal'}, 'revise-before-pause');
+    const args = {taskId, action:'pause'};
+    const receipt = await call('task_update', args, 'pause-with-assignments');
+    assert.equal(receipt.state, 'paused');
+    assert.equal(receipt.version, 2);
+    assert.deepEqual(receipt.targets, []);
+    assert.deepEqual(f.stopped, []);
+    assert.equal(f.tasks.nextQueuedRun(), undefined);
+    assert.deepEqual(receipt.blockers.map(({runId, workTitle, assignmentMessageId}: any) =>
+      [runId, workTitle, assignmentMessageId]), [
+      [implementation.runId, 'Integrate', implementation.messageId],
+      [investigation.runId, 'Inspect', investigation.messageId],
+      [missing.runId, undefined, undefined],
+      [followup.runId, undefined, followup.messageId],
+    ]);
+    const original = await call('worker_read', {workerId:followup.workerId, messageId:followup.messageId}, 'original');
+    assert.equal(original.messages[0].text, 'Continue checking');
+    assert.deepEqual(await call('task_update', args, 'pause-with-assignments'), receipt);
+
+    const oldArgs = {taskId, action:'pause', reason:'Legacy receipt'};
+    const oldReceipt = await call('task_update', oldArgs, 'old-pause');
+    oldReceipt.blockers = oldReceipt.blockers.map(({workTitle, assignmentMessageId, ...facts}: any) => facts);
+    f.store.db.prepare('UPDATE operations SET responseJson=? WHERE id=?').run(JSON.stringify(oldReceipt), oldReceipt.operationKey);
+    assert.deepEqual(await call('task_update', oldArgs, 'old-pause'), oldReceipt);
+
+    const stop = await call('worker_interrupt', {workerId:implementation.workerId}, 'stop-implementation');
+    assert.deepEqual(stop.targets, [implementation.runId]);
+    assert.equal(f.tasks.run(investigation.runId).stopRequestedAt, null);
+    assert.deepEqual(await call('task_update', args, 'pause-with-assignments'), receipt);
+  } finally {f.close();}
+});
+
 test('raw replies remain readable and legacy publication entry points reject calls', async () => {
   const f = fixture(); try {
     const root = await f.create(), opened = await f.tools.call(f.actor, 'worker_open', {taskId:root.taskId,message: 'Inspect'}, 'open') as any;
