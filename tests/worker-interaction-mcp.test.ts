@@ -9,6 +9,7 @@ import { WorkerInteractionMcp,HOST_MCP_TOOLS,WORKER_HOST_MCP_TOOLS } from "../sr
 
 import {MAIN_TOOLS} from '../src/tools.js';
 import {RECURSIVE_TOOLS} from '../src/recursive-tools.js';
+import {BROWSER_PREVIEW_TOOLS} from '../src/browser-preview-tools.js';
 
 for(const role of ['main','worker'] as const)test("HMR-INTERACTION-PROTOCOL: bound "+role+" MCP inventory isolates memory/publication and returns business data without logging", async () => {
   const root = resolve(".codex/scratch/worker-interactions");
@@ -18,18 +19,19 @@ for(const role of ['main','worker'] as const)test("HMR-INTERACTION-PROTOCOL: bou
   const metadata:unknown[]=[];
   const scheduled=['schedule_create','schedule_list','schedule_update','schedule_cancel'];
   const cuaErrors=['cua_driver_startup_timeout','chrome_bound_window_unavailable','chrome_ax_web_area_unavailable','cua_cleanup_unconfirmed','cua_session_stopped'];
+  const previewErrors=['preview_result_unconfirmed','preview_page_busy','preview_human_help_pending','preview_document_changed'];
   const server = new WorkerInteractionMcp(dir, async (name, args,meta) => {
     calls.push(name);metadata.push(meta);
     if ((args as any).interactionId === "fail") throw new Error("private provider body token=synthetic");
-    if(cuaErrors.includes((args as any).interactionId))throw Error((args as any).interactionId);
+    if([...cuaErrors,...previewErrors].includes((args as any).interactionId))throw Error((args as any).interactionId);
     return { state: "pending_main", details: { question: "synthetic business question" } };
-  },role==='worker'?WORKER_HOST_MCP_TOOLS:HOST_MCP_TOOLS);
+  },[...(role==='worker'?WORKER_HOST_MCP_TOOLS:HOST_MCP_TOOLS),...BROWSER_PREVIEW_TOOLS]);
   let child: ReturnType<typeof spawn> | undefined;
   try {
     await server.start();
     if(process.platform==='win32')assert.match(server.path,/^\\\\\.\\pipe\\homer-hi-/);
     else assert.equal(statSync(server.path).mode & 0o777, 0o600);
-    child = spawn(process.execPath, ["--import", "tsx", resolve("src/worker-interaction-mcp-stdio.ts"), server.path,role], { stdio: ["pipe", "pipe", "pipe"] });
+    child = spawn(process.execPath, ["--import", "tsx", resolve("src/worker-interaction-mcp-stdio.ts"), server.path,role,'browser-preview'], { stdio: ["pipe", "pipe", "pipe"] });
     const pending = new Map<number, (value: any) => void>();
     let seq = 0, stderr = "";
     child.stderr!.on("data", chunk => { stderr += chunk; });
@@ -49,7 +51,7 @@ for(const role of ['main','worker'] as const)test("HMR-INTERACTION-PROTOCOL: bou
     const business=role==='main'
       ?[...MAIN_TOOLS.map(t=>t.name),...RECURSIVE_TOOLS.map(t=>t.name),'work_directory','list_work_directories','inspect_interaction','respond_interaction','escalate_interaction','runtime_capabilities']
       :['ask_main','stage_file_result','work_directory'];
-    assert.deepEqual(tools.map((tool:any)=>tool.name),[...business,...scheduled]);
+    assert.deepEqual(tools.map((tool:any)=>tool.name),[...business,...scheduled,...BROWSER_PREVIEW_TOOLS.map(tool=>tool.name)]);
     const inspected=role==='main'?'inspect_interaction':'work_directory';
     const response = await rpc("tools/call", { name: inspected, arguments: { interactionId: "request-a" },_meta:{callId:'not-a-governed-tool'} });
     assert.equal(response.result.isError, false);
@@ -83,7 +85,20 @@ for(const role of ['main','worker'] as const)test("HMR-INTERACTION-PROTOCOL: bou
       assert.deepEqual(metadata.at(-1),meta,'scheduled tools preserve both pieces of native call evidence');
     }
     assert.equal((await rpc('tools/call',{name:'schedule_create_extra',arguments:{}})).result.isError,true);
-    assert.deepEqual(calls,[...Array(2+cuaErrors.length).fill(inspected),...scheduled]);
+    const previewCases=[
+      ['preview_read','preview_result_unconfirmed',/Read result unavailable/],
+      ['preview_act','preview_result_unconfirmed',/Do not replay/],
+      ['preview_act','preview_page_busy',/No action was sent/],
+      ['preview_act','preview_document_changed',/before dispatch/],
+      ['preview_act','preview_human_help_pending',/authorized reply/],
+    ] as const;
+    for(const [name,error,expected] of previewCases){
+      const failure=await rpc('tools/call',{name,arguments:{interactionId:error}});
+      assert.equal(failure.result.isError,true);
+      assert.equal(failure.result.content[0].text,error);
+      assert.match(failure.result.content[1].text,expected);
+    }
+    assert.deepEqual(calls,[...Array(2+cuaErrors.length).fill(inspected),...scheduled,...previewCases.map(([name])=>name)]);
     assert.equal(stderr, "");
   } finally {
     child?.kill();

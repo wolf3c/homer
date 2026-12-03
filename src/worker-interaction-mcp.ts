@@ -14,7 +14,7 @@ import { MEDIA_TOOLS,WORKER_FILE_TOOLS } from './media-tools.js';
 import {INTERACTION_LIMITS,WORKER_APPROVAL_INSPECTION_BYTES} from './interaction-limits.js';
 import {MEMBERSHIP_TOOLS} from './membership-web-tools.js';
 import {CUA_TOOLS} from './desktop-cua.js';
-import {BROWSER_PREVIEW_TOOLS}from'./browser-preview-tools.js';
+import {BROWSER_PREVIEW_TOOLS,previewFailureNote}from'./browser-preview-tools.js';
 import {SCHEDULE_TOOLS} from './schedules.js';
 
 export const HOST_MCP_TOOLS = [...MAIN_TOOLS,...RECURSIVE_TOOLS,...EXECUTION_TOOLS,LIST_WORK_DIRECTORIES,...MAIN_INTERACTION_TOOLS,...MEDIA_TOOLS,...SCHEDULE_TOOLS];
@@ -159,13 +159,13 @@ export function runWorkerInteractionMcp(path: string,role:string='main',membersh
             result = { isError: false, content: media?.mediaContent??[{ type: "text", text: JSON.stringify(value) }] };
           } catch (error) {
             const failure=code(error);
-            const note=failure==='native_approval_inspection_too_large'
+            const note=previewFailureNote(message.params?.name,failure)??(failure==='native_approval_inspection_too_large'
               ? '完整审批内容超过 '+WORKER_APPROVAL_INSPECTION_BYTES+' 字节审核上限，无法核对本次操作。'
               : failure==='membership_web_fetch_unavailable'
               ? '未能取得网页正文。可使用已有搜索摘要，或改用其他来源。'
               : failure==='interaction_result_unconfirmed'
                 ? 'The request may still complete. Do not replay it. Inspect current state and any original host receipt. This error does not confirm cancellation.'
-                : undefined;
+                : undefined);
             result={isError:true,content:[{type:'text',text:failure},...(note?[{type:'text',text:note}]:[])]};
           }
         } else { send({ jsonrpc: "2.0", id: message.id, error: { code: -32601, message: "interaction_method_denied" } }); return; }

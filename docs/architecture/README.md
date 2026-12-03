@@ -26,6 +26,8 @@
 
 2026-11-27 [Preview 网页锁定提示](preview-architecture.md#preview-网页自动交接实施方案)复用原生蒙版增强底部可读性，补充系统禁用光标及鼠标旁提示。验证见正文。
 
+2026-12-03 [Preview 网页自动接管简化](preview-architecture.md#网页自动接管简化)已进入隔离源码候选。已知网页按页 ID 共享，单次写入收束后自动放行。独立源码复审通过，宿主与 MCP 21 项通过。解锁后原生焦点及整窗截图定向复验通过。完整专项的失败与待验范围见正文。
+
 [文本预览统一批注](preview-architecture.md#文本预览统一批注)已进入隔离源码候选，覆盖 UTF-8 正文、Markdown 与 HTML 源码、彩色和原文补丁。验证范围及待验平台见正文。
 
 2026-12-03 [批注保存后的输入焦点](preview-architecture.md#批注保存后的输入焦点)已实施并与图片 Preview 联验。Chrome 三种宽度与隔离 macOS Electron 原生网页宽窄窗通过焦点交接，安装版与配对真机待验。

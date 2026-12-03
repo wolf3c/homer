@@ -26,7 +26,7 @@ let starting: Promise<void> | undefined;
 let constructorRefused = false;
 let powerRuntimeAvailable=false,powerSequence=0,lastPowerState='',lastPowerActivity='';
 let powerTimer:ReturnType<typeof setInterval>|undefined;
-const browserRequests=new Map<string,{resolve:(value:unknown)=>void;reject:(error:Error)=>void;timer:ReturnType<typeof setTimeout>}>();
+const browserRequests=new Map<string,{lostReceipt:string;resolve:(value:unknown)=>void;reject:(error:Error)=>void;timer:ReturnType<typeof setTimeout>}>();
 const powerAcks=new Map<number,()=>void>();
 function powerActivity(execution?:{executing:boolean;displayRequired:boolean}):Omit<PowerFacts,'nextScheduledAt'>{
  return {runtimeAvailable:powerRuntimeAvailable,...(execution??app!.desktopPowerFacts()),channels:app!.channels?.wakePollingChannels()??[]};
@@ -124,7 +124,7 @@ async function output(message: Message) {
 async function stop(stopWork=false) {
   if (stopping) return;
   stopping = true;
-  for(const call of browserRequests.values()){clearTimeout(call.timer);call.reject(Error('preview_result_unconfirmed'));}browserRequests.clear();
+  for(const call of browserRequests.values()){clearTimeout(call.timer);call.reject(Error(call.lostReceipt));}browserRequests.clear();
   clearInterval(powerTimer);powerTimer=undefined;
   for(const finish of powerAcks.values())finish();
   if(stateInvalidationRetry)clearTimeout(stateInvalidationRetry);
@@ -196,8 +196,11 @@ async function receive(raw: unknown) {
       app.bindBrowserPreview((owner,action,input)=>new Promise((resolve,reject)=>{
         if(stopping||!process.connected){reject(Error('preview_unavailable'));return;}
         if(Buffer.byteLength(JSON.stringify({owner,action,input}))>60000){reject(Error('preview_request_too_large'));return;}
-        const id=randomUUID(),timer=setTimeout(()=>{browserRequests.delete(id);reject(Error('preview_result_unconfirmed'));},20000);
-        browserRequests.set(id,{resolve,reject,timer});void send({kind:'browser_request',id,owner,action,input}).catch(()=>{clearTimeout(timer);browserRequests.delete(id);reject(Error('preview_result_unconfirmed'));});
+        const id=randomUUID(),lostReceipt=['read','screenshot'].includes(action)?'preview_read_unconfirmed':'preview_result_unconfirmed';
+        const fail=()=>{browserRequests.delete(id);reject(Error(lostReceipt));};
+        const timer=setTimeout(fail,20000);
+        browserRequests.set(id,{resolve,reject,timer,lostReceipt});
+        void send({kind:'browser_request',id,owner,action,input}).catch(()=>{clearTimeout(timer);fail();});
       }));
       powerRuntimeAvailable=true;app.bindDesktopPowerProtection(protectPower);app.onScheduleChanged(()=>publishPower(true));publishPower(true);
       powerTimer=setInterval(()=>publishPower(true),5000);powerTimer.unref();

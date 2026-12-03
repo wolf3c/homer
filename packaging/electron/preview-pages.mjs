@@ -88,8 +88,7 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
   w.webContents.on('before-input-event',keyChanged);
   w.webContents.on('before-mouse-event',(_event,input)=>{if(input.type==='mouseDown')focusChanged();});
  }
- const locked=p=>!!p.lockTurn;
- const canUseLocalHtml=(p,actor)=>p.source.kind!=='message-file'||!p.directFile||p.agentAssigned&&!!actor.requestId&&p.claimRequest===actor.requestId;
+ const locked=p=>!!p.lockOperation;
  async function openFile(path,expected){
   if(!fileCanOpen(path))throw Error('preview_file_open_unsupported');
   const fd=openSync(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
@@ -133,7 +132,7 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
  const localSource=source=>source.kind==='message-file'||source.kind==='attachment';
  const localHtmlPolicy="default-src homer-preview: http: https: data: blob:; script-src 'unsafe-inline' 'unsafe-eval' homer-preview: http: https: data: blob:; style-src 'unsafe-inline' homer-preview: http: https:; connect-src http: https: ws: wss:; frame-src about: blob: http: https:; sandbox allow-scripts allow-forms";
  const preferences={session:browserSession,preload,sandbox:true,contextIsolation:true,nodeIntegration:false,webviewTag:false,backgroundThrottling:false};
- const publicPage=p=>({id:p.id,threadId:p.threadId,owner:p.owner,url:p.view.webContents.getURL(),title:(p.fileError||p.directFile?.reader?p.source.title:p.view.webContents.getTitle()||p.source.title).slice(0,500),document:p.document,control:p.control,locked:locked(p),agentAssigned:!!p.agentAssigned,source:p.source,loading:!!p.loading,...(p.directFile?{directFile:true}:{}),...(p.directFile?.reader?{fileReader:true}:{}),...(p.resource?{resource:p.resource}:{}),...(p.hasOriginal||p.directFile?.info?{hasOriginal:true}:{}),...(p.error?{error:p.error}:{}),...(p.fileError?{fileError:p.fileError}:{}),...(p.locationDenied?{locationDenied:true}:{}),...(p.locationApproval?{locationApproval:p.locationApproval}:{})});
+ const publicPage=p=>({id:p.id,threadId:p.threadId,owner:p.owner,url:p.view.webContents.getURL(),title:(p.fileError||p.directFile?.reader?p.source.title:p.view.webContents.getTitle()||p.source.title).slice(0,500),document:p.document,control:locked(p)?'agent':'user',locked:locked(p),agentAssigned:!!p.agentAssigned,source:p.source,loading:!!p.loading,...(p.resultUnknown?{resultUnknown:true}:{}),...(p.directFile?{directFile:true}:{}),...(p.directFile?.reader?{fileReader:true}:{}),...(p.resource?{resource:p.resource}:{}),...(p.hasOriginal||p.directFile?.info?{hasOriginal:true}:{}),...(p.error?{error:p.error}:{}),...(p.fileError?{fileError:p.fileError}:{}),...(p.locationDenied?{locationDenied:true}:{}),...(p.locationApproval?{locationApproval:p.locationApproval}:{})});
  const changed=()=>{const w=window();if(w&&!w.isDestroyed())w.webContents.send('homer:preview:changed');};
  const page=id=>{const p=pages.get(id);if(!p||p.closed||p.view.webContents.isDestroyed())throw Error('preview_page_unavailable');return p;};
  const sendState=p=>p.view.webContents.send('homer:preview:annotation-state',{document:p.document,active:false,revision:0,epoch:0,notes:[],...p.annotations});
@@ -180,38 +179,58 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
   }
   if(p.view.webContents.isFocused())w.webContents.focus();
  }
- function acquire(p,turn){
-  if(!turn||p.releasing||p.lockTurn&&p.lockTurn!==turn||p.manualTurn===turn||p.annotations?.active)throw Error('preview_user_control');
-  if(!p.lockTurn){p.lockTurn=turn;p.control='agent';updateCover();changed();}
+ function acquire(p){
+  p.lockOperation=++p.operation;
+  p.readActor=undefined;
+  if(p.annotations?.active){p.annotations={...p.annotations,active:false};sendState(p);}
+  updateCover();changed();
  }
- function release(p,manual=false){
-  if(manual&&p.lockTurn){p.manualTurn=p.lockTurn;p.claimRequest=undefined;}
-  if(p.releasing)return p.releasing;
+ function markUnknown(p){
+  p.readActor=undefined;
+  if(p.closed||p.resultUnknown)return;
+  p.resultUnknown=true;
+  p.error='网页操作结果未确认，请先核对当前页面。';
+  updateCover();changed();
+ }
+ function cancelOperation(p){
   p.operation++;
-  const done=()=>{
-   if(p.resultUnknown&&p.lockTurn){p.manualTurn=p.lockTurn;p.claimRequest=undefined;}
-   p.lockTurn=undefined;p.releasing=false;p.control='user';p.readTurn=undefined;
-   updateCover();changed();
-  };
-  if(!p.inFlightWrite){p.inFlight=undefined;p.busy=false;return Promise.resolve(done());}
-  return p.releasing=p.inFlight.then(done,done);
+  p.readActor=undefined;
+  if(p.inFlightDispatch?.sent)markUnknown(p);
  }
- async function waitForWork(p,work,write,turn){
-  p.inFlight=work;p.inFlightWrite=write;p.busy=true;
-  let timedOut=false;
-  const clear=()=>{
-   if(p.inFlight===work){p.busy=false;p.inFlight=undefined;p.inFlightWrite=false;p.pendingTimedOutWrite=false;p.locationContext=undefined;}
-   if(write&&timedOut&&p.lockTurn===turn&&!p.releasing)void release(p,true);
-  };
-  void work.then(clear,clear);
+ function cancelHelpDisplay(p){
+  p.helpDisplay=undefined;
+  if(p.manualHelp?.displayedAt===undefined)p.manualHelp=undefined;
+ }
+ function within(work,deadline,timeout){
   let timer;
-  try{return await Promise.race([work,new Promise((_,reject)=>{timer=setTimeout(()=>{
-   if(write){
-    timedOut=true;p.pendingTimedOutWrite=true;p.operation++;p.resultUnknown=true;p.error='网页操作结果未确认，请先核对当前页面。';updateCover();changed();
-   }
-   reject(Error('preview_result_unconfirmed'));
-  },15000);})]);}
-  finally{clearTimeout(timer);}
+  const expired=new Promise((_,reject)=>{timer=setTimeout(()=>{reject(Error(timeout()));},Math.max(0,deadline-Date.now()));});
+  return Promise.race([work,expired]).finally(()=>clearTimeout(timer));
+ }
+ function waitForWork(p,work,actor,deadline,dispatch){
+  const tracked=work.catch(error=>{
+   if(!dispatch?.sent)throw error;
+   markUnknown(p);throw Error('preview_result_unconfirmed');
+  }).finally(()=>{
+   p.inFlight=p.inFlightActor=p.inFlightDispatch=p.locationContext=undefined;
+   p.pendingTimedOutWrite=false;
+   if(locked(p)){p.lockOperation=undefined;updateCover();changed();}
+  });
+  p.inFlight=tracked;p.inFlightActor=actor;p.inFlightDispatch=dispatch;
+  return within(tracked,deadline,()=>{
+   cancelOperation(p);
+   if(dispatch?.sent){p.pendingTimedOutWrite=true;return 'preview_result_unconfirmed';}
+   return dispatch?'preview_call_expired':'preview_read_unconfirmed';
+  });
+ }
+ function sameTurn(left,right){
+  return !!left&&!!right?.turnId&&left.turnId===right.turnId&&left.owner===right.owner&&left.threadId===right.threadId&&left.runId===right.runId;
+ }
+ function agentPage(id){
+  const p=page(id);
+  if(p.directFile?.reader)throw Error('file_preview_unsupported');
+  if(p.directFile&&(p.directFile.unloaded||p.directFile.fileDocument!==p.document||p.loading||p.fileError))
+   throw Error('preview_page_unavailable');
+  return p;
  }
  function close(id){const p=pages.get(id);if(!p)return;p.closed=true;p.directFile?.abort?.abort();settle(p,'preview_page_unavailable');if(selected===id)selected=undefined;const w=window();if(w&&!w.isDestroyed())w.contentView.removeChildView(p.view);if(!p.view.webContents.isDestroyed())p.view.webContents.close();pages.delete(id);updateCover();changed();}
  function present(id,bounds){
@@ -226,36 +245,38 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
  function make({threadId,owner,source,url},options={}){
   const id='page-'+randomUUID();
   const view=new WebContentsView({...options,webPreferences:{...options.webPreferences,...preferences,...(localSource(source)?{session:localSession}:{})}});
-  const p={id,threadId,owner,source,view,document:0,operation:0,control:'user',closed:false,busy:false};pages.set(id,p);window().contentView.addChildView(view);
+  const p={id,threadId,owner,source,view,document:0,operation:0,closed:false};pages.set(id,p);window().contentView.addChildView(view);
   view.webContents.on('before-input-event',(event,input)=>{
    if(locked(p))event.preventDefault();
+   else cancelOperation(p);
    if(selected===id)keyChanged(event,input);
   });
   view.webContents.on('focus',()=>{if(selected===id&&locked(p))window()?.webContents.focus();});
   view.webContents.on('before-mouse-event',(_event,input)=>{
+   if(!locked(p)&&['mouseDown','mouseUp','mouseWheel'].includes(input.type))cancelOperation(p);
    if(selected===id&&input.type==='mouseDown'){
     focusChanged();
     window().webContents.send('homer:preview:native-pointer',id);
    }
   });
   const area=window().getContentBounds();view.setBounds({x:0,y:0,width:Math.max(320,area.width),height:Math.max(240,area.height)});view.setVisible(false);
-  view.webContents.on('did-start-navigation',details=>{if(details.isMainFrame&&!details.isSameDocument){p.document++;p.loading=true;p.runtime=undefined;p.annotations=undefined;settle(p,'preview_document_changed');changed();}});
+  view.webContents.on('did-start-navigation',details=>{if(details.isMainFrame&&!details.isSameDocument){p.document++;p.loading=true;p.loadFailed=false;p.runtime=undefined;p.annotations=undefined;settle(p,'preview_document_changed');changed();}});
   view.webContents.on('did-finish-load',()=>{
    if(p.directFile)return;
-   p.loading=false;if(!p.resultUnknown)p.error=undefined;changed();
+   p.loading=false;p.loadFailed=false;if(!p.resultUnknown)p.error=undefined;changed();
   });
   view.webContents.on('did-navigate-in-page',(_event,_url,isMainFrame)=>{if(isMainFrame){if(p.directFile?.fileDocument===p.document)p.directFile.fileDocument=p.document+1;p.document++;p.annotations=undefined;settle(p,'preview_document_changed');if(p.runtime)sendState(p);changed();}});
   view.webContents.on('page-title-updated',()=>changed());
-  view.webContents.on('did-fail-load',(_,code,description,_url,isMainFrame)=>{if(!p.directFile&&isMainFrame&&code!==-3){p.loading=false;if(!p.resultUnknown)p.error=description;changed();}});
-  view.webContents.on('render-process-gone',()=>{if(!p.resultUnknown)p.error='网页进程已退出，请核对未完成操作后重新加载。';void release(p,true);settle(p,'preview_page_unavailable');changed();});
+  view.webContents.on('did-fail-load',(_,code,description,_url,isMainFrame)=>{if(!p.directFile&&isMainFrame&&code!==-3){p.loading=false;p.loadFailed=true;if(!p.resultUnknown)p.error=description;changed();}});
+  view.webContents.on('render-process-gone',()=>{p.loadFailed=true;if(!p.resultUnknown)p.error='网页进程已退出，请核对未完成操作后重新加载。';cancelOperation(p);settle(p,'preview_page_unavailable');changed();});
   view.webContents.once('destroyed',()=>close(id));
   view.webContents.setWindowOpenHandler(({url})=>{
    if(localSource(p.source))return{action:'deny'};
    if(!/^https?:/.test(url)&&url!=='about:blank')return{action:'deny'};
    const link=p.popupLink;p.popupLink=undefined;
    return{action:'allow',overrideBrowserWindowOptions:{webPreferences:preferences},createWindow:options=>{
-    const child=make({threadId:p.threadId,owner:p.owner,source:p.source,url},options);child.agentAssigned=p.agentAssigned;
-    if(link?.url===url&&link.document===p.document&&link.expires>=Date.now()&&selected===p.id&&p.control==='user'&&!p.busy)
+    const child=make({threadId:p.threadId,owner:p.owner,source:p.source,url},options);child.agentAssigned=p.agentAssigned;child.popupParentId=p.id;
+    if(link?.url===url&&link.document===p.document&&link.expires>=Date.now()&&selected===p.id&&!locked(p))
      window().webContents.send('homer:preview:show',publicPage(child),{pageId:p.id,document:p.document});
     return child.view.webContents;
    }};
@@ -346,18 +367,18 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
   if(grants.has(key)){p.locationDenied=false;callback(true);changed();return;}
   const existing=[...permissions.values()].find(request=>request.page===p&&request.key===key);
   if(existing){existing.callbacks.push(callback);return;}
-  const interactive=p.control==='user'&&!p.taskPaused&&(!p.agentAssigned||selected===p.id),context=p.locationDenied?p.locationContext:undefined;
+  const interactive=!locked(p)&&(!p.agentAssigned||selected===p.id),context=p.locationDenied?p.locationContext:undefined;
   if(!permissionEvent||!interactive&&!context){p.locationDenied=true;callback(false);changed();return;}
-  const id=randomUUID(),request={id,page:p,document:p.document,key,turnId:interactive?undefined:context?.turnId,callbacks:[callback]};
+  const id=randomUUID(),request={id,page:p,document:p.document,key,actor:interactive?{owner:p.owner,threadId:p.threadId}:context,callbacks:[callback]};
   request.timer=setTimeout(()=>finishPermission(request,false,true),120000);
   permissions.set(id,request);
-  if(!permissionEvent({id,owner:p.owner,threadId:p.threadId,pageId:p.id,document:p.document,origin,permission,interactive,...(!interactive?context:{})}))
+  if(!permissionEvent({id,...request.actor,pageId:p.id,document:p.document,origin,permission,interactive}))
    finishPermission(request,false);
  });
  function contentCaller(event){const p=[...pages.values()].find(p=>p.view.webContents===event.sender);if(!p||event.senderFrame!==p.view.webContents.mainFrame)throw Error('preview_sender_denied');return p;}
  function visibleUserPage(event){
   const p=contentCaller(event);
-  return selected===p.id&&p.control==='user'&&!p.busy?p:undefined;
+  return selected===p.id&&!locked(p)?p:undefined;
  }
  ipcMain.on('homer:preview:popup-link',(event,url)=>{
   event.returnValue=false;
@@ -390,13 +411,11 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
    watchFocus();
    return focusRevision;
   }
-  p.control='user';
-  await p.inFlight?.catch(()=>{});
   changed();
  });
  ipcMain.handle('homer:preview:annotation-capture',async(event,document)=>{
   const p=contentCaller(event);
-  const current=()=>p.id===selected&&!p.closed&&!p.loading&&!locked(p)&&p.control==='user'&&p.document===document&&p.annotations?.active;
+  const current=()=>p.id===selected&&!p.closed&&!p.loading&&!locked(p)&&p.document===document&&p.annotations?.active;
   if(!current())throw Error('preview_document_changed');
   const image=await p.view.webContents.capturePage(undefined,{stayHidden:true});
   if(!current()||image.isEmpty())throw Error('preview_document_changed');
@@ -406,7 +425,7 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
   return {data:bytes.toString('base64'),hash:createHash('sha256').update(bytes).digest('hex'),width,height};
  });
  ipcMain.handle('homer:preview:annotation-save',(event,input)=>{
-  const p=contentCaller(event);if(p.control!=='user'||input?.document!==p.document)throw Error('preview_document_changed');
+  const p=contentCaller(event);if(locked(p)||input?.document!==p.document)throw Error('preview_document_changed');
   if(typeof input.changeId!=='string'||input.changeId.length>100||!Array.isArray(input.notes)||input.notes.length>20||JSON.stringify(input.notes).length>100000||input.capture&&(!/^[a-f0-9]{64}$/.test(input.capture.hash)||typeof input.capture.data!=='string'||input.capture.data.length>Math.ceil(8*1024*1024/3)*4))throw Error('invalid_resource_reference');
   if(pending.has(input.changeId))throw Error('preview_save_pending');
   const expiresAt=Date.now()+15000;
@@ -594,7 +613,7 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
     throw Error('preview_scope_denied');
    if(navigation){
     const parent=page(navigation.pageId),target=parent.fileLinkTarget;
-    if(parent.threadId!==threadId||parent.document!==navigation.document||parent.control!=='user'||
+    if(parent.threadId!==threadId||parent.document!==navigation.document||locked(parent)||
        target?.ticket!==navigation.ticket||!target||target.expires<Date.now()||source.kind!=='message-file'||
        target.messageId!==source.messageId||target.destination!==source.destination||target.resource!==source.resource)
      throw Error('preview_user_action_required');
@@ -641,7 +660,7 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
  }
  function currentLinkPage(threadId,stamp){
   const p=page(stamp.pageId);
-  if(p.id!==selected||p.threadId!==threadId||p.document!==stamp.document||p.control!=='user'||!atFileDocument(p,true))
+  if(p.id!==selected||p.threadId!==threadId||p.document!==stamp.document||locked(p)||!atFileDocument(p,true))
    throw Error('preview_document_changed');
   return p;
  }
@@ -717,28 +736,27 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
    }
    if(locked(p)){
     if(a!=='close'||!p.pendingTimedOutWrite)throw Error('preview_user_control');
-    const lock=p.lockTurn;
+    const lock=p.lockOperation;
     const {response}=await dialog.showMessageBox(window(),{type:'warning',message:'关闭结果未确认的网页？',detail:'未保存内容可能丢失。已经提交到网站的操作仍需核对。',buttons:['取消','关闭网页'],defaultId:0,cancelId:0});
-    if(response!==1||p.closed||p.lockTurn&&p.lockTurn!==lock)throw Error('preview_user_control');
+    if(response!==1||p.closed||p.lockOperation&&p.lockOperation!==lock)throw Error('preview_user_control');
    }
-   if(['back','forward','reload'].includes(a)){p.control='user';await p.inFlight?.catch(()=>{});}
    if(a==='close')return close(p.id);
-   if(a==='takeover'){p.control='user';await p.inFlight?.catch(()=>{});}
-   else if(a==='back'&&p.view.webContents.navigationHistory.canGoBack())p.view.webContents.navigationHistory.goBack();
+   cancelOperation(p);
+   if(a==='back'&&p.view.webContents.navigationHistory.canGoBack())p.view.webContents.navigationHistory.goBack();
    else if(a==='forward'&&p.view.webContents.navigationHistory.canGoForward())p.view.webContents.navigationHistory.goForward();
    else if(a==='reload'){if(p.directFile)void loadDirectPage(p);else p.view.webContents.reload();}
-   else if(!['back','forward'].includes(a))throw Error('preview_action_denied');
+   else if(!['takeover','back','forward'].includes(a))throw Error('preview_action_denied');
    changed();return;
   }
   if(method==='annotations'){
    if(input.state.document!==p.document||p.loading||locked(p)&&input.state.active)return;
-   p.annotations=input.state;if(input.state.active)p.control='user';await annotations(p);return;
+   p.annotations=input.state;await annotations(p);return;
   }
   const call=pending.get(input.changeId);if(!call||call.page!==p)return;
   clearTimeout(call.timer);pending.delete(input.changeId);
   if(input.state.document!==p.document)return call.resolve({changeId:input.changeId,error:'preview_document_changed'});
-  p.annotations=input.state;
-  call.resolve({...input.state,changeId:input.changeId});
+  const state=locked(p)?{...input.state,active:false}:input.state;
+  p.annotations=state;call.resolve({...state,changeId:input.changeId});
   const w=window();
   if(input.focusComposer===true&&!input.state.error&&call.focusRevision===focusRevision&&p.id===selected&&!locked(p)
     &&w?.isFocused()&&(p.view.webContents.isFocused()||w.webContents.isFocused())){
@@ -747,7 +765,7 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
   }
  });
  async function execute(actor,action,input){
-  const turn=actor.turnId;
+  const deadline=Date.now()+15000;
   if(action==='reveal-file'||action==='open-file'){
    if(typeof input.path!=='string'||!isAbsolute(input.path))throw Error('preview_system_action_unavailable');
    if(input.page!==undefined){
@@ -771,7 +789,7 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
   }
   if(action==='location-card'||action==='location-decision'){
    const request=permissions.get(input.id),p=request?.page;
-   if(!request||p.owner!==actor.owner||p.threadId!==actor.threadId||p.document!==request.document||p.closed||p.view.webContents.isDestroyed())
+   if(!request||request.actor.owner!==actor.owner||request.actor.threadId!==actor.threadId||p.document!==request.document||p.closed||p.view.webContents.isDestroyed())
     throw Error('preview_permission_expired');
    if(action==='location-card'){
     if(input.pageId!==undefined&&(input.pageId!==p.id||input.document!==request.document))throw Error('preview_permission_expired');
@@ -783,87 +801,138 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
    finishPermission(request,input.allow===true);return;
   }
   if(action==='open'){
-   if(input.pageId){const p=page(input.pageId);if(p.threadId!==actor.threadId)throw Error('preview_scope_denied');
-    if(input.claim?.url===p.view.webContents.getURL()&&actor.requestId&&p.claimRequest!==actor.requestId){if(p.inFlight||locked(p)||p.manualTurn===turn)throw Error('preview_page_busy');expirePermissions(p);p.agentAssigned=true;p.claimRequest=actor.requestId;p.owner=actor.owner;p.control='user';p.readTurn=undefined;p.taskPaused=false;p.annotations={...p.annotations,active:false};sendState(p);changed();}
-    if(p.owner!==actor.owner||!canUseLocalHtml(p,actor))throw Error('preview_scope_denied');return publicPage(p);}
+   if(input.pageId){
+    return publicPage(agentPage(input.pageId));
+   }
    if(localSource(input.source)&&input.url)throw Error('preview_action_denied');
-   const existing=[...pages.values()].find(p=>(input.user||!p.directFile)&&p.threadId===actor.threadId&&p.owner===actor.owner&&p.resource===input.resource&&Object.keys(p.source).length===Object.keys(input.source).length&&Object.keys(p.source).every(key=>p.source[key]===input.source[key])&&(!input.url||input.url===p.openingUrl||input.url===p.view.webContents.getURL()));
+   const existing=[...pages.values()].find(p=>(input.user||!p.directFile&&p.agentAssigned)&&p.threadId===actor.threadId&&p.owner===actor.owner&&p.resource===input.resource&&Object.keys(p.source).length===Object.keys(input.source).length&&Object.keys(p.source).every(key=>p.source[key]===input.source[key])&&(!input.url||input.url===p.openingUrl||input.url===p.view.webContents.getURL()));
    if(existing){
+    if(!input.user&&existing.inFlight)throw Error('preview_page_busy');
     if(input.user&&input.source.kind==='message-file'&&!existing.loading&&!locked(existing)&&!existing.inFlight){
      if(existing.directFile)void loadDirectPage(existing);else existing.view.webContents.reload();
     }
     return publicPage(existing);
    }
-   const p=make({...actor,source:input.source,url:input.url});if(!input.user)acquire(p,turn);p.agentAssigned=!input.user;p.loading=true;
+   const p=make({...actor,source:input.source,url:input.url});if(!input.user)acquire(p);p.agentAssigned=!input.user;p.loading=true;
    p.resource=input.resource;p.localPath=input.localPath;
    const target=input.url??(input.source.kind==='message-file'?'homer-preview://'+p.id+'/local/'+(input.source.resource??'index.html'):input.source.kind==='attachment'?'homer-preview://'+p.id+'/attachment/'+(p.resource??'index.html'):input.source.url);
    p.openingUrl=target;
+   const operation=p.operation;
    const loaded=p.view.webContents.loadURL(target).catch(error=>{
-    if(!p.closed){p.loading=false;if(!p.resultUnknown)p.error=error.message;changed();}
-   }).finally(()=>{p.openingUrl=undefined;});
+    if(!p.closed){p.loading=false;p.loadFailed=true;if(!p.resultUnknown)p.error=error.message;changed();}
+   }).finally(()=>{p.openingUrl=undefined;}).then(()=>{
+    if(!input.user&&(p.closed||p.operation!==operation))throw Error('preview_call_expired');
+   });
    if(input.user&&input.show!==false)window().webContents.send('homer:preview:show',publicPage(p));
-   else if(!input.user)await waitForWork(p,loaded,true,turn);
+   else if(!input.user)await waitForWork(p,loaded,actor,deadline,{sent:true});
    return publicPage(p);
   }
   if(action==='pause'||action==='turn-ended'){
-   for(const request of permissions.values())if(request.page.owner===actor.owner&&request.page.threadId===actor.threadId&&request.turnId&&(!actor.turnId||request.turnId===actor.turnId))finishPermission(request,false,true);
-   for(const p of pages.values())if(p.owner===actor.owner&&p.threadId===actor.threadId&&locked(p)&&(!actor.turnId||p.lockTurn===turn)){
-    if(action==='pause'){expirePermissions(p);p.taskPaused=true;}
-    void release(p,action==='pause');
+   for(const request of permissions.values())
+    if(sameTurn(request.actor,actor))finishPermission(request,false,true);
+   for(const p of pages.values()){
+    if(sameTurn(p.inFlightActor,actor))cancelOperation(p);
+    if(sameTurn(p.readActor,actor))p.readActor=undefined;
+    if(sameTurn(p.helpDisplay,actor))cancelHelpDisplay(p);
    }
    return;
   }
-  const p=page(input.pageId);if(p.threadId!==actor.threadId||p.owner!==actor.owner||!canUseLocalHtml(p,actor))throw Error('preview_scope_denied');
+  const p=agentPage(input.pageId);
+  const permissionPending=()=>[...permissions.values()].some(request=>request.page===p);
   if(action==='show'){
-   if(input.control){
-    if(!turn||p.releasing||p.lockTurn&&p.lockTurn!==turn||!p.agentAssigned)throw Error('preview_user_control');
-    if(input.control==='request-user'){p.manualTurn=turn;p.claimRequest=undefined;p.taskPaused=false;}
-    if(p.lockTurn||input.control==='request-user')await release(p);
-    page(p.id);
-    if(input.control==='release')return publicPage(p);
+   if(input.control==='release'){
+    if(p.inFlight)throw Error('preview_page_busy');
+    return {...publicPage(p),released:true};
    }
-   window().webContents.send('homer:preview:show',publicPage(p));return publicPage(p);
+   if(input.control==='request-user'){
+    if(permissionPending())throw Error('preview_permission_pending');
+    if(p.manualHelp&&!sameTurn(p.manualHelp,actor))throw Error('preview_human_help_pending');
+    if(p.helpDisplay)throw Error('preview_page_busy');
+    const help=p.manualHelp??={...actor,messageIds:input.helpMessageIds};
+    p.readActor=undefined;
+    if(p.inFlight){
+     p.helpDisplay=actor;
+     try{
+      await within(p.inFlight.catch(()=>{}),deadline,()=> 'preview_page_busy');
+      if(p.helpDisplay!==actor)throw Error('preview_call_expired');
+      page(p.id);
+     }catch(error){
+      if(p.helpDisplay===actor)cancelHelpDisplay(p);
+      throw error;
+     }finally{
+      if(p.helpDisplay===actor)p.helpDisplay=undefined;
+     }
+    }
+    help.displayedAt??=Date.now();
+    for(const other of pages.values())if(other!==p&&other.manualHelp?.displayedAt!==undefined&&sameTurn(other.manualHelp,actor)){
+     help.ambiguous=other.manualHelp.ambiguous=true;
+    }
+   }
+   window().webContents.send('homer:preview:show',publicPage(p));
+   return {...publicPage(p),displayRequested:true};
   }
-  if(p.directFile?.reader&&['read','act','screenshot'].includes(action))throw Error('file_preview_unsupported');
-  if(p.loading){if(action==='read')return{...publicPage(p),content:'页面正在加载，请稍后重新读取。',offset:0,total:0,truncated:false};if(action==='act')throw Error('preview_page_loading');}
-  const permissionPending=[...permissions.values()].some(request=>request.page===p);
-  if(permissionPending&&!['read','screenshot','close'].includes(action))throw Error('preview_user_control');
-  if(p.inFlight&&!(permissionPending&&action==='close'))throw Error('preview_page_busy');
+  if(p.inFlight||p.helpDisplay){p.readActor=undefined;throw Error('preview_page_busy');}
+  if(action==='read'&&(p.loading||p.loadFailed||p.fileError))
+   return {...publicPage(p),content:p.loading?'页面正在加载，请稍后重新读取。':'',offset:0,total:0,truncated:false};
   if(action==='navigate'&&localSource(p.source))throw Error('preview_action_denied');
   const write=['act','navigate','close'].includes(action);
   const document=input.document??p.document;
   if(document!==p.document)throw Error('preview_document_changed');
   if(write){
-   if(!p.agentAssigned)throw Error('preview_user_control');
-   if(p.manualTurn&&(p.readTurn!==turn||p.readDocument!==document||!actor.requestId||p.claimRequest!==actor.requestId))throw Error('preview_user_control');
-   acquire(p,turn);
-   p.taskPaused=false;
+   if(p.manualHelp)throw Error('preview_human_help_pending');
+   if(permissionPending()&&action!=='close')throw Error('preview_permission_pending');
+   if(p.loading||p.loadFailed||p.fileError)throw Error('preview_page_loading');
+   if(!sameTurn(p.readActor,actor)||p.readDocument!==document)throw Error('preview_read_required');
+   acquire(p);
   }
   if(action==='close')return close(p.id);
-  const operation=++p.operation;
-  const guard=()=>{if(p.closed||p.view.webContents.isDestroyed())throw Error('preview_page_unavailable');if(operation!==p.operation)throw Error('preview_result_unconfirmed');if(write&&(p.lockTurn!==turn||p.releasing||[...permissions.values()].some(request=>request.page===p)))throw Error('preview_user_control');if(document!==p.document)throw Error('preview_document_changed');};
-  guard();p.busy=true;
+  const operation=++p.operation,dispatch=write?{sent:false}:undefined;
+  const guard=(checkDocument=true)=>{
+   page(p.id);
+   if(operation!==p.operation)throw Error('preview_call_expired');
+   if(Date.now()>=deadline)throw Error(write?'preview_call_expired':'preview_read_unconfirmed');
+   if(checkDocument&&document!==p.document)throw Error('preview_document_changed');
+  };
+  const dispatchInput=()=>{
+   guard();
+   if(p.manualHelp)throw Error('preview_call_expired');
+   if(permissionPending())throw Error('preview_permission_pending');
+   dispatch.sent=true;
+  };
   const work=(async()=>{
-   if(action==='read'){const result=await automation.read(p.view.webContents,input);guard();p.readTurn=turn;p.readDocument=document;const related=[...pages.values()].filter(other=>other!==p&&other.owner===actor.owner&&other.threadId===actor.threadId&&canUseLocalHtml(other,actor));return {...publicPage(p),...result,relatedPages:related.slice(0,20).map(other=>({pageId:other.id,url:other.view.webContents.getURL(),title:other.view.webContents.getTitle(),control:other.control})),relatedPagesTruncated:related.length>20};}
+   if(action==='read'){
+    const result=await automation.read(p.view.webContents,input);guard();
+    const help=p.manualHelp,resume=input.resumeHelp;
+    if(help&&resume&&resume.receivedAt>=help.displayedAt&&resume.requestId!==help.requestId&&(
+     resume.exact||!help.ambiguous&&(resume.turnId===help.turnId&&resume.runId===help.runId||help.messageIds?.some(id=>resume.messageIds?.includes(id)))
+    ))p.manualHelp=undefined;
+    p.readActor=p.manualHelp?undefined:actor;p.readDocument=document;
+    const related=[...pages.values()].filter(other=>other!==p&&!other.directFile&&(other.popupParentId===p.id||other.threadId===actor.threadId&&other.owner===actor.owner));
+    return {...publicPage(p),...result,humanHelpPending:!!p.manualHelp,relatedPages:related.slice(0,20).map(other=>({pageId:other.id,url:other.view.webContents.getURL(),title:other.view.webContents.getTitle()})),relatedPagesTruncated:related.length>20};
+   }
    if(action==='screenshot'){const image=await p.view.webContents.capturePage(undefined,{stayHidden:true});guard();return {...publicPage(p),mime:'image/png',data:image.toPNG().toString('base64')};}
    if(action==='act'){
-    if(input.action==='click'&&input.requestLocationApproval===true&&actor.turnId)p.locationContext={requestId:actor.requestId,turnId:actor.turnId,runId:actor.runId};
-    try{const result=await automation.act(p.view.webContents,input,guard);return {...publicPage(p),...result};}
-    finally{p.locationContext=undefined;}
+    if(input.action==='click'&&input.requestLocationApproval===true&&actor.turnId)p.locationContext=actor;
+    try{
+     const result=await automation.act(p.view.webContents,input,guard,dispatchInput,()=>{dispatch.sent=false;});
+     guard(false);
+     return {...publicPage(p),...result};
+    }finally{p.locationContext=undefined;}
    }
-   if(action==='navigate'){await p.view.webContents.loadURL(input.url);return publicPage(p);}
+   if(action==='navigate'){
+    dispatchInput();await p.view.webContents.loadURL(input.url);guard(false);return publicPage(p);
+   }
    throw Error('preview_action_denied');
   })();
-  return waitForWork(p,work.then(result=>{
-   if(write&&operation===p.operation){
-    p.manualTurn=undefined;
-    if(p.resultUnknown){p.resultUnknown=false;p.error=undefined;updateCover();changed();}
-   }
-   return result;
-  }),write,turn);
+  return waitForWork(p,work,actor,deadline,dispatch);
  }
  return {execute,expirePermissions(){for(const request of permissions.values())finishPermission(request,false,true);},
- releaseAll(){for(const p of pages.values())if(locked(p))void release(p,true);},
+ releaseAll(){
+  for(const p of pages.values()){
+   cancelOperation(p);
+   if(p.helpDisplay)cancelHelpDisplay(p);
+  }
+ },
  close(){
   for(const controller of fileReads.values())controller.abort();
   for(const id of [...pages.keys()])close(id);

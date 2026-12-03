@@ -82,7 +82,10 @@ async function runPreview(linksOnly,modalOnly=false,linesOnly=false,moreOnly=fal
   });
   const quoteText='合成原文用于核对跨栏批注。'.repeat(10);
   f.setScript(async(main,text)=>{
-   if(text.includes('接续任务页')){const pageId=text.match(/page-[a-f0-9-]{36}/)?.[0];assert.ok(pageId);claimed=await call(main,'preview_open',{pageId},'claim-user-reference');await new Promise(resolve=>{claimRelease=resolve;});return{status:'completed',text:'已接续同一页面'};}
+   if(text.includes('接续任务页')){const pageId=text.match(/page-[a-f0-9-]{36}/)?.[0];assert.ok(pageId);const locator=await call(main,'preview_open',{pageId},'locate-user-reference');
+    assert.equal(locator.pageId,pageId);
+    await assert.rejects(call(main,'preview_act',{pageId,document:locator.document,selector:'#business',action:'click'},'needs-fresh-read'),/preview_human_help_pending/);
+    claimed=await call(main,'preview_read',{pageId,resumeHumanHelp:true},'read-user-reference');await new Promise(resolve=>{claimRelease=resolve;});return{status:'completed',text:'已接续同一页面'};}
    if(text==='Delegate both pages'){for(const [index,goal] of ['Operate page A','Operate page B'].entries()){const {taskId}=await main.call('task_create',{title:goal,goal});await main.call('worker_open',{taskId,...(index===0&&webScreenshotRef?{message:'Read '+f.app.media.originalPath(webScreenshotRef)}:{})});}return{status:'completed',text:'两个合成任务已创建'};}
    if(text.includes('用户批注：补充可核对的数据和下一步行动。')){assert.equal((await f.app.capabilities()).currentInput.nativeImagesSubmitted,0);}
    const final={itemId:'preview-final',phase:'final_answer',text:text.includes('核对本地 HTML 的标题')||text.includes('核对第二处本地文本')||text.includes('测试本地图片批注')?'收到本地批注':text==='Emit Quote'?`${quoteText}\n\n[打开引用验收网页](${url}/quote)`:text==='Emit ZIP'?`[打开交付压缩包](${pathToFileURL(join(f.app.config.workspace,'delivered.zip')).href})`:text==='Emit Linked HTML'?`[打开附件方案](${pathToFileURL(join(f.app.config.workspace,'preview-linked.html')).href})`:text==='Emit HTML'?`HTML 已交付 [preview.html](${pathToFileURL(join(f.app.config.workspace,'preview.html')).href})`:`[打开业务网页](${url}/start)`};
@@ -137,6 +140,7 @@ async function runPreview(linksOnly,modalOnly=false,linesOnly=false,moreOnly=fal
   watchdog=setTimeout(()=>electron.process()?.kill('SIGKILL'),110000);
   const host=await electron.firstWindow();host.on('pageerror',e=>errors.push(e.message));
   const electronExit=new Promise(resolve=>electron.process().once('exit',(code,signal)=>resolve({code,signal})));
+  const nativePage=pageId=>host.evaluate(async({threadId,pageId})=>(await window.homerBrowserPreview.list(threadId)).find(p=>p.id===pageId),{threadId:f.app.store.meta('mainThread'),pageId});
   const waitPage=async target=>{let p;await until(()=>!!(p=electron.context().pages().find(p=>p.url()===target)));return p;};
   async function annotationMode(active){const button=host.getByRole('button',{name:'批注',exact:true});await button.click();await host.waitForFunction(active=>document.querySelector('.preview-annotation-button')?.getAttribute('aria-pressed')===String(active),active);await host.waitForFunction(()=>document.querySelector('.preview-annotation-button')?.getAttribute('aria-busy')==='false');}
   async function hoverMatch(target,selector){await target.locator(selector).hover();await target.waitForFunction(selector=>{const h=document.querySelector('[data-homer-annotation]')?.shadowRoot?.querySelector('.annotation-hover-outline'),e=document.querySelector(selector);if(!h||!e)return false;const a=h.getBoundingClientRect(),b=e.getBoundingClientRect();return Math.abs(a.x-b.x)<1&&Math.abs(a.y-b.y)<1&&Math.abs(a.width-b.width)<1&&Math.abs(a.height-b.height)<1;},selector);}
@@ -144,10 +148,46 @@ async function runPreview(linksOnly,modalOnly=false,linesOnly=false,moreOnly=fal
    await f.app.message('Delegate both pages','preview-lock-fixture');
    await until(()=>f.engines.filter(p=>p.options.role==='worker'&&p.finish).length===2);
    const [worker,other]=f.engines.filter(p=>p.options.role==='worker');
-   const opened=await call(worker,'preview_open',{url:url+'/lock-target'},'open-lock');
-   const otherPage=await call(other,'preview_open',{url:url+'/lock-other'},'open-other');
+   const opened=await nativePage((await call(worker,'preview_open',{url:url+'/lock-target'},'open-lock')).pageId);
+   const otherPage=await nativePage((await call(other,'preview_open',{url:url+'/lock-other'},'open-other')).pageId);
+   const hold=(url,phase)=>electron.evaluate(({webContents},{url,phase})=>{
+    const contents=webContents.getAllWebContents().find(view=>view.getURL()===url);
+    const object=phase==='press'?contents.debugger:contents;
+    const key=phase==='press'?'sendCommand':'executeJavaScriptInIsolatedWorld';
+    const original=object[key];
+    let unblock;
+    const gate=new Promise(resolve=>{unblock=resolve;});
+    globalThis.dispatchProbe={entered:false,unblock};
+    object[key]=async function(...args){
+     const matches=phase==='press'?args[0]==='Input.dispatchMouseEvent'&&args[1].type==='mousePressed':
+      args[0]===998&&(phase==='engine'||args[1][0].code.includes('engine.fill'));
+     if(!matches)return original.apply(this,args);
+     object[key]=original;
+     if(phase==='engine'){
+      globalThis.dispatchProbe.entered=true;
+      await gate;
+      return original.apply(this,args);
+     }
+     const result=await original.apply(this,args);
+     globalThis.dispatchProbe.entered=true;
+     await gate;
+     return result;
+    };
+   },{url,phase});
+   const unblock=()=>electron.evaluate(()=>globalThis.dispatchProbe.unblock());
+   const execute=(actor,action,input={})=>electron.evaluate((_,args)=>globalThis.preview.execute(args.actor,args.action,args.input),{actor,action,input});
    const {pageId,document}=await call(worker,'preview_read',{pageId:opened.id},'read-lock');
    await call(worker,'preview_show',{pageId},'show-lock');
+   const run=async(action,selector,value,id)=>{
+    const read=await call(worker,'preview_read',{pageId},'before-'+id);
+    return call(worker,'preview_act',{pageId,document:read.document,action,selector,...(value===undefined?{}:{value})},id);
+   };
+   const nativeActor={threadId:opened.threadId,owner:opened.owner,turnId:'held-native-click'};
+   const heldRead=await execute(nativeActor,'read',{pageId});
+   await hold(opened.url,'press');
+   const held=execute(nativeActor,'act',{pageId,document:heldRead.document,action:'click',selector:'#business'});
+   void held.catch(()=>{});
+   await until(()=>electron.evaluate(()=>globalThis.dispatchProbe.entered));
    await host.getByRole('status').filter({hasText:'AI 正在操作此页'}).waitFor();
    const target=await waitPage(url+'/lock-target');
    await until(()=>electron.evaluate(()=>globalThis.testWindow.contentView.children.at(-1)?.webContents.getURL().startsWith('data:text/html')));
@@ -178,15 +218,6 @@ async function runPreview(linksOnly,modalOnly=false,linesOnly=false,moreOnly=fal
    record('native lock disables annotation and rejects screenshot IPC without invoking capturePage');
    await assert.rejects(host.evaluate(page=>window.homerBrowserPreview.control({threadId:page.threadId,pageId:page.id,action:'close'}),opened),/preview_user_control/);
    await assert.rejects(host.evaluate(page=>window.homerBrowserPreview.control({threadId:page.threadId,pageId:page.id,action:'reload'}),opened),/preview_user_control/);
-   const run=(action,selector,value,id)=>call(worker,'preview_act',{pageId,document,action,selector,...(value===undefined?{}:{value})},id);
-   await run('fill','role=textbox[name="任务输入"]','需要清空','fill-lock');
-   assert.equal(await target.getByLabel('任务输入').inputValue(),'需要清空');
-   await run('fill','role=textbox[name="任务输入"]','','clear-lock');
-   assert.equal(await target.getByLabel('任务输入').inputValue(),'');
-   await run('select','role=combobox[name="任务选项"]','b','select-lock');
-   assert.equal(await target.getByLabel('任务选项').inputValue(),'b');
-   await run('click','#business',undefined,'click-lock');
-   assert.equal(await target.locator('#business').textContent(),'已完成点击');
    const parallel=await call(other,'preview_read',{pageId:otherPage.id},'read-other');
    await call(other,'preview_act',{pageId:parallel.pageId,document:parallel.document,action:'click',selector:'#business'},'click-other');
    assert.equal(await (await waitPage(url+'/lock-other')).locator('#business').textContent(),'已完成点击');
@@ -202,10 +233,16 @@ async function runPreview(linksOnly,modalOnly=false,linesOnly=false,moreOnly=fal
     await coverInput.send('Input.dispatchMouseEvent',{type:'mouseMoved',x,y});
     await coverAction('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
    };
+   const captureErrors=[];
    const capture=async name=>{
     if(process.platform!=='darwin')return;
-    const id=await electron.evaluate(()=>globalThis.testWindow.getMediaSourceId().split(':')[1]);
-    execFileSync('/usr/sbin/screencapture',['-x','-l',id,join(out,name)],{timeout:10000});
+    const id=await electron.evaluate(({app})=>{
+     app.focus({steal:true});
+     globalThis.testWindow.focus();
+     return globalThis.testWindow.getMediaSourceId().split(':')[1];
+    });
+    try{execFileSync('/usr/sbin/screencapture',['-x','-l',id,join(out,name)],{timeout:10000});}
+    catch(error){captureErrors.push({name,error:error.message});}
    };
    const viewport=host.locator('.browser-preview-viewport');
    for(const width of [1280,390]){
@@ -257,56 +294,64 @@ async function runPreview(linksOnly,modalOnly=false,linesOnly=false,moreOnly=fal
    await coverInput.send('Emulation.setEmulatedMedia',{features:[]});
    await electron.evaluate(()=>globalThis.testWindow.setContentSize(1280,840));
    record('mouse hint stays inside the natural wide and narrow native view, leaves the bottom notice clear, and yields to touch and reduced motion');
+   await assert.rejects(call(other,'preview_read',{pageId},'busy-read'),/preview_page_busy/);
+   await assert.rejects(call(other,'preview_screenshot',{pageId},'busy-screenshot'),/preview_page_busy/);
+   await assert.rejects(call(other,'preview_act',{pageId,document,action:'click',selector:'#business'},'busy-click'),/preview_page_busy/);
+   await unblock();await held;
+   assert.equal((await nativePage(pageId)).locked,false);
+   await assert.rejects(call(other,'preview_act',{pageId,document,action:'click',selector:'#business'},'retry-without-read'),/preview_read_required/);
+   await run('fill','role=textbox[name="任务输入"]','需要清空','fill-lock');
+   assert.equal(await target.getByLabel('任务输入').inputValue(),'需要清空');
+   await run('fill','role=textbox[name="任务输入"]','','clear-lock');
+   assert.equal(await target.getByLabel('任务输入').inputValue(),'');
+   await run('select','role=combobox[name="任务选项"]','b','select-lock');
+   assert.equal(await target.getByLabel('任务选项').inputValue(),'b');
+   await run('click','#business',undefined,'click-lock');
+   assert.equal(await target.locator('#business').textContent(),'已完成点击');
+   const shared=await call(other,'preview_read',{pageId},'other-worker-same-page');
+   assert.equal(shared.pageId,pageId);
+   await call(other,'preview_act',{pageId,document:shared.document,action:'fill',selector:'input',value:'另一执行者'},'shared-page-write');
+   assert.equal(await target.getByLabel('任务输入').inputValue(),'另一执行者');
    await call(worker,'preview_show',{pageId,control:'request-user'},'handoff-lock');
-   await assert.rejects(run('click','#business',undefined,'old-turn-write'),/preview_user_control/);
-   assert.equal((await call(worker,'preview_read',{pageId},'check-unlocked')).locked,false);
+   await assert.rejects(run('click','#business',undefined,'old-turn-write'),/preview_human_help_pending/);
+   const handoffRead=await call(worker,'preview_read',{pageId},'check-unlocked');
+   assert.equal(handoffRead.pageId,pageId);
+   assert(!Object.hasOwn(handoffRead,'locked'));
+   assert.equal((await nativePage(pageId)).locked,false);
    await host.getByRole('button',{name:'重新加载',exact:true}).waitFor();
    assert.equal(await host.getByRole('button',{name:'重新加载',exact:true}).isEnabled(),true);
    const resumedInput={pageId,document,action:'fill',selector:'role=textbox[name="任务输入"]',value:'续办'};
    const resumedActor={threadId:opened.threadId,owner:opened.owner,turnId:'later-turn',requestId:'request-with-page-reference'};
    const resume=(action,input)=>electron.evaluate((_,args)=>globalThis.preview.execute(args.actor,args.action,args.input),{actor:resumedActor,action,input});
-   await assert.rejects(resume('act',resumedInput),/preview_user_control/);
+   await assert.rejects(resume('act',resumedInput),/preview_human_help_pending/);
    await resume('read',{pageId});
-   await assert.rejects(resume('act',resumedInput),/preview_user_control/);
-   await resume('open',{pageId,claim:{url:opened.url}});
-   await assert.rejects(resume('act',resumedInput),/preview_user_control/);
-   await resume('read',{pageId});
+   await assert.rejects(resume('act',resumedInput),/preview_human_help_pending/);
+   await resume('open',{pageId});
+   await assert.rejects(resume('act',resumedInput),/preview_human_help_pending/);
+   await resume('read',{pageId,resumeHelp:{receivedAt:Date.now(),requestId:resumedActor.requestId,exact:true}});
    await resume('act',resumedInput);
    assert.equal(await target.getByLabel('任务输入').inputValue(),'续办');
-   record('same Worker in a later turn needs an authorized page claim and a fresh read');
+   record('an authorized fresh read resumes the same page after human help');
    const bounds={x:300,y:140,width:440,height:400};
    const present=(page,revision,bounds)=>host.evaluate(value=>window.homerBrowserPreview.present(value),{pageId:page.id,threadId:page.threadId,revision,bounds});
-   const shownLayers=()=>electron.evaluate(()=>{
-    const views=globalThis.testWindow.contentView.children,cover=views.at(-1);
-    return {urls:views.slice(0,-1).filter(view=>view.getVisible()).map(view=>view.webContents.getURL()),coverVisible:cover.getVisible(),coverBounds:cover.getBounds()};
-   });
-   assert.equal(await present(opened,1_000_000,bounds),true);
-   await until(async()=>{const {width,height}=await coverState();return width===bounds.width&&height===bounds.height;});
-   await coverAction('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
-   await move(24,68);
-   await until(async()=>(await coverState()).visible);
-   assert.equal(await present(otherPage,1_000_002,bounds),true);
-   await until(async()=>(await coverAction('page'))===otherPage.id);
-   assert.equal((await coverState()).visible,false);
-   assert.equal(await present(opened,1_000_001,{...bounds,x:400}),false);
-   assert.deepEqual(await shownLayers(),{urls:[otherPage.url],coverVisible:true,coverBounds:bounds});
-   assert.equal(await present(otherPage,1_000_004,null),true);
-   assert.equal(await present(otherPage,1_000_003,bounds),false);
-   assert.deepEqual(await shownLayers(),{urls:[],coverVisible:false,coverBounds:bounds});
-   await resume('show',{pageId,control:'release'});
    await host.evaluate(page=>window.homerBrowserPreview.control({threadId:page.threadId,pageId:page.id,action:'close'}),opened);
    await assert.rejects(present(opened,1_000_005,bounds),/preview_page_unavailable/);
-   assert.deepEqual(await shownLayers(),{urls:[],coverVisible:false,coverBounds:bounds});
-   record('late non-empty bounds cannot restore a switched, hidden or closed page and cover');
    const otherState=()=>host.evaluate(async id=>(await window.homerBrowserPreview.list(id.threadId)).find(p=>p.id===id.id),otherPage);
    const actor={threadId:otherPage.threadId,owner:otherPage.owner,turnId:other.turnId};
+   await execute(actor,'read',{pageId:otherPage.id});
    const raw=electron.evaluate((_,args)=>globalThis.preview.execute(args.actor,'navigate',args.input),{actor,input:{pageId:otherPage.id,document:parallel.document,url:url+'/lock-stall'}});
    const navigation=assert.rejects(raw,/preview_result_unconfirmed/);
    try{
     await until(async()=>(await otherState())?.loading===true);
     other.finish({status:'completed',text:'结束隔离用例'});
+    await electron.evaluate((_,actor)=>globalThis.preview.execute(actor,'turn-ended',{}),actor);
+    const competingWrite=electron.evaluate((_,args)=>globalThis.preview.execute(args.actor,'navigate',args.input),{
+     actor:{...actor,turnId:'waiting-turn'},input:{pageId:otherPage.id,document:(await otherState()).document,url:url+'/must-not-navigate'},
+    });
+    const rejectedWrite=assert.rejects(competingWrite,/preview_page_busy/);
     assert.equal((await otherState()).locked,true);
     await navigation;
+    await rejectedWrite;
     assert.match((await otherState()).error,/未确认/);
     assert.equal((await otherState()).locked,true);
     assert.equal(await present(otherPage,1_000_006,bounds),true);
@@ -317,13 +362,146 @@ async function runPreview(linksOnly,modalOnly=false,linesOnly=false,moreOnly=fal
    } finally {releaseSlowPage();await navigation.catch(()=>{});}
    await until(async()=>(await otherState())?.locked===false);
    assert.match((await otherState()).error,/未确认/);
-   record('terminal release waits for the raw navigation after its timeout; unknown evidence is retained');
+   assert(!electron.context().pages().some(page=>page.url().endsWith('/must-not-navigate')));
+   record('terminal release waits for the raw navigation, and a rejected competing write does not navigate later');
    await coverInput.detach();
+
+   const probeUrl=url+'/dispatch-probe';
+   const openActor={threadId:opened.threadId,owner:opened.owner,turnId:'probe-open'};
+   const probeSource={kind:'browser',requestId:'preview-lock-fixture',url:probeUrl,title:'Probe'};
+   const probe=await execute(openActor,'open',{source:probeSource,user:true,show:false});
+   const probePage=await waitPage(probeUrl);
+   await probePage.evaluate(()=>document.querySelector('#business').addEventListener('click',()=>{
+    document.body.dataset.submissions=String(Number(document.body.dataset.submissions??0)+1);
+   }));
+   await hold(probeUrl,'engine');
+   const reader={...openActor,owner:'main:'+openActor.threadId,turnId:'cancel-read'};
+   const lateRead=assert.rejects(execute(reader,'read',{pageId:probe.id}),/preview_call_expired/);
+   try{
+    await until(()=>electron.evaluate(()=>globalThis.dispatchProbe.entered));
+    await execute(reader,'pause');
+    await assert.rejects(execute(openActor,'read',{pageId:probe.id}),/preview_page_busy/);
+   }finally{await unblock();}
+   await lateRead;
+   const count=()=>probePage.evaluate(()=>Number(document.body.dataset.submissions??0));
+   const readProbe=actor=>execute(actor,'read',{pageId:probe.id});
+   const runProbe=(actor,action,selector,value)=>execute(actor,'act',{pageId:probe.id,document:probe.document,action,selector,value});
+   await execute(openActor,'show',{pageId:probe.id,control:'request-user'});
+   const later={...openActor,owner:'main:'+openActor.threadId,turnId:'probe-early'};
+   await readProbe(later);
+   await assert.rejects(runProbe(later,'click','#business'),/preview_human_help_pending/);
+   assert.equal((await nativePage(probe.id)).locked,false);
+   await execute(later,'read',{pageId:probe.id,resumeHelp:{receivedAt:Date.now(),requestId:'verified-reply',exact:true}});
+   await hold(probeUrl,'engine');
+   const resultOf=promise=>promise.then(()=>'',error=>error.message);
+   const before=resultOf(runProbe(later,'click','#business'));
+   try{
+    await until(()=>electron.evaluate(()=>globalThis.dispatchProbe.entered));
+    await execute(later,'pause');
+   }finally{await unblock();}
+   assert.match(await before,/preview_call_expired/);
+   assert.equal(await count(),0);
+
+   const fillActor={...openActor,turnId:'probe-fill'};
+   await readProbe(fillActor);
+   await probePage.locator('input').evaluate(input=>{input.type='date';});
+   await hold(probeUrl,'fill');
+   const fill=resultOf(runProbe(fillActor,'fill','input','2026-12-02'));
+   try{
+    await until(()=>electron.evaluate(()=>globalThis.dispatchProbe.entered));
+    assert.equal(await probePage.getByLabel('任务输入').inputValue(),'2026-12-02');
+    await execute(fillActor,'pause');
+   }finally{await unblock();}
+   assert.match(await fill,/preview_result_unconfirmed/);
+   assert.equal((await readProbe(fillActor)).resultUnknown,true);
+   await probePage.locator('input').evaluate(input=>{input.type='text';});
+
+   const clickActor={...openActor,turnId:'probe-click'};
+   await readProbe(clickActor);
+   await hold(probeUrl,'press');
+   const pressed=resultOf(runProbe(clickActor,'click','#business'));
+   try{
+    await until(()=>electron.evaluate(()=>globalThis.dispatchProbe.entered));
+    const otherTurn={...openActor,turnId:'same-page-competitor'};
+    await assert.rejects(runProbe(otherTurn,'click','#business'),/preview_page_busy/);
+    await execute(clickActor,'pause');
+    await assert.rejects(readProbe(otherTurn),/preview_page_busy/);
+   }finally{await unblock();}
+   assert.match(await pressed,/preview_result_unconfirmed/);
+   assert.equal(await count(),1);
+
+   const recovery={...openActor,turnId:'probe-recovery'};
+   assert.equal((await readProbe(recovery)).resultUnknown,true);
+   await runProbe(recovery,'fill','input','new value');
+   await execute(clickActor,'pause');
+   assert.equal((await nativePage(probe.id)).locked,false);
+   assert.equal((await readProbe(recovery)).resultUnknown,true);
+   assert.equal(await count(),1);
+   record('dispatch cancellation, partial fill, press and release, contention and late stop preserve exactly one submission',{submissions:await count()});
+
+   const secondUrl=url+'/second-help';
+   const secondHelp=await execute(recovery,'open',{source:{kind:'browser',url:secondUrl,title:'Second help'}});
+   await execute(recovery,'show',{pageId:probe.id,control:'request-user'});
+   await hold(secondUrl,'engine');
+   const busyRead=execute(later,'read',{pageId:secondHelp.id});
+   try{
+    await until(()=>electron.evaluate(()=>globalThis.dispatchProbe.entered));
+    await electron.evaluate((_,{actor,pageId})=>{
+     globalThis.cancelledHelp=globalThis.preview.execute(actor,'show',{pageId,control:'request-user'}).catch(error=>error.message);
+    },{actor:recovery,pageId:secondHelp.id});
+    await execute(recovery,'pause');
+   }finally{await unblock();}
+   await busyRead;
+   assert.equal(await electron.evaluate(()=>globalThis.cancelledHelp),'preview_call_expired');
+   const continueActor={...recovery,turnId:'continued-help',requestId:'answer-for-probe'};
+   const singleReply={receivedAt:Date.now(),requestId:continueActor.requestId,exact:false,turnId:recovery.turnId};
+   assert.equal((await execute(continueActor,'read',{pageId:probe.id,resumeHelp:singleReply})).humanHelpPending,false);
+
+   const twoHelp={...recovery,turnId:'two-help-pages'};
+   await execute(twoHelp,'show',{pageId:probe.id,control:'request-user'});
+   await execute(twoHelp,'show',{pageId:secondHelp.id,control:'request-user'});
+   const lateReply={...singleReply,receivedAt:0,exact:true};
+   assert.equal((await execute(continueActor,'read',{pageId:probe.id,resumeHelp:lateReply})).humanHelpPending,true);
+   await execute(continueActor,'read',{pageId:probe.id,resumeHelp:{...singleReply,receivedAt:Date.now(),turnId:twoHelp.turnId}});
+   await assert.rejects(runProbe(continueActor,'click','#business'),/preview_human_help_pending/);
+   let mainChecked=false;
+   f.setScript(async(main,text)=>{
+    if(text==='Try unrelated task'){
+     const read=await call(main,'preview_read',{pageId:probe.id},'unrelated-read');
+     assert.equal(read.pageId,probe.id);
+    }else if(text.includes('Continue original probe')){
+     const located=await call(main,'preview_open',{pageId:probe.id},'locate-original');
+     assert.equal((await nativePage(probe.id)).owner,openActor.owner);
+     await assert.rejects(call(main,'preview_act',{pageId:probe.id,document:located.document,action:'click',selector:'#business'},'write-before-read'),/preview_human_help_pending/);
+     await call(main,'preview_read',{pageId:probe.id},'inspect-before-continuing');
+     await assert.rejects(call(main,'preview_act',{pageId:probe.id,document:located.document,action:'click',selector:'#business'},'still-waiting'),/preview_human_help_pending/);
+     const read=await call(main,'preview_read',{pageId:probe.id,resumeHumanHelp:true},'continue-original');
+     for(const field of ['control','owner','locked','agentAssigned'])assert(!Object.hasOwn(read,field));
+     assert.equal(read.resultUnknown,true);
+     assert.equal((await nativePage(probe.id)).owner,openActor.owner);
+     await call(main,'preview_act',{pageId:probe.id,document:read.document,action:'fill',selector:'input',value:'cross-role continuation'},'continue-fill');
+     assert.equal((await call(main,'preview_read',{pageId:probe.id},'verify-original')).resultUnknown,true);
+     mainChecked=true;
+    }
+    return {status:'completed',text:'Checked'};
+   });
+   await f.app.message('Try unrelated task','unrelated-probe');
+   f.app.submitMessage({requestId:'probe-continue',text:'Continue original probe',resourceReference:{
+    kind:'web',source:probeSource,page:{id:probe.id,url:probeUrl,title:'Probe'},annotations:[{id:'probe-note',element:'Form',elementPath:'input',comment:'Continue original probe',x:1,y:1}],
+   }});
+   await until(()=>mainChecked);
+   const secondRead=await execute(continueActor,'read',{pageId:secondHelp.id,resumeHelp:{receivedAt:Date.now(),requestId:'answer-for-probe',exact:false,turnId:twoHelp.turnId}});
+   await assert.rejects(execute(continueActor,'act',{pageId:secondHelp.id,document:secondRead.document,action:'click',selector:'#business'}),/preview_human_help_pending/);
+
+   assert.equal((await readProbe(recovery)).id,probe.id);
+   assert.equal(await probePage.getByLabel('任务输入').inputValue(),'cross-role continuation');
+   assert.equal(await count(),1);
+   record('Main and Worker share the original page; continuing one handoff leaves another pending and preserves the unresolved submission');
    record('native cover, trusted AI click/fill/clear/select, separate pages and explicit handoff');
    await electron.close();const exit=await electronExit;
    clearTimeout(watchdog);electronClosed=true;
-   await writeFile(join(out,'lock-report.json'),JSON.stringify({checks,errors,exit,watchdog:false},null,2));
-   assert.deepEqual(exit,{code:0,signal:null});assert.deepEqual(errors,[]);
+   await writeFile(join(out,'lock-report.json'),JSON.stringify({checks,errors,captureErrors,exit,watchdog:false},null,2));
+   assert.deepEqual(exit,{code:0,signal:null});assert.deepEqual(errors,[]);assert.deepEqual(captureErrors,[]);
    return;
   }
   if(modalOnly){
@@ -1054,8 +1232,8 @@ async function runPreview(linksOnly,modalOnly=false,linesOnly=false,moreOnly=fal
    await close('脚本新页');
    const current=await host.evaluate(async threadId=>(await window.homerBrowserPreview.list(threadId)).find(page=>page.title==='链接来源页'),f.app.store.meta('mainThread'));
    const actor={threadId:current.threadId,owner:current.owner,requestId:'link-probe',turnId:'link-turn'};
-   const execute=(action,input)=>electron.evaluate((_,value)=>globalThis.preview.execute(value.actor,value.action,value.input),{actor,action,input});
-   await execute('open',{pageId:current.id,claim:{url:current.url}});
+   const execute=(action,input)=>electron.evaluate((_,value)=>globalThis.preview.execute(value.actor,value.action,value.input),{actor,action,input:{access:{requestId:actor.requestId},...input}});
+   await execute('read',{pageId:current.id,access:{url:current.url,requestId:actor.requestId,directReference:true}});
    await execute('act',{pageId:current.id,document:current.document,action:'click',selector:'a[target="_blank"]'});
    await host.getByRole('tab',{name:'新页目标',exact:true,selected:false}).waitFor();
    await selected('链接来源页');
@@ -1474,41 +1652,48 @@ async function runPreview(linksOnly,modalOnly=false,linesOnly=false,moreOnly=fal
   await assert.rejects(call(workers[0],'stage_file_result',{path:originalScreenshot,filename:'revoked.png'},'revoked-web-shot'),/media_scope_denied/);
 
   record('dispatch contains the selected screenshot path and export verifies the exact bytes');
-  const opened=await Promise.all(workers.map((w,i)=>call(w,'preview_open',{url:url+'/worker-'+i},'open-'+i)));
+  const opened=await Promise.all(workers.map(async(w,i)=>nativePage((await call(w,'preview_open',{url:url+'/worker-'+i},'open-'+i)).pageId)));
   const snapshots=await Promise.all(workers.map((w,i)=>call(w,'preview_read',{pageId:opened[i].id},'read-'+i)));
-  await assert.rejects(electron.evaluate((_,input)=>globalThis.preview.execute(input.actor,'act',input.input),{actor:{owner:opened[0].owner,threadId:opened[0].threadId,turnId:workers[0].turnId},input:{pageId:opened[0].id,document:snapshots[0].document,selector:'#does-not-exist',action:'click'}}),/preview_target_missing/);
-  const perfStart=performance.now();for(let i=0;i<10;i++)await Promise.all(workers.map((w,j)=>call(w,'preview_read',{pageId:opened[j].id},'perf-'+i+'-'+j)));record('20 scoped reads across two hidden Worker pages', {elapsedMs:performance.now()-perfStart});
+  await assert.rejects(call(workers[0],'preview_act',{pageId:opened[0].id,document:snapshots[0].document,selector:'#does-not-exist',action:'click'},'missing-target'),/preview_target_missing/);
+  const perfStart=performance.now();for(let i=0;i<10;i++)await Promise.all(workers.map((w,j)=>call(w,'preview_read',{pageId:opened[j].id},'perf-'+i+'-'+j)));record('20 reads across two hidden Worker pages', {elapsedMs:performance.now()-perfStart});
   await Promise.all(workers.map((w,i)=>call(w,'preview_act',{pageId:opened[i].id,document:snapshots[i].document,selector:'role=textbox[name="任务输入"]',action:'fill',value:'任务 '+i},'fill-'+i)));
   for(let i=0;i<2;i++){const p=await waitPage(url+'/worker-'+i);assert.equal(await p.getByLabel('任务输入').inputValue(),'任务 '+i);}
+  await call(workers[0],'preview_read',{pageId:opened[0].id},'before-hidden-click');
   await call(workers[0],'preview_act',{pageId:opened[0].id,document:snapshots[0].document,selector:'#business',action:'click'},'hidden-click');
   const hidden=await waitPage(url+'/worker-0');assert.match(await hidden.locator('#business').textContent(),/已完成点击/);
   record('two actual Worker MCP endpoints control distinct hidden WCVs using pinned injected engine');
-  await assert.rejects(call(workers[0],'preview_read',{pageId:opened[1].id},'wrong-page'),/preview_scope_denied/);
+  assert.equal((await call(workers[0],'preview_read',{pageId:opened[1].id},'shared-other-page')).pageId,opened[1].id);
   await call(workers[0],'preview_show',{pageId:opened[0].id},'show-task-page');
-  await host.getByRole('status').filter({hasText:'AI 正在操作此页'}).waitFor();
+  assert.equal((await nativePage(opened[0].id)).locked,false);
   assert.equal(await host.getByRole('button',{name:'用户接手',exact:true}).count(),0);
-  await assert.rejects(host.evaluate(page=>window.homerBrowserPreview.control({threadId:page.threadId,pageId:page.id,action:'close'}),opened[0]),/preview_user_control/);
-  await call(workers[0],'preview_act',{pageId:opened[0].id,document:snapshots[0].document,selector:'#business',action:'click'},'click-business');
   const taskPage=await waitPage(url+'/worker-0');assert.equal(await taskPage.locator('#business').textContent(),'已完成点击');
   const aria=await call(workers[0],'preview_read',{pageId:opened[0].id},'snapshot-refs');assert.match(aria.content,/ref=/);
   const buttonRef=aria.content.split("\n").find(line=>line.includes('button "已完成点击"'))?.match(/\[ref=([^\]]+)\]/)?.[1];assert.ok(buttonRef,aria.content);await call(workers[0],'preview_act',{pageId:opened[0].id,document:aria.document,selector:'aria-ref='+buttonRef,action:'click'},'click-aria-reference');
+  await call(workers[0],'preview_read',{pageId:opened[0].id},'before-select-option');
   await call(workers[0],'preview_act',{pageId:opened[0].id,document:aria.document,selector:'role=combobox[name=\"任务选项\"]',action:'select',value:'b'},'select-option');assert.equal(await taskPage.getByLabel('任务选项').inputValue(),'b');
-  await taskPage.screenshot({path:join(out,'product-worker-page.png')});record('native lock blocks manual close and preserves trusted CDP click and ARIA targets');
+  await taskPage.screenshot({path:join(out,'product-worker-page.png')});record('trusted CDP click and ARIA targets preserve the native page');
   await taskPage.evaluate(()=>history.pushState({},'', '/spa'));const spa=await call(workers[0],'preview_read',{pageId:opened[0].id},'read-spa');assert(spa.document>aria.document);await assert.rejects(call(workers[0],'preview_act',{pageId:opened[0].id,document:aria.document,selector:'#business',action:'click'},'stale-spa'),/preview_document_changed/);
   await call(workers[0],'preview_navigate',{pageId:opened[0].id,document:spa.document,url:url+'/next'},'navigate');
   await assert.rejects(call(workers[0],'preview_act',{pageId:opened[0].id,document:aria.document,selector:'#business',action:'click'},'stale-doc'),/preview_document_changed/);
+  await call(workers[1],'preview_read',{pageId:opened[1].id},'before-close-page');
   await call(workers[1],'preview_close',{pageId:opened[1].id},'close-page');
   await assert.rejects(call(workers[1],'preview_read',{pageId:opened[1].id},'read-closed'),/preview_page_unavailable/);record('navigation invalidates stale document; closed page cannot be read');
   await call(workers[0],'preview_show',{pageId:opened[0].id,control:'request-user'},'request-user');
   const handedOff=await call(workers[0],'preview_read',{pageId:opened[0].id},'read-after-handoff');
-  await assert.rejects(call(workers[0],'preview_act',{pageId:opened[0].id,document:handedOff.document,selector:'#business',action:'click'},'blocked-after-handoff'),/preview_user_control/);
+  await assert.rejects(call(workers[0],'preview_act',{pageId:opened[0].id,document:handedOff.document,selector:'#business',action:'click'},'blocked-after-handoff'),/preview_human_help_pending/);
   await host.getByRole('button',{name:'批注',exact:true}).click();await taskPage.locator('#target').click();
   await taskPage.getByRole('textbox',{name:'网页元素批注'}).fill('接续这一个任务页面');await taskPage.getByRole('button',{name:'保存',exact:true}).click();await host.locator('.annotation-chip').filter({hasText:'接续这一个任务页面'}).waitFor();
   await input.fill('接续任务页');await host.locator('.composer-area button[type="submit"]').click();await until(()=>!!claimed);
-  assert.equal(claimed.id,opened[0].id);assert.match(claimed.owner,/^main:/);await assert.rejects(call(workers[0],'preview_read',{pageId:opened[0].id},'old-owner-after-claim'),/preview_scope_denied/);const main=f.engines.find(p=>p.options.role!=='worker');await call(main,'preview_open',{pageId:claimed.id},'reopen-same-request');await assert.rejects(call(main,'preview_act',{pageId:claimed.id,document:claimed.document,selector:'#business',action:'click'},'needs-fresh-read'),/preview_user_control/);
-  record('a real submitted annotation lets the new Main request claim the same DOM; former Worker loses access');
-  await taskPage.evaluate(()=>{window.open(location.origin+'/popup');});let popup;await until(async()=>{const view=await call(main,'preview_read',{pageId:claimed.id},'find-popup-'+Date.now());popup=view.relatedPages.find(p=>p.url.endsWith('/popup'));return !!popup;});
-  const popupPage=await call(main,'preview_read',{pageId:popup.pageId},'read-popup');assert.equal(popupPage.owner,claimed.owner);assert.equal(popupPage.agentAssigned,true);const popupContent=await waitPage(popupPage.url);assert.equal(await popupContent.evaluate(()=>window.opener.location.href),taskPage.url());const popupSecurity=await electron.evaluate(async({webContents},{url,parentUrl})=>{const child=webContents.getAllWebContents().find(c=>c.getURL()===url),parent=webContents.getAllWebContents().find(c=>c.getURL()===parentUrl),prefs=child.getLastWebPreferences();return{sandbox:prefs.sandbox,contextIsolation:prefs.contextIsolation,nodeIntegration:prefs.nodeIntegration,sameSession:child.session===parent.session,bridge:await child.executeJavaScriptInIsolatedWorld(999,[{code:"typeof globalThis.homerAnnotationBridge?.read==='function'"}])}},{url:popupPage.url,parentUrl:taskPage.url()});assert.deepEqual(popupSecurity,{sandbox:true,contextIsolation:true,nodeIntegration:false,sameSession:true,bridge:true});await assert.rejects(call(workers[0],'preview_read',{pageId:popup.pageId},'old-owner-popup'),/preview_scope_denied/);record('popup after claim inherits current owner and assignment, excluding former Worker');claimRelease();
+  assert.equal(claimed.pageId,opened[0].id);
+  const assigned=await nativePage(claimed.pageId);
+  assert.equal(assigned.owner,opened[0].owner);
+  const main=f.engines.find(p=>p.options.role!=='worker');
+  await call(main,'preview_act',{pageId:claimed.pageId,document:claimed.document,selector:'#business',action:'click'},'write-after-direct-read');
+  await call(main,'preview_show',{pageId:claimed.pageId,control:'release'},'release-main-page');
+  assert.equal((await call(workers[0],'preview_read',{pageId:opened[0].id},'worker-after-main')).pageId,opened[0].id);
+  record('a real submitted annotation lets Main continue on the same DOM by reading it');
+  await taskPage.evaluate(()=>{window.open(location.origin+'/popup');});let popup;await until(async()=>{const view=await call(main,'preview_read',{pageId:claimed.pageId},'find-popup-'+Date.now());popup=view.relatedPages.find(p=>p.url.endsWith('/popup'));return !!popup;});
+  const popupPage=await call(main,'preview_read',{pageId:popup.pageId},'read-popup');assert.equal((await nativePage(popupPage.pageId)).owner,assigned.owner);assert((await nativePage(popupPage.pageId)).agentAssigned);const popupContent=await waitPage(popupPage.url);assert.equal(await popupContent.evaluate(()=>window.opener.location.href),taskPage.url());const popupSecurity=await electron.evaluate(async({webContents},{url,parentUrl})=>{const child=webContents.getAllWebContents().find(c=>c.getURL()===url),parent=webContents.getAllWebContents().find(c=>c.getURL()===parentUrl),prefs=child.getLastWebPreferences();return{sandbox:prefs.sandbox,contextIsolation:prefs.contextIsolation,nodeIntegration:prefs.nodeIntegration,sameSession:child.session===parent.session,bridge:await child.executeJavaScriptInIsolatedWorld(999,[{code:"typeof globalThis.homerAnnotationBridge?.read==='function'"}])}},{url:popupPage.url,parentUrl:taskPage.url()});assert.deepEqual(popupSecurity,{sandbox:true,contextIsolation:true,nodeIntegration:false,sameSession:true,bridge:true});assert.equal((await call(workers[0],'preview_read',{pageId:popup.pageId},'worker-popup')).pageId,popup.pageId);record('same popup is shared by Main and Worker');claimRelease();
 
   await writeFile(join(f.app.config.workspace,'preview.html'),'<html><head><meta charset="utf-8"><title>HTML 附件</title><link rel="stylesheet" href="./preview.css"></head><body><h1 id="html-title">HTML 附件内容</h1><p id="ready">等待资源</p><script src="./preview.js"></script></body></html>');
   await writeFile(join(f.app.config.workspace,'preview.css'),'body{background:rgb(13,21,34);color:white;padding:36px;font:20px system-ui}');
@@ -1817,14 +2002,10 @@ app.setPath('userData',${JSON.stringify(join(scratch,'profile'))});
   assert.equal(await electron.evaluate(()=>globalThis.reads),1);
   assert.equal(await electron.evaluate(()=>globalThis.resourceReads),2);
   const opened=(await pages()).find(page=>page.title==='First original');
-  assert.equal(await electron.evaluate(async(_,{threadId,pageId})=>{
-   try{await globalThis.testPreview.execute({threadId,owner:'main:'+threadId},'read',{pageId,offset:0,length:80});return 'allowed';}
-   catch(error){return error.message;}
-  },{threadId,pageId:opened.id}),'preview_scope_denied');
-  const claimed=await electron.evaluate(async(_,{threadId,pageId,url})=>{
+  const claimed=await electron.evaluate(async(_,{threadId,pageId})=>{
    const actor={threadId,owner:'main:'+threadId,requestId:'synthetic-preview-handoff',turnId:'synthetic-preview-turn'};
    const preview=globalThis.testPreview;
-   const page=await preview.execute(actor,'open',{pageId,claim:{url}});
+   const page=await preview.execute(actor,'open',{pageId});
    const read=await preview.execute(actor,'read',{pageId,document:page.document});
    const foreign=await preview.execute({...actor,requestId:'synthetic-other-request'},'read',{pageId})
     .then(()=> 'allowed',error=>error.message);
@@ -1833,7 +2014,7 @@ app.setPath('userData',${JSON.stringify(join(scratch,'profile'))});
   },{threadId,pageId:opened.id,url:opened.url});
   assert.equal(claimed.id,opened.id);
   assert.match(claimed.content,/Local fixture/);
-  assert.equal(claimed.foreign,'preview_scope_denied');
+  assert.equal(claimed.foreign,'allowed');
   assert.equal(await electron.evaluate(()=>globalThis.reads),1,'handoff keeps the original page and its loaded bytes');
   await writeFile(file,html('Second original'));
   await host.getByRole('button',{name:'查看源码'}).click();
@@ -1912,7 +2093,7 @@ app.setPath('userData',${JSON.stringify(join(scratch,'profile'))});
   assert.equal(watchdogFired,false);
   await writeFile(join(evidence,'desktop-direct-report.json'),JSON.stringify({exit:{code:0,signal:null},watchdog:watchdogFired,
    checks:['fixed-version one read, source reuse, refresh and revoked version','offline local HTML, CSS and nested CSS',
-    'source from loaded bytes','refresh across MIME change','legacy Agent page opens its resource after user handoff','baseline AI claim keeps the direct page and rejects another request','stale native document rejected','offline line-linked HTML, Markdown, native image and HTTP redirect',
+    'source from loaded bytes','refresh across MIME change','legacy Agent page opens its resource after user handoff','known direct HTML page is readable by distinct requests','stale native document rejected','offline line-linked HTML, Markdown, native image and HTTP redirect',
     'offline system dispatch receives the canonical original','zero Preview gateway requests after gateway exit']},null,2));
  }finally{
   clearTimeout(watchdog);

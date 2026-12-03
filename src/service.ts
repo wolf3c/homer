@@ -67,7 +67,7 @@ import {approvalDecision, MainNativeApprovals, AUDIO_APPROVAL_METHOD, VIDEO_APPR
 import { loadPrompts, type Prompts } from "./prompts.js";
 import { MAIN_TOOLS, object, string } from "./tools.js";
 import { acquireLock, leaseOwnerGone, processIdentity, terminateLease } from "./processes.js";
-import { WorkerInteractions, isWorkerNativeApproval, type InteractionInput } from "./worker-interactions.js";
+import { WorkerInteractions, isWorkerNativeApproval, type InteractionInput, type InteractionRecord } from "./worker-interactions.js";
 import {MAIN_INTERACTION_TOOLS} from "./worker-interaction-tools.js";
 import { WorkerInteractionMcp, hostMcpTools } from "./worker-interaction-mcp.js";
 import {DesktopCua,CUA_TOOLS,isCuaTool} from './desktop-cua.js';
@@ -369,7 +369,6 @@ export class Homer {
     const action=name.slice('preview_'.length);
     if(action==='open'){
       if([input.url,input.pageId,input.path].filter(x=>x!==undefined).length!==1)throw Error('preview_open_target_required');
-      if(input.pageId&&actor.requestId){const original=this.inputs.byRequestIds([actor.requestId])[0]?.input;const reference=original&&referencesOf(original).find(r=>r.kind==='web'&&r.page?.id===input.pageId);if(reference?.kind==='web'&&reference.page)input.claim={url:reference.page.url};}
       if(input.url!==undefined){const url=this.browserUrl(input.url);delete input.url;input.source={kind:'browser',...(actor.requestId?{requestId:actor.requestId}:{}),url,title:new URL(url).hostname};}
       if(input.path!==undefined){
         const path=string(input.path,4096),original=this.agentOriginal(path,actor.requestId);
@@ -388,14 +387,40 @@ export class Homer {
 
     }else if(action==='navigate')input.url=this.browserUrl(input.url);
     if(action==='act'&&['fill','select'].includes(String(input.action))&&typeof input.value!=='string')throw Error('preview_value_required');
-    if(['act','navigate','close'].includes(action)||action==='open'&&input.source){
-      const holder=slot??context;
-      if(holder)holder.browserTurnId=turnId;
+    if(action==='show'&&input.control==='request-user'&&!slot)input.helpMessageIds=[context?.processId,context?.messageId].filter(Boolean);
+    const holder=slot??context;
+    if(holder)holder.browserTurnId=turnId;
+    const resumeRequested=input.resumeHumanHelp===true;
+    delete input.resumeHumanHelp;
+    let result=await transport(actor,action,input);
+    if(action==='read'&&resumeRequested&&object(result).humanHelpPending){
+      guard();
+      let answer:InteractionRecord|undefined;
+      const original=run?this.workerMediaInput(run,new Set(),item=>{answer=item;}):context?.queuedInput?.input;
+      if(!run&&original)answer=this.businessReply(original);
+      const reply=original&&this.history.inputs(threadId,[original.requestId]).get(original.requestId);
+      if(original&&reply&&reply.revokedAt===null&&(!run||answer)&&(!answer||answer.state==='answered')){
+        const exact=referencesOf(original).some(ref=>ref.kind==='web'&&ref.page?.id===input.pageId);
+        const messageIds=run?[]:[...(original.quotes??[]),...(original.quote?[original.quote]:[])].map(quote=>quote.messageId);
+        if(exact||answer||messageIds.length)
+          result=await transport(actor,action,{...input,resumeHelp:{
+            requestId:reply.requestId,receivedAt:reply.createdAt,exact,turnId:answer?.turnId,runId:answer?.runId,messageIds,
+          }});
+      }
     }
-    const result=await transport(actor,action,input);guard();
+    try{guard();}catch(error){
+      if(['act','navigate','close','show'].includes(action)||action==='open'&&input.source)throw Error('preview_result_unconfirmed');
+      throw error;
+    }
     if(action==='screenshot'){const image=result as {data:string;mime:string};return{mediaContent:[{type:'image',mimeType:image.mime,data:image.data}]};}
     if(action==='close')return{pageId:input.pageId,closed:true};
-    return result&&typeof result==='object'&&'id'in result?{...result,pageId:result.id,...(action==='open'&&(input.localPath||input.source&&object(input.source).kind==='browser'&&!actor.requestId)?{historyReference:'unavailable'}:{})}:result;
+    const {id,pageId,url,title,document,content,offset,total,truncated,loading,error,fileError,
+      locationDenied,locationApproval,executed,resultUnknown,relatedPages,relatedPagesTruncated,
+      displayRequested,released}=object(result);
+    return {pageId:id??pageId??input.pageId,url,title,document,content,offset,total,truncated,loading,
+      error,fileError,locationDenied,locationApproval,executed,resultUnknown,relatedPagesTruncated,displayRequested,released,
+      relatedPages:Array.isArray(relatedPages)?relatedPages.map(({pageId,url,title})=>({pageId,url,title})):undefined,
+      ...(action==='open'&&(input.localPath||input.source&&object(input.source).kind==='browser'&&!actor.requestId)?{historyReference:'unavailable'}:{})};
   }
   private readonly hookEvents = createHooks<{ 'message.committed': Readonly<{messageId:string}> }>(
     ['message.committed'],
@@ -3543,7 +3568,7 @@ export class Homer {
     const original=this.inputs.byRequestIds([requestId])[0];
     if(original&&original.source!=='first_launch'&&original.state!=='cancelled')return original.input;
   }
-  private workerMediaInput(run:TaskRun,seen=new Set<string>()):ConversationInput|undefined{
+  private workerMediaInput(run:TaskRun,seen=new Set<string>(),answered?:(item:InteractionRecord)=>void):ConversationInput|undefined{
     if(seen.has(run.id))return;
     seen.add(run.id);
     const inputs=this.store.db.prepare(`SELECT o.detailsJson FROM agent_messages m
@@ -3560,12 +3585,15 @@ export class Homer {
       if(typeof questionId==='string'){
         const item=this.interactions.inspect(questionId);
         const answer=this.mediaUserInput(item.responseUserMessageId??undefined);
-        if(answer&&this.businessReply(answer)?.id===questionId)return item.state==='answered'?answer:undefined;
+        if(answer&&this.businessReply(answer)?.id===questionId){
+          if(item.state!=='answered')return;
+          answered?.(item);return answer;
+        }
       }
       if(typeof sourceRequestId==='string')return this.mediaUserInput(sourceRequestId);
       if(typeof inputMessageId==='string'){
         const prior=this.tasks.workerReplyOrigin(inputMessageId,run.taskId,run.version);
-        if(prior)return this.workerMediaInput(prior,seen);
+        if(prior)return this.workerMediaInput(prior,seen,answered);
       }
     }
     return this.mediaUserInput(run.sourceRequestId??undefined);
@@ -3796,7 +3824,7 @@ export class Homer {
     }finally{
       const threadId=this.store.meta('mainThread'),turnId=slot?.browserTurnId;
       if(slot)slot.browserTurnId=undefined;
-      if(threadId&&turnId)void this.browserTransport?.({threadId,owner:'worker:'+run.workerId+':'+run.version,turnId},'turn-ended',{}).catch(()=>{});
+      if(threadId&&turnId)void this.browserTransport?.({threadId,owner:'worker:'+run.workerId+':'+run.version,turnId,runId:run.id},'turn-ended',{}).catch(()=>{});
       preparation.end();
       await pendingEndpoint?.close();
       if(slot)this.pauseClock(slot);
@@ -4016,7 +4044,8 @@ export class Homer {
       this.scheduleCalls.clear(slot.engine);
       this.pauseClock(slot);
       if(!slot.stopping)slot.stopping=(async()=>{
-        const run=this.tasks.run(id);void this.browserTransport?.({threadId:this.store.meta('mainThread')!,owner:'worker:'+run.workerId+':'+run.version},'pause',{}).catch(()=>{});
+        const run=this.tasks.run(id),turnId=slot.browserTurnId;
+        if(turnId)void this.browserTransport?.({threadId:this.store.meta('mainThread')!,owner:'worker:'+run.workerId+':'+run.version,turnId,runId:run.id},'pause',{}).catch(()=>{});
         if(this.cua){this.mainApprovals.end('worker-cua:'+id);void this.cua.close(id).catch(()=>{});}
         if(!slot.closing)try{await slot.engine.interrupt(this.closing);}catch{}
         if(await this.closeWorker(slot)){
