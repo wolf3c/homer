@@ -1,4 +1,5 @@
 // Private IPC endpoint. Only the stable development launcher owns stdin.
+import {enableHostProbe, hostProbe, ipcGroup, monotonicMs} from '../scripts/state-refresh-probe.mjs';
 import { randomUUID } from "node:crypto";
 import { DesktopReviewRequired, Homer, type Message } from "./service.js";
 import type { Config } from "./config.js";
@@ -14,10 +15,21 @@ import {wechatChannel} from './wechat-channel.js';
 import {DesktopChannels} from './desktop-channels.js';
 import type {PowerFacts} from './desktop-power.js';
 
-const send = (value: unknown) => new Promise<void>((resolve, reject) => {
+type RefreshSend = Parameters<NonNullable<typeof hostProbe>['send']>[2];
+const send = (value: unknown, observe?:RefreshSend) => new Promise<void>((resolve, reject) => {
   if (!process.send) return reject(new Error("dev_ipc_required"));
-  process.send(value, error => error ? reject(error) : resolve());
+  const callback=(error:Error|null)=>error?reject(error):resolve();
+  if(hostProbe)hostProbe.send(done=>process.send!(value,done),callback,observe);
+  else process.send(value,callback);
 });
+let diagnosticPending=0;
+let stopSampling:(()=>void)|undefined;
+function reportDiagnostic(message:unknown){
+  if(diagnosticPending>=8||!process.connected)return;
+  diagnosticPending++;
+  // Count these packets too, but never make diagnostic delivery a business dependency.
+  void send(message).catch(()=>{}).finally(()=>{diagnosticPending--;});
+}
 let app: Homer | undefined;
 let desktopChannels:DesktopChannels|undefined;
 let frozen = true;
@@ -124,6 +136,7 @@ async function output(message: Message) {
 async function stop(stopWork=false) {
   if (stopping) return;
   stopping = true;
+  stopSampling?.();
   for(const call of browserRequests.values()){clearTimeout(call.timer);call.reject(Error('preview_result_unconfirmed'));}browserRequests.clear();
   clearInterval(powerTimer);powerTimer=undefined;
   for(const finish of powerAcks.values())finish();
@@ -149,14 +162,16 @@ process.on("disconnect", () => {
   if (!stopping) void stop();
 });
 process.on("message", (raw: unknown) => {
-  void receive(raw).catch(async error => {
+  const handle=()=>receive(raw);
+  const work=hostProbe?hostProbe.measure(ipcGroup((raw??{}) as {kind?:unknown;method?:unknown}),handle):handle();
+  void work.catch(async error => {
     try { await send({ kind: "fatal", code: engineError(error) }); } catch {}
     process.exitCode = 1;
     await stop();
   });
 });
 async function receive(raw: unknown) {
-  const m = raw as { desktop?:boolean; stopWork?:boolean; kind: string; config: Config; buildHash?:string; terminalDeltas?:boolean;webUploadProtocol?:number;thread?: string; id: string; text: string; method: string; input: any };
+  const m = raw as { refreshDiagnostic?:boolean; desktop?:boolean; stopWork?:boolean; kind: string; config: Config; buildHash?:string; terminalDeltas?:boolean;webUploadProtocol?:number;thread?: string; id: string; text: string; method: string; input: any };
   if (m.kind === "written") {
     const pending=receipts.get(m.id);
     if(pending?.measured)app?.receptionTimings.mark('output_ipc_ack',{outputId:m.id,requestId:pending.requestId});
@@ -164,6 +179,10 @@ async function receive(raw: unknown) {
   } else if (m.kind === "init") {
     if (app) throw new Error("dev_already_initialized");
     desktop=m.desktop===true;
+    if(desktop&&m.refreshDiagnostic===true){
+      const probe=enableHostProbe();
+      stopSampling=probe.sample(sample=>reportDiagnostic({kind:'refresh_host_loop',sample}));
+    }
     if(!desktop&&(m.config.pauseOldDesktopWork||m.config.dailyDeepSeek||m.config.desktopConnection||m.config.desktopModelSource||m.config.desktopProfile!==undefined||m.config.desktopAdopted||m.config.chatgpt||m.config.member||m.config.memberModelUnavailable||m.config.serviceTier!==undefined))throw Error('desktop_pause_scope_invalid');
     if(desktop){if(!m.config.desktopResources)throw Error('desktop_resource_identity_required');configureDesktopImageDecoder(m.config.desktopResources);}
     webUploadProtocol=m.webUploadProtocol===1;
@@ -270,13 +289,16 @@ async function receive(raw: unknown) {
       await send({kind:'web_result',id:m.id,value});
     }catch(error){await send({kind:'web_result',id:m.id,error:engineError(error)});}
   } else if (m.kind === "web") {
-    const stateRead=m.method==='history.state';
-    const hostReceivedMs=stateRead?Number(process.hrtime.bigint()/1000000n):undefined;
+    const stateRead=!!hostProbe&&m.method==='history.state';
+    const hostReceivedMs=stateRead?monotonicMs():undefined;
     if(stateRead)void send({kind:'history_state_received',id:m.id,hostReceivedMs}).catch(()=>{});
     const reply=(result:{value?:unknown;error?:string;stateError?:string})=>send({
       kind:'web_result',id:m.id,...result,
-      ...(stateRead?{hostReceivedMs,hostFinishedMs:Number(process.hrtime.bigint()/1000000n)}:{}),
-    });
+      ...(stateRead?{hostReceivedMs,hostFinishedMs:monotonicMs(),hostPendingSends:hostProbe?.pending,hostPressure:hostProbe?.lastPressure}:{}),
+    }, stateRead?sample=>{
+      if(sample.callback!==undefined||sample.failed||sample.backpressure)
+        reportDiagnostic({kind:'refresh_host_send',id:m.id,sample});
+    }:undefined);
     try {
       if (!app || frozen || stopping) throw new Error("service_upgrading");
       if(desktop&&!chatReady){

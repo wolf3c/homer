@@ -1,3 +1,4 @@
+import {hostProbe} from '../scripts/state-refresh-probe.mjs';
 import {leaseOwnerGone,processIdentity,terminateLease,captureUnixChildren,terminateUnixChildren} from './processes.js';
 import {nativeHistoryBridge} from './native-history-bridge.js';
 import {TurnExecution,executionCounters} from './execution-limits.js';
@@ -590,7 +591,8 @@ export class CodexEngine extends EventEmitter implements EngineLike {
     });
     createInterface({ input: this.child.stdout }).on("line", (line) => {
       if (this.child !== child) return;
-      void this.receive(line).catch(() => {
+      const receive=()=>this.receive(line);
+      void (hostProbe?hostProbe.measure('model',receive):receive()).catch(() => {
         if (this.child === child) this.fail(new Error("engine_invalid_message"));
       });
     }).on("close", () => {

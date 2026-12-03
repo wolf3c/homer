@@ -26,7 +26,10 @@ if(distribution&&(!unsignedWindows&&(!/^[0-9A-Fa-f]{40}$/.test(distribution.iden
 const requestedBuild=option('--build-number');
 if(distribution&&(!/^[1-9][0-9]*$/.test(requestedBuild??'')||!Number.isSafeInteger(Number(requestedBuild))))throw Error('desktop_distribution_build_number_required');
 if(!distribution&&requestedBuild!==undefined)throw Error('desktop_candidate_build_number_not_allowed');
-if(distribution)distribution.build=Number(requestedBuild);
+if(distribution){
+ if(!appleSilicon||process.env.HOMER_DIAGNOSTIC_ARTIFACT!=='1')throw Error('desktop_diagnostic_artifact_only');
+ distribution.build=Number(requestedBuild);
+}
 const sourceSha=option('--source-sha'),scratch=resolve(option('--scratch')??join(root,'.codex/scratch/electron-desktop')),maintenance=option('--maintenance');
 if(!maintenance)throw Error('desktop_explicit_maintenance_required');
 if(!scratch.startsWith(join(root,'.codex/scratch/')))throw Error('desktop_build_scratch_required');
@@ -62,7 +65,7 @@ run(process.execPath,[join(modules,'vite/bin/vite.js'),'build','--config',join(s
 const dependencies=prepareDependencies(scratch,option('--archive-source')?{archiveSource:resolve(option('--archive-source'))}:undefined);
 const homer=join(payload,'homer');
 for(const part of ['dist','prompts','assets','package.json','package-lock.json','.codex/skills'])cpSync(join(stage,part),join(homer,part),{recursive:true,filter:path=>path!==join(stage,'dist/update-review-page.js')});
-for(const name of ['dev.mjs','trusted-build.mjs','pinned-build.mjs','dev-ingress.mjs','state-refresh-timings.mjs','desktop-runtime.mjs','desktop-profile.mjs','windows-security.mjs','macos-power.mjs','windows-power.mjs','desktop-wake.mjs']){mkdirSync(join(homer,'scripts'),{recursive:true});cpSync(join(stage,'scripts',name),join(homer,'scripts',name));}
+for(const name of ['dev.mjs','trusted-build.mjs','pinned-build.mjs','dev-ingress.mjs','state-refresh-timings.mjs','state-refresh-probe.mjs','desktop-runtime.mjs','desktop-profile.mjs','windows-security.mjs','macos-power.mjs','windows-power.mjs','desktop-wake.mjs']){mkdirSync(join(homer,'scripts'),{recursive:true});cpSync(join(stage,'scripts',name),join(homer,'scripts',name));}
 mkdirSync(join(homer,'packaging/windows'),{recursive:true});cpSync(join(stage,'packaging/windows/power-task.ps1'),join(homer,'packaging/windows/power-task.ps1'));
 const {dependencyIdentity,dependencyFilesHash,pinnedInventory}=await import(pathToFileURL(join(stage,'scripts/pinned-build.mjs')).href);
 let dependencyRoot=stage;
@@ -125,7 +128,7 @@ const product=JSON.parse(readFileSync(join(stage,'package.json'))),electron=prod
 const build=distribution?.build??Number(execFileSync(git,['rev-list','--count',sourceSha],{cwd:root,encoding:'utf8'}));
 const {validateHomerOrigins}=await import(pathToFileURL(join(homer,'dist/homer-account.js')).href);
 const account=validateHomerOrigins({websiteOrigin,gatewayOrigin},provenance.preparation);
-const metadata={account,arch,minimumMacOS,powerWake:1,...(windows?{platform:'win32'}:{}),...(distribution?{appId:'app.homer.desktop',releaseChannel:'stable'}:{}),...(provenance.localWorkingTree?{localWorkingTree:true}:{}),format:2,version:product.version,build,gitSha:sourceSha,preparation:provenance.preparation,publishable:provenance.publishable,sourceHash,manifest,uiHash,schema:schemaHash(sourceSnapshot(stage)),toolsHash:MAIN_TOOLS_HASH,node:'22.22.0',codex:CODEX_VERSION,electron};
+const metadata={account,arch,minimumMacOS,powerWake:1,...(windows?{platform:'win32'}:{}),...(distribution?{appId:'app.homer.desktop',releaseChannel:'stable',diagnostic:'state-refresh-v2'}:{}),...(provenance.localWorkingTree?{localWorkingTree:true}:{}),format:2,version:product.version,build,gitSha:sourceSha,preparation:provenance.preparation,publishable:false,sourceHash,manifest,uiHash,schema:schemaHash(sourceSnapshot(stage)),toolsHash:MAIN_TOOLS_HASH,node:'22.22.0',codex:CODEX_VERSION,electron};
 cpSync(join(stage,'packaging/electron/main.mjs'),join(shell,'main.mjs'));
 cpSync(join(stage,'packaging/electron/preload.cjs'),join(shell,'preload.cjs'));
 cpSync(join(stage,'packaging/electron/capture-panel-preload.cjs'),join(shell,'capture-panel-preload.cjs'));
@@ -162,6 +165,6 @@ if(mobileRtc){
  if(!zip)throw Error('desktop_mobile_rtc_archive_missing');
  mobileRtcProof=mobileRtc.verifyDesktopMobileRtcArchive(zip,scratch,{notarized:Boolean(distribution)});
 }
-const receipt={...metadata,provenance,bundle,signature:distribution?(windows?(unsignedWindows?'unsigned Windows; native acceptance unverified':'Authenticode NSIS; native acceptance unverified'):'Developer ID; notarized and stapled'):'ad-hoc local candidate; not Developer ID or notarized',artifacts:artifacts.map(path=>({path,bytes:statSync(path).size,sha256:hash(readFileSync(path))})),runtimePackages:identity.packages.length,...(mobileRtcProof?{mobileRtc:mobileRtcProof}:{})};
+const receipt={...metadata,provenance:{...provenance,publishable:false},bundle,signature:distribution?(windows?(unsignedWindows?'unsigned Windows; native acceptance unverified':'Authenticode NSIS; native acceptance unverified'):'Developer ID; notarized and stapled'):'ad-hoc local candidate; not Developer ID or notarized',artifacts:artifacts.map(path=>({path,bytes:statSync(path).size,sha256:hash(readFileSync(path))})),runtimePackages:identity.packages.length,...(mobileRtcProof?{mobileRtc:mobileRtcProof}:{})};
 writeFileSync(join(scratch,'desktop-build-result.json'),JSON.stringify(receipt,null,2)+'\n');
 console.log(JSON.stringify(receipt,null,2));

@@ -700,7 +700,7 @@ function updateCheckFailed(error){
  scheduleUpdateCheck();
 }
 async function setupDesktopUpdate(manifest,test){
- if(test||!app.isPackaged||manifest.preparation||manifest.localWorkingTree||manifest.publishable!==true||manifest.releaseChannel!=='stable'||manifest.appId!=='app.homer.desktop'||!(process.platform==='darwin'&&['arm64','x64'].includes(process.arch)||process.platform==='win32'&&process.arch==='x64')||!/^\d+\.\d+\.\d+$/.test(app.getVersion()))return;
+ if(test||!app.isPackaged||manifest.preparation||manifest.localWorkingTree||(manifest.publishable!==true&&manifest.diagnostic!=='state-refresh-v2')||manifest.releaseChannel!=='stable'||manifest.appId!=='app.homer.desktop'||!(process.platform==='darwin'&&['arm64','x64'].includes(process.arch)||process.platform==='win32'&&process.arch==='x64')||!/^\d+\.\d+\.\d+$/.test(app.getVersion()))return;
  try{
   if(process.platform==='win32'){
    const {load}=(await import('js-yaml')).default;

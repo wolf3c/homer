@@ -8,6 +8,7 @@ import { existsSync, readFileSync, mkdirSync, rmSync } from "node:fs";
 import { randomUUID, randomBytes } from "node:crypto";
 
 import {verifyBuild} from "./trusted-build.mjs";
+import {RefreshProbe, ipcGroup, monotonicMs} from "./state-refresh-probe.mjs";
 import {StateRefreshTimings} from "./state-refresh-timings.mjs";
 import { IngressJournal } from "./dev-ingress.mjs";
 
@@ -20,7 +21,9 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
   let building = false, lastHash, changedAt = 0, rejectedHash, checking = false;
   let expectedThread, handoffThread, timer, readyTimer, initial = true, upgradeProbe = false;
   let buildController;
-  let refreshTimings;
+  let refreshTimings, stopSampling, hostGeneration=0;
+  const refreshProbe=desktop?new RefreshProbe():undefined;
+  const diagnostic=(event,data={})=>refreshTimings?.write({event,generation:hostGeneration,...data});
   let web, cachedHistoryState, webHistoryProtocol=0, finishing = false, desktopStoppedConfirmed=false,desktopChatError,desktopHostStarted=false,desktopStartupError;
   let review, approvedSourceHash, acceptedSnapshot, pendingUi, drainingReads=false, updateStopId, updateStopWork=false, updateStopped=false;
   let recoveryCode;
@@ -44,9 +47,13 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
     });
   });
   const notice = text => write({ type: "progress", text });
-  const send = message => {
-    if (!child?.connected) return false;
-    child.send(message, error => { if (error) void notice("dev_ipc_send_failed；已提交请求执行结果不确定，不自动重放。"); });
+  const send = (message, trace, owner=child) => {
+    if (!owner?.connected) return false;
+    const callback=error=>{if(error)void notice("dev_ipc_send_failed；已提交请求执行结果不确定，不自动重放。");};
+    if(refreshProbe){
+      const observe=trace?value=>refreshTimings.sendCompleted(trace.id,'gatewaySend',value):undefined;
+      refreshProbe.send(done=>owner.send(message,done),callback,observe);
+    }else owner.send(message,callback);
     return true;
   };
   const isWebMutation=item=>item.commit||!item.method.startsWith("history.")&&!["favorites.status","favorites.page","schedules.read","channel-state","taskOverview.progress", "taskOverview.list","taskOverview.detail", "taskOverview.summary", "taskOverview.origin","media.origin","media.read","media.file","media.transfer","media.transferClose","media.preview","preview.messageFile","preview.messageFileInfo"].includes(item.method);
@@ -81,9 +88,9 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
     // old-reference cleanup. This is a bounded management call, not main work.
     if(method==='media.upload'&&(!request||typeof request.data!=='string'||request.data.length>Math.ceil(8*1024*1024/3)*4))return reject(new Error('web_upload_size_limit'));
     const timeout = setTimeout(() => expireWebRequest(id,"web_receipt_unconfirmed"), method==='media.upload'?180000:5000);
-    if(refresh)refreshTimings.sent(refresh);
+    if(refresh)refreshTimings.sent(refresh,hostGeneration,{pending:refreshProbe.pending,pressure:refreshProbe.lastPressure??undefined});
     webRequests.set(id, { accept, reject, timeout, method,refresh,commit:method==='media.transfer'&&request.input?.action==='finish' });
-    if (!send({ kind: "web", id, method, input: request })) {
+    if (!send({ kind: "web", id, method, input: request },refresh)) {
       clearTimeout(timeout); webRequests.delete(id); reject(new Error("web_receipt_unconfirmed"));prepareWhenDrained();
     }
     });
@@ -159,21 +166,26 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
     if (webPort === undefined || web) return;
     const { createWebServer } = await import(pathToFileURL(join(build.directory, "dist/web-server.js")).href);
     const createServer = mobileSignalOrigin ? (await import(pathToFileURL(join(build.directory, 'dist/mobile-gateway.js')).href)).createMobileGateway : createWebServer;
-    refreshTimings=new StateRefreshTimings(join(build.config.runtime,"gateway"));
+    if(refreshProbe){
+      refreshTimings=new StateRefreshTimings(join(build.config.runtime,"gateway"));
+      diagnostic('gateway_ready',{phase});
+      stopSampling=refreshProbe.sample(sample=>refreshTimings.loop('gateway',hostGeneration,sample));
+    }
     const historyState=async()=>{
-      const trace=refreshTimings.start();
+      const trace=refreshTimings?.start();
+      if(trace)trace.generation=hostGeneration;
       try{
         if(phase==='running'||desktop&&phase==='management'){
           const owner=child,value=await invokeWeb('history.state',{},undefined,trace);if(owner!==child)throw Error('service_generation_changed');cachedHistoryState=value;
         }
         if(!cachedHistoryState)throw Error('service_not_ready');
         const state={...cachedHistoryState,features:{...cachedHistoryState.features,pairedHtml:phase==='running'?cachedHistoryState.features?.pairedHtml:undefined,pairedFile:phase==='running'?cachedHistoryState.features?.pairedFile:undefined,pairedTransfer:phase==='running'?cachedHistoryState.features?.pairedTransfer:undefined},upgrade:{reviewRequired:!!review,phase,...(phase==='recovery_required'&&recoveryCode?{code:recoveryCode}:desktop&&desktopChatError?{code:desktopChatError}:{}),version:current?.version,uiVersion:uiCurrent?.uiHash,accepting:!!journal&&!stopped&&(!desktop||phase==='running')}};
-        if(trace.sentMs!==undefined)refreshTimings.success(trace);
+        if(trace?.sentMs!==undefined)refreshTimings.success(trace);
         return state;
-      }catch(error){refreshTimings.failure(trace,error.message,trace.expired);throw error;}
+      }catch(error){if(trace)refreshTimings.failure(trace,error.message,trace.expired);throw error;}
     };
     web = await createServer({ port: webPort,
-      ...(desktop?{desktopAccessToken}:{}),
+      ...(desktop?{desktopAccessToken,refreshDiagnostic:(event,clients)=>diagnostic(event,{clients,phase}),measureStateEvent:work=>refreshProbe.measure('state',work)}:{}),
       ...(mobileSignalOrigin?{signalOrigin:mobileSignalOrigin,turnAccount:mobileTurnAccount,databasePath:join(build.config.runtime,'homer.sqlite'),
         ...(desktop?{onPairing:id=>desktop.onEvent?.({kind:'desktop_notification',notice:{kind:'pairing',id,threadId:''}})}:{})} : {}),
       ...(development?{updateReview:{read:()=>review?{hash:review.hash,files:review.files}:null,approve:hash=>{
@@ -226,6 +238,7 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
   const finish = () => {
     if (finishing) return;
     finishing = true;
+    stopSampling?.();
     clearInterval(timer); clearTimeout(readyTimer);
 
     for (const request of webRequests.values()) { clearTimeout(request.timeout); request.reject(new Error("web_receipt_unconfirmed")); }
@@ -275,19 +288,24 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
     });
     desktopHostStarted=true;desktop?.onHostSpawn?.();
     child = own;
+    hostGeneration++;
     // Do not kill a timed-out startup: it may still own an engine lease/lock.
     readyTimer = setTimeout(() => void notice("dev_start_waiting；启动尚未确认，输入继续保留，未宣称升级生效。"), 20000);
     own.on("message", raw => {
-      void receive(raw).catch(() => { if (desktop) process.exitCode = 1; void notice("cli_output_unconfirmed"); signal(); });
+      const handle=()=>receive(raw);
+      const work=refreshProbe?refreshProbe.measure(ipcGroup(raw??{}),handle):handle();
+      void work.catch(() => { if (desktop) process.exitCode = 1; void notice("cli_output_unconfirmed"); signal(); });
     });
-    own.on("error", () => { void notice("dev_child_spawn_failed"); });
+    own.on("error", () => { if(own===child)diagnostic('host_ipc_error');void notice("dev_child_spawn_failed"); });
+    own.on("disconnect", () => {if(own===child)diagnostic('host_ipc_disconnect');});
     own.on("exit", (code, exitSignal) => {
       if(own!==child)return;
+      diagnostic("host_exit",{code,signaled:exitSignal!==null,phase});
       clearTimeout(readyTimer); child = undefined;
       desktop?.onEvent?.({kind:'native-account-disconnected'});
       void exited(code, exitSignal);
     });
-    own.send({ kind: "init", desktop:!!desktop, config: build.config, buildHash:build.hash,terminalDeltas:json,webUploadProtocol:webPort===undefined?0:1, thread: expectedThread });
+    send({ kind: "init", refreshDiagnostic:!!refreshProbe, desktop:!!desktop, config: build.config, buildHash:build.hash,terminalDeltas:json,webUploadProtocol:webPort===undefined?0:1, thread: expectedThread });
     async function receive(m) {
       if(own!==child)return;
       if(desktop&&m.kind==='desktop_notification'){desktop.onEvent?.(m);return;}
@@ -300,7 +318,7 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
         await startWeb(build);publish();return;
       }
       if(desktop&&['account_usage_dirty','native-account-changed','native-account-disconnected','member-models-changed'].includes(m.kind)){desktop.onEvent?.({kind:m.kind});return;}
-      if(desktop&&m.kind==='chat_unavailable'){desktopChatError=m.code;desktop.onEvent?.({kind:'chat_unavailable',code:m.code});publish();return;}
+      if(desktop&&m.kind==='chat_unavailable'){diagnostic('chat_unavailable');desktopChatError=m.code;desktop.onEvent?.({kind:'chat_unavailable',code:m.code});publish();return;}
       if(m.kind==="state_invalidated"&&m.protocol===1){publish();return;}
       if (m.kind === "ingress_result") {
         ingressSending.delete(m.id);
@@ -312,11 +330,13 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
         }
         flush(); publish();
       }
-      else if (m.kind === "output") { await write(m.message,m.id); own.send({ kind: "written", id: m.id }); publish(); }
+      else if (m.kind === "output") { await write(m.message,m.id); send({ kind: "written", id: m.id },undefined,own); publish(); }
       else if(m.kind==="timings"){await notice(JSON.stringify(m.diagnostics?{...m.diagnostics,gatewayOutput:outputTimings.map(record=>({...record}))}:null));}
       else if(m.kind==="history_state_received"){refreshTimings?.hostReceived(m.id,m.hostReceivedMs);}
+      else if(m.kind==='refresh_host_send')refreshTimings?.sendCompleted(m.id,'hostSend',m.sample);
+      else if(m.kind==='refresh_host_loop')refreshTimings?.loop('host',hostGeneration,m.sample);
       else if (m.kind === "web_result") {
-        refreshTimings?.received(m.id,m);
+        refreshTimings?.received(m.id,m,monotonicMs());
         const request = webRequests.get(m.id);
         if (request) { clearTimeout(request.timeout); webRequests.delete(m.id); m.error ? request.reject(new Error(m.error)) : request.accept(m.value);prepareWhenDrained(); }
       }

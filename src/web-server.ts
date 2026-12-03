@@ -31,7 +31,9 @@ async function body(request: IncomingMessage) {
 }
 
 // Transport only: ownership and authorization stay in the existing Homer service.
-export async function createWebServer({ bridge, port = 4780, uiDirectory, logoPath, getAssets, updateReview, deviceManagement, desktopAccessToken }: {
+export async function createWebServer({ bridge, port = 4780, uiDirectory, logoPath, getAssets, updateReview, deviceManagement, desktopAccessToken, refreshDiagnostic, measureStateEvent }: {
+  measureStateEvent?:(work:()=>string)=>string;
+  refreshDiagnostic?:(event:"sse_unavailable"|"sse_recovered"|"sse_connect"|"sse_close"|"sse_backpressure"|"sse_initial_failed", clients:number)=>void;
   desktopAccessToken?:string;
   deviceManagement?:{devices:MobileDevices;invitationUrl:string;turnStatus?:()=>MobileTurnStatus};
   updateReview?:{read():unknown;approve(hash:unknown):unknown}; bridge: WebBridge; port?: number; uiDirectory?: string; logoPath?: string; getAssets?: (version?: string) => { uiDirectory?: string; logoPath?: string };
@@ -40,11 +42,17 @@ export async function createWebServer({ bridge, port = 4780, uiDirectory, logoPa
   const desktopAccess=desktopAccessToken===undefined?undefined:Buffer.from(desktopAccessToken,'hex');
   const chat=createWebChat(bridge);
   const historyClients=new Set<ServerResponse>();
-  let url = "", sequence = 0, uploading=0;
+  let url = "", sequence = 0, uploading=0, publicationUnavailable=false;
+  const stateJson=(state:unknown)=>measureStateEvent?measureStateEvent(()=>JSON.stringify(state)):JSON.stringify(state);
   const historyPublication=new StatePublication(async()=>{if(!bridge.history)throw Error('history_protocol_required');return bridge.history.state();},state=>{
-    const event=`id: ${++sequence}\nevent: state\ndata: ${JSON.stringify(state)}\n\n`;
-    for(const client of historyClients){if(client.writableLength>2*1024*1024){historyClients.delete(client);client.end();}else client.write(event);}
-  },()=>{for(const client of historyClients)client.write('event: unavailable\ndata: {}\n\n');},()=>historyClients.size>0);
+    const event=`id: ${++sequence}\nevent: state\ndata: ${stateJson(state)}\n\n`;
+    for(const client of historyClients){if(client.writableLength>2*1024*1024){historyClients.delete(client);client.end();refreshDiagnostic?.('sse_backpressure',historyClients.size);}else client.write(event);}
+    if(publicationUnavailable){publicationUnavailable=false;refreshDiagnostic?.('sse_recovered',historyClients.size);}
+  },()=>{
+    publicationUnavailable=true;
+    for(const client of historyClients)client.write('event: unavailable\ndata: {}\n\n');
+    refreshDiagnostic?.('sse_unavailable',historyClients.size);
+  },()=>historyClients.size>0);
   const unsubscribe=bridge.onStateChange?.(()=>historyPublication.invalidate());
   const server = createServer((request, response) => {
     void handle(request, response).catch(error => {
@@ -156,10 +164,11 @@ export async function createWebServer({ bridge, port = 4780, uiDirectory, logoPa
     }
     if(request.method==='GET'&&path==='/api/history/state')return json(response,200,await historyPublication.read());
     if(request.method==='GET'&&path==='/api/history/events'){
-      const initial=await historyPublication.read();if(response.destroyed||response.writableEnded)return;
+      const initial=await historyPublication.read().catch(error=>{refreshDiagnostic?.('sse_initial_failed',historyClients.size);throw error;});if(response.destroyed||response.writableEnded)return;
       if(!server.listening){response.writeHead(503,{Connection:'close'});response.end();return;}
       response.writeHead(200,{'Content-Type':'text/event-stream',Connection:'keep-alive','X-Accel-Buffering':'no'});historyClients.add(response);
-      request.on('close',()=>historyClients.delete(response));response.write(`event: state\ndata: ${JSON.stringify(initial)}\n\n`);historyPublication.afterInitialDelivery();return;
+      refreshDiagnostic?.('sse_connect',historyClients.size);
+      request.on('close',()=>{if(historyClients.delete(response))refreshDiagnostic?.('sse_close',historyClients.size);});response.write(`event: state\ndata: ${stateJson(initial)}\n\n`);historyPublication.afterInitialDelivery();return;
     }
     if(request.method==='GET'&&media){
       const {attachment,action,preview,resource}=media;

@@ -35,3 +35,31 @@ test('first SSE connection receives an update that arrived during its initial sn
   await reader.cancel();
  }finally{clearTimeout(deadline);controller.abort();await server.close();}
 });
+
+test('SSE emits unavailable and then a recovered state with diagnostic events',async()=>{
+ let fail=false;
+ const state=async()=>{
+  if(fail){fail=false;throw Error('synthetic private error');}
+  return {revision:1};
+ };
+ const events:Array<[string,number]>=[];
+ const server=await createWebServer({bridge:{history:{state}} as unknown as WebBridge,port:0,
+  refreshDiagnostic:(event,clients)=>events.push([event,clients])});
+ const controller=new AbortController(),deadline=setTimeout(()=>controller.abort(),5000);
+ try{
+  const response=await fetch(server.url+'/api/history/events',{signal:controller.signal});
+  const reader=response.body!.getReader(),decoder=new TextDecoder();
+  const initial=decoder.decode((await reader.read()).value);
+  assert.match(initial,/event: state/);
+  fail=true;
+  server.publish();
+  let frames='';
+  while(!frames.includes('event: state')){
+   const next=await reader.read();assert.equal(next.done,false);frames+=decoder.decode(next.value);
+  }
+  assert.match(frames,/event: unavailable[\s\S]*event: state/);
+  assert.ok(!frames.includes('synthetic private error'));
+  assert.deepEqual(events,[['sse_connect',1],['sse_unavailable',1],['sse_recovered',1]]);
+  await reader.cancel();
+ }finally{clearTimeout(deadline);controller.abort();await server.close();}
+});

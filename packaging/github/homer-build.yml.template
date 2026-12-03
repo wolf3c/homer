@@ -52,12 +52,17 @@ jobs:
           persist-credentials: false
       - id: plan
         env:
+          HOMER_DIAGNOSTIC_DRAFT: ${{ inputs.upload_release_draft }}
           HOMER_BUILD_KIND: ${{ inputs.kind }}
           HOMER_BUILD_TARGET: ${{ inputs.target }}
           HOMER_EXPECTED_SHA: ${{ inputs.expected_sha }}
           HOMER_RELEASE_TAG: ${{ inputs.release_tag }}
           HOMER_BUILD_NUMBER: ${{ inputs.build_number }}
         run: |
+          if [[ "$HOMER_DIAGNOSTIC_DRAFT" != false || "$HOMER_BUILD_KIND" != desktop || "$HOMER_BUILD_TARGET" != macos-arm64 ]]; then
+            echo "Diagnostic source can only produce a Mac ARM Actions artifact." >&2
+            exit 1
+          fi
           if [[ "$HOMER_BUILD_KIND" == desktop ]]; then
             [[ "$HOMER_RELEASE_TAG" =~ ^v?[0-9][A-Za-z0-9._-]*$ ]] || exit 1
             [[ "$HOMER_BUILD_NUMBER" =~ ^[1-9][0-9]*$ ]] || exit 1
@@ -174,6 +179,7 @@ jobs:
           HOMER_BUILD_NUMBER: ${{ inputs.build_number }}
           HOMER_MAC_SIGNING_IDENTITY: ${{ secrets.HOMER_MAC_SIGNING_IDENTITY }}
           HOMER_NOTARY_KEYCHAIN_PROFILE: homer-ci
+          HOMER_DIAGNOSTIC_ARTIFACT: "1"
         run: |
           args=(--source-sha "$HOMER_BUILD_SHA" --maintenance "$GITHUB_WORKSPACE" --scratch "$GITHUB_WORKSPACE/.codex/scratch/github-build/desktop" --website-origin https://super-tree.com --gateway-origin https://models.super-tree.com --distribution --release-tag "$HOMER_RELEASE_TAG" --build-number "$HOMER_BUILD_NUMBER")
           if [[ "$HOMER_BUILD_PLATFORM" == win32 ]]; then args+=(--unsigned-windows); fi
