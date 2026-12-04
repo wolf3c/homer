@@ -172,6 +172,33 @@ html[data-theme-pending] #homer-root{visibility:hidden}
  .composer-context{max-height:88px}
  .composer .composer-input{max-height:min(96px,18dvh)}
 }
+.app-shell[data-android-chat]{min-height:0}
+@media(max-height:360px){
+ .app-shell[data-android-chat] .conversation>.thread>.composer-area:focus-within{
+  flex-shrink:1;max-height:100dvh;padding-bottom:0;
+ }
+ .app-shell[data-android-chat] .conversation>.thread:has(>.composer-area:focus-within)>.thread-viewport{padding-block:0}
+ .app-shell[data-android-chat] .conversation>.thread>.composer-area:focus-within .composer{
+  position:sticky;bottom:0;z-index:1;
+  display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;padding-block:6px;
+ }
+ .app-shell[data-android-chat] .conversation>.thread>.composer-area:focus-within .composer>*{grid-column:1/-1}
+ .app-shell[data-android-chat] .conversation>.thread>.composer-area:focus-within .composer-context{
+  max-height:clamp(0px,calc(100dvh - 64px),88px);padding-block:0;
+ }
+ .app-shell[data-android-chat] .conversation>.thread>.composer-area:focus-within .composer-reference-strip{
+  flex-shrink:0;padding-block:0;
+ }
+ .app-shell[data-android-chat] .conversation>.thread>.composer-area:focus-within .composer>.composer-input{grid-column:1}
+ .app-shell[data-android-chat] .conversation>.thread>.composer-area:focus-within .composer>.composer-toolbar{
+  grid-column:2;margin-top:0;
+ }
+}
+@media(max-height:240px){
+ .app-shell[data-android-chat] .conversation>.thread>.composer-area:focus-within{
+  position:fixed;inset:auto 0 0;z-index:2;
+ }
+}
 
 /* Publication position is derived from the existing delivery identity. */
 .message-source-label{font-size:13px;line-height:1.6;color:var(--muted);margin:0 0 10px;overflow-wrap:anywhere}

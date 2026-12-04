@@ -132,6 +132,28 @@ DataChannel 使用成熟实现提供的可靠、有序传输，复用原业务�
 
 主端模型、系统权限、IM、更新审批和任意路径读写不因通道接入开放；只接原移动聊天允许的业务能力。传输加密沿 WebRTC 标准实现，不另设计密码协议，也不能用加密代替配对审批。
 
+### Android 聊天软键盘避让
+
+2026-12-04 方案已根据独立复审收敛，实施后的验证见下文。Pixel 用户报告 0.2.2 build 12 偶发软键盘遮住整个输入区。正式 APK 的 `MainActivity` 已有 `adjustResize`，target SDK 为 37，生成工程启用 edge-to-edge。build 10、11 同样使用该软键盘模式及 target SDK。现有 `SafeAreaView` 处理系统栏和刘海，聊天 WebView 随原生容器伸缩。对于只收到 IME insets、容器未缩高的窗口，`100dvh` 仍按原网页布局高度计算。Pixel 当次的 WebView 版本、窗口尺寸和 IME 分发时序待取证。 [App 入口](../../mobile/App.tsx) · [聊天布局](../../ui/homer-styles.css)
+
+**原生接线。** 保留 manifest 的 `adjustResize`，复用 APK 已有的 AndroidX Core 1.18.0。优先在现有 `RNCWebViewWrapper` 处理 Android 聊天 WebView 的布局，沿项目现有的 WebView 依赖补丁入口接入，保持可信主帧补丁和装载逻辑独立。监听器随聊天容器实例挂载，由 `ViewCompat.setOnApplyWindowInsetsListener` 获取 `WindowInsetsCompat.Type.ime()`。应用布局只读系统几何，沿用现有 `SafeAreaView` 和 WebView 实例，无需新增网页桥消息、运行时开关、权限或依赖。iOS、独立原生 HTML 阅读器和配对数据通道沿原路径。 [现有补丁入口](../../mobile/patch-webview-main-frame.mjs) · [Android 键盘 insets](https://developer.android.com/develop/ui/views/layout/sw-keyboard)
+
+- API 30 及以上用当前窗口 bounds 底边减去 IME bottom 得到键盘顶边，与包装层在屏幕上的底边比较。API 24–29 用 Compat IME inset 判断是否需要避让，以同一屏幕坐标系的 `getWindowVisibleDisplayFrame().bottom` 作为可见底边，沿父窗口原有 `adjustResize`。两条路径都仅补 `max(0, 包装层底边 − 可见底边)`；包装层底边已经体现父容器缩高与安全区，不能读自己上次缩高后的 WebView 底边再累计。
+- API 30 及以上将已经由容器负责的 IME inset 单独置零，继续分发系统栏和刘海，收键盘时继续分发更新。API 24–29 的 Compat IME 是对旧平台边界的估计，无法作为独立平台类型转发，原样交还平台 insets。两条路径都在包装层尺寸变化时按当前 insets 重算。补偿变化时由包装层直接重排自己的 WebView 子视图，React Native 仍拥有包装层尺寸。关闭 IME 时清除补偿。M139 及以上需用同一现代 WebView 对照原样转发和仅清零 IME，测量原生 WebView、布局视口、视觉视口和控制项边界。首版只使用稳定的 insets 分发，逐帧动画原型曾留下 45–60 物理 px 空白。 [WebView 官方指南](https://developer.android.com/develop/ui/views/layout/webapps/understand-window-insets)
+- Expo 58 对应的 Keyboard Controller 1.22.7 需要加入 Reanimated 等依赖，并由 Provider 介入窗口管理。上游已有 Android WebView 避让记录。React Native 自带的 `KeyboardAvoidingView` 依赖键盘事件和布局尺寸，当前优先用已实测的系统几何方案。 [Expo 文档](https://docs.expo.dev/versions/latest/sdk/keyboard-controller/) · [上游 WebView 记录](https://github.com/kirillzyusko/react-native-keyboard-controller/issues/1063)
+
+**极矮窗口。** 原生容器缩高后，129 CSS px 下仅删除 `min-height:360px` 仍会裁掉编辑器和发送按钮，原方案仅在 240 CSS px 以内调整布局，241 CSS px 时仍可能裁剪。由移动打包标记和默认 Android UA 限定布局，允许聊天外壳缩短。在不超过 360 CSS px 且输入区内有焦点时，编辑器与原工具栏并排，引用与附件沿用可滚动的草稿区。241–360 CSS px 内输入区留在消息布局中；不超过 240 CSS px 时才临时贴底。较高窗口和焦点离开时恢复原布局。用 129、145、240、241、360、361 CSS px 检查断点两侧；富草稿需实际触摸编辑、横向查看或移除附件并通过原发送入口核对内容。 [移动打包标记](../../scripts/build-mobile-ui.mjs) · [输入区样式](../../ui/homer-styles.css)
+
+**候选验证。** 隔离 API 36、WebView 133.0.6943.137，加载 build 12（`12091102`）构建目录中的聊天 HTML，临时放开离线 Lexical 编辑，通过平台 insets API 测量候选。竖屏 Gboard 键盘顶边为 1633 物理 px，基线 WebView 底边为 2334 px，候选降至 1633 px；网页视口从约 825 缩至 570 CSS px。模拟父容器已避让时补偿为 0。连续开合、换行、草稿、焦点和前后台恢复通过。合成中文 IME 通过 Android 输入连接完成拼音组字和「你好」上屏。横屏 129–145 CSS px 下贴底候选保住了输入与发送控件；在键盘打开时旋回竖屏，系统先收键盘，再打开后草稿与布局正常。对照证据包括 `baseline-open.png`、`candidate.log`、`prefit.log`、`chinese.log`、`rotation-compact-tall-open.png` 和 `rotation-compact-cycle.log`。测试使用独立原生容器，正式 RN 接线、用户 Pixel 的真实中文输入法、M139 及以上 WebView 和消息发送仍待验证。
+
+**源码验证。** 隔离 Chrome 以生产 CSS 和合成富草稿，在 129、145、220、239、240、241、359、360、361 和 570 CSS px 验证可见的编辑、发送和附件操作。粗指针可触摸移除第二项附件，回到编辑器后触摸原表单发送，合成回执包含草稿及剩余附件。此项验证布局和触摸路径，配对传输另验。同一实现已在 React Native 0.88.1／Fabric 的隔离 QA 包实测，系统为 API 36 和 WebView 133。三次开合中 RN 包装层维持 805.45 dp，网页视口 806 → 551 → 806 CSS px，焦点与草稿保留。模拟 RN 父容器先缩至 550.55 dp 时，网页视口仍为 551 CSS px，无额外缩减。QA 包加载本地合成聊天表单。API 24–29、M139 及以上 WebView、正式配对聊天和 Pixel 未在这轮运行。
+
+**落地与验收顺序。**
+
+1. 独立复审现有容器接线、坐标与 inset 所有权、旧 Android 兼容路径和极矮布局范围。先用未经修改的签名 QA 基线在隔离配对聊天重放遮挡，或在无法复现的环境保留当次测量。测量仅记录系统和页面几何、版本及焦点状态，使用合成草稿。
+2. 授权后在隔离 Android 候选接入原生修复，再验证极矮布局。分别覆盖 API 24–29 的旧系统分发、API 30 及以上的窗口几何、一版 M139 之前及一版 M139 及以上的 WebView，并在配对真机检查重复开合、中文候选变化、前后台、横竖屏、分屏和桌面／iOS 共用页面回归。键盘打开并稳定后，编辑器和发送按钮须在键盘上方，导航栏和安全区只避让一次。收起后恢复原高度与滚动，焦点、组字、换行、引用、附件及富草稿可继续操作。发送经现有入口验收一次，独立 HTML 阅读器和 Preview 顶部安全区按原职责复测。
+3. 记录实际 Android、WebView、键盘和构建版本。尚未实测的输入法及窗口形态保留待验状态，尤其是分屏和不产生底部 inset 的浮动键盘。复审通过及签名候选验收后再更新实现状态。
+
 ### 移动端回前台恢复首轮方案
 
 2026-11-21。首轮已接入源码，优先消除通道恢复后聊天界面的额外等待。Android／iOS 安装及真机验证待完成。
