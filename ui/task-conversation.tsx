@@ -8,7 +8,7 @@ import {locateSourceQuote} from './message-source-selection';
 import {TaskRunningIcon} from './task-running-icon';
 import './task-conversation.css';
 
-type Anchor={id?:string;offset:number;scrollTop?:number;bottom:boolean};
+type Anchor={id?:string;offset:number;scrollTop?:number;bottom:boolean;viewportTop?:number;keepScreenPosition?:boolean};
 type ReadMode='refresh'|'before'|'after'|'around'|'latest';
 type Direction='before'|'after';
 const edgeThreshold=300, scanLimit=3, wheelIdleMs=180;
@@ -47,7 +47,8 @@ function capture(view:HTMLElement,remaining?:ReadonlySet<string>):Anchor{
    row=[rows[index+distance],rows[index-distance]].find(element=>element&&remaining.has(element.dataset.conversationMessage!));
   }
  }
- return {id:row?.dataset.conversationMessage,offset:row?row.getBoundingClientRect().top-top:view.scrollTop,scrollTop:view.scrollTop,bottom:view.scrollHeight-view.clientHeight-view.scrollTop<4};
+ return {id:row?.dataset.conversationMessage,offset:row?row.getBoundingClientRect().top-top:view.scrollTop,scrollTop:view.scrollTop,
+  bottom:view.scrollHeight-view.clientHeight-view.scrollTop<4,viewportTop:top};
 }
 
 export function TaskConversation({cache,threadId,readEpoch,revision,connected,hostStateFrame,onTask,onOriginal,render}:Props){
@@ -122,7 +123,14 @@ export function TaskConversation({cache,threadId,readEpoch,revision,connected,ho
   request.current.controller.abort();request.current=null;setReading(null);
  }
  function saveAnchor(){
-  if(view.current)cache.anchor=capture(view.current);
+  if(view.current?.clientHeight)cache.anchor=capture(view.current);
+ }
+ function readingAnchor(remaining?:ReadonlySet<string>){
+  return view.current?.clientHeight?capture(view.current,remaining):pendingAnchor.current??cache.anchor;
+ }
+ function preserveNoticeAnchor(){
+  const anchor=readingAnchor();
+  if(anchor)pendingAnchor.current={...anchor,keepScreenPosition:true};
  }
  function nearEdge(direction:Direction){
   const container=view.current;
@@ -152,7 +160,8 @@ export function TaskConversation({cache,threadId,readEpoch,revision,connected,ho
    active.controller.abort();
   }
   failedRevision.current=undefined;
-  const controller=new AbortController();request.current={controller,mode};failedRead.current=null;setReading(mode);setNotice('');
+  const controller=new AbortController();request.current={controller,mode};setReading(mode);
+  if(mode!=='refresh'){failedRead.current=null;setNotice('');}
   const signal=controller.signal, startedRevision=latest.current.revision;
   const acceptedRevision=Math.max(cache.revision,...cache.pages.map(page=>page.revision));
   let readRevision:number|undefined;
@@ -210,7 +219,7 @@ export function TaskConversation({cache,threadId,readEpoch,revision,connected,ho
    }catch(error){
     if((mode!=='before'&&mode!=='after'&&mode!=='refresh')||!expired(error))throw error;
     signal.throwIfAborted();
-    const id=view.current&&capture(view.current).id;
+    const id=readingAnchor()?.id;
     if(!id)throw Error('history_window_unavailable');
     readRevision=undefined;
     try{
@@ -225,17 +234,18 @@ export function TaskConversation({cache,threadId,readEpoch,revision,connected,ho
    signal.throwIfAborted();
    const nextRevision=readRevision!;
    checkRevision(nextRevision);
-   if(!focus&&view.current){
+   if(!focus){
     const remaining=new Set(pages.flatMap(page=>page.messages.map(message=>message.id)));
-    const anchor=capture(view.current,remaining);
-    pendingAnchor.current={...anchor,bottom:mode==='refresh'&&!cache.detached&&!recovered&&anchor.bottom};
+    const anchor=readingAnchor(remaining);
+    if(anchor)pendingAnchor.current={...anchor,keepScreenPosition:anchor.keepScreenPosition||mode==='refresh'&&!!notice,
+     bottom:mode==='refresh'&&!cache.detached&&!recovered&&anchor.bottom};
    }
    if(focus)pendingTarget.current=focus;
    if(replacesWindow)cache.recoveryRequired=false;
    if(mode==='latest')pendingAnchor.current={bottom:true,offset:0};
    cache.pages=pages;cache.before=before;cache.continueBefore=continueBefore;cache.detached=detached;
    cache.revision=mode==='before'||mode==='after'?Math.min(...pages.map(page=>page.revision)):nextRevision;
-   bump();
+   failedRead.current=null;setNotice('');bump();
   })().catch(error=>{
    if(signal.aborted)return;
    if(mode==='around'&&target&&error.message==='history_message_outside_task'){latest.current.onOriginal(target.id,target.quote);return;}
@@ -243,9 +253,13 @@ export function TaskConversation({cache,threadId,readEpoch,revision,connected,ho
     setNotice('原消息已不可读，引用摘录已保留。');return;
    }
    failedRevision.current=startedRevision;
+   if(mode==='refresh'&&messages.length&&error.message==='history_revision_changed'&&latest.current.revision>startedRevision)return;
    if((mode==='refresh'||mode==='before'||mode==='after')&&['history_window_unavailable','mobile_packet_size_limit'].includes(error.message)){
+    preserveNoticeAnchor();
+    failedRead.current=null;setNotice('');
     cache.recoveryRequired=true;bump();return;
    }
+   if(!notice||mode!=='refresh')preserveNoticeAnchor();
    failedRead.current={mode,target};setNotice('暂时无法读取事项消息，请重试。');
   }).finally(()=>{
    if(request.current?.controller!==controller)return;
@@ -278,13 +292,16 @@ export function TaskConversation({cache,threadId,readEpoch,revision,connected,ho
  }
  function positionRows(){
   const container=view.current,anchor=pendingAnchor.current,target=pendingTarget.current;
-  if(!container)return;
+  if(!container?.clientHeight)return;
   pendingAnchor.current=null;pendingTarget.current=null;
   if(target)focusSource(target);
   else if(anchor){
    const row=anchor.id?messageRow(container,anchor.id):undefined;
    if(anchor.bottom)container.scrollTop=container.scrollHeight;
-   else if(row)container.scrollTop+=row.getBoundingClientRect().top-container.getBoundingClientRect().top-anchor.offset;
+   else if(row){
+    const top=(anchor.keepScreenPosition?anchor.viewportTop:undefined)??container.getBoundingClientRect().top;
+    container.scrollTop+=row.getBoundingClientRect().top-top-anchor.offset;
+   }
    else if(anchor.scrollTop!==undefined)container.scrollTop=anchor.scrollTop;
    previousScrollTop.current=container.scrollTop;saveAnchor();
   }

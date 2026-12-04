@@ -883,6 +883,8 @@ node --import tsx tests/task-conversation.browser.mjs
 
 使用同一组目录变量执行 `node --import tsx tests/task-conversation-pagination.browser.mjs`，可单独验证事项历史续读与范围恢复。专项覆盖 1440／390／320 CSS px 的稀疏首屏、滚轮、触屏和键盘、旧引用向下补页、原阅读位置、范围失败、传输超限和草稿保留。宽屏还检查断线和切换标签时的迟到响应，以及正文合同不匹配提示。240／241 边界、撤回及归属由 `tests/web-history-loading.test.ts` 检查。
 
+使用同一组目录变量执行 `node --import tsx tests/task-conversation-refresh.browser.mjs`，可单独验证事项后台刷新。隔离 Chrome 在 1440／390 CSS px 检查连续版本、真实读取错误重试、恢复入口、消息屏幕坐标、贴底和翻页。宽屏另检查草稿图片保持挂载、隐藏期间的范围恢复及切换事项后的迟到回包。
+
 可单独执行 `HISTORY_FOLLOWUP_BUILD=/absolute/isolated-web-build HOMER_BROWSER_EVIDENCE=/absolute/evidence node tests/main-processing-indicator.browser.mjs`。用 805／390 CSS px 的隔离 Chrome 检查处理 GIF 实际播放、40／26px 之间的滚动缩放、队列出现和消失、悬停／键盘／触屏、减少动态效果、图片解码失败、断线及恢复。HTTP 和队列内容均为合成，证据写入 `main-processing-indicator/`。
 
 使用同一组目录变量执行 `node --import tsx tests/task-worker-status.browser.mjs`，可单独验证事项详情的逐 Worker 状态。专项通过 1440／390／320 CSS px 的实际页面检查状态文字及分工时间轴，并用合成宿主验证同一事项内状态对调、密集通知合并、停止、读取失败重试、重连和切换标签时的迟到响应。宿主摘要是否正确判定实时执行且保持只读，由 `tests/task-status-progress.test.ts` 覆盖。
