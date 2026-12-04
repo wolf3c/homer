@@ -8,6 +8,7 @@ import {$createDirectiveNode,$isDirectiveNode,type DirectiveChipProps} from '@as
 import {useLexicalComposerContext} from '@lexical/react/LexicalComposerContext';
 import {$createParagraphNode,$createTextNode,$getRoot,$getSelection,$isElementNode,$isRangeSelection,$isTextNode,HISTORY_MERGE_TAG,SKIP_DOM_SELECTION_TAG,type LexicalEditor} from 'lexical';
 import {BookOpen} from 'lucide-react';
+import fuzzysort from 'fuzzysort';
 import type {ComposerSkill,ComposerSkillChoice,ComposerSkillList} from '../src/composer-skills.js';
 import type {WebSendScope} from '../src/web-contract.js';
 import type {DraftSkill} from './conversation-client';
@@ -17,6 +18,8 @@ import './homer-skill-picker.css';
 const triggerChars=['$','¥','￥','@'];
 const skillType='homer-skill';
 const skillText=(name:string)=>'$'+name;
+const searchText=(value:string)=>value.normalize('NFKC').toLowerCase();
+const withoutSeparators=(value:string)=>value.replace(/[\s_:-]/gu,'');
 export const skillFormatter:DirectiveFormatter={
   serialize:item=>skillText(item.label),
   parse:text=>[{kind:'text',text}],
@@ -36,7 +39,7 @@ export function matchComposerSkill(text:string,marker:string,endOffset:number){
 
 const itemFor=(item:ComposerSkill|ComposerSkillChoice):SkillItem=>({
   id:item.id,type:skillType,label:item.name,description:item.description,
-  metadata:{source:item.source,displayName:item.displayName,...('path' in item?{path:item.path}:{})},
+  metadata:{source:item.source,...(item.displayName===undefined?{}:{displayName:item.displayName}),...('path' in item?{path:item.path}:{})},
 });
 
 function $readSkills(){
@@ -203,20 +206,48 @@ export function ComposerSkillPicker({scope,anchor,popover,editorRef,composing,on
       if(mounted.current)setCatalog(list);
     }).catch(()=>{if(mounted.current)setFailed(true);}).finally(()=>{pending.current=null;});
   },[threadId,readEpoch]);
-  const adapter=useMemo<TriggerAdapter>(()=>({
-    categories:()=>[],categoryItems:()=>[],
-    search:value=>{
-      const query=value.toLowerCase();
-      const prefix:SkillItem[]=[],partial:SkillItem[]=[],descriptions:SkillItem[]=[];
-      for(const candidate of catalog?.items??[]){
-        const name=candidate.name.toLowerCase();
-        if(name.startsWith(query))prefix.push(itemFor(candidate));
-        else if(name.includes(query)||candidate.displayName?.toLowerCase().includes(query)||candidate.source.toLowerCase().includes(query))partial.push(itemFor(candidate));
-        else if(candidate.description?.toLowerCase().includes(query))descriptions.push(itemFor(candidate));
+  const adapter=useMemo<TriggerAdapter>(()=>{
+    const entries=(catalog?.items??[]).map(candidate=>{
+      const names=[...new Set([candidate.name,candidate.displayName??candidate.name].map(searchText))];
+      return {
+        item:itemFor(candidate),names,compact:names.map(withoutSeparators),prepared:names.map(name=>fuzzysort.prepare(name)),
+        source:searchText(candidate.source),description:searchText(candidate.description??''),
+      };
+    });
+    const items=entries.map(entry=>entry.item);
+    return {categories:()=>[],categoryItems:()=>[],search:value=>{
+      const query=searchText(value);
+      if(!query)return items;
+      const compact=withoutSeparators(query);
+      const results:{item:SkillItem;rank:number;score:number}[]=[];
+      const scores=new Map<string,number>();
+      for(const entry of entries){
+        let rank:number;
+        let score=0;
+        if(entry.names.includes(query))rank=0;
+        else if(entry.names.some(name=>name.startsWith(query)))rank=1;
+        else if(entry.names.some(name=>name.includes(query)))rank=2;
+        else if(compact&&entry.compact.some(name=>name.startsWith(compact)))rank=3;
+        else if(compact&&entry.compact.some(name=>name.includes(compact)))rank=4;
+        else{
+          for(const name of entry.prepared){
+            let match=scores.get(name.target);
+            if(match===undefined){
+              match=fuzzysort.single(query,name)?.score??0;
+              scores.set(name.target,match);
+            }
+            score=Math.max(score,match);
+          }
+          if(score>=0.20)rank=5;
+          else if(entry.source.includes(query))rank=6;
+          else if(entry.description.includes(query))rank=7;
+          else continue;
+        }
+        results.push({item:entry.item,rank,score});
       }
-      return [...prefix,...partial,...descriptions];
-    },
-  }),[catalog]);
+      return results.sort((a,b)=>a.rank-b.rank||(a.rank===5?b.score-a.score:0)).map(result=>result.item);
+    }};
+  },[catalog]);
   const matcher=useCallback((text:string,char:string,offset:number)=>{
     const match=matchComposerSkill(text,char,offset);
     if(!match)return null;
