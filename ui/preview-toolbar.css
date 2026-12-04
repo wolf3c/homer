@@ -13,6 +13,7 @@ button.preview-annotation-button.aui-button-icon>.preview-annotation-label{displ
 .preview-toolbar button.preview-annotation-button.aui-button-icon[aria-pressed=true],button.preview-annotation-button.aui-button-icon[aria-pressed=true]{color:var(--annotation-active)}
 .preview-toolbar :is(.aui-button-icon,[data-slot=file-download]):focus-visible,button.preview-annotation-button.aui-button-icon:focus-visible{outline:1px solid var(--focus,#65625c);outline-offset:2px}
 .preview-toolbar :is(.aui-button-icon:disabled,.aui-button-icon[aria-busy=true]),button.preview-annotation-button.aui-button-icon:disabled{opacity:.45;cursor:default}
+.browser-preview .preview-toolbar-navigation button.aui-button-icon:disabled:hover{background:transparent}
 @media(max-width:600px){.preview-toolbar{flex-wrap:wrap;gap:4px;padding:4px 8px}.preview-toolbar-identity{min-width:90px}.preview-toolbar-actions{margin-left:auto}.preview-toolbar :is(.preview-toolbar-actions,.preview-toolbar-navigation,.preview-toolbar-more) :is(.aui-button-icon,[data-slot=file-download]){min-width:44px;height:44px;min-height:44px}.preview-toolbar button.preview-annotation-button.aui-button-icon{min-width:76px}.preview-toolbar .canvas-tab-actions{flex-wrap:wrap}}
 @media(forced-colors:active){.preview-toolbar button.preview-annotation-button.aui-button-icon[aria-pressed=true],button.preview-annotation-button.aui-button-icon[aria-pressed=true]{outline:1px solid Highlight;color:Highlight}}
 
