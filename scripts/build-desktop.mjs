@@ -65,9 +65,7 @@ for(const part of ['dist','prompts','assets','package.json','package-lock.json',
 for(const name of ['dev.mjs','trusted-build.mjs','pinned-build.mjs','dev-ingress.mjs','desktop-runtime.mjs','desktop-profile.mjs','windows-security.mjs','macos-power.mjs','windows-power.mjs','desktop-wake.mjs']){mkdirSync(join(homer,'scripts'),{recursive:true});cpSync(join(stage,'scripts',name),join(homer,'scripts',name));}
 mkdirSync(join(homer,'packaging/windows'),{recursive:true});cpSync(join(stage,'packaging/windows/power-task.ps1'),join(homer,'packaging/windows/power-task.ps1'));
 const {dependencyIdentity,dependencyFilesHash,pinnedInventory}=await import(pathToFileURL(join(stage,'scripts/pinned-build.mjs')).href);
-let dependencyRoot=stage;
-if(windows){dependencyRoot=join(scratch,'windows-dependencies');mkdirSync(dependencyRoot);const product=JSON.parse(readFileSync(join(stage,'package.json')));product.dependencies.sharp=product.devDependencies.sharp;writeFileSync(join(dependencyRoot,'package.json'),JSON.stringify(product));cpSync(join(stage,'package-lock.json'),join(dependencyRoot,'package-lock.json'));symlinkSync(modules,join(dependencyRoot,'node_modules'),'junction');cpSync(join(dependencyRoot,'package.json'),join(homer,'package.json'));}
-const identity=dependencyIdentity(dependencyRoot),notices=[];
+const identity=dependencyIdentity(stage),notices=[];
 if(windows&&!identity.packages.some(pkg=>pkg.name==='@img/sharp-win32-x64'&&pkg.version==='0.35.5'))throw Error('desktop_windows_image_dependency_missing');
 for(const pkg of identity.packages){
  const rel=relative(modules,pkg.path);if(rel.startsWith('..'))throw Error('desktop_external_dependency');

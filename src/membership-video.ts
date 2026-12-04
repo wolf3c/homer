@@ -8,7 +8,7 @@ import {detectMedia,MEDIA_POLICY} from './media-policy.js';
 
 type Gateway=NonNullable<ReturnType<typeof createMembershipTools>>['video'];
 type FileReceipt={path:string;filename:string;bytes:number;sha256:string;mime:'video/mp4'};
-type ReceiptRow={id:string;state:string;taskId:string|null;responseJson:string|null};
+type ReceiptRow={id:string;scopeId:string;state:string;taskId:string|null;responseJson:string|null};
 const hash=(value:string|Buffer)=>createHash('sha256').update(value).digest('hex');
 const receiptPattern=/^video-[a-f0-9-]{36}$/;
 
@@ -103,18 +103,21 @@ export function verifiedWorkerVideo(db:DatabaseSync,gateway:Gateway,conversation
   return typeof row?.responseJson==='string'&&!!readVerified(JSON.parse(row.responseJson) as FileReceipt);
 }
 
-export async function runMembershipVideo(db:DatabaseSync,gateway:Gateway,scope:{conversation:string;worker?:string},cwd:string,args:{prompt?:string;receipt?:string},
-  guard:()=>void,validateSaved:(path:string)=>void){
+export type VideoInput={prompt?:string;receipt?:string;first_frame?:string;last_frame?:string;
+  reference_images?:string[];seconds?:number;resolution?:string;ratio?:string};
+type ReadReference=(path:string)=>{bytes:Buffer;mime:string};
+
+export async function runMembershipVideo(db:DatabaseSync,gateway:Gateway,scope:{conversation:string;worker?:string},cwd:string,args:VideoInput,
+  guard:()=>void,validateSaved:(path:string)=>void,readReference:ReadReference){
   const {prompt:raw,receipt:requested}=args;
-  if((raw===undefined)===(requested===undefined)||requested!==undefined&&Object.keys(args as object).length!==1)throw Error('invalid_tool_arguments');
-  const prompt=raw?.trim();
-  if(raw!==undefined){if(!prompt)throw Error('invalid_tool_arguments');gateway.validatePrompt(prompt);}
+  if((raw===undefined)===(requested===undefined)||requested!==undefined&&Object.keys(args).length!==1)throw Error('invalid_tool_arguments');
+  const payload=raw===undefined?undefined:await gateway.prepare(args,readReference);
   if(requested!==undefined&&requested!=='latest'&&!receiptPattern.test(requested)&&!/^task_[a-zA-Z0-9]{32}$/.test(requested))throw Error('membership_video_receipt_denied');
   const owner=videoOwner(scope.conversation,gateway);
   const scopeId=scope.worker?workerVideoScope(owner,scope.worker):owner+':main';
   // Main owns this chat's delegated work. Workers only receive their own grant.
   const visibleScope=scope.worker?scopeId:owner+':*';
-  const row=(receipt:string)=>db.prepare(`SELECT id,state,json_extract(detailsJson,'$.gatewayTaskId') taskId,responseJson
+  const row=(receipt:string)=>db.prepare(`SELECT id,scopeId,state,json_extract(detailsJson,'$.gatewayTaskId') taskId,responseJson
     FROM operations WHERE actorAgentId='host' AND kind='membership_video' AND scopeId GLOB ?
     AND (?='latest' OR id=? OR json_extract(detailsJson,'$.gatewayTaskId')=?) ORDER BY rowid DESC LIMIT 1`).get(visibleScope,receipt,receipt,receipt) as ReceiptRow|undefined;
   const live=new AbortController();
@@ -123,21 +126,35 @@ export async function runMembershipVideo(db:DatabaseSync,gateway:Gateway,scope:{
   try{
     guard();
     const receipt=requested??'video-'+randomUUID();
-    if(prompt){
+    if(payload!==undefined){
       db.prepare(`INSERT INTO operations(id,actorAgentId,scopeId,operationId,kind,payloadHash,state,detailsJson)
-        VALUES(?,'host',?,?,'membership_video',?,'dispatching','{}')`).run(receipt,scopeId,receipt,hash(prompt));
+        VALUES(?,'host',?,?,'membership_video',?,'dispatching','{}')`).run(receipt,scopeId,receipt,hash(payload));
+      let id:string;
       try{
         // After dispatch the short POST can still recover the ID if this turn stops.
-        const id=await gateway.submit(prompt);
-        db.prepare("UPDATE operations SET state='confirmed',detailsJson=json_object('gatewayTaskId',?) WHERE id=?").run(id,receipt);
+        id=await gateway.submit(payload);
       }catch(error){
         const code=error instanceof Error?error.message:'';
         if(['engine_quota_insufficient','engine_rate_limited','membership_video_request_rejected','engine_authentication_failed'].includes(code)){
           db.prepare("UPDATE operations SET state='failed' WHERE id=?").run(receipt);
           throw error;
         }
-        db.prepare("UPDATE operations SET state='uncertain' WHERE id=?").run(receipt);
+        try{db.prepare("UPDATE operations SET state='uncertain' WHERE id=?").run(receipt);}catch{/* Still return the original receipt. */}
+        return {receipt,model:gateway.model,state:'submission_unconfirmed',note:'提交结果未确认，可能已扣费。请勿重新提交。'};
       }
+      const persist=()=>db.prepare(`UPDATE operations SET state='confirmed',detailsJson=json_object('gatewayTaskId',?)
+        WHERE id=? AND scopeId=? AND state='dispatching' AND json_extract(detailsJson,'$.gatewayTaskId') IS NULL`).run(id,receipt,scopeId).changes===1;
+      let confirmed=false;
+      try{confirmed=persist();}catch{/* Check whether the write took effect before retrying it. */}
+      if(!confirmed){
+        try{
+          const existing=row(receipt);
+          confirmed=existing?.scopeId===scopeId&&(existing.state==='confirmed'&&existing.taskId===id||
+            existing.state==='dispatching'&&!existing.taskId&&persist());
+        }catch{/* The task ID is still available for reconciliation. */}
+      }
+      if(!confirmed)return {receipt,taskId:id,model:gateway.model,state:'receipt_persist_failed',
+        note:'网关已接收任务，但本地回执未确认，当前无法取回。请提供核对编号和任务 ID，勿重新提交。'};
     }
     const saved=row(receipt);
     if(!saved)throw Error('membership_video_receipt_denied');
@@ -146,7 +163,8 @@ export async function runMembershipVideo(db:DatabaseSync,gateway:Gateway,scope:{
     if(!saved.taskId)return {...result,state:'submission_unconfirmed',note:'提交结果未确认，可能已扣费。请勿重新提交。'};
     const pending={...result,state:'pending',note:'可用原回执继续取回。请勿重新提交。'};
     const cached=saved.responseJson?JSON.parse(saved.responseJson) as FileReceipt:undefined;
-    const poll=AbortSignal.any([live.signal,AbortSignal.timeout(240_000)]);
+    const poll=AbortSignal.any([live.signal,AbortSignal.timeout(330_000)]);
+    let retrieving=false;
     try{
       guard();
       if(cached&&readVerified(cached)){
@@ -162,6 +180,7 @@ export async function runMembershipVideo(db:DatabaseSync,gateway:Gateway,scope:{
         await delay(15_000,undefined,{signal:poll});
       }
       guard();
+      retrieving=true;
       const bytes=await gateway.download(saved.taskId,live.signal);
       guard();
       const current=row(saved.id)?.responseJson;
@@ -174,7 +193,7 @@ export async function runMembershipVideo(db:DatabaseSync,gateway:Gateway,scope:{
       db.prepare('UPDATE operations SET responseJson=? WHERE id=?').run(JSON.stringify(file),saved.id);
       return {...result,state:'completed',...file};
     }catch(error){
-      if(poll.aborted)return pending;
+      if(live.signal.aborted||(!retrieving&&poll.aborted))return pending;
       const code=error instanceof Error?error.message:'';
       return {...result,state:'retrieval_unavailable',note:code==='membership_video_access_unavailable'
         ?'网关暂不允许读取。若积分用尽或登录失效，请在原会员凭据恢复后用同一回执取回。'

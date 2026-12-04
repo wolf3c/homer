@@ -1054,7 +1054,9 @@ export class CodexEngine extends EventEmitter implements EngineLike {
               } catch (e) {
                 return {
                   success: false,
-                  contentItems: [{ type: "inputText", text: engineError(e) }],
+                  contentItems: [{ type: "inputText", text: engineError(e)==='membership_media_use_mcp'
+                    ? 'The legacy media entry did not submit anything. Use the matching homer_interactions MCP tool. If an earlier submission is unconfirmed, do not submit it again.'
+                    : engineError(e) }],
                 };
               }
             })();

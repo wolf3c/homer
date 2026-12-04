@@ -12,17 +12,23 @@ import {RECURSIVE_TOOLS} from './recursive-tools.js';
 import { MEDIA_TOOLS,WORKER_FILE_TOOLS } from './media-tools.js';
 
 import {INTERACTION_LIMITS,WORKER_APPROVAL_INSPECTION_BYTES} from './interaction-limits.js';
+import {audioTool,mcpMediaTools} from './membership-media.js';
 import {MEMBERSHIP_TOOLS} from './membership-web-tools.js';
 import {CUA_TOOLS} from './desktop-cua.js';
+import {CREATE_MARKUP_TOOL} from './create-markup.js';
 import {BROWSER_PREVIEW_TOOLS,previewFailureNote}from'./browser-preview-tools.js';
 import {SCHEDULE_TOOLS} from './schedules.js';
 
-export const HOST_MCP_TOOLS = [...MAIN_TOOLS,...RECURSIVE_TOOLS,...EXECUTION_TOOLS,LIST_WORK_DIRECTORIES,...MAIN_INTERACTION_TOOLS,...MEDIA_TOOLS,...SCHEDULE_TOOLS];
-export const WORKER_HOST_MCP_TOOLS = [...WORKER_INTERACTION_TOOLS,...WORKER_FILE_TOOLS,...EXECUTION_TOOLS,...SCHEDULE_TOOLS];
-export function hostMcpTools(role:'main'|'worker',membership=false,nativeWebSearch=false,cua=false,browser=false){
+export const HOST_MCP_TOOLS = [...MAIN_TOOLS,...RECURSIVE_TOOLS,...EXECUTION_TOOLS,LIST_WORK_DIRECTORIES,...MAIN_INTERACTION_TOOLS,...MEDIA_TOOLS,CREATE_MARKUP_TOOL,...SCHEDULE_TOOLS];
+export const WORKER_HOST_MCP_TOOLS = [...WORKER_INTERACTION_TOOLS,...WORKER_FILE_TOOLS,CREATE_MARKUP_TOOL,...EXECUTION_TOOLS,...SCHEDULE_TOOLS];
+const receiptOnly:Tool={...audioTool,description:'Resend an already completed MP3 using its original receipt. No new speech generation is available.',
+    inputSchema:{type:'object',required:['receipt'],additionalProperties:false,properties:{receipt:audioTool.inputSchema.properties.receipt}}};
+export function hostMcpTools(role:'main'|'worker',membership=false,nativeWebSearch=false,cua=false,browser=false,speech:boolean|'receipt'=false){
   const tools=role==='worker'?(cua?[...WORKER_HOST_MCP_TOOLS,...CUA_TOOLS]:WORKER_HOST_MCP_TOOLS):HOST_MCP_TOOLS;
   const catalog=browser?[...tools,...BROWSER_PREVIEW_TOOLS]:tools;
-  return membership?[...catalog,...MEMBERSHIP_TOOLS.filter(tool=>!nativeWebSearch||tool.name!=='web_search')]:catalog;
+  if(!membership)return catalog;
+  const media=mcpMediaTools(speech===true);
+  return [...catalog,...MEMBERSHIP_TOOLS.filter(tool=>!nativeWebSearch||tool.name!=='web_search'),...media,...(speech==='receipt'?[receiptOnly]:[])];
 }
 const allowed = (name: unknown, catalog:readonly Tool[]): name is string => typeof name === "string" && catalog.some(tool => tool.name === name);
 function code(error: unknown) {
@@ -59,7 +65,7 @@ export class WorkerInteractionMcp {
       socket.on("data", chunk => {
         if (received) return;
         buffer += chunk;
-        if (Buffer.byteLength(buffer) > 160 * 1024) { socket.destroy(); return; }
+        if (Buffer.byteLength(buffer) > INTERACTION_LIMITS.requestBytes) { socket.destroy(); return; }
         const end = buffer.indexOf("\n");
         if (end < 0) return;
         received = true;
@@ -129,15 +135,15 @@ function hostCall(path: string, tool: string, args: unknown, meta?: unknown): Pr
   });
 }
 
-export function runWorkerInteractionMcp(path: string,role:string='main',membership=false,nativeWebSearch=false,plugins:Tool[]=[],cua=false,browser=false) {
+export function runWorkerInteractionMcp(path: string,role:string='main',membership=false,nativeWebSearch=false,plugins:Tool[]=[],cua=false,browser=false,speech:boolean|'receipt'=false) {
   if(role!=='main'&&role!=='worker')throw Error('interaction_role_denied');
-  const catalog=[...hostMcpTools(role,membership,nativeWebSearch,cua,browser),...(role==='main'?plugins:[])];
+  const catalog=[...hostMcpTools(role,membership,nativeWebSearch,cua,browser,speech),...(role==='main'?plugins:[])];
   const send = (message: unknown) => process.stdout.write(JSON.stringify(message) + "\n");
   createInterface({ input: process.stdin }).on("line", line => {
     void (async () => {
       let message: any;
       try {
-        if (Buffer.byteLength(line) > 160 * 1024) return;
+        if (Buffer.byteLength(line) > INTERACTION_LIMITS.requestBytes) return;
         message = JSON.parse(line);
         if (message.id === undefined) return;
         let result: unknown;
@@ -163,6 +169,10 @@ export function runWorkerInteractionMcp(path: string,role:string='main',membersh
               ? '完整审批内容超过 '+WORKER_APPROVAL_INSPECTION_BYTES+' 字节审核上限，无法核对本次操作。'
               : failure==='membership_web_fetch_unavailable'
               ? '未能取得网页正文。可使用已有搜索摘要，或改用其他来源。'
+              : failure==='membership_image_result_unconfirmed'
+                ? '图片生成结果未确认，可能已扣费。请报告状态，勿自动重提。'
+              : failure==='membership_image_output_unavailable'
+                ? '网关已返回图片，但本地原件保存失败。可能已扣费，勿自动重提。'
               : failure==='interaction_result_unconfirmed'
                 ? 'The request may still complete. Do not replay it. Inspect current state and any original host receipt. This error does not confirm cancellation.'
                 : undefined);

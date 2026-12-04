@@ -350,6 +350,10 @@ export class RecursiveTasks{
   });
  }
  workingDirectory(runId:string){return this.run(runId).workingDirectory;}
+ turnWorkingDirectory(run:TaskRun){
+  const cwd=JSON.parse(run.checkpointJson??'{}').workerTurnCwd;
+  return typeof cwd==='string'?cwd:run.workingDirectory;
+ }
  selectWorkingDirectory(actor:Actor,path:string){this.guard(actor);directory(path);this.sql('UPDATE runs SET workingDirectory=? WHERE id=?',path,actor.runId!);return path;}
  nextQueuedRun(){return this.one<TaskRun>(`SELECT r.* FROM runs r JOIN tasks t ON t.id=r.taskId
       WHERE t.state='open' AND t.historyState='visible'
@@ -385,10 +389,10 @@ export class RecursiveTasks{
   }
   return run;
  }
- bind(runId:string,epoch:number,threadId:string,turnId:string){
+ bind(runId:string,epoch:number,threadId:string,turnId:string,cwd?:string){
   const bind=()=>{const run=this.guardStarting(runId,epoch,true);text(threadId,200);text(turnId,200);
    if(run.threadId&&run.threadId!==threadId||this.one('SELECT 1 FROM runs WHERE threadId=? AND workerId<>? LIMIT 1',threadId,run.workerId))throw Error('worker_thread_conflict');
-   this.sql("UPDATE runs SET threadId=?,turnId=?,phase='executing',stateRevision=stateRevision+1,checkpointJson=json_set(coalesce(checkpointJson,'{}'),'$.executionAcknowledged',1) WHERE id=?",threadId,turnId,run.id);
+   this.sql("UPDATE runs SET threadId=?,turnId=?,phase='executing',stateRevision=stateRevision+1,checkpointJson=json_set(coalesce(checkpointJson,'{}'),'$.executionAcknowledged',1,'$.workerTurnCwd',?) WHERE id=?",threadId,turnId,cwd??run.workingDirectory,run.id);
    this.sql("UPDATE agent_receipts SET state='received',offeredTurnId=?,revision=revision+1 WHERE offeredRunId=? AND offeredEpoch=? AND state='offered'",turnId,run.id,epoch);
    if(this.table('worker_interactions'))this.sql(`UPDATE worker_interactions SET deliveredAt=? WHERE deliveredAt IS NULL AND id IN
     (SELECT json_extract(o.detailsJson,'$.questionId') FROM agent_messages m JOIN operations o ON o.id=m.operationKey JOIN agent_receipts a ON a.messageId=m.id WHERE m.targetRunId=? AND a.state='received')`,Date.now(),run.id);

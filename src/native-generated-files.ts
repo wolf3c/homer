@@ -7,7 +7,7 @@ import type{TurnResult}from'./engine.js';
 import{inside}from'./files.js';
 import{MEDIA_POLICY,detectMedia,imageDimensions}from'./media-policy.js';
 const hash=(value:string|Buffer)=>createHash('sha256').update(value).digest('hex');
-function completePng(bytes:Buffer){
+export function completePng(bytes:Buffer){
  let hasPixels=false;
  for(let offset=8;offset+12<=bytes.length;){
   const length=bytes.readUInt32BE(offset),end=offset+length+12;
@@ -51,6 +51,11 @@ export function materializePng(cwd:string,filename:string,encoded:string){
  if(!/^[\w-]+\.png$/.test(filename)||typeof encoded!=='string'||encoded.length>Math.ceil(MEDIA_POLICY.imageBytes/3)*4||encoded.length%4!==0||!/^[A-Za-z0-9+/]*={0,2}$/.test(encoded))throw Error('native_image_output_invalid');
  const bytes=Buffer.from(encoded,'base64'),mime=detectMedia(bytes),dimensions=imageDimensions(bytes,mime);
  if(bytes.length>MEDIA_POLICY.imageBytes||mime!=='image/png'||!dimensions||dimensions.width<1||dimensions.height<1||dimensions.width*dimensions.height>MEDIA_POLICY.maxPixels||!completePng(bytes)||bytes.toString('base64')!==encoded)throw Error('native_image_output_invalid');
+ return writeGeneratedImage(cwd,filename,bytes,mime);
+}
+
+export function writeGeneratedImage(cwd:string,filename:string,bytes:Buffer,mime:string){
+ if(!/^[\w-]+\.(?:png|jpeg|webp)$/.test(filename))throw Error('native_image_output_invalid');
  if(resolve(cwd)==='/'||realpathSync(cwd)!==resolve(cwd))throw Error('native_image_workspace_invalid');
  const path=join(cwd,filename),sha256=hash(bytes);
  if(existsSync(path)){
@@ -58,5 +63,5 @@ export function materializePng(cwd:string,filename:string,encoded:string){
  }else{
   let fd:number|undefined,created=false;try{fd=openSync(path,constants.O_WRONLY|constants.O_CREAT|constants.O_EXCL|constants.O_NOFOLLOW,0o600);created=true;writeFileSync(fd,bytes);}catch{if(created)unlinkSync(path);throw Error('native_image_output_unconfirmed');}finally{if(fd!==undefined)closeSync(fd);}
  }
- return{filename,sha256,bytes:bytes.length,mime:'image/png'};
+ return{filename,sha256,bytes:bytes.length,mime};
 }

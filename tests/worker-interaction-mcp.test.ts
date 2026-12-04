@@ -49,8 +49,8 @@ for(const role of ['main','worker'] as const)test("HMR-INTERACTION-PROTOCOL: bou
     assert.equal((await rpc("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "synthetic-test", version: "1" } })).result.serverInfo.name, "homer-interactions");
     const tools = (await rpc("tools/list", {})).result.tools;
     const business=role==='main'
-      ?[...MAIN_TOOLS.map(t=>t.name),...RECURSIVE_TOOLS.map(t=>t.name),'work_directory','list_work_directories','inspect_interaction','respond_interaction','escalate_interaction','runtime_capabilities']
-      :['ask_main','stage_file_result','work_directory'];
+      ?[...MAIN_TOOLS.map(t=>t.name),...RECURSIVE_TOOLS.map(t=>t.name),'work_directory','list_work_directories','inspect_interaction','respond_interaction','escalate_interaction','runtime_capabilities','create_markup']
+      :['ask_main','stage_file_result','create_markup','work_directory'];
     assert.deepEqual(tools.map((tool:any)=>tool.name),[...business,...scheduled,...BROWSER_PREVIEW_TOOLS.map(tool=>tool.name)]);
     const inspected=role==='main'?'inspect_interaction':'work_directory';
     const response = await rpc("tools/call", { name: inspected, arguments: { interactionId: "request-a" },_meta:{callId:'not-a-governed-tool'} });

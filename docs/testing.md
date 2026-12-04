@@ -1619,16 +1619,23 @@ env -i PATH="$PATH" HOMER_TEST_CODEX_BIN="$HOMER_TEST_CODEX_BIN" node --import t
 
 当前安装版、Windows／Linux、手机真机及第二阶段分块传输待验。
 
-## 会员媒体原生动态工具
+## 会员媒体 MCP
 
-使用 Node 22.22.0 和固定 Codex `0.171.0-alpha.7`。测试创建合成 HOME、CODEX_HOME、工作区和会员凭据，模型响应与会员网关均由本地回环提供。
+使用 Node 22.22.0 和固定 Codex `0.171.0-alpha.7`。测试使用独立 HOME、CODEX_HOME、工作区和合成会员凭据，模型响应和网关由本地回环提供。
 
 ```sh
-node --import ./tests/fixtures/synthetic-home.mjs --import tsx --test tests/membership-web-tools.test.ts
+node --import ./tests/fixtures/synthetic-home.mjs --import tsx --test \
+  tests/membership-web-tools.test.ts tests/worker-interaction-mcp.test.ts
+node --import ./tests/fixtures/synthetic-home.mjs --import tsx --test \
+  --test-name-pattern='media authority' tests/worker-chat-runtime.test.ts
 HOMER_TEST_CODEX_BIN=/absolute/path/to/pinned/codex node --import tsx --test tests/membership-media.engine.test.ts
 ```
 
-宿主回归包含旧线程媒体 MCP 退役、网页工具目录、语音别名门控、原文件哈希、状态错误及中断后不重复提交。固定引擎专项沿 Main／Worker 的生产回调分别走 GPT Code Mode 和 DeepSeek 函数，覆盖图片、语音、视频的目录与角色分派，原线程冷恢复，视频原任务 ID 只读取回，以及同一事项版本的 Worker 跨 run 复用原视频并写入合成渠道交付记录。宿主回归覆盖已确认的用户答复随 steer 和新 run 到达，两种固定引擎路径也核对 Main 内部回报和同事项延迟派工沿原用户来源调用。同一回环检查无授权、凭据失效、原件不可读时没有付费 POST，检查 JPEG／PNG 的 multipart 文件名、实际 MIME、原字节和输出格式。测试替身选择工具及参数，真实模型意图判断、线上网关、实际渠道和安装版待验。
+宿主专项覆盖按当前用户来源选用原件、JPEG／PNG 编辑和透明 Markup、PNG／JPEG／WebP 批次校验及双角色全部原件交付、视频四种素材模式与 32 MiB 请求边界、视频原 ID 持久化故障和原回执恢复、语音文件及回执故障、同编号重复调用和不同编号同参调用。固定引擎对 GPT Code Mode 与 DeepSeek 两种模式核查实际 MCP 目录和回调、历史目录同源冷恢复、音视频取回与合成渠道交付。双模式核验 Main／Worker 按用户请求将同轮生成图直接用作首帧，DeepSeek 模型请求逐项核对图片模型说明、媒体字段及语音仅取回声明。Codex 的 DeepSeek 函数投影会移除部分长度和数值限制，完整限制保留在 MCP `tools/list` 和宿主校验。
+
+隔离候选以 `3b22cc03` 为基线，12 项媒体定向用例通过。加入相邻 Worker 回归后 48/53，5 项同样在干净基线复现。服务 TypeScript 检查通过，测试类型检查错误与基线一致。GPT Code Mode 验证了 Main／Worker 跨源 fork、非会员 Markup 及返回会员后凭原回执交付。使用锁定 Wan 插件的双回环 HTTP 验证覆盖四种素材模式与预估、结算用量字段，另有一次约 300 秒后成功下载的合成视频。 [锁定网关插件](https://github.com/QuantumNous/new-api/blob/48a6c87f9e7757fdc58e5be9bcb4f8281ad0dfd0/plugins/tasks/alibaba/plugin.js)
+
+真实模型选择、生产网关各渠道所支持的扩展参数、实际扣费、安装版和真实交付渠道待验。
 
 ## 2026-11-18 会员语音合成
 

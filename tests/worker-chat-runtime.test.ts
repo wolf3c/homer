@@ -3,10 +3,12 @@ import {callEngineMcp,callHostMcp} from './fixtures/host-mcp-call.js';
 // Real Homer and SQLite, scripted engine boundary, isolated runtime only.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {existsSync,readFileSync,unlinkSync,writeFileSync} from 'node:fs';
+import {existsSync,mkdirSync,readFileSync,unlinkSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {fixture,until} from './fixtures/worker-chat-host.js';
+import {createServer} from 'node:http';
+import {createMembershipTools} from '../src/membership-web-tools.js';
 import {homerWebBridge} from '../src/web-homer.js';
 
 test('idle reports a paused queued Worker without starting or stopping it',async()=>{
@@ -778,26 +780,53 @@ test('a Worker question wakes Main and returns the persisted answer to that exac
 
 for(const route of ['steer','followup'] as const)test('media authority resolves the confirmed user answer through '+route,async()=>{
   const f=fixture();
-  const userAnswer='Yes, generate the requested video using membership credits.';
-  const modelNote='Synthetic Main note that cannot authorize generation.';
+  const original=join(f.app.config.workspace,'select-me.png');
+  const userAnswer='Yes, edit '+original+' using membership credits.';
+  const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEElEQVR4nGOI6tkCRwzEcQCU8hmhmgeEcAAAAABJRU5ErkJggg==','base64');
+  writeFileSync(original,png);
+  let posts=0;
+  const server=createServer((req,res)=>{
+    if(req.method==='GET'&&req.url==='/v1/models')return res.end(JSON.stringify({data:[]}));
+    if(req.method!=='POST'||req.url!=='/v1/images/edits')return res.writeHead(400).end();
+    posts++;
+    req.resume();
+    req.once('end',()=>res.end(JSON.stringify({data:[{b64_json:png.toString('base64')}]})));
+  });
+  await new Promise<void>(ready=>server.listen(0,'127.0.0.1',ready));
+  const {port}=server.address() as {port:number};
+  const member={baseUrl:'http://127.0.0.1:'+port+'/v1',model:'synthetic',effort:'medium',fast:false as const,
+    context:{contextWindow:32768,autoCompactTokenLimit:29000,autoCompactTokenLimitScope:'total' as const}};
+  const previousToken=process.env.HOMER_DEEPSEEK_TOKEN;
+  process.env.HOMER_DEEPSEEK_TOKEN='synthetic-worker-answer-token';
+  const gateway=createMembershipTools({...f.app.config,desktopModelSource:'website',dailyDeepSeek:true,pauseOldDesktopWork:true,
+    desktopResources:{bundleRoot:f.app.config.workspace,manifestSha256:'0'.repeat(64)},desktopConnection:{main:member,worker:member}});
+  Object.assign(f.app,{membershipTools:gateway});
+  const modelNote='Synthetic Main dispatch selected '+original+'.';
   let questionId='',workerId='',delivery='';
   try{
     f.setScript(async(main,text)=>{
       if(text==='Prepare media options.'){
         workerId=(await openTaskWorker(main,'Prepare media options')).workerId;
-      }else if(text.includes('[用户答复原待答]')){
+      }else if(text.includes('[用户答复 Homer 的待答]')){
         await callEngineMcp(main,'inspect_interaction',{interactionId:questionId});
         const result=await callEngineMcp(main,'respond_interaction',{interactionId:questionId,action:'answer',answer:modelNote,reason:'User answered'});
         delivery=result.delivery;
       }else if(text.includes('interaction_required')){
         await callEngineMcp(main,'inspect_interaction',{interactionId:questionId});
-        await callEngineMcp(main,'escalate_interaction',{interactionId:questionId,question:'Use membership credits?',reason:'Paid video needs user intent'});
+        await callEngineMcp(main,'escalate_interaction',{interactionId:questionId,question:'Which image can I edit using membership credits?',reason:'Paid editing needs a user-selected original'});
       }
       return {status:'completed',text:'Synthetic response'};
     });
     await f.app.start();await f.app.message('Prepare media options.','media-initial');
     await until(()=>!!f.engines.at(-1)?.finish);
     const first=f.engines.at(-1)!;
+    const args={prompt:'Synthetic edit',image:original};
+    await assert.rejects(callEngineMcp(first,'generate_image',args),/media_scope_denied/);
+    assert.equal(posts,0);
+    if(route==='steer'){
+      const other=join(f.app.config.workspace,'next-turn');mkdirSync(other);
+      assert.equal((await callEngineMcp(first,'work_directory',{path:other})).workingDirectory,other);
+    }
     let steered='';
     first.steer=async(turnId,text)=>{steered=text;return {turnId};};
     questionId=(await first.call('ask_main',{question:'May I use membership credits?'})).interactionId;
@@ -815,10 +844,20 @@ for(const route of ['steer','followup'] as const)test('media authority resolves 
     assert.notEqual(provenance?.text,modelNote);
     const receiver=f.engines.at(-1)!;
     assert.equal(delivery,route==='steer'?'received':'queued');
-    assert.ok((route==='steer'?steered:receiver.input)?.includes(userAnswer));
+    assert.ok((route==='steer'?steered:receiver.input)?.includes(modelNote));
+    const output=await callEngineMcp(receiver,'generate_image',args);
+    assert.equal(posts,1);
+    assert.deepEqual(readFileSync(output.path),png);
     receiver.finish!({status:'completed',text:'Answer received.'});
     await f.app.idle();
-  }finally{await f.close();}
+  }finally{
+    try{await f.close();}
+    finally{
+      server.closeAllConnections();
+      await new Promise<void>(done=>server.close(()=>done()));
+      if(previousToken===undefined)delete process.env.HOMER_DEEPSEEK_TOKEN;else process.env.HOMER_DEEPSEEK_TOKEN=previousToken;
+    }
+  }
 });
 
 test('a committed staged attachment replays its native receipt after the source is revoked',async()=>{
