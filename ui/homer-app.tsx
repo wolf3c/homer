@@ -2083,17 +2083,17 @@ function runtimeConversationMessage(message:WebState['messages'][number],notes?:
     ...(message.role === "assistant" ? { status: message.status === "running" ? { type: "running" as const } : message.status === "completed" ? { type: "complete" as const, reason: "stop" as const } : { type: "incomplete" as const, reason: message.process?.status === "unknown" ? "other" as const : message.status === "interrupted" ? "cancelled" as const : "error" as const } } : {}),
  };}
 
-function useMessageOrigin(view:React.RefObject<HTMLDivElement|null>,original:(id:string,source:HTMLElement,onUnavailable:()=>void)=>Promise<void>|void){
+function useMessageOrigin(view:React.RefObject<HTMLDivElement|null>,original:TaskReaderProps['original']){
  const [status,setStatus]=useState<{text:string;pendingId?:string}>();
  const attempt=useRef<{id:string;pending:boolean}>(null);
- function open(id:string){
-  if(!view.current||attempt.current?.pending&&attempt.current.id===id)return;
+ function open(id:string,quote?:MessageQuote){
+  if(!view.current||!quote&&attempt.current?.pending&&attempt.current.id===id)return;
   const current={id,pending:true};
   attempt.current=current;
   setStatus(undefined);
   const request=original(id,view.current,()=>{
    if(attempt.current===current)setStatus({text:'暂时无法在主对话查看这条消息。'});
-  });
+  },quote);
   if(!request){current.pending=false;return;}
   setStatus({text:'正在查找原消息…',pendingId:id});
   void request.finally(()=>{
@@ -2114,6 +2114,7 @@ function FavoriteReader({original,openFile,openLink}:{original:TaskReaderProps['
  const browser=useContext(BrowserPreviewContext),resources=page?.artifacts??[];
  const runtime=useExternalStoreRuntime({messages:rows,convertMessage:useCallback((message:ThreadMessageLike)=>message,[]),onNew:async()=>{}});
  return <AssistantRuntimeProvider runtime={runtime}><MessageIdPrefixContext.Provider value="favorite-message-">
+  <QuoteNavigationContext.Provider value={quote=>origin.actions.open(quote.messageId,quote)}>
   <ProcessMessagesContext.Provider value={messageMap}><ArtifactsContext.Provider value={{files:resources,open:openFile}}>
    <BrowserPreviewContext.Provider value={{...browser,openLink:(href,trigger)=>openLink(href,trigger,resources)}}>
    <FavoriteStatusContext.Provider value={{values:status,verified:true}}><TaskMessageOriginContext.Provider value={origin.actions}>
@@ -2133,7 +2134,7 @@ function FavoriteReader({original,openFile,openLink}:{original:TaskReaderProps['
     </div>
    </TaskMessageOriginContext.Provider></FavoriteStatusContext.Provider>
    </BrowserPreviewContext.Provider>
-  </ArtifactsContext.Provider></ProcessMessagesContext.Provider>
+  </ArtifactsContext.Provider></ProcessMessagesContext.Provider></QuoteNavigationContext.Provider>
  </MessageIdPrefixContext.Provider></AssistantRuntimeProvider>;
 }
 
@@ -2150,7 +2151,7 @@ function FavoriteRows({items}:{items:import('../src/web-contract').FavoritePage[
 
 type TaskReaderProps={
   page:Pick<import('../src/web-history-pages').HistoryPage,'messages'|'artifacts'>;view:React.RefObject<HTMLDivElement|null>;
-  locate:(id:string,quote?:MessageQuote)=>void; original:(id:string,source:HTMLElement,onUnavailable:()=>void)=>Promise<void>|void;task:OverviewTask;
+  locate:(id:string,quote?:MessageQuote)=>void; original:(id:string,source:HTMLElement,onUnavailable:()=>void,quote?:MessageQuote)=>Promise<void>|void;task:OverviewTask;
   state:WebState;connected:boolean;onSend:(input:ConversationInput)=>Promise<void>;submitScoped:SubmitScoped;checkScoped:()=>void;taskUploads:TaskUploads;
   desktopDraft?:DesktopComposerDrafts;scopeReceipts:ReadonlyMap<string,ScopedReceipt>;refresh:()=>void;onScroll:()=>void;onRows:()=>void;
   openFile:(file:CanvasArtifact,trigger?:HTMLElement,focus?:{key:string;id:string})=>void;
@@ -2372,7 +2373,7 @@ function HomerApp() {
   const anchor=useRef<{id:string;top:number;version:number;next?:{id:string;top:number}}|null>(null);
   const [isAtBottom,setIsAtBottom]=useState(false),[hasNewContent,setHasNewContent]=useState(false);
   const reader=useRef<{gesture:boolean;top:number;height:number;viewHeight:number;frame?:number;initializedThread?:string;connected:boolean;
-    pending?:{kind:'latest'|'initialize'|'around'|'preserve';positioned?:boolean;focused?:boolean;scope:string;navigation:number;user:number;recent?:HistoryWindow['recent'];id?:string;quote?:MessageQuote;origin?:TaskMessageOrigin};
+    pending?:{kind:'latest'|'initialize'|'around'|'preserve'|'selection';positioned?:boolean;focused?:boolean;scope:string;navigation:number;user:number;recent?:HistoryWindow['recent'];id?:string;quote?:MessageQuote;origin?:TaskMessageOrigin};
     summary:Map<string,{source:object;signature:string}>;
   }>({gesture:false,top:0,height:0,viewHeight:0,connected:false,summary:new Map()});
   const navigation=useRef(0),beforeAttempt=useRef(''),protection=useRef(''),messageList=useRef<HTMLDivElement>(null);
@@ -2433,10 +2434,13 @@ function HomerApp() {
     return()=>observer.disconnect();
   },[previewLayout]);
   function invalidatePosition(){virtualizer?.cancelScroll();navigation.current++;reader.current.pending=undefined;if(reader.current.frame!==undefined)cancelAnimationFrame(reader.current.frame);reader.current.frame=undefined;}
+  function guardPosition(){
+    const scope=positionScope(),nav=navigation.current,user=userScroll.current;
+    return (write:()=>void)=>{if(scope!==positionScope()||nav!==navigation.current||user!==userScroll.current)return false;write();captureAnchor();return true;};
+  }
   // Stable metadata callback: all asynchronous quote/page/latest writes share this owner.
   const claimPosition=useCallback(()=>{
-    invalidatePosition();captureAnchor();const scope=positionScope(),nav=navigation.current,user=userScroll.current;
-    return (write:()=>void)=>{if(scope!==positionScope()||nav!==navigation.current||user!==userScroll.current)return false;write();captureAnchor();return true;};
+    invalidatePosition();captureAnchor();return guardPosition();
   },[]);
   function noteReaderGesture(event:{type?:string;key?:string;target?:EventTarget|null;currentTarget?:EventTarget|null}){
     invalidatePosition();userScroll.current++;captureAnchor();
@@ -2494,7 +2498,7 @@ function HomerApp() {
   },[]);
   function publishHistory(){const cache=history.current;setState(old=>({...old,messages:cache.messages,artifacts:cache.artifacts,inactiveInteractions:cache.inactiveInteractions}));}
   function prepareLatest(){const pending=reader.current.pending;
-    if(!pending||(pending.kind==='around'||pending.kind==='preserve')||!reader.current.connected||!history.current.recent)return;
+    if(!pending||pending.kind!=='latest'&&pending.kind!=='initialize'||!reader.current.connected||!history.current.recent)return;
     pending.recent=history.current.recent;publishHistory();
   }
   function observeContent(next:WebState,baseline:boolean){
@@ -2916,6 +2920,7 @@ function HomerApp() {
     if(!view||view.clientHeight<=0||!pending)return;
     const origin=pending.origin;
     if(pending.scope!==positionScope()||pending.navigation!==navigation.current||pending.user!==userScroll.current||origin&&!currentOrigin(origin)){reader.current.pending=undefined;return;}
+    if(pending.kind==='selection')return;
     const target=history.current.messages,actual=runtime.thread.getState().messages;
     const committed=runtimeMessages===actual&&state.messages.length===target.length&&state.messages.every((m,i)=>m===target[i])&&messages.length===actual.length&&messages.every((m,i)=>actual[i]?.id===m.id&&actual[i].metadata.custom===m.metadata?.custom);
     const latest=pending.kind==='latest'||pending.kind==='initialize';
@@ -2973,7 +2978,7 @@ function HomerApp() {
       if(origin&&!height){origin.onUnavailable();return;}
       if(!origin)(height?element:view).focus({preventScroll:true});
       setPageNotice(value=>value.startsWith('后续消息')?value:'');captureAnchor();
-      if(origin){
+      if(height){
         const bubble=element.querySelector('.message-bubble-row > :is(.user-message-bubble,.assistant-message-bubble)')??element;
         originHighlight.current?.cancel();
         const colors=window.matchMedia('(forced-colors: active)').matches;
@@ -2985,7 +2990,14 @@ function HomerApp() {
           {backgroundColor:appearance.backgroundColor,boxShadow:appearance.boxShadow},
         ],{id:'task-original',duration:4900});
       }
-      if(pending.quote)void selectQuote(pending.quote,claimPosition());
+      if(pending.quote){
+        pending.kind='selection';reader.current.pending=pending;
+        const commit=guardPosition();
+        void selectQuote(pending.quote,write=>commit(()=>{
+          if(reader.current.pending!==pending)return;
+          reader.current.pending=undefined;write();setState(old=>({...old}));
+        }));
+      }
     }
     else measureReader();
   });
@@ -2993,6 +3005,8 @@ function HomerApp() {
   useEffect(()=>{
     const view=viewport.current,cache=history.current;
     if(!connected||!view||view.scrollTop>300||!reader.current.initializedThread||reader.current.pending||pageBusy||!cache.before)return;
+    const selection=window.getSelection();
+    if(!reader.current.gesture&&selection&&!selection.isCollapsed&&view.contains(selection.anchorNode))return;
     const attempt=JSON.stringify([positionScope(),cache.range,cache.before,state.history?.page.revision,userScroll.current]);
     if(beforeAttempt.current===attempt)return;beforeAttempt.current=attempt;void loadPage('before');
   });
@@ -3485,12 +3499,12 @@ function HomerApp() {
        const original=(id:string,quote?:MessageQuote)=>{if(narrowPreview){canvasTrigger.current=null;closeCanvas();}locateMessage(id,quote);};
        return <TaskConversation key={historyKey} cache={cache} readEpoch={state.history.readEpoch} threadId={state.threadId} revision={history.current.revision} connected={connected} hostStateFrame={hostStateFrame.current}
         onTask={task=>setPreviewTabs(old=>({...old,tabs:old.tabs.map(item=>item.id===tab.id&&'kind'in item&&item.kind==='task'&&(item.task.revision!==task.revision||item.title!==taskName(task).text)?{...item,task,title:taskName(task).text}:item)}))}
-        onOriginal={original} render={(page,view,locate,task,refresh,onScroll,onRows)=><TaskReceiptNavigationContext.Provider value={canOpenTask?openTaskConversation:undefined}><TaskReader key={task.id} page={page} view={view} locate={locate}
+        onOriginal={original} render={(page,view,locate,task,refresh,onScroll,onRows)=><TaskReceiptNavigationContext.Provider value={canOpenTask?openTaskConversation:undefined}><TaskReader key={task.id} page={page} view={view} locate={(id,quote)=>{invalidatePosition();locate(id,quote);}}
          original={(id,source,onUnavailable)=>locateMessage(id,undefined,{generation:previewScope.current.generation,source,onUnavailable})} task={task} state={state}
          connected={connected} onSend={sendInput} submitScoped={(input,scope,snapshot)=>scopedSend.current?.send(input,scope,snapshot)} checkScoped={()=>scopedSend.current?.check()} taskUploads={uploads} desktopDraft={desktopDraft} scopeReceipts={scopeReceipts} refresh={refresh} onScroll={onScroll} onRows={onRows} openFile={openArtifact} openLink={openBrowserLink}/></TaskReceiptNavigationContext.Provider>}/>;
       }} favoriteContent={<TaskPreviewNavigationContext.Provider value={canOpenTask?openTaskConversation:undefined}>
-        <FavoriteReader openFile={openArtifact} openLink={openBrowserLink} original={(id,source,onUnavailable)=>
-          locateMessage(id,undefined,{generation:previewScope.current.generation,source,onUnavailable,favorite:true})}/>
+        <FavoriteReader openFile={openArtifact} openLink={openBrowserLink} original={(id,source,onUnavailable,quote)=>
+          locateMessage(id,quote?.whole===true?undefined:quote,{generation:previewScope.current.generation,source,onUnavailable,favorite:quote?undefined:true})}/>
       </TaskPreviewNavigationContext.Provider>} scheduleContent={connected&&state.history?<ScheduledMessages key={state.history.readEpoch} threadId={state.threadId} readEpoch={state.history.readEpoch} refreshKey={hostStateFrame.current} onDetails={openScheduleDetail} onExample={example=>{
         const composer=previewComposer.current;
         if(!composer)return '暂时无法输入，请稍后重试。';

@@ -18,6 +18,7 @@ export async function composerFixture({webDir,beforeDir,branding,resource,intera
   if(req.method==='GET'&&url.pathname.startsWith('/api/media/')&&resource)return resource(req,res,url);
   if(url.pathname==='/api/history/events'){if(mode.offline)return json({error:'synthetic_offline'},503);res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache'});streams.add(res);res.write('event: state\ndata: '+JSON.stringify(snapshot())+'\n\n');req.on('close',()=>streams.delete(res));return;}
   if(url.pathname==='/api/tasks'&&req.method==='GET')return json({tasks:[task]});
+  if(url.pathname==='/api/tasks/'+task.id+'/summary'&&req.method==='GET')return json({taskId:task.id,overview:task,runs:[]});
   if(url.pathname==='/api/tasks/'+task.id&&req.method==='GET')return json({taskId:task.id,requirements:[{taskId:task.id,version:task.headVersion,goal:task.goal,sourceRequestId:null}],runs:[],artifacts:[]});
   if(req.method==='POST'){
    const chunks=[];for await(const c of req)chunks.push(c);const data=Buffer.concat(chunks);

@@ -307,6 +307,8 @@ export function TaskConversation({cache,threadId,readEpoch,revision,connected,ho
   }
  }
  function locate(id:string,quote?:MessageQuote){
+  if(request.current?.mode==='around')cancelRead();
+  pendingTarget.current=null;
   if(view.current&&messageRow(view.current,id))focusSource({id,quote});
   else scan('around',{id,quote});
  }
