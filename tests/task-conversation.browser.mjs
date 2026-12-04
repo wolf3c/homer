@@ -593,7 +593,7 @@ try{
    await key('Enter',13);
    check((await text('.task-conversation-info')).includes('合成工作笔记'),'current details');
    const assignments=await page.evaluate(()=>Array.from(document.querySelectorAll('.task-worker-timeline'),list=>Array.from(list.children,item=>[
-    item.textContent.trim(),item.getAttribute('aria-current')==='true',Number(getComputedStyle(item.querySelector('strong')??item).fontWeight),
+    (item.querySelector('strong')??item).textContent.trim(),item.getAttribute('aria-current')==='true',Number(getComputedStyle(item.querySelector('strong')??item).fontWeight),
    ])));
    assert.deepEqual(assignments,[
     [['复核补货访谈纪要',true,700],[firstTitle,false,400]],

@@ -12,6 +12,7 @@ import {Popover,PopoverTrigger,PopoverContent} from './vendor/task-status/popove
 import {ghostButton} from './vendor/task-status/surfaces';
 import {createPortal} from 'react-dom';
 import './vendor/task-status/components.css';
+import {TaskRunningIcon} from './task-running-icon';
 import './task-status.css';
 function archiveReason(reason:string){
  switch(reason){
@@ -43,10 +44,7 @@ function TaskStatusRow({label,workerCount,running,archived,active,onReference,on
  <Row data-slot="task-status-row" data-item-row="true" className="status-task-row" title={label} {...openProps}>
   <span className={onOpen||!archived?'status-task-title status-task-title-truncated':'status-task-title'}>{label}</span>
   {running&&<span className="status-task-running" role="img" aria-label="运行中" title="运行中">
-   <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true" className="animate-spin motion-reduce:animate-none">
-    <circle cx="7" cy="7" r="6" stroke="currentColor" strokeOpacity=".25" strokeWidth="1.5"/>
-    <path d="M7 1a6 6 0 0 1 6 6" stroke="currentColor" strokeWidth="1.5"/>
-   </svg>
+   <TaskRunningIcon/>
   </span>}
   {workerCount>0&&<span className="status-task-workers" role="img" aria-label={workerCount+' 个 Worker'} title={workerCount+' 个 Worker'}><BotIcon size={16} aria-hidden="true"/>{workerCount}</span>}
  </Row>

@@ -5,6 +5,7 @@ import type {MessageQuote} from '../src/web-history';
 import {taskName} from '../src/task-presentation';
 import {connectionFetch} from './web-connection-client';
 import {locateSourceQuote} from './message-source-selection';
+import {TaskRunningIcon} from './task-running-icon';
 import './task-conversation.css';
 
 type Anchor={id?:string;offset:number;scrollTop?:number;bottom:boolean};
@@ -336,13 +337,16 @@ export function TaskConversation({cache,threadId,readEpoch,revision,connected,ho
    <h3>笔记</h3><p>{task.notes||'暂无笔记'}</p>
    <h3>Worker</h3>{task.workers.length?<ul className="task-detail-workers" role="list">{task.workers.map((worker,index)=>{
     const label='Worker '+(index+1);
-    const assignments=worker.assignments?.slice().reverse();
-    return <li key={worker.id}><span className="task-worker-heading">{label} <span className="task-worker-status">{workerStatus(task,worker,connected&&detailVerified)}</span></span>
-     {assignments?.length||worker.workTitle?<ol className="task-worker-timeline" role="list" aria-label={label+' 分工，最新在前'}>
-      {assignments?.length?assignments.map(({messageId,title},position)=><li key={messageId} aria-current={position===0?true:undefined}>
-       {position===0?<strong>{title}</strong>:title}
-      </li>):<li aria-current="true"><strong>{worker.workTitle}</strong></li>}
-     </ol>:<span>暂无工作标题</span>}
+    const [latest,...earlier]=worker.assignments?.slice().reverse()??[];
+    const status=workerStatus(task,worker,connected&&detailVerified);
+    const indicator=status==='运行中'
+     ?<span className="task-worker-status task-worker-running" role="img" aria-label={status} title={status}><TaskRunningIcon/></span>
+     :<span className={status==='已完成'?'task-worker-status sr-only':'task-worker-status'}>{status}</span>;
+    return <li key={worker.id}><span className="task-worker-heading">{label}</span>
+     {latest||worker.workTitle?<ol className="task-worker-timeline" role="list" aria-label={label+' 分工，最新在前'}>
+      <li aria-current="true"><strong>{latest?.title??worker.workTitle}</strong>{indicator}</li>
+      {earlier.map(({messageId,title})=><li key={messageId}>{title}</li>)}
+     </ol>:<span>暂无工作标题{indicator}</span>}
     </li>;
    })}</ul>:<p>暂无 Worker</p>}
   </div>:<>
