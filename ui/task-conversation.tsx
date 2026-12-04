@@ -295,6 +295,8 @@ export function TaskConversation({cache,threadId,readEpoch,revision,connected,ho
  }
  const paging=reading==='before'||reading==='after';
  const historyNotice=notice||(cache.recoveryRequired?'当前历史范围无法读取，请返回最新。':'');
+ const canContinueBefore=cache.continueBefore&&!cache.recoveryRequired&&!failedRead.current;
+ const showReturnLatest=cache.detached||cache.recoveryRequired;
  const inReader=(target:EventTarget)=>view.current?.contains(target as Node);
  return <section className="task-conversation" data-task-conversation={taskId}
   onWheelCapture={event=>{
@@ -350,11 +352,10 @@ export function TaskConversation({cache,threadId,readEpoch,revision,connected,ho
     </li>;
    })}</ul>:<p>暂无 Worker</p>}
   </div>:<>
-   <div className="task-conversation-history">
-    <span>仅显示可确认归属的消息，部分早期记录可能只在主对话中。</span>
-    {cache.continueBefore&&!cache.recoveryRequired&&!failedRead.current&&<button type="button" ref={bindHistoryAction} aria-disabled={busy||!connected} onClick={()=>{if(!busy)scan('before');}}>继续查找</button>}
-    {(cache.detached||cache.recoveryRequired)&&<button type="button" disabled={busy&&!paging||!connected} onClick={()=>scan('latest')}>返回最新</button>}
-   </div>
+   {(canContinueBefore||showReturnLatest)&&<div className="task-conversation-history">
+    {canContinueBefore&&<button type="button" ref={bindHistoryAction} aria-disabled={busy||!connected} onClick={()=>{if(!busy)scan('before');}}>继续查找</button>}
+    {showReturnLatest&&<button type="button" disabled={busy&&!paging||!connected} onClick={()=>scan('latest')}>返回最新</button>}
+   </div>}
    {historyNotice&&<div className="task-history-notice" role="status">{historyNotice} {failedRead.current&&<button type="button" ref={bindHistoryAction} disabled={busy||!connected} onClick={()=>{if(failedRead.current)scan(failedRead.current.mode,failedRead.current.target);}}>重试</button>}</div>}
    {paging&&!!messages.length&&<p className="task-history-notice" role="status">{reading==='before'?'正在读取更早消息…':'正在读取较新消息…'}</p>}
    {render({messages,artifacts:[...artifactMap.values()]},view,locate,task,refreshTask,onScroll,positionRows)}

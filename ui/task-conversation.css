@@ -4,7 +4,6 @@
 .task-conversation :is(.task-conversation-toolbar,.task-conversation-history,.task-history-notice,.task-conversation-info) button{background:transparent;color:var(--link);min-height:40px;padding:0 8px}
 .task-conversation button:hover:not(:disabled){background:var(--soft)}
 .task-conversation-history>button{white-space:nowrap}
-.task-conversation-history>span{padding-block:8px}
 .task-conversation .thread-viewport{padding:14px 20px;min-height:0;overflow-anchor:none}
 .task-conversation .composer-area{padding:0 12px 12px}
 .task-conversation-info{padding:18px 22px;overflow:auto;overflow-wrap:anywhere}
