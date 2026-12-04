@@ -47,7 +47,7 @@ const fixture=await composerFixture({
 let chrome;const checks=[];
 const markdown='# 合成回复\n\n**核对** [资料](https://example.com/hidden-target) 与 `x = 1`。\n\n| 项目 | 状态 |\n| --- | --- |\n| 核对 | 完成 |';
 const message=(id,role,text,status='completed')=>({id,role,text,status,threadId:'composer-review',requestId:'request-'+id,createdAt:1700000000000});
-const taskReply=(id,text,taskId)=>({...message(id,'assistant',text),taskSources:[{title:'合成事项',target:{taskId,version:1}}]});
+const taskReply=(id,text,taskId)=>({...message(id,'assistant',text),associatedTasks:[{title:'合成事项',taskId}]});
 const emptyWorker=id=>{
  const record=message(id,'assistant','');
  return {...record,audience:'internal',process:{id,messageId:id,threadId:record.threadId,sourceKind:'worker',sourceMessageIds:[],turnIds:['turn-'+id],state:'worked',status:'completed',revision:1,seq:1,items:[]}};
@@ -87,7 +87,7 @@ try{
  for(const width of [1440,390,320]){
   const initialMessages=structuredClone(messages);
   if(width===320)initialMessages.find(m=>m.id==='same-task').text='i';
-  fixture.reset({messages:initialMessages,features:{draftUpload:true,taskOverview:false,messageFavorites:true}});
+  fixture.reset({messages:initialMessages,features:{draftUpload:true,taskOverview:false,messageFavorites:true,taskConversation:1}});
   const page=await chrome.page(fixture.url,width);
   if(width===390)await page.command('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:5});
   const wait=predicate=>page.until('Boolean(('+String(predicate)+')())',10000);
@@ -426,7 +426,7 @@ try{
     await check('wheel scrolling does not reclassify the already mounted one-line message',()=>window.actionLayoutChanges===0);
     const replies=Array.from({length:100},(_,i)=>taskReply('group-'+i,'连续同事项回复 '+i,'virtual-task'));
     earlier=[...replies.slice(0,25),emptyWorker('history-gap')];
-    fixture.reset({messages:replies.slice(25),features:{draftUpload:true,taskOverview:false}});
+    fixture.reset({messages:replies.slice(25),features:{draftUpload:true,taskOverview:false,taskConversation:1}});
     await page.command('Page.reload');
     await wait(()=>!!document.querySelector('#message-group-99')&&document.querySelector('.scroll-latest')?.disabled);
     await check('virtualized rows keep the group even when their predecessor is not mounted',()=>{

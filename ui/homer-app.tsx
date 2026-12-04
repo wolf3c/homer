@@ -402,29 +402,10 @@ const ScheduleNavigationContext=createContext<((id:string,trigger:HTMLElement)=>
 const TaskPreviewNavigationContext=createContext<((id:string,trigger:HTMLElement)=>void)|undefined>(undefined);
 const TaskReceiptNavigationContext=createContext<((id:string,trigger:HTMLElement)=>void)|undefined>(undefined);
 const ProcessMessagesContext=createContext<ReadonlyMap<string,WebState['messages'][number]>>(new Map());
-function messageTaskTitles(message:WebState['messages'][number]|undefined){
-  const process=message?.process;
-  const titles=new Map<string,{title:string;taskId?:string}>();
-  for(const {title,target,previewVerified} of message?.taskSources??[]){
-    if(title&&!titles.has('task:'+target.taskId))titles.set('task:'+target.taskId,{title,taskId:previewVerified?target.taskId:undefined});
-  }
-  for(const item of process?.items??[]){
-    if(item.kind!=='workerEvent'||!item.event?.title)continue;
-    const delegated=item.event.eventKind==='delegated'&&item.event.bodySource==='description';
-    const received=process?.sourceKind==='worker'&&item.event.eventKind==='reply_received'&&item.event.sourceMessageId&&process.sourceMessageIds.includes(item.event.sourceMessageId);
-    if(!delegated&&!received)continue;
-    const key=item.event.taskId?'task:'+item.event.taskId:'event:'+item.eventKey;
-    if(!titles.has(key))titles.set(key,{title:item.event.title,taskId:message?.taskEventTargets?.[item.id]?.taskId});
-  }
-  return titles;
-}
 function singleReplyTask(message:WebState['messages'][number],hasBody:boolean){
   if(message.role!=='assistant'||!hasBody||message.taskSourceUnresolved||message.source||
      message.process?.sourceKind==='scheduled'||!['running','completed'].includes(message.status))return;
-  const titles=messageTaskTitles(message);
-  const [entry]=titles;
-  if(titles.size===1&&entry?.[0].startsWith('task:')&&
-     !message.taskSources?.some(({target})=>'task:'+target.taskId!==entry[0]))return entry;
+  if(message.associatedTasks?.length===1)return message.associatedTasks[0];
 }
 function replyPosition(message:WebState['messages'][number],hasBody:boolean){
   return {message,hasBody,task:singleReplyTask(message,hasBody)};
@@ -433,8 +414,8 @@ type ReplyPosition=ReturnType<typeof replyPosition>;
 function continuesReplyTask(previous:ReplyPosition|undefined,current:ReplyPosition,entryVisible:boolean,canOpenTask:boolean){
   if(previous?.message.status!=='completed'||previous.message.threadId!==current.message.threadId)return false;
   const task=current.task,prior=previous.task;
-  if(!task||!prior||prior[0]!==task[0]||prior[1].title!==task[1].title)return false;
-  if(canOpenTask&&task[1].taskId&&!entryVisible)return false;
+  if(!task||!prior||prior.taskId!==task.taskId||prior.title!==task.title)return false;
+  if(canOpenTask&&!entryVisible)return false;
   const day=new Date(previous.message.createdAt);
   return Number.isFinite(day.getTime())&&day.toDateString()===new Date(current.message.createdAt).toDateString();
 }
@@ -475,13 +456,10 @@ function AssistantMessage() {
   const messageFiles=files.filter(file=>file.messageId===original.id&&isStandaloneArtifact(file));
   const hasBubble=hasAssistantBubble(original,hasBody,messageFiles.length>0);
   const completed=!!process&&confirmedTerminal(process)&&process.status==='completed';
-  const titles=hasBubble||internal&&process.turnIds.length>0&&!completed ? messageTaskTitles(original) : undefined;
-  const taskTitle=titles&&(titles.size>0||internal)&&<div className="message-task-title">
-    {titles.size?[...titles].map(([key,{title,taskId}])=>taskId&&openTask
-      ? <button key={key} type="button" className="message-task-open" title={title}
-          onClick={event=>openTask(taskId,event.currentTarget)}><ListTodoIcon size={15} aria-hidden/><span>{title}</span></button>
-      : <span key={key} className="message-task-static" title={title}>{title}</span>)
-      : <span className="message-task-static" title="事项标题待确认">事项标题待确认</span>}
+  const titles=original.associatedTasks;
+  const taskTitle=openTask&&!!titles?.length&&(hasBubble||internal&&process.turnIds.length>0&&!completed)&&<div className="message-task-title">
+    {titles.map(({taskId,title})=><button key={taskId} type="button" className="message-task-open" title={title}
+      onClick={event=>openTask(taskId,event.currentTarget)}><ListTodoIcon size={15} aria-hidden/><span>{title}</span></button>)}
   </div>;
   const receipts=[
     ...(original?.createdTasks??[]).map(({taskId,title})=>({key:taskId,kind:'task' as const,status:'已新建',title,targetId:taskId})),
@@ -2903,7 +2881,7 @@ function HomerApp() {
       const current=replyPosition(message,row.content.some(part=>isAnswerPart(part,presentation)));
       const continuesTask=continuesReplyTask(previous,current,entryVisible,canOpenTask);
       if(!emptyWorkerProcess(current,metadata.inactiveInteractions as WebState['inactiveInteractions'],messagesWithFiles.has(row.id))){
-        if(!continuesTask)entryVisible=canOpenTask&&!!current.task?.[1].taskId;
+        if(!continuesTask)entryVisible=canOpenTask&&!!current.task;
         previous=current;
       }
       return [{id:row.id,index,continuesTask}];

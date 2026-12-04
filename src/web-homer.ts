@@ -10,6 +10,27 @@ import {activityOutcomes,publicActivityName} from './activity-facts.js';
 import {hasMessageBody} from './message-quote.js';
 import type {WebHistoryPages} from './web-history-pages.js';
 import type {DisplayMessage,TaskMessageSource} from './conversation-projection.js';
+import {taskName} from './task-presentation.js';
+
+function withAssociatedTasks(db:DatabaseSync,messages:DisplayMessage[],threadId:string):DisplayMessage[]{
+ const ids=[...new Set(messages.filter(m=>m.role==='assistant'&&m.threadId===threadId&&m.revokedAt==null&&m.status!=='cancelled').map(m=>m.id))];
+ if(!ids.length)return messages;
+ const rows=db.prepare(`SELECT r.messageId,r.taskId,t.title,v.goal FROM json_each(?) page
+   CROSS JOIN conversation_message_tasks r ON r.messageId=page.value
+   JOIN tasks t ON t.id=r.taskId
+   JOIN task_versions v ON v.taskId=t.id AND v.version=t.headVersion
+   ORDER BY r.rowid`).all(JSON.stringify(ids)) as {messageId:string;taskId:string;title:string|null;goal:string}[];
+ const byMessage=new Map<string,NonNullable<DisplayMessage['associatedTasks']>>();
+ for(const {messageId,taskId,...task} of rows){
+  if(!/^[\w:-]{1,100}$/.test(taskId))continue;
+  const tasks=byMessage.get(messageId)??[];
+  tasks.push({taskId,title:taskName(task).text});byMessage.set(messageId,tasks);
+ }
+ return messages.map(message=>{
+  const tasks=byMessage.get(message.id);
+  return tasks?{...message,associatedTasks:tasks}:message;
+ });
+}
 
 export function withCreatedTasks(db:DatabaseSync,messages:readonly DisplayMessage[],threadId:string):DisplayMessage[]{
  const candidates=messages.flatMap(message=>{
@@ -607,7 +628,8 @@ export function homerWebBridge(app: Homer,{draftUpload=true}:{draftUpload?:boole
     ...(message.source?.attachments?{source:{...message.source,media:message.source.attachments.map(ref=>app.media.view(ref))}}:{})});
   const mainMessages=(messages:DisplayMessage[],thread:string)=>{
     const db=app.store.db;
-    return withInteractionResponses(db,addReceipts(withFollowupTaskSources(db,withTaskSources(db,messages,thread),thread),thread),thread);
+    const projected=withInteractionResponses(db,addReceipts(withFollowupTaskSources(db,withTaskSources(db,messages,thread),thread),thread),thread);
+    return withAssociatedTasks(db,projected,thread);
   };
   const favoriteScope=({threadId,readEpoch}:WebSendScope)=>{
     epoch(readEpoch);

@@ -25,7 +25,7 @@ const chrome=await openBrowser(dest,{mockKeychain:true});
 
 try{
   for(const [width,height,touch] of [[805,826,false],[390,650,true]]){
-    fixture.reset({messages,features:touch?{queueDispatch:1,queueSources:1}:{},queueDispatch:emptyQueue,...running});
+    fixture.reset({messages,features:{taskConversation:1,...(touch?{queueDispatch:1,queueSources:1}:{})},queueDispatch:emptyQueue,...running});
     const context=await chrome.browser.newContext({viewport:{width,height},isMobile:touch,hasTouch:touch});
     const page=await context.newPage();
     let dispatch=emptyQueue;
@@ -138,7 +138,7 @@ try{
     const id='archive-receipt',title='聊天回复事项标题缺失调查';
     const activity={processId:id,source:'internal',stage:'native',turnId:'archive-turn'};
     const process={id,messageId:id,threadId,sourceKind:'worker',sourceMessageIds:['archive-notice'],turnIds:[activity.turnId],state:'working',status:'running',revision:1,seq:1,items:[]};
-    const receipt={...message(id,'assistant',''),status:'running',process,taskSources:[{title,target:{taskId:'archived-task',version:1}}]};
+    const receipt={...message(id,'assistant',''),status:'running',process,associatedTasks:[{title,taskId:'archived-task'}]};
     fixture.update({messages:[...messages,receipt],mainActivity:activity});
     const receiptRow=page.locator('#message-'+id),bubble=receiptRow.locator('.assistant-message-bubble');
     await down();

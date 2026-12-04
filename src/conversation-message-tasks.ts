@@ -170,8 +170,9 @@ export function inheritRequestTaskRelations(db: DatabaseSync, messageId: string,
 export function recordConfirmedUserTaskRelations(db: DatabaseSync, operationId?: string, repair=false) {
  const filter = operationId ? 'AND o.id=?' : '';
  db.prepare(`WITH confirmed AS MATERIALIZED (
-   SELECT t.id AS taskId,u.id AS userId,c.threadId,c.replyId,input.id AS inputId,
-     json_extract(o.detailsJson,'$.turnId') AS turnId,
+   SELECT t.id AS taskId,u.id AS userId,c.threadId,c.requestId,c.replyId,input.id AS inputId,
+     CASE WHEN o.kind='worker_steer' THEN coalesce(json_extract(o.detailsJson,'$.mainTurnId'),json_extract(o.detailsJson,'$.turnId'))
+       ELSE json_extract(o.detailsJson,'$.turnId') END AS turnId,
      json_extract(o.detailsJson,'$.mainProcessId') AS processId
    FROM operations o
    JOIN agent_messages input ON input.id=json_extract(o.detailsJson,'$.inputMessageId')
@@ -180,7 +181,8 @@ export function recordConfirmedUserTaskRelations(db: DatabaseSync, operationId?:
    JOIN conversation_inputs c ON c.requestId=json_extract(input.payloadJson,'$.requestId')
      AND c.requestId=json_extract(o.detailsJson,'$.sourceRequestId')
      AND c.threadId=(SELECT value FROM meta WHERE key='mainThread')
-     AND (o.kind='worker_steer' OR c.threadId=json_extract(o.detailsJson,'$.threadId'))
+     AND (o.kind='worker_steer' AND (json_extract(o.detailsJson,'$.mainThreadId') IS NULL OR c.threadId=json_extract(o.detailsJson,'$.mainThreadId'))
+       OR o.kind!='worker_steer' AND c.threadId=json_extract(o.detailsJson,'$.threadId'))
    JOIN operations accepted ON accepted.id=input.operationKey AND accepted.kind='user_accept'
      AND accepted.state='confirmed' AND accepted.actorAgentId=input.senderAgentId AND accepted.scopeId=c.requestId
      AND json_extract(accepted.responseJson,'$.messageId')=input.id AND json_extract(accepted.responseJson,'$.replyId')=c.replyId
@@ -192,7 +194,10 @@ export function recordConfirmedUserTaskRelations(db: DatabaseSync, operationId?:
        OR o.kind='worker_message' AND json_extract(o.responseJson,'$.state')='queued')
      ${filter}
  ), owners AS MATERIALIZED (
-   SELECT c.taskId,c.replyId,c.threadId,h.id AS messageId,json_extract(n.value,'$.id') AS nodeId
+   SELECT c.taskId,c.replyId,c.threadId,h.id AS messageId,json_extract(n.value,'$.id') AS nodeId,
+     (json_extract(n.value,'$.replyPolicy')='explicitFinal' OR json_type(n.value,'$.final')='object'
+       OR EXISTS(SELECT 1 FROM json_each(n.value,'$.items') item
+         WHERE json_extract(item.value,'$.kind')='commentary' AND json_extract(item.value,'$.phase')='final_answer')) AS hidesReply
    FROM confirmed c
    JOIN meta n ON n.key GLOB 'publicMainNode:v1:*'
      AND (c.processId IS NULL OR n.key='publicMainNode:v1:'||c.processId)
@@ -206,6 +211,15 @@ export function recordConfirmedUserTaskRelations(db: DatabaseSync, operationId?:
  ), roots(taskId,messageId) AS (
  SELECT taskId,userId FROM confirmed
  UNION SELECT taskId,messageId FROM owners
+ UNION SELECT c.taskId,m.id FROM confirmed c
+   JOIN conversation_messages m ON m.id IN (c.replyId,'input-outcome:'||c.replyId) AND m.threadId=c.threadId
+     AND m.requestId=c.requestId AND m.role='assistant' AND m.audience='user' AND m.revokedAt IS NULL
+     AND m.status IN ('completed','failed','interrupted') AND m.operationKey IS NULL
+     AND (m.id!=c.replyId OR NOT EXISTS(SELECT 1 FROM conversation_messages outcome
+        WHERE outcome.id='input-outcome:'||c.replyId AND outcome.threadId=c.threadId AND outcome.requestId=c.requestId
+          AND outcome.role='assistant' AND outcome.audience='user' AND outcome.revokedAt IS NULL))
+     AND (m.id!=c.replyId OR NOT EXISTS(SELECT 1 FROM owners p WHERE p.taskId=c.taskId AND p.threadId=c.threadId
+        AND p.replyId=c.replyId AND p.hidesReply))
  UNION SELECT p.taskId,m.id FROM owners p
    JOIN conversation_messages m ON m.id=p.replyId AND m.threadId=p.threadId AND m.role='assistant'
    JOIN operations o ON o.id=m.operationKey AND o.operationId=p.nodeId AND o.kind='request_final'

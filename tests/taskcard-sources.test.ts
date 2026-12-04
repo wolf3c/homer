@@ -521,3 +521,91 @@ test('legacy Worker answers with verified receipts are backfilled into normal ta
   assert.equal(exact.messages.find(message=>message.id===messageId)?.text,'Public legacy answer');
  }finally{f.close();}
 });
+
+test('main and favorites read confirmed message membership and invalidate only affected favorites',async()=>{
+ const f=chatFixture();try{
+  const {db}=f.store,threadId=f.actor.threadId!,readEpoch='membership';
+  const a=f.tasks.createTask(f.actor,{operationId:'first',title:'同名事项',goal:'first'}).taskId;
+  const b=f.tasks.createTask(f.actor,{operationId:'second',title:'同名事项',goal:'second'}).taskId;
+  const interactions=new WorkerInteractions(db),processes=new MainProcessHistory(db),reader=new WebHistoryPages(f.history,processes,f.inputs);
+  const bridge=homerWebBridge({...f,interactions,webReadEpoch:readEpoch,webHistoryPages:()=>reader,
+   finalAttachmentDestinations:()=>[],registerWebSurface(){}} as unknown as Homer);
+  const input=f.source('membership'),turn='turn:membership',id='public-node';
+  processes.start({id,threadId,sourceKind:'user',sourceMessageIds:[input.messageId],messageId:id,replyMessageId:input.replyId},turn);
+  f.history.record(id,threadId,'','running',null,'internal');
+  processes.agent(id,{turnId:turn,itemId:'answer',phase:'final_answer',text:'Public answer',completed:true});
+  processes.finish(id,'completed','membership-terminal');
+  f.history.finish(id,'Public answer','completed');
+  const read=async()=> (await bridge.history!.page({readEpoch,request:{around:id,limit:1}})).messages.find(m=>m.id===id);
+  const scope={threadId,readEpoch};
+  const favorite=async()=> (await bridge.favorites!.page(scope)).items.find(m=>m.messageId===id)?.message;
+  assert.equal((await read())?.id,id);
+  assert.equal((await read())?.associatedTasks,undefined);
+  assert.equal(db.prepare('SELECT 1 FROM conversation_message_tasks WHERE messageId=?').get(id),undefined);
+  await bridge.favorites!.set({...scope,messageId:id,favorite:true});
+  const userId=f.history.inputs(threadId,['membership']).get('membership')!.id;
+  await bridge.favorites!.set({...scope,messageId:userId,favorite:true});
+  const revision=reader.favoriteVisibilityRevision,member=db.prepare('INSERT INTO conversation_message_tasks VALUES(?,?,NULL)');
+  member.run(a,input.replyId);member.run(b,userId);
+  assert.equal(reader.favoriteVisibilityRevision,revision);
+  member.run(a,id);member.run(b,id);
+  assert.equal(reader.favoriteVisibilityRevision,revision+2);
+  const expected=[{taskId:a,title:'同名事项'},{taskId:b,title:'同名事项'}];
+  const byId=(rows:typeof expected)=>rows?.slice().sort((a,b)=>a.taskId.localeCompare(b.taskId));
+  assert.deepEqual(byId((await read())!.associatedTasks!),byId(expected));
+  assert.deepEqual(byId((await favorite())!.associatedTasks!),byId(expected));
+  const renamed='macOS / Windows 安装检查';
+  db.prepare('UPDATE tasks SET title=? WHERE id=?').run(renamed,a);
+  assert.equal(reader.favoriteVisibilityRevision,revision+3);
+  assert.deepEqual((await favorite())?.associatedTasks?.find(m=>m.taskId===a),{taskId:a,title:renamed});
+  db.prepare('DELETE FROM conversation_message_tasks WHERE taskId=? AND messageId=?').run(b,id);
+  assert.equal(reader.favoriteVisibilityRevision,revision+4);
+  assert.deepEqual((await favorite())?.associatedTasks,[{taskId:a,title:renamed}]);
+  member.run('missing-task',id);
+  assert.deepEqual((await read())?.associatedTasks,[{taskId:a,title:renamed}]);
+  assert.deepEqual((await favorite())?.associatedTasks,[{taskId:a,title:renamed}]);
+  f.history.record('private-thread-message','other-thread','Private');
+  member.run(a,'private-thread-message');
+  await assert.rejects(()=>bridge.history!.page({readEpoch,request:{around:'private-thread-message',limit:1}}),/history_message_not_found/);
+  await assert.rejects(()=>bridge.favorites!.page({...scope,threadId:'other-thread'}),/favorite_scope_changed/);
+  db.prepare('UPDATE tasks SET title=? WHERE id=?').run('\t\u00a0',a);
+  const beforeGoal=reader.favoriteVisibilityRevision;
+  f.tasks.updateTask(f.actor,{operationId:'change-current-goal',taskId:a,expectedRevision:1,patch:{goal:'New fallback title'}});
+  assert.equal(reader.favoriteVisibilityRevision,beforeGoal+1);
+  assert.deepEqual((await favorite())?.associatedTasks,[{taskId:a,title:'New fallback title'}]);
+ }finally{f.close();}
+});
+
+for(const kind of ['outcome','reserved','native','published'])test(`late confirmed worker steer associates the actual ${kind} reply`,()=>{
+ const f=chatFixture();try{
+  const task=f.create(),worker=f.tasks.workerOpen(f.actor,{operationId:'open-late',taskId:task.taskId}),run=f.start(worker.workerId);
+  const input=f.source('late'),actor={...f.actor,inputMessageId:input.messageId,sourceRequestId:'late',turnId:'turn:late'};
+  const owner='late-process',threadId=actor.threadId!;
+  if(kind==='native'||kind==='published'){
+   const processes=new MainProcessHistory(f.store.db);
+   processes.start({id:owner,threadId,sourceKind:'user',sourceMessageIds:[input.messageId],messageId:owner,replyMessageId:input.replyId,replyPolicy:'explicitFinal'},actor.turnId!);
+   f.history.record(owner,threadId,'','running',null,'internal');
+   processes.agent(owner,{turnId:actor.turnId!,itemId:'answer',phase:'final_answer',text:'Outcome',completed:true});
+   processes.finish(owner,'completed','late-terminal');
+   assert.equal(f.history.finish(owner,'Outcome','completed'),true);
+  }
+  const receipt=f.tasks.workerMessage(actor,{operationId:'late-steer',workerId:worker.workerId,text:'Continue'});
+  assert.equal(receipt.route,'steer');
+  const id=kind==='outcome'?'input-outcome:'+input.replyId:kind==='native'?owner:input.replyId;
+  if(kind==='published'){
+   const key='request-final:'+input.replyId;
+   assert.equal(f.history.finish(input.replyId,'Published','completed',undefined,{operationKey:key,taskId:null,taskVersion:null}),true);
+   f.store.db.prepare("INSERT INTO operations VALUES(?,'host','user-messages',?,'request_final','fixture','confirmed',?,?,0)")
+    .run(key,owner,JSON.stringify({requestId:'late',inputMessageId:input.messageId,turnId:actor.turnId}),JSON.stringify({messageId:input.replyId}));
+  }else{
+   assert.equal(f.history.finish(input.replyId,'Outcome','completed'),true);
+   if(kind==='outcome')f.history.record(id,threadId,'Outcome','completed','late');
+  }
+  f.tasks.markSteer(receipt.operationKey,'dispatching');
+  const membership=f.store.db.prepare('SELECT taskId FROM conversation_message_tasks WHERE messageId=?');
+  assert.equal(membership.get(id),undefined);
+  f.tasks.markSteer(receipt.operationKey,'received');
+  assert.equal(membership.get(id)?.taskId,run.taskId);
+  if(kind==='outcome'||kind==='native')assert.equal(membership.get(input.replyId),undefined);
+ }finally{f.close();}
+});

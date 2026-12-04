@@ -9,6 +9,7 @@ import {readTaskReference} from '../src/task-overview.js';
 
 const chrome=await isolatedChrome(resolve(process.env.HOMER_BROWSER_EVIDENCE),{mockKeychain:true});
 const favoritesOnly=process.env.HOMER_TASK_FAVORITES_ONLY==='1';
+const associationsOnly=process.env.HOMER_TASK_ASSOCIATIONS_ONLY==='1';
 let checks=0;
 const check=(value,label)=>{assert.ok(value,label);checks++;};
 try{
@@ -116,7 +117,7 @@ try{
    };
    const archivedTitle='归档事项'+ '合成标题用于检查窄屏换行'.repeat(4);
    const c=create(archivedTitle,'request-2');
-   const secondTitleTaskName='合成多标题第二事项';
+   const secondTitleTaskName='合成多标题第二事项'+ '用于检查窄屏和桌面标题省略'.repeat(4);
    const secondTitleTask=create(secondTitleTaskName,'request-3');
    db.prepare("UPDATE tasks SET historyState='archived',state='paused' WHERE id=?").run(c);
    const publish=(body,taskId)=>f.attach(body,[],{taskId,taskVersion:1}).messageId;
@@ -130,11 +131,8 @@ try{
    const continuation=publish('连续事项入口 A',a);
    const messageC=publish('历史归档事项入口',c);
    const starredReceipt=favoritesOnly?publish('收藏中的事项回执',a):undefined;
-   const addTitles=messages=>messages.map(message=>message.id===messageC?{...message,taskSources:[
-    {title:archivedTitle,target:{taskId:c,version:1},previewVerified:true},
-    {title:archivedTitle,target:{taskId:secondTitleTask,version:1},previewVerified:true},
-    {title:'证据不足的历史事项标题'.repeat(6),target:{taskId:'legacy',version:1}},
-   ]}:message.id==='node-9'?{...message,receipts:[{key:'legacy-update',kind:'task',status:'已更新',title:'旧历史事项更新',targetId:a}]}:message.id===staticReply?{...message,taskSources:[{title:'合成事项 A',target:{taskId:a,version:1}}]}:message);
+   db.prepare('INSERT INTO conversation_message_tasks(taskId,messageId) VALUES(?,?)').run(secondTitleTask,messageC);
+   const addTitles=messages=>messages.map(message=>message.id==='node-9'?{...message,receipts:[{key:'legacy-update',kind:'task',status:'已更新',title:'旧历史事项更新',targetId:a}]}:message.id===staticReply?{...message,taskSources:[{title:'合成事项 A',target:{taskId:a,version:1}}]}:message);
    const stateWithTasks=f.bridge.history.state;
    let taskNavigation=true;
    f.bridge.history.state=async()=>{
@@ -227,8 +225,15 @@ try{
     const favoriteTab='#canvas-panel [role=tab][aria-label="收藏"]';
     const favoriteTitle=id=>'#favorite-message-'+id+' .message-task-open';
     await click('.conversation-header button[aria-label="收藏"]');
-    await exists('#favorite-message-'+staticReply+' .message-task-static');
-    check(!await text(favoriteTitle(staticReply)),'unverified favorite title remains static');
+    await exists('#favorite-message-'+staticReply);
+    check(!await text('#favorite-message-'+staticReply+' .message-task-title'),'favorite without a relationship omits its task heading');
+    db.prepare('INSERT INTO conversation_message_tasks(taskId,messageId) VALUES(?,?)').run(b,staticReply);
+    f.server.publish();
+    await exists(favoriteTitle(staticReply));
+    check(await text(favoriteTitle(staticReply))==='合成事项 B','open favorites refresh a newly confirmed relationship');
+    db.prepare('DELETE FROM conversation_message_tasks WHERE taskId=? AND messageId=?').run(b,staticReply);
+    f.server.publish();
+    await page.until(`!!document.querySelector(${JSON.stringify('#favorite-message-'+staticReply)})&&!document.querySelector(${JSON.stringify(favoriteTitle(staticReply))})`,7000);
     check((await text('.favorite-revoked')).includes('原消息已撤回'),'revoked favorite remains a placeholder');
     check(await text(favoriteTitle(messageA))==='合成事项 A','verified current favorite title is a button');
     await focus(favoriteTitle(messageA));
@@ -268,7 +273,7 @@ try{
     await click('.conversation-header button[aria-label="收藏"]');
     taskNavigation=false;
     f.server.publish();
-    await exists('#favorite-message-'+messageA+' .message-task-static');
+    await page.until(`!!document.querySelector(${JSON.stringify('#favorite-message-'+starredReceipt+' .message-created-tasks')})&&!document.querySelector(${JSON.stringify('#favorite-message-'+messageA+' .message-task-title, #favorite-message-'+starredReceipt+' .message-created-tasks button')})`,7000);
     check(!await text(favoriteTitle(messageA))&&!await text('#favorite-message-'+starredReceipt+' .message-created-tasks button'),'feature off removes favorite task navigation');
     check(!page.errors.length,'favorite navigation has no browser errors');
     continue;
@@ -501,9 +506,10 @@ try{
      !(await text('[aria-label="编辑引用 1"]'))?.includes(createdTitle),'copy and quote keep only the two answer fragments');
     await click('[aria-label="删除引用 1"]');
    }
-   await exists('#message-'+staticReply+' .message-task-static');
+   await exists('#message-'+staticReply);
+   check(!await text('#message-'+staticReply+' .message-task-title'),'a legacy source alone cannot create a message task heading');
    await exists(title(messageA));
-   check(await page.evaluate(`getComputedStyle(document.querySelector(${JSON.stringify(title(messageA))})).visibility==='visible'`),'a static title across an empty Worker row leaves the first verified task entrance visible');
+   check(await page.evaluate(`getComputedStyle(document.querySelector(${JSON.stringify(title(messageA))})).visibility==='visible'`),'an unbound reply before an empty Worker row leaves the first task entrance visible');
    await exists('#message-'+silentProcess);
    await exists(title(continuation));
    check(await page.evaluate(`getComputedStyle(document.querySelector(${JSON.stringify(title(continuation))})).visibility==='hidden'`),'folded title skips keyboard and pointer');
@@ -520,12 +526,12 @@ try{
    await focused(title(messageA));
    await page.screenshot('continuous-task-title-'+width+'.png');
    const secondTitle='#message-'+messageC+' .message-task-open:nth-child(2)';
-   const checkTitles=async (selector,buttonCount)=>{
+   const checkTitles=async selector=>{
     check(await page.evaluate(`(()=>{
      const row=document.querySelector(${JSON.stringify(selector)}),group=row.querySelector('.message-task-title');
      const bubble=row.querySelector('.assistant-message-bubble').getBoundingClientRect();
      const titles=Array.from(group.children);
-     return titles.length===3&&group.querySelectorAll('button').length===${buttonCount}&&
+     return titles.length===2&&group.querySelectorAll('button').length===2&&
       titles.every((title,i)=>{
        const box=title.getBoundingClientRect(),label=title.querySelector('span')??title;
        return Math.abs(box.left-bubble.left)<1&&box.right<=bubble.right+1&&
@@ -533,9 +539,9 @@ try{
         getComputedStyle(label).textOverflow==='ellipsis'&&label.scrollWidth>label.clientWidth&&
         label.textContent===title.title;
       });
-    })()`),'three independently truncated titles share the actual bubble width');
+    })()`),'two independently truncated titles share the actual bubble width');
    };
-   await checkTitles('#message-'+messageC,2);
+   await checkTitles('#message-'+messageC);
    check(await page.evaluate(`(()=>{
     const first=document.querySelector(${JSON.stringify(title(messageC))}),second=first.nextElementSibling;
     const style=getComputedStyle(first.querySelector('span'));
@@ -594,6 +600,7 @@ try{
    check(await page.evaluate(()=>document.querySelectorAll('#canvas-panel [role=tab]').length===2),'an archived message opens its own task tab');
    check(await page.evaluate(()=>document.documentElement.scrollWidth===innerWidth),'long archived title fits the viewport');
    await page.screenshot('message-task-preview-'+width+'.png');
+   if(associationsOnly)continue;
    if(width===1440){
     for(const next of [700,699,700]){
      await page.command('Emulation.setDeviceMetricsOverride',{width:next,height:900,deviceScaleFactor:1,mobile:false});
@@ -607,7 +614,7 @@ try{
    const original=taskReader(c)+' #task-message-'+messageC+' .message-actions button[aria-label="在主对话查看"]';
    const bubble='#message-'+messageC+' .assistant-message-bubble';
    await exists(original);
-   await checkTitles(taskReader(c)+' #task-message-'+messageC,0);
+   check(!await text(taskReader(c)+' #task-message-'+messageC+' .message-task-title'),'task history keeps its own heading and origin action');
    await page.screenshot('message-task-titles-preview-'+width+'.png');
    check(await page.evaluate(`Array.from(document.querySelector(${JSON.stringify(original)}).parentElement.querySelectorAll('button'),button=>button.getAttribute('aria-label')).join(',')==='引用,复制,在主对话查看'`),'the original action sits beside quote and copy');
    await focus(original);

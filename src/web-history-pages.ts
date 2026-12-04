@@ -137,6 +137,21 @@ export class WebHistoryPages{
    if(!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table))continue;
    for(const event of ['INSERT','UPDATE','DELETE'])execute(`CREATE TEMP TRIGGER IF NOT EXISTS web_revision_${table}_${event.toLowerCase()} AFTER ${event} ON main.${table} BEGIN UPDATE web_read_revision SET revision=revision+1;END;`);
   }
+  for(const event of ['INSERT','DELETE']){
+   const ref=event==='DELETE'?'old':'new';
+   execute(`CREATE TEMP TRIGGER IF NOT EXISTS web_favorite_membership_${event.toLowerCase()} AFTER ${event} ON main.conversation_message_tasks
+    WHEN EXISTS(SELECT 1 FROM conversation_favorites f JOIN conversation_messages m ON m.id=f.messageId
+      WHERE f.messageId=${ref}.messageId AND m.role='assistant' AND m.revokedAt IS NULL)
+    BEGIN UPDATE web_read_revision SET favoriteVisibilityRevision=favoriteVisibilityRevision+1; END;`);
+  }
+  // Match the whitespace trimmed by taskName when it falls back to the current goal.
+  const titleWhitespace="char(9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288,65279)";
+  execute(`CREATE TEMP TRIGGER IF NOT EXISTS web_favorite_task_title AFTER UPDATE OF title,headVersion ON main.tasks
+   WHEN (old.title IS NOT new.title OR nullif(trim(new.title,${titleWhitespace}),'') IS NULL AND old.headVersion IS NOT new.headVersion)
+   AND EXISTS(SELECT 1 FROM conversation_message_tasks r
+     JOIN conversation_favorites f ON f.messageId=r.messageId JOIN conversation_messages m ON m.id=f.messageId
+     WHERE r.taskId=new.id AND m.role='assistant' AND m.revokedAt IS NULL)
+   BEGIN UPDATE web_read_revision SET favoriteVisibilityRevision=favoriteVisibilityRevision+1; END;`);
   for(const event of ['INSERT','UPDATE','DELETE']){
    const ref=event==='DELETE'?'old':'new';
    execute(`CREATE TEMP TRIGGER IF NOT EXISTS web_schedule_receipt_${event.toLowerCase()} AFTER ${event} ON main.operations

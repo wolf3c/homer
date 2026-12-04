@@ -178,8 +178,7 @@ html[data-theme-pending] #homer-root{visibility:hidden}
 .message-schedule-title,.message-task-title{max-width:var(--message-bubble-width,100%)}
 :is(.schedule-source,.message-task-open){display:flex;align-items:center;gap:7px;width:fit-content;max-width:100%;min-width:0;line-height:inherit}
 :is(.schedule-source,.message-task-open)>svg{flex:none}
-:is(.schedule-source,.message-task-open)>span,.message-task-static{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.message-task-static{display:block;width:fit-content;max-width:100%}
+:is(.schedule-source,.message-task-open)>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 button.schedule-source,.message-task-open{position:relative;padding:0;border-radius:3px;background:transparent;color:var(--link);text-align:left}
 button.schedule-source>span{text-decoration:underline;text-underline-offset:3px}
 .message-task-open:focus-visible{outline:2px solid var(--link);outline-offset:2px}
