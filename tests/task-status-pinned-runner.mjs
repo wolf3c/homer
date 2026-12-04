@@ -5,12 +5,12 @@ import {createInterface} from 'node:readline';
 import {mkdir,writeFile} from 'node:fs/promises';
 import {resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import pinned,{pinnedData,pinnedConnection,pinnedPerformance,pinnedOrdering} from './task-status-pinned.browser.mjs';
+import pinned,{pinnedData,pinnedConnection,pinnedPerformance,pinnedOrdering,pinnedPreviewLayout} from './task-status-pinned.browser.mjs';
 import flat from './task-status-flat.browser.mjs';
 
 const root=fileURLToPath(new URL('../',import.meta.url));
 const destination=resolve(root,process.env.HOMER_BROWSER_EVIDENCE??'.codex/scratch/work-status-pinned-summary-20261024');
-const cases=[['ordering',pinnedOrdering],['pinned',pinned],['data',pinnedData],['connection',pinnedConnection],['performance',pinnedPerformance],['flat',flat]];
+const cases=[['ordering',pinnedOrdering],['pinned',pinned],['layout',pinnedPreviewLayout],['data',pinnedData],['connection',pinnedConnection],['performance',pinnedPerformance],['flat',flat]];
 const selected=process.argv.slice(2);
 if(selected.some(name=>!cases.some(([key])=>key===name)))throw Error('unknown_task_status_case');
 const {chromium}=await import(process.env.HOMER_PLAYWRIGHT_MODULE??'playwright-core');
@@ -39,8 +39,8 @@ try{
    const address=new URL(route.request().url()),method=route.request().method();
    if(address.origin!==origin){evidence.blocked.push(address.origin);return route.abort();}
    // These POST endpoints are bounded read-only queries in web-server.ts.
-   const historyRead=method==='POST'&&['page','interactions','queue','process','resolve','receipts'].some(name=>address.pathname==='/api/history/'+name);
-   if(method!=='GET'&&!historyRead){evidence.writes.push({path:address.pathname,method});return route.abort();}
+   const read=method==='POST'&&(address.pathname==='/api/favorites/status'||['page','interactions','queue','process','resolve','receipts'].some(name=>address.pathname==='/api/history/'+name));
+   if(method!=='GET'&&!read){evidence.writes.push({path:address.pathname,method});return route.abort();}
    return route.continue();
   });
   await page.goto(info.url);console.log('START '+name);

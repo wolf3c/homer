@@ -1,4 +1,4 @@
-import {useEffect,useId,useLayoutEffect,useMemo,useRef,useState} from 'react';
+import {useEffect,useEffectEvent,useId,useLayoutEffect,useMemo,useRef,useState} from 'react';
 import {ArchiveIcon,ListTodoIcon,ChevronRightIcon,BotIcon,MessageCirclePlus} from 'lucide-react';
 import {Collapsible} from '@base-ui/react/collapsible';
 import type {TaskArchiveRequestReceipt,WebState} from '../src/web-contract';
@@ -298,16 +298,26 @@ function TaskList({activeTaskId,connected,refreshKey,running,onReference,onOpen,
   </div></>}
  </div>;
 }
-export function TaskStatusPopover({state,activeTaskId,connected,refreshKey,asideContainer,wide,pinned,onPinnedChange,previewModal,onBeforeLayoutChange,onReference,onOpen,location,onLocated}:Omit<ListProps,'running'|'onReference'> & {state:WebState;asideContainer:HTMLElement|null;wide:boolean;pinned:boolean;onPinnedChange:(open:boolean)=>void;previewModal:boolean;onBeforeLayoutChange:()=>void;onReference?:(value:TaskReference)=>boolean}){
+export function TaskStatusPopover({state,activeTaskId,connected,refreshKey,asideContainer,wide,collisionBoundary,pinned,onPinnedChange,previewModal,onBeforeLayoutChange,onReference,onOpen,location,onLocated}:Omit<ListProps,'running'|'onReference'> & {state:WebState;asideContainer:HTMLElement|null;wide:boolean;collisionBoundary?:Element;pinned:boolean;onPinnedChange:(open:boolean)=>void;previewModal:boolean;onBeforeLayoutChange:()=>void;onReference?:(value:TaskReference)=>boolean}){
  const [popupOpen,setPopupOpen]=useState(false);
  const open=wide?pinned:popupOpen&&!previewModal;
  const focusComposer=useRef(false);
+ const presentedLocation=useRef<TaskLocation|undefined>(undefined);
  useLayoutEffect(()=>{if(wide||previewModal)setPopupOpen(false);},[wide,previewModal]);
  useLayoutEffect(()=>{setPopupOpen(false);},[state.threadId,state.history?.readEpoch]);
  const scopedLocation=location?.threadId===state.threadId&&location.readEpoch===state.history?.readEpoch?location:undefined;
  const clearLocation=()=>{if(scopedLocation)onLocated?.();};
  const togglePinned=()=>{onBeforeLayoutChange();if(pinned)clearLocation();onPinnedChange(!pinned);};
- useLayoutEffect(()=>{if(scopedLocation){if(wide)onPinnedChange(true);else if(!previewModal)setPopupOpen(true);}},[scopedLocation,wide,previewModal,onPinnedChange]);
+ const presentLocation=useEffectEvent(()=>{
+  if(previewModal)return;
+  if(scopedLocation){
+   if(!wide)setPopupOpen(true);
+   else if(scopedLocation!==presentedLocation.current)onPinnedChange(true);
+   else if(!pinned)onLocated?.();
+  }
+  presentedLocation.current=scopedLocation;
+ });
+ useLayoutEffect(()=>{presentLocation();},[scopedLocation,wide,previewModal]);
  const running=useMemo(()=>state.runningTaskIds&&new Set(state.runningTaskIds),[state.runningTaskIds]);
  const count=connected?running?.size:undefined;
  const title=count===undefined?(running?'工作状态，运行数量待核实':'工作状态'):count?'工作状态，'+count+' 项事项运行中':'工作状态，无运行中事项';
@@ -327,6 +337,7 @@ export function TaskStatusPopover({state,activeTaskId,connected,refreshKey,aside
   </button>
   </PopoverTrigger>
   {!wide&&<PopoverContent id="task-status-panel" className="homer-task-status status-popover w-[min(24rem,calc(100vw-2rem))] rounded-2xl p-3 shadow-none motion-reduce:animate-none" align="end" side="bottom" sideOffset={12} collisionPadding={12}
+   collisionBoundary={collisionBoundary} style={collisionBoundary?{maxWidth:'var(--radix-popover-content-available-width)'}:undefined}
    aria-label="工作状态卡片" aria-describedby={undefined} onEscapeKeyDown={event=>event.stopPropagation()} onCloseAutoFocus={event=>{if(focusComposer.current||previewModal){focusComposer.current=false;event.preventDefault();}}}>{content}</PopoverContent>}
  </Popover></div>
  {wide&&pinned&&asideContainer&&createPortal(<aside id="task-status-panel" className="homer-task-status status-aside" aria-label="工作状态卡片">{content}</aside>,asideContainer)}</>;

@@ -132,31 +132,6 @@ export default async function pinnedStatus(page,{destination}={}){
   await page.keyboard.press('Escape');await panel.waitFor({state:'hidden'});
   ok(await trigger.evaluate(el=>document.activeElement===el),width+'px Esc 回到入口');
  }
- await page.setViewportSize({width:700,height:800});await panel.waitFor();
- ok(await panel.evaluate(el=>el.getBoundingClientRect().width===300),'700px 工作状态固定300px');
- await page.getByRole('button',{name:'预览',exact:true}).click();
- const canvas=page.locator('#canvas-panel'),separator=page.locator('.preview-separator');
- for(const width of [700,768,1024,1440]){
-  await page.setViewportSize({width,height:800});
-  await page.waitForFunction(()=>document.querySelector('.conversation').clientWidth>=200&&document.querySelector('.canvas-panel').clientWidth>=179);
-  ok(await panel.isVisible()&&await canvas.getAttribute('role')==='complementary'&&await panel.evaluate(el=>el.getBoundingClientRect().width===300),width+'px 三栏保持并存');
-  ok(await page.evaluate(()=>document.documentElement.scrollWidth===innerWidth),width+'px 三栏无横向溢出');
-  await shot('preview-'+width+'-three-columns');
- }
- await page.setViewportSize({width:700,height:800});
- await separator.focus();await page.keyboard.press('End');
- ok(await panel.isVisible()&&await canvas.evaluate(el=>el.getBoundingClientRect().width>=180),'键盘调宽将 Preview 保持在180px以上');
- const divider=await separator.boundingBox();
- await page.mouse.move(divider.x+divider.width/2,divider.y+100);await page.mouse.down();await page.mouse.move(divider.x-220,divider.y+100,{steps:5});await page.mouse.up();
- ok(await panel.isVisible()&&await page.locator('.conversation').evaluate(el=>el.clientWidth>=200),'拖动分隔线始终保留侧栏与200px对话');
- await canvas.evaluate(el=>el.dataset.preserved='yes');
- await page.setViewportSize({width:699,height:800});
- await page.getByRole('dialog',{name:/^预览：/}).waitFor();
- ok(!(await panel.isVisible())&&await canvas.evaluate(el=>el.contains(document.activeElement)),'699px Preview接管焦点');
- await page.setViewportSize({width:700,height:800});
- await panel.waitFor();
- ok(await canvas.getAttribute('data-preserved')==='yes'&&await canvas.getAttribute('role')==='complementary','跨断点保留同一Preview、恢复侧栏');
- await page.getByRole('button',{name:'收起预览',exact:true}).click();
  await page.setViewportSize({width:1440,height:1000});
  await page.emulateMedia({colorScheme:'dark',reducedMotion:'reduce'});await shot('desktop-1440-dark');
  await page.emulateMedia({colorScheme:'light'});
@@ -191,6 +166,128 @@ export default async function pinnedStatus(page,{destination}={}){
  await page.locator('.canvas-collapse, .conversation-header [aria-controls=canvas-panel][aria-expanded=true]:not([aria-hidden=true] *)').click();
  ok(errors.length===0,'所有路径无页面异常');
  return {checksPassed:checks.length,checks,metrics,errors};
+}
+
+export async function pinnedPreviewLayout(page,{destination}={}){
+ const checks=[],ok=(value,name)=>{assert.ok(value,name);checks.push(name);};
+ const trigger=page.locator('#task-status-trigger'),panel=page.locator('#task-status-panel');
+ const shot=async name=>{if(destination)await page.screenshot({path:destination+'/'+name+'.png',animations:'disabled'});};
+ await trigger.waitFor();
+ await page.setViewportSize({width:700,height:800});await panel.waitFor();
+ ok(await panel.evaluate(el=>el.getBoundingClientRect().width===300),'700px 工作状态固定300px');
+ const composer=page.locator('.composer [contenteditable="true"]');
+ await composer.fill('保留分栏草稿');
+ await page.getByRole('button',{name:'预览 九月供应商比较报告.md',exact:true}).click();
+ const activeTab=page.getByRole('tab',{selected:true});
+ await activeTab.waitFor();
+ const activeLabel=await activeTab.getAttribute('aria-label');
+ const canvas=page.locator('#canvas-panel'),separator=page.locator('.preview-separator');
+ const geometry=()=>page.evaluate(()=>{
+  const box=selector=>document.querySelector(selector)?.getBoundingClientRect();
+  return {left:box('.preview-main-panel').width,chat:box('.conversation').width,
+   preview:box('#canvas-panel').width,popupRight:box('#task-status-panel')?.right,
+   overflow:document.documentElement.scrollWidth-innerWidth};
+ });
+ const drag=async x=>{
+  const divider=await separator.boundingBox();
+  await page.mouse.move(divider.x+divider.width/2,divider.y+100);
+  await page.mouse.down();await page.mouse.move(x,divider.y+100,{steps:8});await page.mouse.up();
+ };
+ for(const width of [700,768,1024]){
+  await page.setViewportSize({width,height:800});
+  await panel.waitFor({state:'hidden'});
+  ok(await trigger.getAttribute('aria-haspopup')==='dialog'&&await canvas.getAttribute('role')==='complementary',width+'px 分栏时窄左侧使用事项浮层');
+  const size=await geometry();ok(size.chat>=299.5&&size.preview>=180.5&&size.overflow===0,width+'px 双栏尊重宽度下限');
+ }
+ await page.setViewportSize({width:1440,height:800});
+ await drag(621.5);await panel.waitFor();
+ ok((await geometry()).chat>=320,'左侧达到620px，常驻后给对话至少320px');
+ await panel.locator('.status-list').focus();
+ await page.setViewportSize({width:1430,height:800});
+ await panel.waitFor({state:'hidden'});
+ await page.waitForFunction(()=>document.activeElement?.id==='task-status-trigger');
+ ok(true,'窗口缩窄自动收起时，列表内焦点回到工作状态入口');
+ await page.setViewportSize({width:1440,height:800});
+ await panel.waitFor();
+ await drag(620.25);await panel.waitFor({state:'hidden'});
+ const compact=await geometry();
+ ok(compact.left>=619.5&&compact.left<620&&compact.chat===compact.left,'亚像素宽度低于620px 时自动收起 '+compact.left);
+ await drag(100);
+ const minimum=await geometry();ok(Math.abs(minimum.left-300)<.5&&minimum.overflow===0,'拖动到左侧300px下限 '+JSON.stringify(minimum));
+ await shot('preview-left-300');
+ await trigger.click();await panel.getByText('采购选型方案',{exact:true}).waitFor();
+ const popup=await geometry();
+ ok(await panel.getAttribute('role')==='dialog'&&popup.popupRight<=popup.left&&popup.chat===minimum.chat,'左侧浮层可手动打开且不遮挡 Preview 或挤压对话');
+ await shot('preview-left-300-task-popup');
+ await page.keyboard.press('Escape');await panel.waitFor({state:'hidden'});
+ ok(await trigger.evaluate(el=>document.activeElement===el),'关闭左侧浮层回焦工作状态按钮');
+ await drag(700);await panel.waitFor();
+ await trigger.click();await panel.waitFor({state:'hidden'});
+ await drag(500);await trigger.click();await panel.waitFor();
+ await drag(700);await panel.waitFor({state:'hidden'});
+ ok(await trigger.getAttribute('aria-expanded')==='false'&&await trigger.getAttribute('aria-haspopup')===null,'窄幅临时打开后放宽仍保留用户手动关闭');
+ const reference=page.getByRole('button',{name:'查看引用事项：九月供应商比较报告',exact:true});
+ await drag(619);
+ const locationPath='**/api/tasks/list/around/*';
+ await reference.waitFor();
+ const [located]=await Promise.all([page.waitForResponse(response=>response.url().includes('/api/tasks/list/around/')),reference.click()]);
+ assert.ok(located.ok(),'目标事项定位请求成功');
+ const location=await located.json();
+ const target=location.tasks.find(task=>task.historyState==='archived'&&task.title==='九月供应商比较报告');
+ ok(Boolean(target)&&Boolean(location.readEpoch)&&Number.isSafeInteger(location.revision),'事项定位收到符合契约的归档结果');
+ const row=panel.locator('[data-todo-id="'+target.id+'"]');
+ await row.waitFor();
+ await page.waitForFunction(id=>document.activeElement?.id==='task-'+encodeURIComponent(id),target.id);
+ ok(await row.evaluate(el=>el===document.activeElement),'窄幅点击引用打开事项浮层并聚焦目标行');
+ await shot('preview-narrow-located-task');
+ await page.keyboard.press('Escape');await panel.waitFor({state:'hidden'});
+
+ const hold=Promise.withResolvers();
+ const ready=Promise.withResolvers();
+ let draining;
+ const holdLocation=route=>draining=(async()=>{
+  try{
+   const response=await route.fetch();
+   assert.ok(response.ok(),'隔离宿主可读取目标事项');
+   ready.resolve();
+   await hold.promise;
+   await route.fulfill({response}).catch(error=>{
+    if(!error.message.includes('Route is already handled'))throw error;
+   });
+  }catch(error){ready.reject(error);throw error;}
+ })();
+ await page.route(locationPath,holdLocation);
+ try{
+  await Promise.all([page.waitForRequest(locationPath),reference.click()]);
+  await ready.promise;
+  await panel.getByText('采购选型方案',{exact:true}).waitFor();
+  ok(!(await row.isVisible()),'定位响应暂缓期间，目标事项尚未展示');
+  const [canceled]=await Promise.all([page.waitForEvent('requestfailed',request=>request.url().includes('/api/tasks/list/around/')),
+   page.setViewportSize({width:1460,height:800})]);
+  ok(Boolean(canceled.failure()),'布局放宽时取消尚未完成的定位读取');
+  await panel.waitFor({state:'hidden'});
+  ok(await trigger.getAttribute('aria-expanded')==='false'&&await trigger.getAttribute('aria-haspopup')===null,'定位未完成时放宽，原停靠关闭选择保留');
+ }finally{
+  hold.resolve();
+  await page.unroute(locationPath,holdLocation);
+  await draining;
+ }
+ ok(await trigger.getAttribute('aria-expanded')==='false'&&!(await panel.isVisible()),'晚到的定位结果不重新打开停靠列表');
+ await trigger.click();await panel.waitFor();
+ await drag(1600);ok((await geometry()).preview>=180.5,'拖动到右侧181px下限');
+ await separator.focus();await page.keyboard.press('ArrowLeft');
+ ok((await geometry()).preview>181,'键盘方向键仍可调整两栏');
+ await canvas.evaluate(el=>el.dataset.preserved='yes');
+ await page.setViewportSize({width:699,height:800});
+ await page.getByRole('dialog',{name:/^预览：/}).waitFor();
+ ok(!(await panel.isVisible())&&await canvas.evaluate(el=>el.contains(document.activeElement)),'699px Preview接管焦点');
+ await page.setViewportSize({width:700,height:800});
+ await page.waitForFunction(()=>document.querySelector('#canvas-panel')?.getAttribute('role')==='complementary');
+ ok(await canvas.getAttribute('data-preserved')==='yes','跨断点保留同一 Preview');
+ ok(await activeTab.getAttribute('aria-label')===activeLabel,'跨断点保留活动标签');
+ ok((await composer.innerText()).trim()==='保留分栏草稿','跨断点保留草稿');
+ await page.getByRole('button',{name:'收起预览',exact:true}).click();
+ return {checksPassed:checks.length,checks};
 }
 
 export async function pinnedData(page,{destination}={}){

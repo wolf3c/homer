@@ -42,6 +42,8 @@
 
 2026-11-25 [工作状态与 Preview 三栏](preview-architecture.md#工作状态与-preview-三栏)已接入固定 300 CSS px 与 700 CSS px 下限，隔离 Chrome 及 macOS Electron 验证通过，安装版和移动真机待验。
 
+2026-12-04 [窄分栏自动收起工作状态](preview-architecture.md#窄分栏自动收起工作状态)已在隔离候选实现。桌面双栏左侧最窄 300 CSS px，低于 620 px 收起停靠列表，顶部按钮仍可打开浮层，放宽后按原停靠选择恢复。隔离 Chromium 及 macOS Electron 原生标题栏和网页层定向验证通过。独立代码审阅、安装包和配对真机待验。
+
 [Preview 顶栏开关](preview-architecture.md#preview-顶栏开关)已显示打开的标签数量，隔离 Chrome 宽屏和触摸窄屏验证通过。桌面安装版、配对手机真机和原生读屏待验。
 
 2026-11-25 [网页批注弹窗视口避让](preview-architecture.md#网页批注弹窗视口避让)已接入源码。隔离 macOS Electron Preview 专项通过，覆盖长元素、滚动、缩放和原生模态，已核对完整窗口截图。用户原页面、包含修复的安装包和其他桌面平台待验。

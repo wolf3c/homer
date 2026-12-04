@@ -1,7 +1,6 @@
 // Real production UI + read-only HTTP owners, synthetic tasks only. No service,
 // accounts, model calls, or product runtime/config. Build path supplied by caller.
 import {fixture} from './web-history-followup-fixture.mjs';
-import {readTaskOverview} from '../src/task-overview.js';
 import {createInterface} from 'node:readline';
 const f=await fixture(3,'after');
 f.store.setMeta('mainAgentId','main:status-browser');
@@ -24,7 +23,8 @@ const report=create('report','九月供应商比较报告'),opened=open(report,'
 f.tasks.bind(run.id,run.epoch,'report-worker-thread','report-worker-turn');f.tasks.endSegment(run.id,run.epoch,{status:'completed',text:'合成报告已核对'},true);
 f.attach('九月供应商比较报告已发送。',[{filename:'九月供应商比较报告.md',mime:'text/markdown',content:'# 九月供应商比较报告\n\n合成报告，当前版本已完成。'}],{taskId:report.taskId,taskVersion:1});
 f.store.db.prepare("UPDATE tasks SET historyState='archived' WHERE id=?").run(report.taskId);
-f.bridge.taskOverview.list=async page=>readTaskOverview(f.store.db,page);
+f.store.db.prepare('UPDATE conversation_messages SET quote=? WHERE id=?')
+ .run(JSON.stringify({taskReference:{taskId:report.taskId,version:1,title:'九月供应商比较报告'}}),'user-2');
 f.server.publish();
 console.log(JSON.stringify({url:f.server.url,ids:{purchase:purchase.taskId,research:research.workerId,data:data.workerId,cost:cost.workerId,tax:tax.workerId,market:market.taskId,event:event.taskId},synthetic:true}));
 const input=createInterface({input:process.stdin});input.on('line',line=>{try{const command=JSON.parse(line);if(command.action==='publish')f.server.publish();if(command.action==='progress')f.server.publish();}catch{}});

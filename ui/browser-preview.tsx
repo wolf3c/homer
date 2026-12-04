@@ -102,7 +102,10 @@ export function BrowserPreview({page,annotationDraft,onReference,enabled:referen
     const parent=panel.parentElement!.getBoundingClientRect();
     panel.style.marginInlineStart=Math.max(8,Math.min(button.getBoundingClientRect().left-parent.left,parent.width-panel.offsetWidth-8))+'px';
    }
-   const covered=[...document.querySelectorAll<HTMLElement>('[role="dialog"]:not(#canvas-panel,[data-preview-local-quote]),[role="alertdialog"],[role="menu"]')].some(el=>el!==morePopup&&el.getClientRects().length>0);
+   const covered=[...document.querySelectorAll<HTMLElement>('[role="dialog"]:not(#canvas-panel,[data-preview-local-quote]),[role="alertdialog"],[role="menu"]')].some(el=>{
+    if(el===morePopup||!el.getClientRects().length)return false;
+    return el.id!=='task-status-panel'||el.getBoundingClientRect().right>r.left;
+   });
    const top=Math.max(r.top,Math.ceil(morePopup?.getBoundingClientRect().bottom??r.top));
    const bounds=suspended||covered||!r.width||r.bottom<=top?null:{x:r.x,y:top,width:r.width,height:r.bottom-top};
    void bridge.present({pageId:page.id,threadId:page.threadId,revision:++layoutRevision,bounds}).then(applied=>{

@@ -59,6 +59,13 @@ async function runPreview(linksOnly,modalOnly=false,linesOnly=false,moreOnly=fal
   shell.openExternal=async url=>{globalThis.browserRequests.push(url);if(globalThis.failOpen)throw Error('simulated system failure');};
   (async()=>{const{registerPreviewScheme,createBrowserPreview}=await import(${JSON.stringify(pathToFileURL(resolve('packaging/electron/preview-pages.mjs')).href)});registerPreviewScheme();await app.whenReady();
   const window=new BrowserWindow({width:1280,height:900,useContentSize:true,webPreferences:{preload:${JSON.stringify(join(scratch,'preload.cjs'))},contextIsolation:true,nodeIntegration:false,sandbox:true}});
+  globalThis.previewPresentRevision=0;
+  const register=ipcMain.handle.bind(ipcMain);
+  ipcMain.handle=(channel,listener)=>register(channel,channel==='homer:preview:present'?async (...args)=>{
+   const applied=await listener(...args);
+   if(applied)globalThis.previewPresentRevision++;
+   return applied;
+  }:listener);
   const access={'X-Homer-Desktop-Access':process.env.TEST_ACCESS};
   ipcMain.handle('homer:files:select',async(event,scope,paths)=>{
     if(event.sender!==window.webContents||event.senderFrame!==window.webContents.mainFrame)throw Error('media_scope_denied');
@@ -1750,6 +1757,30 @@ async function runPreview(linksOnly,modalOnly=false,linesOnly=false,moreOnly=fal
    assert.deepEqual(await nativeState(target.url()),before);
    await host.keyboard.press('Enter');await statusAside.waitFor();
   }
+  async function verifyFloatingStatus(target,screenshot){
+   const currentView=()=>electron.evaluate((_,url)=>{
+    const view=testWindow.contentView.children.find(child=>child.webContents?.getURL()===url);
+    return {id:view.webContents.id,visible:view.getVisible(),bounds:view.getBounds()};
+   },target.url());
+   const revision=()=>electron.evaluate(()=>globalThis.previewPresentRevision);
+   const before=await currentView(),beforeRevision=await revision();
+   assert.equal(before.visible,true);
+   await statusAside.waitFor({state:'hidden'});
+   await statusTrigger.focus();await host.keyboard.press('Enter');
+   const popup=host.getByRole('dialog',{name:'工作状态卡片'});
+   await popup.waitFor();
+   const [box,left]=await Promise.all([popup.boundingBox(),host.locator('.preview-main-panel').boundingBox()]);
+   assert.ok(box.x>=left.x&&box.x+box.width<=left.x+left.width);
+   await popup.getByRole('button',{name:'已归档',exact:true}).click();
+   assert.equal(await popup.getByRole('button',{name:'已归档',exact:true}).getAttribute('aria-expanded'),'true');
+   await until(async()=>await revision()>beforeRevision);
+   assert.deepEqual(await currentView(),before);
+   if(screenshot&&process.platform==='darwin'){
+    const id=await electron.evaluate(()=>testWindow.getMediaSourceId().split(':')[1]);
+    execFileSync('/usr/sbin/screencapture',['-x','-l',id,join(out,screenshot)],{timeout:10000});
+   }
+   await host.keyboard.press('Escape');await popup.waitFor({state:'hidden'});
+  }
   async function verifyQuote(target,save){
    const before=await nativeState(target.url());
    assert.equal(before.visible,true);
@@ -1798,7 +1829,11 @@ async function runPreview(linksOnly,modalOnly=false,linesOnly=false,moreOnly=fal
   const quotePage=await waitPage(url+'/quote');
   await until(async()=>!!(await nativeState(quotePage.url()))?.visible);
   await quotePage.getByLabel('任务输入').fill('保留网页输入');
-  await verifyStatus(quotePage);
+  const wideDivider=await host.locator('.preview-separator').boundingBox();
+  const wideY=wideDivider.y+wideDivider.height/2;
+  await host.mouse.move(wideDivider.x+wideDivider.width/2,wideY);
+  await host.mouse.down();await host.mouse.move(670,wideY,{steps:8});await host.mouse.up();
+  await verifyStatus(quotePage,'product-task-status-three-columns.png');
   await verifyQuote(quotePage,false);
   assert.equal(await quotePage.getByLabel('任务输入').inputValue(),'保留网页输入');
   await host.locator(`[data-conversation-message="${htmlReplyId}"]`).getByRole('link',{name:'preview.html',exact:true}).click();
@@ -1810,8 +1845,8 @@ async function runPreview(linksOnly,modalOnly=false,linesOnly=false,moreOnly=fal
   await host.mouse.down();
   await host.mouse.move(separatorX-400,separatorY,{steps:8});
   await host.mouse.up();
-  await host.waitForFunction(()=>document.querySelector('.conversation-panel').getBoundingClientRect().width<650);
-  await verifyStatus(html);
+  await host.waitForFunction(()=>Math.abs(document.querySelector('.conversation-panel').getBoundingClientRect().width-300)<.5);
+  await verifyFloatingStatus(html,'product-task-status-left-300-popup.png');
   await html.evaluate(()=>{window.quoteProbe=42;});
   await verifyQuote(html,true);
   assert.equal(await html.evaluate(()=>window.quoteProbe),42);
@@ -1827,7 +1862,7 @@ async function runPreview(linksOnly,modalOnly=false,linesOnly=false,moreOnly=fal
    testWindow.setContentSize(960,900);
   });
   await host.waitForFunction(()=>innerWidth===960);
-  await verifyStatus(html,'product-task-status-three-columns.png');
+  await verifyFloatingStatus(html);
   const beforeResize=await nativeState(html.url());
   await html.locator('#ready').evaluate(el=>el.addEventListener('click',()=>{window.narrowClick=true;}));
   for(const width of [700,699,700]){
@@ -1835,12 +1870,11 @@ async function runPreview(linksOnly,modalOnly=false,linesOnly=false,moreOnly=fal
    await host.waitForFunction(width=>innerWidth===width&&
      document.querySelector('#canvas-panel')?.getAttribute('role')===(width<700?'dialog':'complementary'),width);
    if(width===700){
-    await statusAside.waitFor();
-    assert.equal((await statusAside.boundingBox()).width,300);
+    await verifyFloatingStatus(html);
     await until(async()=>{
      const viewport=await host.locator('.browser-preview-viewport').boundingBox();
      const bounds=await electron.evaluate((_,url)=>testWindow.contentView.children.find(child=>child.webContents?.getURL()===url)?.getBounds(),html.url());
-     return viewport&&viewport.x>=499&&viewport.width>=179&&bounds&&
+     return viewport&&viewport.x>=299.5&&viewport.width>=179&&bounds&&
       Math.abs(bounds.x-viewport.x)<=1&&Math.abs(bounds.width-viewport.width)<=1;
     });
     assert.equal(await host.locator('.browser-preview .preview-toolbar').evaluate(toolbar=>{
@@ -1859,13 +1893,13 @@ async function runPreview(linksOnly,modalOnly=false,linesOnly=false,moreOnly=fal
     assert.equal(await html.evaluate(()=>window.narrowClick),true);
     if(process.platform==='darwin'){
      const id=await electron.evaluate(()=>testWindow.getMediaSourceId().split(':')[1]);
-     execFileSync('/usr/sbin/screencapture',['-x','-l',id,join(out,'product-three-columns-700.png')],{timeout:10000});
+     execFileSync('/usr/sbin/screencapture',['-x','-l',id,join(out,'product-two-columns-700.png')],{timeout:10000});
     }
    }else await statusAside.waitFor({state:'hidden'});
    assert.deepEqual(await nativeState(html.url()),beforeResize);
    assert.equal(await html.evaluate(()=>window.quoteProbe),42);
   }
-  record('fixed work status and same native view persist through 699 / 700, with matching bounds');
+  record('narrow work status popup and same native view persist through 699 / 700, with matching bounds');
   record('conversation quote stays in its panel while the same web and HTML views remain visible');
 
   assert.deepEqual(errors,[]);
