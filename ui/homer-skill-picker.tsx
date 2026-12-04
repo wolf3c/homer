@@ -6,7 +6,7 @@ import {
 } from '@assistant-ui/react';
 import {$createDirectiveNode,$isDirectiveNode,type DirectiveChipProps} from '@assistant-ui/react-lexical';
 import {useLexicalComposerContext} from '@lexical/react/LexicalComposerContext';
-import {$createParagraphNode,$createTextNode,$getRoot,$getSelection,$isElementNode,$isRangeSelection,HISTORY_MERGE_TAG,SKIP_DOM_SELECTION_TAG,type LexicalEditor} from 'lexical';
+import {$createParagraphNode,$createTextNode,$getRoot,$getSelection,$isElementNode,$isRangeSelection,$isTextNode,HISTORY_MERGE_TAG,SKIP_DOM_SELECTION_TAG,type LexicalEditor} from 'lexical';
 import {BookOpen} from 'lucide-react';
 import type {ComposerSkill,ComposerSkillChoice,ComposerSkillList} from '../src/composer-skills.js';
 import type {WebSendScope} from '../src/web-contract.js';
@@ -21,7 +21,7 @@ export const skillFormatter:DirectiveFormatter={
   serialize:item=>skillText(item.label),
   parse:text=>[{kind:'text',text}],
 };
-type SkillItem = TriggerItem & {metadata:{source:string;path?:string}};
+type SkillItem = TriggerItem & {metadata:{source:string;displayName?:string;path?:string}};
 
 export function matchComposerSkill(text:string,marker:string,endOffset:number){
   const prefix=text.slice(0,endOffset);
@@ -36,7 +36,7 @@ export function matchComposerSkill(text:string,marker:string,endOffset:number){
 
 const itemFor=(item:ComposerSkill|ComposerSkillChoice):SkillItem=>({
   id:item.id,type:skillType,label:item.name,description:item.description,
-  metadata:{source:item.source,...('path' in item?{path:item.path}:{})},
+  metadata:{source:item.source,displayName:item.displayName,...('path' in item?{path:item.path}:{})},
 });
 
 function $readSkills(){
@@ -133,7 +133,7 @@ function PickerRows({items,anchor,popover,load,status,limited}:{
       const box=area.getBoundingClientRect(),viewport=window.visualViewport;
       const bottom=viewport?viewport.height+viewport.offsetTop:window.innerHeight;
       popup.style.left=box.left+'px';
-      popup.style.width=Math.min(460,box.width)+'px';
+      popup.style.width=box.width+'px';
       popup.style.bottom=Math.max(0,window.innerHeight-box.top+7)+'px';
       popup.style.setProperty('--skill-rows-height',Math.max(48,Math.min(box.top-(viewport?.offsetTop??0)-72,bottom*.38))+'px');
     };
@@ -172,8 +172,8 @@ function PickerRows({items,anchor,popover,load,status,limited}:{
     <div className="composer-skill-rows" ref={list}>
       {items.map(item=><Composer.TriggerPopoverItem className="composer-skill-row" key={item.id} item={item} tabIndex={-1} onMouseDown={event=>event.preventDefault()}>
         <span className="composer-skill-glyph"><BookOpen size={17} strokeWidth={1.65} aria-hidden/></span>
-        <span className="composer-skill-detail"><strong>{item.label}</strong>{item.description&&<span>{item.description}</span>}</span>
-        <span className="composer-skill-source">{(item as SkillItem).metadata.source}</span>
+        <span className="composer-skill-detail"><strong title={(item as SkillItem).metadata.displayName??item.label}>{(item as SkillItem).metadata.displayName??item.label}</strong>{item.description&&<span title={item.description}>{item.description}</span>}</span>
+        <span className="composer-skill-source" title={(item as SkillItem).metadata.source}>{(item as SkillItem).metadata.source}</span>
       </Composer.TriggerPopoverItem>)}
       {!items.length&&<p className="composer-skill-status" role="status">{status==='loading'?'正在发现 Skill…':status==='failed'?'暂时无法读取 Skill':'找不到匹配的 Skill'}</p>}
     </div>
@@ -211,7 +211,7 @@ export function ComposerSkillPicker({scope,anchor,popover,editorRef,composing,on
       for(const candidate of catalog?.items??[]){
         const name=candidate.name.toLowerCase();
         if(name.startsWith(query))prefix.push(itemFor(candidate));
-        else if(name.includes(query))partial.push(itemFor(candidate));
+        else if(name.includes(query)||candidate.displayName?.toLowerCase().includes(query)||candidate.source.toLowerCase().includes(query))partial.push(itemFor(candidate));
         else if(candidate.description?.toLowerCase().includes(query))descriptions.push(itemFor(candidate));
       }
       return [...prefix,...partial,...descriptions];
@@ -228,11 +228,25 @@ export function ComposerSkillPicker({scope,anchor,popover,editorRef,composing,on
     });
     return atText?match:null;
   },[editorRef]);
-  const resolutions=useRef(new Map<string,Promise<unknown>>());
-  useEffect(()=>()=>onResolving(false),[onResolving]);
+  const resolutions=useRef(new Map<string,()=>void>());
+  useEffect(()=>()=>{
+    for(const cancel of resolutions.current.values())cancel();
+    resolutions.current.clear();
+    onResolving(false);
+  },[onResolving]);
   function chosen(item:TriggerItem){
     const editor=editorRef.current;
-    if(!editor||resolutions.current.has(item.id))return;
+    if(!editor)return;
+    editor.update(()=>{
+      const selection=$getSelection();
+      if(!$isRangeSelection(selection)||!selection.isCollapsed())return;
+      const text=selection.anchor.getNode();
+      const previous=text.getPreviousSibling();
+      if(!$isTextNode(text)||!$isDirectiveNode(previous))return;
+      const directive=previous.getDirectiveItem();
+      if(directive.type===skillType&&directive.id===item.id&&!directive.metadata?.path)text.select(0,0);
+    },{discrete:true,tag:HISTORY_MERGE_TAG});
+    if(resolutions.current.has(item.id))return;
     const replace=(choice?:ComposerSkillChoice)=>{
       if(!mounted.current||editorRef.current!==editor)return;
       editor.update(()=>{
@@ -244,17 +258,36 @@ export function ComposerSkillPicker({scope,anchor,popover,editorRef,composing,on
             node.replace(choice?$createDirectiveNode(itemFor(choice),node.getTextContent()):$createTextNode(node.getTextContent()));
           }
         }
-      },{discrete:true,tag:[HISTORY_MERGE_TAG,SKIP_DOM_SELECTION_TAG]});
+      },{discrete:true,tag:editor.getRootElement()===document.activeElement&&!editor.isComposing()
+        ?HISTORY_MERGE_TAG:[HISTORY_MERGE_TAG,SKIP_DOM_SELECTION_TAG]});
     };
-    onResolving(true);
-    const request=requestSkills({threadId,readEpoch},item.id).then(replace).catch(()=>{
-      replace();
-      if(mounted.current)onFailure();
-    }).finally(()=>{
+    const settled=()=>{
       resolutions.current.delete(item.id);
       if(mounted.current)onResolving(resolutions.current.size>0);
+    };
+    const fallback=()=>{
+      replace();
+      if(mounted.current)onFailure();
+      settled();
+    };
+    resolutions.current.set(item.id,()=>{});
+    onResolving(true);
+    void requestSkills({threadId,readEpoch},item.id).then(choice=>{
+      replace(choice);
+      settled();
+    }).catch(()=>{
+      if(!mounted.current||!editor.isComposing()){
+        fallback();
+        return;
+      }
+      // The browser's compositionend can precede Lexical's final input update.
+      const cancel=editor.registerUpdateListener(()=>{
+        if(editor.isComposing())return;
+        cancel();
+        fallback();
+      });
+      resolutions.current.set(item.id,cancel);
     });
-    resolutions.current.set(item.id,request);
   }
   return createPortal(triggerChars.map(char=><Composer.TriggerPopover key={char} char={char} matcher={matcher}
     hidden={composing} adapter={composing?undefined:adapter} aria-label="选择 Skill" className="composer-skill-picker">

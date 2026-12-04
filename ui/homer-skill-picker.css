@@ -48,9 +48,10 @@
   border-radius: 7px;
 }
 .composer-skill-detail { min-width: 0; display: flex; flex-direction: column }
-.composer-skill-detail strong { font-size: 13px; font-weight: 650; overflow-wrap: anywhere }
+.composer-skill-detail strong { font-size: 13px; font-weight: 650 }
+.composer-skill-detail strong, .composer-skill-detail span, .composer-skill-source { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .composer-skill-detail span, .composer-skill-source { font-size: 12px; line-height: 1.4; color: var(--muted) }
-.composer-skill-source { align-self: start; padding-top: 4px; font-size: 11px; max-width: 104px; overflow-wrap: anywhere }
+.composer-skill-source { align-self: start; padding-top: 4px; font-size: 11px; max-width: 104px }
 .composer-skill-status { color: var(--muted); font-size: 12px; margin: 6px 9px }
 .composer-skill-chip {
   display: inline-flex;

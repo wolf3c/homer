@@ -8,6 +8,7 @@ import {createWebChat} from '../src/web-chat.js';
 import {homerWebBridge} from '../src/web-homer.js';
 import {fixture,until} from './fixtures/worker-chat-host.js';
 import {openTaskWorker} from './fixtures/open-task-worker.js';
+import {callEngineMcp} from './fixtures/host-mcp-call.js';
 
 test('configured layouts, unopened projects and native metadata stay within the discovery roots',async t=>{
   const temp=await mkdtemp(join(tmpdir(),'homer-composer-skills-'));
@@ -26,6 +27,12 @@ test('configured layouts, unopened projects and native metadata stay within the 
   const outside=await put('outside','escaped');
   const privateSkill=await put('workspace','project-b','.codex','private','private-skill');
   const plugin=await put('codex','plugins','cache','market','slides','1','skills','planning');
+  await mkdir(join(profile,'plugins','cache','market','slides','1','.codex-plugin'));
+  await writeFile(join(profile,'plugins','cache','market','slides','1','.codex-plugin','plugin.json'),
+    JSON.stringify({name:'slides',interface:{displayName:'Synthetic Slides'}}));
+  const secondPlugin=await put('codex','plugins','cache','market','slides','2','skills','planning');
+  await writeFile(join(profile,'plugins','cache','market','slides','2','plugin.json'),
+    JSON.stringify({name:'slides',extensions:{'com.openai':{interface:{displayName:'Synthetic Slides Advanced'}}}}));
   const system=await put('codex','skills','.system','skill-creator');
   const disabled=await put('workspace','project-b','.codex','skills','disabled');
   await mkdir(join(root,'home','.agents'),{recursive:true});
@@ -44,6 +51,7 @@ test('configured layouts, unopened projects and native metadata stay within the 
   const hot=await picker.list(workspace,{cwd:workspace,data:[{cwd:workspace,skills:[
     {name:'review-native',path:first,enabled:true,scope:'repo',description:'Native description'},
     {name:'slides:planning',path:plugin,enabled:true,scope:'user',pluginId:'slides@market'},
+    {name:'slides:planning',path:secondPlugin,enabled:true,scope:'user',pluginId:'slides@market'},
     {name:'skill-creator',path:system,enabled:true,scope:'system'},
     {name:'disabled',path:disabled,enabled:false,scope:'repo'},
     {name:'escaped',path:outside,enabled:true,scope:'repo'},
@@ -51,10 +59,27 @@ test('configured layouts, unopened projects and native metadata stay within the 
   ]}]});
   assert.ok(hot.items.every(item=>!Object.hasOwn(item,'path')));
   assert.equal(hot.items.find(row=>row.name==='review-native')?.description,'Native description');
-  assert.equal(hot.items.find(row=>row.name==='slides:planning')?.source,'插件 · slides');
+  const pluginRow=hot.items.find(row=>row.name==='slides:planning');
+  assert.match(pluginRow?.source??'',/^[①②] · Synthetic Slides$/u);
+  assert.equal(pluginRow?.displayName,'planning');
+  assert.equal(picker.select(workspace,pluginRow!.id).path,plugin);
+  const secondRow=hot.items.find(row=>row.source.endsWith('Synthetic Slides Advanced'));
+  assert.ok(secondRow&&secondRow.source[0]!==pluginRow!.source[0]);
+  assert.equal(picker.select(workspace,secondRow.id).path,secondPlugin);
   assert.equal(hot.items.filter(row=>row.name==='review').length,1);
   assert.ok(!hot.items.some(row=>['escaped','disabled','private-skill'].includes(row.name)));
   assert.throws(()=>picker.select(join(workspace,'project-a'),hot.items[0]!.id),/skill_candidate_unavailable/);
+});
+
+test('the home directory itself is not disclosed as a project name',async t=>{
+  const home=await realpath(await mkdtemp(join(tmpdir(),'homer-private-home-')));
+  t.after(()=>rm(home,{recursive:true,force:true}));
+  const folder=join(home,'.codex','skills','review');
+  await mkdir(folder,{recursive:true});
+  await writeFile(join(folder,'SKILL.md'),'Synthetic fixture');
+  const picker=new ComposerSkills(home,[],{facts:async()=>({home,folders:[]}),index:async()=>[]});
+  const cold=await picker.list(home);
+  assert.equal(cold.items.find(item=>item.name==='review')?.source,'文件发现');
 });
 
 test('queued Skill choice survives text edit, same-name replacement, service restart and Worker dispatch',async t=>{
@@ -72,7 +97,9 @@ test('queued Skill choice survives text edit, same-name replacement, service res
   const chat=createWebChat(homerWebBridge(f.app));
   const first=f.app.inputs.edit({...scope,requestId:input.requestId,operationId:'edit-text',expectedRevision:accepted.revision!,input:{requestId:input.requestId,text:'整理 $review'}});
   assert.deepEqual(f.app.inputs.list()[0]?.input.skills,[a]);
-  f.app.inputs.edit({...scope,requestId:input.requestId,operationId:'replace-skill',expectedRevision:first.revision,input:{...input,text:'整理 $review',skills:[b]}});
+  const cleared=f.app.inputs.edit({...scope,requestId:input.requestId,operationId:'clear-skill',expectedRevision:first.revision,input:{...input,text:'整理文字',skills:[]}});
+  assert.equal(f.app.inputs.list()[0]?.input.skills,undefined);
+  f.app.inputs.edit({...scope,requestId:input.requestId,operationId:'replace-skill',expectedRevision:cleared.revision,input:{...input,text:'整理 $review',skills:[b]}});
   const pending=await chat('history.queue',{view:'dispatch-v1',readEpoch:scope.readEpoch});
   assert.ok(!JSON.stringify(pending).includes(b.path));
   await mkdir(join(cwd,'B'));
@@ -94,6 +121,43 @@ test('queued Skill choice survives text edit, same-name replacement, service res
   assert.deepEqual(worker.skills,[b]);
   assert.equal(worker.options.cwd,join(cwd,'B'));
   assert.ok(f.inputs.some(text=>text.includes(b.path)));
+});
+
+test('only a confirmed changed directory carries the originating Skill into the same Worker follow-up',async t=>{
+  for(const changeDirectory of [false,true])await t.test(changeDirectory?'changed directory':'unchanged directory',async t=>{
+    const f=fixture();
+    t.after(()=>f.close());
+    const workspace=f.app.config.workspace;
+    const cwd=await realpath(workspace);
+    const next=join(cwd,'next');
+    await mkdir(next);
+    const ref={name:'review',path:join(next,'.codex','skills','review','SKILL.md')};
+    let workerId='',followed=false;
+    f.setScript(async(main,text)=>{
+      if(!workerId){
+        assert.deepEqual(main.skills,[ref]);
+        workerId=(await openTaskWorker(main,'Synthetic project')).workerId;
+      }else if(!followed&&text.includes('"kind":"worker_reply"')){
+        followed=true;
+        await main.call('worker_message',{workerId,message:'Continue in the selected directory.'});
+      }
+      return {status:'completed',text:'Synthetic receipt'};
+    });
+    await f.app.start();
+    f.app.submitMessage({requestId:'synthetic-directory-change',text:'Use the chosen Skill.',skills:[ref]});
+    const workers=()=>f.engines.filter(engine=>engine.options.role==='worker');
+    await until(()=>!!workers()[0]?.finish);
+    const first=workers()[0]!;
+    assert.deepEqual(first.skills,[ref]);
+    if(changeDirectory)await callEngineMcp(first,'work_directory',{path:next});
+    first.finish!({status:'completed',text:'Ready to continue.',messages:[{itemId:'first',phase:'final_answer',text:'Ready to continue.'}]});
+    await until(()=>!!workers()[1]?.finish);
+    const second=workers()[1]!;
+    assert.equal(second.options.cwd,changeDirectory?next:cwd);
+    assert.deepEqual(second.skills,changeDirectory?[ref]:undefined);
+    second.finish!({status:'completed',text:'Finished.'});
+    await f.app.idle();
+  });
 });
 
 test('multi-root file discovery keeps verified index hits and independent fallback',async t=>{

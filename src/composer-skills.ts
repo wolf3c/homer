@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {access,lstat,readdir,realpath} from 'node:fs/promises';
+import {access,lstat,open,readdir,realpath} from 'node:fs/promises';
 import {constants} from 'node:fs';
 import {basename,dirname,isAbsolute,join,relative,sep} from 'node:path';
 import {inside} from './files.js';
@@ -7,7 +7,7 @@ import {isWorkDirectoryChild,type WorkDirectoryFacts} from './work-directories.j
 import {indexedSkillFiles} from './composer-skill-index.js';
 import type {SkillReference} from './web-history.js';
 
-export type ComposerSkill = {id:string;name:string;source:string;description?:string};
+export type ComposerSkill = {id:string;name:string;displayName?:string;source:string;description?:string};
 export type ComposerSkillChoice = ComposerSkill & Pick<SkillReference,'path'>;
 export type ComposerSkillList = {items:ComposerSkill[];limited:boolean};
 type Root = {base:string;layout:string[];source:string;nativeOnly?:true;recursive?:true};
@@ -44,6 +44,26 @@ async function readableSkillFile(file:string,device:number,checkedParents:Set<st
   }catch{return false;}
 }
 
+async function pluginDisplayName(version:string,namespace:string,deadline:number){
+  for(const file of [join(version,'.codex-plugin','plugin.json'),join(version,'plugin.json')]){
+    if(Date.now()>=deadline)break;
+    try{
+      const info=await lstat(file);
+      if(!info.isFile()||info.size>32_768||await realpath(file)!==file||Date.now()>=deadline)continue;
+      const handle=await open(file,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+      try{
+        if(!(await handle.stat()).isFile())continue;
+        const {buffer,bytesRead}=await handle.read(Buffer.alloc(32_769));
+        if(bytesRead>32_768||Date.now()>=deadline)continue;
+        const manifest=JSON.parse(buffer.toString('utf8',0,bytesRead));
+        const label=manifest.interface?.displayName??manifest.extensions?.['com.openai']?.interface?.displayName;
+        if(manifest.name===namespace&&typeof label==='string'&&label.trim()&&!/[\p{Cc}\p{Cf}]/u.test(label))
+          return label.trim().slice(0,80);
+      }finally{await handle.close();}
+    }catch{/* Missing or unreadable manifests leave the generic plugin source. */}
+  }
+}
+
 export class ComposerSkills {
   private snapshot?:{key:string;at:number;pending:ReturnType<ComposerSkills["discover"]>;controller:AbortController};
   private shown?:{key:string;entries:ComposerSkillChoice[];native:unknown;files:Map<string,ComposerSkillChoice>};
@@ -66,7 +86,7 @@ export class ComposerSkills {
 
   async list(cwd:string,catalog?:{cwd:string;data:unknown},known:readonly string[]=[]):Promise<ComposerSkillList>{
     const key=searchKey(cwd,known),pending=this.scan(cwd,known);
-    const {found,roots,projectRoots,personalRoots,excluded,isLocal}=await pending;
+    const {found,roots,projectRoots,personalRoots,excluded,isLocal,home}=await pending;
     if(this.snapshot?.pending!==pending||!this.active())throw Error('skill_candidates_unavailable');
     const native=catalog?.cwd===cwd?catalog.data:undefined;
     if(this.shown?.key===key&&this.shown.files===found&&this.shown.native===native)
@@ -75,6 +95,20 @@ export class ComposerSkills {
     const listed:ComposerSkillChoice[]=[];
     const checkedParents=new Set<string>();
     const metadataDeadline=Date.now()+350;
+    const pluginRoots=personalRoots.filter((_,index)=>{
+      const {layout}=this.personal[index]!;
+      return layout.length===2&&layout[0]==='plugins'&&layout[1]==='cache';
+    });
+    const pluginsById=new Map<string,{folder:string;namespace:string}>();
+    const knownProjects=[...new Set([cwd,this.workspace,...known])].filter(root=>root!==home).sort((a,b)=>b.length-a.length);
+    const projectSource=(path:string)=>{
+      const root=knownProjects.find(root=>{
+        if(!inside(root,path))return false;
+        const [layout,kind]=relative(root,path).split(sep);
+        return (layout==='.agents'||layout==='.codex')&&kind==='skills';
+      });
+      return root?'项目 · '+basename(root):undefined;
+    };
     const group=Array.isArray(native)?native.find(group=>group?.cwd===cwd):undefined;
     for(const skill of (Array.isArray(group?.skills)?group.skills:[]) as NativeSkill[]){
       if(this.snapshot?.pending!==pending||!this.active())throw Error('skill_candidates_unavailable');
@@ -99,24 +133,57 @@ export class ComposerSkills {
       }
       byFile.delete(path);
       if(skill.enabled!==true)continue;
-      const source=skill.pluginId
-        ?'插件'+(skill.name.includes(':')?' · '+skill.name.split(':')[0]:'')
-        :skill.scope==='repo'?'项目'+(file?.source.startsWith('文件发现 · ')?file.source.slice('文件发现'.length):'')
+      const id=skillId(skill.name,path);
+      let source=skill.scope==='repo'?projectSource(path)??'项目'
         :skill.scope==='user'?'个人':skill.scope==='admin'?'管理员':skill.scope==='system'?'系统':file?.source??'文件发现';
-      listed.push({id:skillId(skill.name,path),name:skill.name,path:skill.path,source,
+      let displayName:string|undefined;
+      if(skill.pluginId){
+        source='插件';
+        const separator=skill.name.indexOf(':');
+        if(separator>0&&separator<skill.name.length-1){
+          const namespace=skill.name.slice(0,separator);
+          displayName=skill.name.slice(separator+1);
+          const cache=pluginRoots.find(root=>root&&inside(root,path));
+          if(cache){
+            const [market,plugin,version,...asset]=relative(cache,path).split(sep);
+            if(market&&plugin===namespace&&version&&asset.length){
+              const folder=join(cache,market,plugin,version);
+              pluginsById.set(id,{folder,namespace});
+            }
+          }
+        }
+      }
+      listed.push({id,name:skill.name,path:skill.path,source,...(displayName?{displayName}:{}),
         ...(typeof skill.description==='string'?{description:skill.description.slice(0,280)}:{})});
     }
-    const all=[...new Map([...listed,...byFile.values()].map(item=>[item.id,item])).values()].slice(0,limit);
-    const duplicates=new Map<string,number>();
-    for(const {name,source} of all){
-      const key=JSON.stringify([name,source]);
-      duplicates.set(key,(duplicates.get(key)??0)+1);
+    const pluginNames=new Map<string,string|undefined>();
+    for(const item of listed){
+      if(Date.now()>=metadataDeadline||this.snapshot?.pending!==pending||!this.active())break;
+      const plugin=pluginsById.get(item.id);
+      if(!plugin)continue;
+      const {folder,namespace}=plugin;
+      if(!pluginNames.has(folder))pluginNames.set(folder,await pluginDisplayName(folder,namespace,metadataDeadline));
+      item.source=pluginNames.get(folder)??item.source;
     }
+    const discovered=[...byFile.values()].map(item=>({...item,
+      source:!item.source.startsWith('文件发现')||/ · (Claude Code|Gemini CLI)$/.test(item.source)
+        ?item.source:projectSource(item.path)??'文件发现'
+    }));
+    const all=[...new Map([...listed,...discovered].map(item=>[item.id,item])).values()].slice(0,limit);
+    const shortName=(item:ComposerSkillChoice)=>item.displayName??item.name;
+    const duplicates=new Map<string,string[]>();
+    for(const item of all){
+      const key=shortName(item);
+      const group=duplicates.get(key)??[];
+      group.push(item.id);
+      duplicates.set(key,group);
+    }
+    for(const group of duplicates.values())group.sort();
     const entries=all.map(item=>{
-      if((duplicates.get(JSON.stringify([item.name,item.source]))??0)<2)return item;
-      const root=roots.filter((root):root is string=>!!root&&inside(root,item.path)).sort((a,b)=>b.length-a.length)[0];
-      const location=root&&relative(root,dirname(dirname(item.path))).split(sep).join('/');
-      return location?{...item,source:item.source+' / '+location}:item;
+      const group=duplicates.get(shortName(item))!;
+      if(group.length<2)return item;
+      const position=group.indexOf(item.id)+1;
+      return {...item,source:(position<=20?String.fromCodePoint(0x245f+position):position)+' · '+item.source};
     });
     if(this.snapshot?.pending!==pending||!this.active())throw Error('skill_candidates_unavailable');
     this.shown={key,entries,native,files:found};
@@ -270,6 +337,6 @@ export class ComposerSkills {
         }
       }catch{/* Keep any candidates already discovered. */}
     }
-    return {found,roots,projectRoots,personalRoots,excluded,isLocal};
+    return {found,roots,projectRoots,personalRoots,excluded,isLocal,home:local?.home};
   }
 }
