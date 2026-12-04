@@ -280,7 +280,7 @@ export class CodexEngine extends EventEmitter implements EngineLike {
     guardRequested?:boolean;
     evidenceItems?:Set<string>;
     partialMessages?:Map<string,{itemId:string;phase:string|null;text:string}>;
-    earlyEvents: string[];
+    earlyEvents: {line:string;stdoutReadAtMs?:number}[];
     earlyBytes: number;
     bindStart?: (result: any) => void;
     finishAtEof?: () => Promise<void> | undefined;
@@ -893,10 +893,10 @@ export class CodexEngine extends EventEmitter implements EngineLike {
   private async readMain(child: ChildProcessWithoutNullStreams, drain?: { deadlineError?: Error }) {
     const current = () => this.child === child && !this.closing && !this.failure;
     let tail: Buffer | undefined, bytes = 0, frames = 0, started = performance.now();
-    const dispatch = async (line: string) => {
+    const dispatch = async (line: string, stdoutReadAtMs?: number) => {
       // A rejection from the synchronous prefix must fence the next frame.
       // Pending interactions and diagnostic RPCs continue independently.
-      void this.receive(line).catch(() => {
+      void this.receive(line, stdoutReadAtMs).catch(() => {
         if(current())this.fail(Error("engine_invalid_message"));
       });
       await Promise.resolve();
@@ -908,6 +908,7 @@ export class CodexEngine extends EventEmitter implements EngineLike {
     };
     try {
       input: for await (const chunk of child.stdout as AsyncIterable<Buffer>) {
+        const stdoutReadAtMs=Date.now();
         // Pull the next chunk only after consuming this one. The stream owns
         // its normal high-water mark. We keep at most one incomplete frame.
         for (let offset = 0; offset < chunk.length;) {
@@ -934,12 +935,14 @@ export class CodexEngine extends EventEmitter implements EngineLike {
           bytes = 0;
           offset = delimiter + 1;
           if(!frames)started=performance.now();
-          await dispatch(frame.toString("utf8",0,frame.at(-1)===13?frame.length-1:frame.length));
+          await dispatch(frame.toString("utf8",0,frame.at(-1)===13?frame.length-1:frame.length),stdoutReadAtMs);
           if(!current())return;
           const active = this.active;
           if(this.turnId && active?.earlyEvents.length){
-            while(current() && !drain?.deadlineError && this.active===active && active.earlyEvents.length)
-              await dispatch(active.earlyEvents.shift()!);
+            while(current() && !drain?.deadlineError && this.active===active && active.earlyEvents.length){
+              const held=active.earlyEvents.shift()!;
+              await dispatch(held.line,held.stdoutReadAtMs);
+            }
             active.earlyEvents.length = 0;
             active.earlyBytes = 0;
             if(!current())return;
@@ -961,7 +964,8 @@ export class CodexEngine extends EventEmitter implements EngineLike {
     catch{error=Error("engine_invalid_message");}
     if(this.child===child&&!this.closing&&!this.failure)this.fail(error,true);
   }
-  private async receive(line: string) {
+  private async receive(line: string, stdoutReadAtMs?:number) {
+    const dispatchAtMs=stdoutReadAtMs===undefined?undefined:Date.now();
     const bytes=Buffer.byteLength(line);
     if(bytes>MAX_NATIVE_FRAME_BYTES)throw Error("engine_message_too_large");
     const m = JSON.parse(line);
@@ -1004,7 +1008,7 @@ export class CodexEngine extends EventEmitter implements EngineLike {
         if(this.active.earlyEvents.length>=MAX_EARLY_FRAMES||this.active.earlyBytes>MAX_NATIVE_FRAME_BYTES)
           throw Error("engine_early_messages_too_large");
       }
-      this.active.earlyEvents.push(line);
+      this.active.earlyEvents.push({line,stdoutReadAtMs});
       return;
     }
     if (m.id !== undefined) {
@@ -1210,6 +1214,9 @@ export class CodexEngine extends EventEmitter implements EngineLike {
       const order=this.active.messageOrder??=[];if(!order.includes(p.itemId))order.push(p.itemId);
       this.emit('agentMessage', { threadId:p.threadId, turnId:p.turnId, itemId:p.itemId, delta:p.delta, completed:false });
       this.emit("textDelta", { threadId: p.threadId, turnId: p.turnId, itemId: p.itemId, delta: p.delta });
+      if(this.listenerCount('diagnosticDelta'))this.emit('diagnosticDelta',{
+        readAt:stdoutReadAtMs,dispatchAt:dispatchAtMs,handledAt:Date.now(),bytes:Buffer.byteLength(p.delta),
+      });
     }
     if (
       m.method === "item/completed" &&
@@ -1255,7 +1262,7 @@ export class CodexEngine extends EventEmitter implements EngineLike {
         }
       }
       if(a.messageOrder)a.messages.sort((x,y)=>a.messageOrder!.indexOf(x.itemId)-a.messageOrder!.indexOf(y.itemId));
-      try{this.emit('turnTerminal',{threadId:p.threadId,turnId:p.turn.id,...turnTiming(p.turn)});}
+      try{this.emit('turnTerminal',{threadId:p.threadId,turnId:p.turn.id,...turnTiming(p.turn),stdoutReadAtMs,dispatchAtMs});}
       catch(error){a.reject(error instanceof Error?error:Error('engine_terminal_observer_failed'));throw error;}
       const finish = (errorCode?: string) => {
         if(this.active!==a)return;
@@ -1376,10 +1383,15 @@ export class CodexEngine extends EventEmitter implements EngineLike {
         options?.onStarted?.(this.turnId!,turnTiming(response.turn));
       };
       if(this.batchesInput)active.bindStart=bind;
-      const response = await this.request("turn/start",params);
+      const observed=this.listenerCount('diagnosticRequest')>0;
+      const sentAt=observed?Date.now():0;
+      let outcome=0;
+      const response=await this.request("turn/start",params).then(value=>{outcome=1;return value;}).finally(()=>{
+        if(observed)this.emit('diagnosticRequest',{sentAt,ackAt:Date.now(),accepted:outcome});
+      });
       if(!this.batchesInput){
         bind(response);
-        for (const line of active.earlyEvents) await this.receive(line);
+        for (const held of active.earlyEvents) await this.receive(held.line,held.stdoutReadAtMs);
         active.earlyEvents.length = 0;
       }
       return await completion;

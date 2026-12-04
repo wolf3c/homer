@@ -8,6 +8,7 @@ import { existsSync, readFileSync, mkdirSync, rmSync } from "node:fs";
 import { randomUUID, randomBytes } from "node:crypto";
 
 import {verifyBuild} from "./trusted-build.mjs";
+import {StateRefreshTimings} from "./state-refresh-timings.mjs";
 import { IngressJournal } from "./dev-ingress.mjs";
 
 export async function runDev({ root, configPath, json = false, webPort, mobileSignalOrigin = process.env.HOMER_MOBILE_SIGNAL_ORIGIN, mobileTurnAccount, pollMs = 300, debounceMs = 600, input = process.stdin, output = process.stdout, fixedBuild, desktop }) {
@@ -19,6 +20,7 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
   let building = false, lastHash, changedAt = 0, rejectedHash, checking = false;
   let expectedThread, handoffThread, timer, readyTimer, initial = true, upgradeProbe = false;
   let buildController;
+  let refreshTimings;
   let web, cachedHistoryState, webHistoryProtocol=0, finishing = false, desktopStoppedConfirmed=false,desktopChatError,desktopHostStarted=false,desktopStartupError;
   let review, approvedSourceHash, acceptedSnapshot, pendingUi, drainingReads=false, updateStopId, updateStopWork=false, updateStopped=false;
   let recoveryCode;
@@ -52,6 +54,7 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
   const expireWebRequest=(id,error)=>{
     const request=webRequests.get(id);
     if(!request)return;
+    if(request.refresh)request.refresh.expired=true;
     request.reject(Error(error));
     // The caller deadline does not settle a write in the host.
     if(!isWebMutation(request))webRequests.delete(id);
@@ -64,7 +67,7 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
   const prepareWhenDrained=()=>{
     if(drainingReads&&phase==='preparing'&&!webRequests.size){drainingReads=false;send(updateStopWork?{kind:'prepare',stopWork:true}:{kind:'prepare'});}
   };
-  const invokeWeb = async (method, request = {}, pinnedChild) => {
+  const invokeWeb = async (method, request = {}, pinnedChild, refresh) => {
     if(method.startsWith('history.')&&webHistoryProtocol!==3)throw Error('history_protocol_required');
     // Only unsent reads may wait across a handoff. Mutations retain their exact
     // live context and fail visibly instead of running later in a new version.
@@ -77,12 +80,13 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
     const cleanup=pinnedChild===child&&(method==='media.transferClose'||method==='media.transfer'&&request.input?.action==='close');
     if(pinnedChild&&pinnedChild!==child)return reject(Error('service_generation_changed'));
     if ((!management&&!cleanup&&phase !== "running") || !child?.connected || stopped) return reject(new Error("service_upgrading"));
-    const id = randomUUID();
+    const id = refresh?.id??randomUUID();
     // QR poll allows 35s protocol wait plus dedicated Keychain write/read and
     // old-reference cleanup. This is a bounded management call, not main work.
     if(method==='media.upload'&&(!request||typeof request.data!=='string'||request.data.length>Math.ceil(8*1024*1024/3)*4))return reject(new Error('web_upload_size_limit'));
     const timeout = setTimeout(() => expireWebRequest(id,"web_receipt_unconfirmed"), method==='media.upload'?180000:5000);
-    webRequests.set(id, { accept, reject, timeout, method,commit:method==='media.transfer'&&request.input?.action==='finish' });
+    if(refresh)refreshTimings.sent(refresh);
+    webRequests.set(id, { accept, reject, timeout, method,refresh,commit:method==='media.transfer'&&request.input?.action==='finish' });
     if (!send({ kind: "web", id, method, input: request })) {
       clearTimeout(timeout); webRequests.delete(id); reject(new Error("web_receipt_unconfirmed"));prepareWhenDrained();
     }
@@ -159,15 +163,32 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
     if (webPort === undefined || web) return;
     const { createWebServer } = await import(pathToFileURL(join(build.directory, "dist/web-server.js")).href);
     const createServer = mobileSignalOrigin ? (await import(pathToFileURL(join(build.directory, 'dist/mobile-gateway.js')).href)).createMobileGateway : createWebServer;
+    refreshTimings=new StateRefreshTimings(join(build.config.runtime,"gateway"));
+    if(desktop?.diagnostic){
+      refreshTimings.write({event:"start",at:Date.now()});
+      let previous=performance.now();
+      const gatewayLoopProbe=setInterval(()=>{
+        const current=performance.now(),lagMs=Math.round(current-previous-1000);
+        previous=current;
+        if(lagMs>=100)refreshTimings.write({event:"gateway_loop_lag",at:Date.now(),lagMs});
+      },1000);
+      gatewayLoopProbe.unref();
+    }
     const historyState=async()=>{
-      if(phase==='running'||desktop&&phase==='management'){
-        const owner=child,value=await invokeWeb('history.state');if(owner!==child)throw Error('service_generation_changed');cachedHistoryState=value;
-      }
-      if(!cachedHistoryState)throw Error('service_not_ready');
-      return {...cachedHistoryState,features:{...cachedHistoryState.features,pairedHtml:phase==='running'?cachedHistoryState.features?.pairedHtml:undefined,pairedFile:phase==='running'?cachedHistoryState.features?.pairedFile:undefined,pairedTransfer:phase==='running'?cachedHistoryState.features?.pairedTransfer:undefined},upgrade:{reviewRequired:!!review,phase,...(phase==='recovery_required'&&recoveryCode?{code:recoveryCode}:desktop&&desktopChatError?{code:desktopChatError}:{}),version:current?.version,uiVersion:uiCurrent?.uiHash,accepting:!!journal&&!stopped&&(!desktop||phase==='running')}};
+      const trace=refreshTimings.start();
+      try{
+        if(phase==='running'||desktop&&phase==='management'){
+          const owner=child,value=await invokeWeb('history.state',{},undefined,trace);if(owner!==child)throw Error('service_generation_changed');cachedHistoryState=value;
+        }
+        if(!cachedHistoryState)throw Error('service_not_ready');
+        const state={...cachedHistoryState,features:{...cachedHistoryState.features,pairedHtml:phase==='running'?cachedHistoryState.features?.pairedHtml:undefined,pairedFile:phase==='running'?cachedHistoryState.features?.pairedFile:undefined,pairedTransfer:phase==='running'?cachedHistoryState.features?.pairedTransfer:undefined},upgrade:{reviewRequired:!!review,phase,...(phase==='recovery_required'&&recoveryCode?{code:recoveryCode}:desktop&&desktopChatError?{code:desktopChatError}:{}),version:current?.version,uiVersion:uiCurrent?.uiHash,accepting:!!journal&&!stopped&&(!desktop||phase==='running')}};
+        if(trace.sentMs!==undefined)refreshTimings.success(trace);
+        return desktop?.diagnostic&&trace.sentMs!==undefined?{...state,diagnosticRefreshId:trace.id}:state;
+      }catch(error){refreshTimings.failure(trace,error.message,trace.expired);throw error;}
     };
     web = await createServer({ port: webPort,
       ...(desktop?{desktopAccessToken}:{}),
+      ...(desktop?.diagnostic?{diagnostic:(event)=>refreshTimings.write({...event,at:Date.now()})}:{}),
       ...(mobileSignalOrigin?{signalOrigin:mobileSignalOrigin,turnAccount:mobileTurnAccount,databasePath:join(build.config.runtime,'homer.sqlite'),
         ...(desktop?{onPairing:id=>desktop.onEvent?.({kind:'desktop_notification',notice:{kind:'pairing',id,threadId:''}})}:{})} : {}),
       ...(development?{updateReview:{read:()=>review?{hash:review.hash,files:review.files}:null,approve:hash=>{
@@ -278,7 +299,7 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
       desktop?.onEvent?.({kind:'native-account-disconnected'});
       void exited(code, exitSignal);
     });
-    own.send({ kind: "init", desktop:!!desktop, config: build.config, buildHash:build.hash,terminalDeltas:json,webUploadProtocol:webPort===undefined?0:1, thread: expectedThread });
+    own.send({ kind: "init", desktop:!!desktop, diagnostic:desktop?.diagnostic===true, config: build.config, buildHash:build.hash,terminalDeltas:json,webUploadProtocol:webPort===undefined?0:1, thread: expectedThread });
     async function receive(m) {
       if(own!==child)return;
       if(desktop&&m.kind==='desktop_notification'){desktop.onEvent?.(m);return;}
@@ -305,7 +326,17 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
       }
       else if (m.kind === "output") { await write(m.message,m.id); own.send({ kind: "written", id: m.id }); publish(); }
       else if(m.kind==="timings"){await notice(JSON.stringify(m.diagnostics?{...m.diagnostics,gatewayOutput:outputTimings.map(record=>({...record}))}:null));}
+      else if(desktop?.diagnostic&&['diagnostic_terminal','diagnostic_deltas','diagnostic_turn_request'].includes(m.kind)){
+        const keys=m.kind==='diagnostic_terminal'?['nativeEnded','stdoutRead','dispatch','handled','loopMax','streamThrough']:
+          m.kind==='diagnostic_turn_request'?['sequence','sentAt','ackAt','accepted']:
+          ['firstSequence','lastSequence','count','bytes','firstHandledAt','lastHandledAt','firstReadAt','lastReadAt','readMeasured','readToDispatchMaxMs','dispatchToHandledMaxMs'];
+        const timing=Object.fromEntries(keys.filter(key=>Number.isSafeInteger(m[key])&&m[key]>=0).map(key=>[key,m[key]]));
+        const event=m.kind==='diagnostic_terminal'?'native_terminal':m.kind==='diagnostic_deltas'?'native_deltas':'codex_turn_request';
+        refreshTimings?.write({event,at:Date.now(),...timing});
+      }
+      else if(m.kind==="history_state_received"){refreshTimings?.hostReceived(m.id,m.hostReceivedMs);}
       else if (m.kind === "web_result") {
+        refreshTimings?.received(m.id,m);
         const request = webRequests.get(m.id);
         if (request) { clearTimeout(request.timeout); webRequests.delete(m.id); m.error ? request.reject(new Error(m.error)) : request.accept(m.value);prepareWhenDrained(); }
       }

@@ -186,6 +186,9 @@ class ScheduledSourceDenied extends Error {
 }
 
 export class Homer {
+  diagnosticDelta?: (timing:import("./diagnostic-stream.js").DeltaTiming)=>void;
+  diagnosticRequest?: (timing:{sentAt:number;ackAt:number;accepted:number})=>void;
+  diagnosticTerminal?: (timing:import("./main-process.js").TurnTimingEvidence & {stdoutReadAtMs?:number;dispatchAtMs?:number})=>void;
   private browserTransport?:BrowserTransport;
   bindBrowserPreview(transport:BrowserTransport){this.browserTransport=transport;return()=>{if(this.browserTransport===transport)this.browserTransport=undefined;};}
   async browserPermission(value:unknown){
@@ -1319,7 +1322,9 @@ export class Homer {
       this.processes.turnTiming(context.processId,value.turnId,terminal,value);
     };
     engine.on('turnTiming',value=>processTiming(false,value));
-    engine.on('turnTerminal',value=>{processTiming(true,value);observe('terminal',value);});
+    if(this.diagnosticDelta)engine.on('diagnosticDelta',value=>{if(this.main===engine)this.diagnosticDelta?.(value);});
+    if(this.diagnosticRequest)engine.on('diagnosticRequest',value=>{if(this.main===engine)this.diagnosticRequest?.(value);});
+    engine.on('turnTerminal',value=>{processTiming(true,value);observe('terminal',value);if(this.main===engine)this.diagnosticTerminal?.(value);});
     engine.on('nativeProcess',(value:import('./main-process.js').NativeProcessEvent)=>{
       const context=this.mainContext;
       if(this.main!==engine||!context?.processId||value.threadId!==engine.threadId)return;

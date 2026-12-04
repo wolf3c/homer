@@ -28,7 +28,7 @@ export function writeDesktopManifest(bundle,metadata){
  writeFileSync(join(resources,'desktop-manifest.json'),JSON.stringify(desktopManifest(bundle,metadata),null,2)+'\n');
 }
 export function desktopUpdateConfig(metadata,distribution){
- if(!distribution)return;
+ if(!distribution||metadata.diagnosticProfile)return;
  const common={provider:'generic',url:'https://github.com/wolf3c/homer/releases/latest/download/'};
  if(metadata.platform==='win32')return {...common,channel:'latest',...(distribution.unsignedWindows?{verifyUpdateCodeSignature:false}:{publisherName:[distribution.publisher]})};
  return {...common,channel:'latest-'+metadata.arch,updaterCacheDirName:'homer-updater-'+metadata.arch};
@@ -41,14 +41,14 @@ export default function forgeConfig({payload,metadata,icon,distribution}){
   const signed=distribution&&!distribution.unsignedWindows;
   return {packagerConfig:{name:'Homer',executableName:'Homer',appVersion:metadata.version,buildVersion:String(metadata.build),asar:true,prune:false,extraResource:['homer','runtime','licenses','node.exe','homer-image-decoder.mjs',...(distribution?['app-update.yml']:[])].map(name=>join(payload,name)),...(signed?{windowsSign:{certificateSha1:distribution.identity}}:{})},makers:[],hooks:{postPackage:async(_config,{outputPaths})=>{for(const directory of outputPaths)writeDesktopManifest(directory,metadata);}}};
  }
- if(distribution&&(!/^[0-9A-Fa-f]{40}$/.test(distribution.identity??'')||!distribution.keychainProfile||metadata.preparation||metadata.localWorkingTree||metadata.publishable!==true||metadata.appId!=='app.homer.desktop'||metadata.releaseChannel!=='stable'||!['arm64','x64'].includes(metadata.arch)||!/^\d+\.\d+\.\d+$/.test(metadata.version??'')||!/^\d+\.\d+$/.test(metadata.minimumMacOS??'')||!Number.isSafeInteger(metadata.build)||metadata.build<1||!/^v?[0-9][A-Za-z0-9._-]*$/.test(distribution.releaseTag??'')))throw Error('desktop_distribution_inputs_required');
+ if(distribution&&(!/^[0-9A-Fa-f]{40}$/.test(distribution.identity??'')||!distribution.keychainProfile||metadata.preparation||metadata.localWorkingTree||(metadata.diagnosticProfile?metadata.publishable!==false||metadata.arch!=='arm64':metadata.publishable!==true)||metadata.appId!=='app.homer.desktop'||metadata.releaseChannel!=='stable'||!['arm64','x64'].includes(metadata.arch)||!/^\d+\.\d+\.\d+$/.test(metadata.version??'')||!/^\d+\.\d+$/.test(metadata.minimumMacOS??'')||!Number.isSafeInteger(metadata.build)||metadata.build<1||!/^v?[0-9][A-Za-z0-9._-]*$/.test(distribution.releaseTag??'')))throw Error('desktop_distribution_inputs_required');
  if(!distribution&&metadata.releaseChannel==='stable')throw Error('desktop_distribution_inputs_required');
- const releaseBase=distribution?`https://github.com/wolf3c/homer/releases/download/${distribution.releaseTag}`:undefined;
+ const releaseBase=distribution&&!metadata.diagnosticProfile?`https://github.com/wolf3c/homer/releases/download/${distribution.releaseTag}`:undefined;
  return {
   packagerConfig:{
    name:'Homer',executableName:'Homer',appBundleId:distribution?metadata.appId:'app.homer.desktop.candidate',appVersion:metadata.version,buildVersion:String(metadata.build),appCategoryType:'public.app-category.productivity',darwinDarkModeSupport:true,
-   extendInfo:{CFBundleDisplayName:'荷马',LSMinimumSystemVersion:metadata.minimumMacOS??'27.0',NSScreenCaptureUsageDescription:'截取你选择的窗口或区域，用于图片批注。',NSLocationUsageDescription:'当你允许预览中的网站使用位置时，荷马需要访问此 Mac 的位置。'},icon,asar:true,prune:false,
-   extraResource:['homer','runtime','licenses',...(distribution?['app-update.yml']:[])].map(name=>join(payload,name)),
+   extendInfo:{CFBundleDisplayName:metadata.diagnosticProfile?'荷马诊断版':'荷马',LSMinimumSystemVersion:metadata.minimumMacOS??'27.0',NSScreenCaptureUsageDescription:'截取你选择的窗口或区域，用于图片批注。',NSLocationUsageDescription:'当你允许预览中的网站使用位置时，荷马需要访问此 Mac 的位置。'},icon,asar:true,prune:false,
+   extraResource:['homer','runtime','licenses',...(releaseBase?['app-update.yml']:[])].map(name=>join(payload,name)),
    tmpdir:join(payload,'../packager-tmp'),
    // Keep upstream executable signatures. The Cua SDK addons load inside Electron and need its team signature.
    osxSign:{identity:distribution?.identity??'-',identityValidation:!!distribution,continueOnError:false,preAutoEntitlements:false,preEmbedProvisioningProfile:false,
@@ -65,7 +65,7 @@ export default function forgeConfig({payload,metadata,icon,distribution}){
   },
   makers:[{name:'@electron-forge/maker-zip',platforms:['darwin'],config:releaseBase?{macUpdateManifestBaseUrl:releaseBase}:{}}],
   hooks:{postMake:async(_config,results)=>{
-   if(!distribution)return results;
+   if(!releaseBase)return results;
    for(const result of results){
     const zip=result.artifacts.find(path=>basename(path)===`Homer-darwin-${metadata.arch}-${metadata.version}.zip`),feed=result.artifacts.find(path=>basename(path)==='RELEASES.json');
     if(result.platform!=='darwin'||result.arch!==metadata.arch||!zip||!feed)throw Error('desktop_update_artifacts_invalid');

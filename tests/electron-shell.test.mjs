@@ -91,6 +91,7 @@ async function fixture(args=['Homer','--test-profile','/synthetic/profile'],open
  modules['../homer/dist/preview-reference.js']=await import('../src/preview-reference.ts');
  modules['../homer/dist/browser-preview.js']=await import('../src/browser-preview.ts');
  modules['../homer/dist/preview-local-html.js']=await import('../src/preview-local-html.ts');
+ modules['../homer/dist/preview-text.js']=await import('../src/preview-text.ts');
  modules['./preview-pages.mjs']={registerPreviewScheme(){},createBrowserPreview(){return{close(){},expirePermissions(){},releaseAll(){},async execute(...args){if(native.previewExecute)return native.previewExecute(...args);throw Error('preview_unavailable');}};}};
  Object.assign(modules['../homer/scripts/desktop-profile.mjs'],{
   readMainComposerDraft:root=>native.mainDraft?.read(root),

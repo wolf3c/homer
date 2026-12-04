@@ -2760,14 +2760,15 @@ function HomerApp() {
     if(mobileView&&canAcceptInput(connected,state.upgrade))markMobileRecovery('send-ready');
   },[connected,state]);
   useEffect(() => {
-    let disposed = false, retryMs = 500;
+    let disposed = false, retryMs = 500, lastDiagnostic=0;
     let activeEvents: ConnectionEvents | undefined, retryTimer: ReturnType<typeof setTimeout> | undefined;
     const connect = () => {
     if (disposed) return;
     const events = new ConnectionEvents("/api/history/events"); activeEvents = events;
     events.addEventListener("state", event => {
       if (disposed || activeEvents !== events) return;
-      const next = JSON.parse((event as MessageEvent<string>).data) as WebState;
+      const received=Date.now();
+      const next = JSON.parse((event as MessageEvent<string>).data) as WebState & {diagnosticSequence?:number;diagnosticAt?:number};
       latestElicitations.current=undefined;
       if (!next.threadId || next.upgrade.phase==='management') {
         if(next.upgrade.phase==='management')setState(next);
@@ -2804,6 +2805,13 @@ function HomerApp() {
       setState({...next,queue:activePages.current.queue.items,interactions:activePages.current.interactions.items,messages:history.current.messages,artifacts:history.current.artifacts,inactiveInteractions:history.current.inactiveInteractions,history:{...next.history,moreQueue:activePages.current.queue.more,moreInteractions:activePages.current.interactions.more}});
       for(const kind of ['queue','interactions'] as const)if((kind!=='queue'||!next.features?.queueDispatch)&&activePages.current[kind].needsRead)void readActivePage(kind);
       setConnected(true); setConnectionError("");
+      if(next.diagnosticSequence&&next.diagnosticAt&&received-lastDiagnostic>=250){
+        lastDiagnostic=received;
+        const sequence=next.diagnosticSequence,receiveMs=Math.max(0,received-next.diagnosticAt);
+        requestAnimationFrame(()=>requestAnimationFrame(()=>{
+          if(!disposed&&activeEvents===events)void post("/api/history/diagnostic-render",{sequence,receiveMs,browserMs:Date.now()-received}).catch(()=>{});
+        }));
+      }
       if(mobileView)events.stateApplied();
       // Neither an inactive callback nor absence from a bounded page erases
       // user drafts or immutable unconfirmed requests. Recovery is explicit.

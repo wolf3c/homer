@@ -39,8 +39,11 @@ try{
  const args=process.argv.slice(2),at=args.indexOf('--profile');
  if(at<0||!args[at+1]||args.some((arg,index)=>index!==at+1&&!['--profile','--test-profile','--deepseek-daily'].includes(arg))||args.filter(arg=>arg==='--profile').length!==1||args.filter(arg=>arg==='--deepseek-daily').length>1)throw Error('desktop_explicit_profile_required');
  const profile=resolve(args[at+1]),test=args.includes('--test-profile'),daily=args.includes('--deepseek-daily');
- const userHome=test?join(profile,'host-home'):userInfo().homedir;
- if(daily&&!test&&profile!==(windows?join(process.env.APPDATA??'','Homer Desktop'):join(userInfo().homedir,'Library/Application Support/Homer Desktop')))throw Error('deepseek_profile_invalid');
+ const diagnostic=manifest.diagnosticProfile===true;
+ const expectedDiagnostic=join(userInfo().homedir,'Library/Application Support/Homer Diagnostics');
+ if(diagnostic&&((!manifest.localWorkingTree&&manifest.appId!=='app.homer.desktop')||manifest.publishable!==false||(!test&&profile!==expectedDiagnostic)||existsSync(join(profile,'desktop-adoption.json'))))throw Error('desktop_diagnostic_profile_invalid');
+ const userHome=test||diagnostic?join(profile,'host-home'):userInfo().homedir;
+ if(daily&&!test&&!diagnostic&&profile!==(windows?join(process.env.APPDATA??'','Homer Desktop'):join(userInfo().homedir,'Library/Application Support/Homer Desktop')))throw Error('deepseek_profile_invalid');
  if(preparation&&!test)throw Error('desktop_preparation_profile_required');
  if(process.cwd()!==profile||process.env.HOME!==userHome||windows&&process.env.USERPROFILE!==userHome||process.env.TMPDIR!==join(profile,'tmp'))throw Error('desktop_environment_isolation_required');
  // No inherited provider/account/config environment reaches the host.
@@ -141,7 +144,7 @@ try{
  }
  const {runDev}=await import('./dev.mjs');
  const {readMobileConfig}=await import(pathToFileURL(join(homer,'dist/mobile-gateway.js')).href);
- const mobileConfig=readMobileConfig(join(profile,'mobile.json'));
+ const mobileConfig=diagnostic?{}:readMobileConfig(join(profile,'mobile.json'));
  const input=new PassThrough(),output=new Writable({write(_chunk,_encoding,done){done();}});
  let quitting=false,nativeAccount,updateStop,power,browserReply;
  const quit=()=>{if(quitting)return;quitting=true;input.write('/quit\n');};
@@ -164,7 +167,7 @@ try{
   }catch{}
  });
  reader.on('close',quit);
- const result=await runDev({root:homer,input,output,...mobileConfig,mobileTurnAccount,json:false,webPort:0,fixedBuild:build,desktop:{bindBrowserReply:callback=>{browserReply=callback;},bindAccount:callback=>{nativeAccount=callback;},bindPower:callback=>{power=callback;},bindUpdateStop:callback=>{updateStop=callback;},onHostSpawn:()=>{hostStarted=true;},onEvent:value=>{const sent=send(value);if(['desktop_notification','native-account-changed','native-account-disconnected','member-models-changed'].includes(value.kind))void sent.catch(()=>{});}}});
+ const result=await runDev({root:homer,input,output,...mobileConfig,mobileTurnAccount,json:false,webPort:0,fixedBuild:build,desktop:{diagnostic,bindBrowserReply:callback=>{browserReply=callback;},bindAccount:callback=>{nativeAccount=callback;},bindPower:callback=>{power=callback;},bindUpdateStop:callback=>{updateStop=callback;},onHostSpawn:()=>{hostStarted=true;},onEvent:value=>{const sent=send(value);if(['desktop_notification','native-account-changed','native-account-disconnected','member-models-changed'].includes(value.kind))void sent.catch(()=>{});}}});
  reader.close();input.destroy();process.stdin.pause();
  if(!result?.stoppedConfirmed&&!result?.noHostStarted)throw Error('desktop_stop_unconfirmed');
  // A successful host close includes all main/control/Worker/MCP owner evidence.

@@ -19,7 +19,17 @@ const send = (value: unknown) => new Promise<void>((resolve, reject) => {
   if (!process.send) return reject(new Error("dev_ipc_required"));
   process.send(value, error => error ? reject(error) : resolve());
 });
+import {DiagnosticStream} from "./diagnostic-stream.js";
 let app: Homer | undefined;
+let diagnosticStream:DiagnosticStream|undefined,diagnosticTimer:ReturnType<typeof setInterval>|undefined;
+let diagnosticSending:Promise<void>|undefined,turnRequestSequence=0;
+function flushDiagnosticStream(){
+  if(diagnosticSending)return diagnosticSending;
+  const sample=diagnosticStream?.drain();
+  if(!sample)return;
+  diagnosticSending=send({kind:"diagnostic_deltas",...sample}).catch(()=>{}).finally(()=>{diagnosticSending=undefined;});
+  return diagnosticSending;
+}
 let desktopChannels:DesktopChannels|undefined;
 let frozen = true;
 let stopping = false;
@@ -125,6 +135,8 @@ async function output(message: Message) {
 async function stop(stopWork=false) {
   if (stopping) return;
   stopping = true;
+  clearInterval(diagnosticTimer);
+  void flushDiagnosticStream();
   for(const call of browserRequests.values()){clearTimeout(call.timer);call.reject(Error(call.lostReceipt));}browserRequests.clear();
   clearInterval(powerTimer);powerTimer=undefined;
   for(const finish of powerAcks.values())finish();
@@ -157,7 +169,7 @@ process.on("message", (raw: unknown) => {
   });
 });
 async function receive(raw: unknown) {
-  const m = raw as { desktop?:boolean; stopWork?:boolean; kind: string; config: Config; buildHash?:string; terminalDeltas?:boolean;webUploadProtocol?:number;thread?: string; id: string; text: string; method: string; input: any };
+  const m = raw as { desktop?:boolean;diagnostic?:boolean; stopWork?:boolean; kind: string; config: Config; buildHash?:string; terminalDeltas?:boolean;webUploadProtocol?:number;thread?: string; id: string; text: string; method: string; input: any };
   if (m.kind === "written") {
     const pending=receipts.get(m.id);
     if(pending?.measured)app?.receptionTimings.mark('output_ipc_ack',{outputId:m.id,requestId:pending.requestId});
@@ -181,6 +193,17 @@ async function receive(raw: unknown) {
       if(message.type==='delta'&&!terminalDeltas)return;
       await output(message);
     },undefined,adapters);
+    if(desktop&&m.diagnostic===true){
+      diagnosticStream=new DiagnosticStream();
+      app.diagnosticDelta=timing=>diagnosticStream?.record(timing);
+      app.diagnosticRequest=timing=>{void send({kind:"diagnostic_turn_request",sequence:++turnRequestSequence,...timing}).catch(()=>{});};
+      app.diagnosticTerminal=timing=>{
+        void flushDiagnosticStream();
+        void send({kind:"diagnostic_terminal",nativeEnded:timing.endedAtMs,stdoutRead:timing.stdoutReadAtMs,dispatch:timing.dispatchAtMs,handled:Date.now(),loopMax:app?.receptionTimings.maxLoopDelayMs(),streamThrough:diagnosticStream?.sequence}).catch(()=>{});
+      };
+      diagnosticTimer=setInterval(flushDiagnosticStream,250);
+      diagnosticTimer.unref();
+    }
     for(const adapter of adapters)adapter.applyBindings(app.channels!);
     if(desktop)desktopChannels=new DesktopChannels(m.config.runtime,(channel,save)=>app!.channels!.reconfigure(channel,save,()=>
       channel==='wechat'?wechatChannel(m.config.runtime,true)!:channel==='telegram'?telegramChannel(m.config.runtime,undefined,true)!:dingtalkChannel(m.config.runtime,true)!));
@@ -280,11 +303,19 @@ async function receive(raw: unknown) {
       await send({kind:'web_result',id:m.id,value});
     }catch(error){await send({kind:'web_result',id:m.id,error:engineError(error)});}
   } else if (m.kind === "web") {
+    const stateRead=m.method==='history.state';
+    const hostReceivedMs=stateRead?Number(process.hrtime.bigint()/1000000n):undefined;
+    const streamThrough=stateRead?diagnosticStream?.sequence:undefined;
+    if(stateRead)void send({kind:'history_state_received',id:m.id,hostReceivedMs}).catch(()=>{});
+    const reply=(result:{value?:unknown;error?:string;stateError?:string})=>send({
+      kind:'web_result',id:m.id,...result,
+      ...(stateRead?{hostReceivedMs,hostFinishedMs:Number(process.hrtime.bigint()/1000000n),hostLoopMaxMs:app?.receptionTimings.maxLoopDelayMs(),streamThrough}:{}),
+    });
     try {
       if (!app || frozen || stopping) throw new Error("service_upgrading");
       if(desktop&&!chatReady){
         if(!desktopManagementAllowed(m.method,m.input))throw Error('desktop_chat_not_ready');
-        await send({kind:'web_result',id:m.id,value:{...app.conversationControlState(),threadId:'',messages:[],queue:[],work:[],interactions:[],upgrade:{phase:'management',accepting:false}}});
+        await reply({value:{...app.conversationControlState(),threadId:'',messages:[],queue:[],work:[],interactions:[],upgrade:{phase:'management',accepting:false}}});
         return;
       }
       const bridge = homerWebBridge(app,{draftUpload:webUploadProtocol});
@@ -336,8 +367,11 @@ async function receive(raw: unknown) {
       else if(m.method==='queue.interrupt')value=await bridge.queue!.interrupt(m.input.input,m.input.target);
       else if (m.method === "respond") value = await bridge.respond(m.input.id, m.input);
       else throw new Error("web_method_denied");
-      await send({ kind: "web_result", id: m.id, value });
-    } catch (error) { await send({ kind: "web_result", id: m.id, error: engineError(error) }); }
+      await reply({value});
+    } catch (error) {
+      const sqlite=stateRead&&error instanceof Error&&'errcode' in error?Number(error.errcode)&255:0;
+      await reply({error:engineError(error),...(sqlite?{stateError:sqlite===5?'sqlite_busy':sqlite===6?'sqlite_locked':'sqlite_error'}:{})});
+    }
   } else if (m.kind === "ingress") {
     try {
       if (!app || frozen || stopping) throw Error("service_upgrading");

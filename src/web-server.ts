@@ -31,8 +31,9 @@ async function body(request: IncomingMessage) {
 }
 
 // Transport only: ownership and authorization stay in the existing Homer service.
-export async function createWebServer({ bridge, port = 4780, uiDirectory, logoPath, getAssets, updateReview, deviceManagement, desktopAccessToken }: {
+export async function createWebServer({ bridge, port = 4780, uiDirectory, logoPath, getAssets, updateReview, deviceManagement, desktopAccessToken, diagnostic }: {
   desktopAccessToken?:string;
+  diagnostic?:(event:{event:string;refreshId?:string;sequence?:number;clients?:number;bytes?:number;serializeMs?:number;browserMs?:number;receiveMs?:number;blocked?:number})=>void;
   deviceManagement?:{devices:MobileDevices;invitationUrl:string;turnStatus?:()=>MobileTurnStatus};
   updateReview?:{read():unknown;approve(hash:unknown):unknown}; bridge: WebBridge; port?: number; uiDirectory?: string; logoPath?: string; getAssets?: (version?: string) => { uiDirectory?: string; logoPath?: string };
 }) {
@@ -40,11 +41,16 @@ export async function createWebServer({ bridge, port = 4780, uiDirectory, logoPa
   const desktopAccess=desktopAccessToken===undefined?undefined:Buffer.from(desktopAccessToken,'hex');
   const chat=createWebChat(bridge);
   const historyClients=new Set<ServerResponse>();
-  let url = "", sequence = 0, uploading=0;
+  let url = "", sequence = 0, uploading=0, browserSequence=0;
   const historyPublication=new StatePublication(async()=>{if(!bridge.history)throw Error('history_protocol_required');return bridge.history.state();},state=>{
-    const event=`id: ${++sequence}\nevent: state\ndata: ${JSON.stringify(state)}\n\n`;
-    for(const client of historyClients){if(client.writableLength>2*1024*1024){historyClients.delete(client);client.end();}else client.write(event);}
-  },()=>{for(const client of historyClients)client.write('event: unavailable\ndata: {}\n\n');},()=>historyClients.size>0);
+    ++sequence;
+    const start=performance.now();
+    const event=`id: ${sequence}\nevent: state\ndata: ${JSON.stringify(diagnostic?{...state,diagnosticSequence:sequence,diagnosticAt:Date.now()}:state)}\n\n`;
+    const serializeMs=Math.round(performance.now()-start);
+    let blocked=0;
+    for(const client of historyClients){if(client.writableLength>2*1024*1024){historyClients.delete(client);client.end();blocked++;}else if(!client.write(event))blocked++;}
+    diagnostic?.({event:"sse_state",sequence,refreshId:(state as typeof state & {diagnosticRefreshId?:string}).diagnosticRefreshId,clients:historyClients.size,bytes:Buffer.byteLength(event),serializeMs,blocked});
+  },()=>{diagnostic?.({event:"sse_unavailable",clients:historyClients.size});for(const client of historyClients)client.write('event: unavailable\ndata: {}\n\n');},()=>historyClients.size>0);
   const unsubscribe=bridge.onStateChange?.(()=>historyPublication.invalidate());
   const server = createServer((request, response) => {
     void handle(request, response).catch(error => {
@@ -71,6 +77,15 @@ export async function createWebServer({ bridge, port = 4780, uiDirectory, logoPa
       const supplied=request.headers['x-homer-desktop-access'];
       if(typeof supplied!=='string'||!/^[a-f0-9]{64}$/.test(supplied)||!timingSafeEqual(desktopAccess,Buffer.from(supplied,'hex')))
         return json(response,401,{error:'web_desktop_auth_required'});
+    }
+    if(desktopAccess&&diagnostic&&request.method==="POST"&&target.pathname==="/api/history/diagnostic-render"){
+      const input=await body(request);
+      if(Number.isSafeInteger(input?.sequence)&&input.sequence>browserSequence&&input.sequence<=sequence&&
+        [input.browserMs,input.receiveMs].every(value=>Number.isSafeInteger(value)&&value>=0&&value<=3600000)){
+        browserSequence=input.sequence;
+        diagnostic({event:"browser_frame",sequence:input.sequence,browserMs:input.browserMs,receiveMs:input.receiveMs});
+      }
+      return json(response,200,{});
     }
     if(target.pathname.startsWith('/api/mobile/')){
       const path=target.pathname.slice('/api/mobile/'.length);

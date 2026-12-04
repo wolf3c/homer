@@ -6,6 +6,7 @@ import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {prepareDependencies,CODEX_VERSION} from './prepare-desktop-dependencies.mjs';
 import {prepareDesktopSource} from './desktop-source.mjs';
+import {assertDiagnosticActions} from './github-build-plan.mjs';
 const root=resolve(dirname(fileURLToPath(import.meta.url)),'..');
 if(process.version!=='v22.22.0'||!(process.platform==='darwin'&&['arm64','x64'].includes(process.arch)||process.platform==='win32'&&process.arch==='x64'))throw Error('desktop_build_runtime_required');
 const option=name=>{const at=process.argv.indexOf(name);if(at<0)return;if(!process.argv[at+1]||process.argv[at+1].startsWith('--'))throw Error('desktop_build_option_missing');return process.argv[at+1];};
@@ -27,7 +28,9 @@ const requestedBuild=option('--build-number');
 if(distribution&&(!/^[1-9][0-9]*$/.test(requestedBuild??'')||!Number.isSafeInteger(Number(requestedBuild))))throw Error('desktop_distribution_build_number_required');
 if(!distribution&&requestedBuild!==undefined)throw Error('desktop_candidate_build_number_not_allowed');
 if(distribution)distribution.build=Number(requestedBuild);
-const sourceSha=option('--source-sha'),scratch=resolve(option('--scratch')??join(root,'.codex/scratch/electron-desktop')),maintenance=option('--maintenance');
+const sourceSha=option('--source-sha');
+if(distribution)assertDiagnosticActions(process.env,sourceSha);
+const scratch=resolve(option('--scratch')??join(root,'.codex/scratch/electron-desktop')),maintenance=option('--maintenance');
 if(!maintenance)throw Error('desktop_explicit_maintenance_required');
 if(!scratch.startsWith(join(root,'.codex/scratch/')))throw Error('desktop_build_scratch_required');
 mkdirSync(scratch,{recursive:true});
@@ -62,7 +65,7 @@ run(process.execPath,[join(modules,'vite/bin/vite.js'),'build','--config',join(s
 const dependencies=prepareDependencies(scratch,option('--archive-source')?{archiveSource:resolve(option('--archive-source'))}:undefined);
 const homer=join(payload,'homer');
 for(const part of ['dist','prompts','assets','package.json','package-lock.json','.codex/skills'])cpSync(join(stage,part),join(homer,part),{recursive:true,filter:path=>path!==join(stage,'dist/update-review-page.js')});
-for(const name of ['dev.mjs','trusted-build.mjs','pinned-build.mjs','dev-ingress.mjs','desktop-runtime.mjs','desktop-profile.mjs','windows-security.mjs','macos-power.mjs','windows-power.mjs','desktop-wake.mjs']){mkdirSync(join(homer,'scripts'),{recursive:true});cpSync(join(stage,'scripts',name),join(homer,'scripts',name));}
+for(const name of ['dev.mjs','trusted-build.mjs','pinned-build.mjs','dev-ingress.mjs','state-refresh-timings.mjs','desktop-runtime.mjs','desktop-profile.mjs','windows-security.mjs','macos-power.mjs','windows-power.mjs','desktop-wake.mjs']){mkdirSync(join(homer,'scripts'),{recursive:true});cpSync(join(stage,'scripts',name),join(homer,'scripts',name));}
 mkdirSync(join(homer,'packaging/windows'),{recursive:true});cpSync(join(stage,'packaging/windows/power-task.ps1'),join(homer,'packaging/windows/power-task.ps1'));
 const {dependencyIdentity,dependencyFilesHash,pinnedInventory}=await import(pathToFileURL(join(stage,'scripts/pinned-build.mjs')).href);
 const identity=dependencyIdentity(stage),notices=[];
@@ -123,7 +126,9 @@ const product=JSON.parse(readFileSync(join(stage,'package.json'))),electron=prod
 const build=distribution?.build??Number(execFileSync(git,['rev-list','--count',sourceSha],{cwd:root,encoding:'utf8'}));
 const {validateHomerOrigins}=await import(pathToFileURL(join(homer,'dist/homer-account.js')).href);
 const account=validateHomerOrigins({websiteOrigin,gatewayOrigin},provenance.preparation);
-const metadata={account,arch,minimumMacOS,powerWake:1,...(windows?{platform:'win32'}:{}),...(distribution?{appId:'app.homer.desktop',releaseChannel:'stable'}:{}),...(provenance.localWorkingTree?{localWorkingTree:true}:{}),format:2,version:product.version,build,gitSha:sourceSha,preparation:provenance.preparation,publishable:provenance.publishable,sourceHash,manifest,uiHash,schema:schemaHash(sourceSnapshot(stage)),toolsHash:MAIN_TOOLS_HASH,node:'22.22.0',codex:CODEX_VERSION,electron};
+const diagnosticProfile=!!distribution||process.argv.includes('--diagnostic-profile');
+if(diagnosticProfile&&(process.platform!=='darwin'||arch!=='arm64'||(!distribution&&!provenance.localWorkingTree)))throw Error('desktop_diagnostic_candidate_required');
+const metadata={account,arch,minimumMacOS,powerWake:1,...(diagnosticProfile?{diagnosticProfile:true}:{}),...(windows?{platform:'win32'}:{}),...(distribution?{appId:'app.homer.desktop',releaseChannel:'stable'}:{}),...(provenance.localWorkingTree?{localWorkingTree:true}:{}),format:2,version:product.version,build,gitSha:sourceSha,preparation:provenance.preparation,publishable:!diagnosticProfile&&provenance.publishable,sourceHash,manifest,uiHash,schema:schemaHash(sourceSnapshot(stage)),toolsHash:MAIN_TOOLS_HASH,node:'22.22.0',codex:CODEX_VERSION,electron};
 cpSync(join(stage,'packaging/electron/main.mjs'),join(shell,'main.mjs'));
 cpSync(join(stage,'packaging/electron/preload.cjs'),join(shell,'preload.cjs'));
 cpSync(join(stage,'packaging/electron/capture-panel-preload.cjs'),join(shell,'capture-panel-preload.cjs'));
@@ -133,7 +138,16 @@ const {createDesktopIcon}=await import(pathToFileURL(join(stage,'scripts/desktop
 const icon=windows?undefined:createDesktopIcon({source:join(stage,'assets/branding/odysseus-20261030/homer-odysseus-1024.png'),directory:join(scratch,'icons'),run});
 const {default:config,windowsInstallerConfig,windowsRelease,assertWindowsPayload,desktopUpdateConfig}=await import(pathToFileURL(join(stage,'packaging/electron/forge.config.mjs')).href);
 const {api,utils}=await import(pathToFileURL(join(modules,'@electron-forge/core/dist/api/index.js')).href);
-utils.registerForgeConfigForDirectory(shell,config({payload,metadata,icon,distribution}));
+const forge=config({payload,metadata,icon,distribution});
+const diagnosticZipDir=option('--diagnostic-electron-zip-dir');
+if(diagnosticZipDir){
+ if(!diagnosticProfile)throw Error('desktop_diagnostic_candidate_required');
+ const file=`electron-v${electron}-darwin-${arch}.zip`;
+ const expected=JSON.parse(readFileSync(join(modules,'electron/checksums.json'),'utf8'))[file];
+ if(!expected||hash(readFileSync(join(diagnosticZipDir,file)))!==expected)throw Error('desktop_electron_archive_integrity_failed');
+ forge.packagerConfig.electronZipDir=resolve(diagnosticZipDir);
+}
+utils.registerForgeConfigForDirectory(shell,forge);
 {
  // Carry runtime dependencies into the generated shell before ASAR sealing.
  const shellInputs=join(scratch,'shell-dependencies');mkdirSync(shellInputs);writeFileSync(join(shellInputs,'package.json'),readFileSync(join(shell,'package.json')));cpSync(join(stage,'package-lock.json'),join(shellInputs,'package-lock.json'));symlinkSync(modules,join(shellInputs,'node_modules'),windows?'junction':'dir');
@@ -160,6 +174,6 @@ if(mobileRtc){
  if(!zip)throw Error('desktop_mobile_rtc_archive_missing');
  mobileRtcProof=mobileRtc.verifyDesktopMobileRtcArchive(zip,scratch,{notarized:Boolean(distribution)});
 }
-const receipt={...metadata,provenance,bundle,signature:distribution?(windows?(unsignedWindows?'unsigned Windows; native acceptance unverified':'Authenticode NSIS; native acceptance unverified'):'Developer ID; notarized and stapled'):'ad-hoc local candidate; not Developer ID or notarized',artifacts:artifacts.map(path=>({path,bytes:statSync(path).size,sha256:hash(readFileSync(path))})),runtimePackages:identity.packages.length,...(mobileRtcProof?{mobileRtc:mobileRtcProof}:{})};
+const receipt={...metadata,provenance:{...provenance,publishable:metadata.publishable},bundle,signature:distribution?(windows?(unsignedWindows?'unsigned Windows; native acceptance unverified':'Authenticode NSIS; native acceptance unverified'):'Developer ID; notarized and stapled'):'ad-hoc local candidate; not Developer ID or notarized',artifacts:artifacts.map(path=>({path,bytes:statSync(path).size,sha256:hash(readFileSync(path))})),runtimePackages:identity.packages.length,...(mobileRtcProof?{mobileRtc:mobileRtcProof}:{})};
 writeFileSync(join(scratch,'desktop-build-result.json'),JSON.stringify(receipt,null,2)+'\n');
 console.log(JSON.stringify(receipt,null,2));

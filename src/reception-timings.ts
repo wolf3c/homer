@@ -21,6 +21,7 @@ export class ReceptionTimings {
    if(this.records.length>512)this.records.splice(0,this.records.length-512);
   }catch{/* Diagnostics cannot prevent reception. */}
  }
+ maxLoopDelayMs(){return Math.round(this.histogram.max/1e6);}
  read(){const ms=(value:number)=>Number.isFinite(value)?value/1e6:null;return {capacity:512,records:this.records.map(record=>({...record})),eventLoopDelay:{meanMs:ms(this.histogram.mean),p95Ms:ms(this.histogram.percentile(95)),maxMs:ms(this.histogram.max)}};}
  close(){this.histogram.disable();}
 }

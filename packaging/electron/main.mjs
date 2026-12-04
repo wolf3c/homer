@@ -1338,9 +1338,12 @@ try{
  const native=args.includes('--native'),daily=args.includes('--deepseek-daily')||!test&&!native;
  if(args.includes('--deepseek-profile')||args.includes('--deepseek')||args.filter(arg=>arg==='--deepseek-daily').length>1||args.filter(arg=>arg==='--native').length>1||native&&args.includes('--deepseek-daily'))throw Error('desktop_explicit_profile_required');
  if(preparation&&!test)throw Error('desktop_preparation_profile_required');
- const profile=test?resolve(args[at+1]):process.platform==='win32'?join(app.getPath('appData'),'Homer Desktop'):join(userInfo().homedir,'Library/Application Support/Homer Desktop');
- const userHome=test?join(profile,'host-home'):userInfo().homedir;
+ const diagnostic=manifest.diagnosticProfile===true;
+ if(diagnostic&&((!manifest.localWorkingTree&&manifest.appId!=='app.homer.desktop')||manifest.publishable!==false||process.platform!=='darwin'))throw Error('desktop_diagnostic_candidate_required');
+ const profile=test?resolve(args[at+1]):diagnostic?join(userInfo().homedir,'Library/Application Support/Homer Diagnostics'):process.platform==='win32'?join(app.getPath('appData'),'Homer Desktop'):join(userInfo().homedir,'Library/Application Support/Homer Desktop');
+ const userHome=test||diagnostic?join(profile,'host-home'):userInfo().homedir;
  if(!test&&!daily&&!existsSync(join(profile,'desktop-adoption.json')))throw Error('desktop_existing_account_required');
+ if(diagnostic&&existsSync(join(profile,'desktop-adoption.json')))throw Error('desktop_diagnostic_adoption_denied');
  const paths=prepareDesktopProfile(profile,manifest,{test,initialize:daily});
  if(daily||native){dailyTokenFile=join(paths.adoption?.appData??profile,'runtime-config.json');desktopProfile=profile;modelSource=readDesktopModelSource(profile,daily?'website':'codex');}
  deepseek=daily||modelSource==='website';
@@ -1362,7 +1365,7 @@ try{
   registerDesktopNotifications(profile,test?'app.homer.desktop.candidate':manifest.appId??'app.homer.desktop');
   registerDesktopFeatureTour(profile);
   registerDesktopCapture(profile);
-  registerDesktopPower(profile);
+  if(!diagnostic)registerDesktopPower(profile);
   registerDesktopChannels();
   registerDesktopUpdate();
   const updateReady=setupDesktopUpdate(manifest,test);
@@ -1396,8 +1399,9 @@ try{
     }
     else if(value.kind==='power_state'||value.kind==='power_acquire'){
      try{
-      if(!power||closed)continue;
-      void power.updateFacts(value.facts);
+      if(closed)continue;
+      if(!power&&!diagnostic)continue;
+      void power?.updateFacts(value.facts);
       // Only blocker acquisition is on the start path; native wake I/O is independent.
       if(value.kind==='power_acquire'&&Number.isSafeInteger(value.id)&&value.id>0)runtime.stdin.write(JSON.stringify({kind:'power_ack',id:value.id})+'\n');
      }catch{void showError('电源状态未能确认，当前任务会沿原流程继续。');}
