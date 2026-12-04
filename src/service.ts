@@ -110,6 +110,7 @@ export type Message = MessageBase & ({
 } | (MainGeneration & { type: "main_start"; text: "" }) |
   (MainGeneration & {type:'tool_progress';progress:MainProgress;text:''}) |
   (MainGeneration & { type: "main_terminal"; status: "completed" | "failed" | "interrupted" }));
+const mainCompactionThreshold=2,workerCompactionThreshold=5;
 type MainContext = {
   toolFilePaths?:Set<string>;
   imagePaths?:Map<string,string>;
@@ -1332,6 +1333,10 @@ export class Homer {
           const prior=activity.compactions.get(value.itemId);
           if(prior==='completed'||prior===value.state)return;
           activity.compactions.set(value.itemId,value.state as 'started'|'completed');
+          if(value.state==='completed'&&!context?.stopRequested&&engine.turnActive!==false&&engine.available!==false&&
+             [...activity.compactions.values()].filter(state=>state==='completed').length===mainCompactionThreshold){
+            void engine.steer?.(value.turnId,'[宿主压缩提醒] 本轮已观测到 '+mainCompactionThreshold+' 次压缩完成事件。请核对原目标、已有进展和下一步，沿用用户原授权。').catch(()=>{});
+          }
         }
       }
       this.invalidateState();
@@ -2144,6 +2149,8 @@ export class Homer {
       const savedImagePathsOnly=!!context.queuedInput&&context.queuedInput.source!=='channel_plugin';
       const work = acceptedBy.turn(text, {cwd:context.turnCwd, savedImagePathsOnly, ...(skills.length?{skills}:{}), ...(images.length?{images}:{}),beforeStart:()=>{
         this.checkMainStop(context);
+        if(context.workerInput?.kind==='worker_compaction_notice'&&!this.workerCompactionNoticeRun(context.workerInput))
+          throw Error('worker_compaction_notice_expired');
         context.nativeStartAttempted=true;
       },onStarted: (turnId,timing) => {
         if (this.mainContext !== context||this.main!==acceptedBy)throw Error('main_generation_no_longer_current');
@@ -2211,6 +2218,7 @@ export class Homer {
       if(context.explicitSent)return this.history.message(context.messageId??'')?.text??'';
       return result.text;
     } catch (e) {
+      if(!context.nativeStartAttempted&&engineError(e)==='worker_compaction_notice_expired')throw e;
       const paused=this.mainPauseOwner===context;
       const shutdown=this.closing&&engineError(e)==='engine_closed';
       const interrupted=shutdown||engineError(e)==='main_user_interrupted'||paused&&context.stopRequested&&!context.terminalConfirmed;
@@ -3902,6 +3910,19 @@ export class Homer {
           if(this.workers.get(run.id)===created&&!created.stopping&&created.epoch===this.tasks.run(run.id).epoch&&!this.tasks.run(run.id).stopRequestedAt&&engine.supportsWebSocket===true)this.scheduleMainTransportRecovery(true);
         });
         const delivered=(source:string,id:string|number)=>{const key=created.requests.get(JSON.stringify([source,id]));if(key)try{this.interactions.markDelivered(key);}catch{}};
+        const completedCompactions=new Set<string>();
+        engine.on('contextCompaction',event=>{
+          if(event.state!=='completed'||!event.itemId||completedCompactions.size>=workerCompactionThreshold||
+             this.workers.get(run.id)!==created||event.threadId!==engine.threadId||event.turnId!==engine.turnId)return;
+          const current=this.activeCompactionWorker(run.id,run.epoch,event.threadId,event.turnId);
+          if(!current)return;
+          completedCompactions.add(event.itemId);
+          if(completedCompactions.size!==workerCompactionThreshold)return;
+          try{
+            if(this.tasks.notifyWorkerCompaction(current,'本轮已观测到 '+workerCompactionThreshold+' 次压缩完成事件。请先核对该 Worker 的最新进展，沿用用户原授权决定下一步。本提醒仅支持向仍在运行的原轮发送消息。'))
+              this.scheduleInternal();
+          }catch{/* A failed advisory does not change the active Worker turn. */}
+        });
         engine.on('agentMessage',event=>{if(event.completed===true)this.tasks.recordWorkerOutput(run.id,created.epoch,event);});
         engine.on('turnTerminal',event=>{
           if(this.workers.get(run.id)===created&&event.threadId===engine.threadId&&event.turnId===engine.turnId)this.invalidateState();
@@ -4117,6 +4138,11 @@ export class Homer {
     const context=this.mainContext;if(!context||actor.runId)throw Error('tool_scope_denied');this.validateMainContext(context);
     if(this.mainToolsMigrationRequired)throw Error('main_tools_migration_required');
     validateRecursiveToolArguments(name,args);
+    if(context.workerInput?.kind==='worker_compaction_notice'){
+      if(name==='worker_open')throw Error('task_authority_source_denied');
+      if(name==='worker_message'&&this.workerCompactionNoticeRun(context.workerInput)?.workerId!==object(args).workerId)
+        throw Error('worker_not_ready');
+    }
     if(actor.inputMessageId&&['task_create','worker_open','worker_message'].includes(name)){
       const a=object(args),liveTurns=context.processId?this.processes.exact(context.processId)?.turnIds:undefined;
       const related=this.tasks.operationsForInput(actor,actor.inputMessageId).filter(op=>name==='worker_message'
@@ -4247,8 +4273,25 @@ export class Homer {
     await this.applyStop(receipt);return this.tasks.run(runId);
   }
   private scheduleInternal(){this.scheduleInputs();}
+  private activeCompactionWorker(runId:string,epoch:number,threadId:string,turnId:string){
+    const slot=this.workers.get(runId),engine=slot?.engine;
+    if(this.closing||!slot||slot.epoch!==epoch||slot.stopping||slot.closing||!threadId||!turnId||
+       engine?.threadId!==threadId||engine.turnId!==turnId||engine.turnActive===false||engine.available===false)return;
+    const run=this.store.run(runId);
+    if(run?.epoch!==epoch||run.status!=='running'||!['executing','rpc_wait'].includes(run.phase)||
+       run.stopRequestedAt||run.threadId!==threadId||run.turnId!==turnId)return;
+    return run;
+  }
+  private workerCompactionNoticeRun(input:InternalInput){
+    if(input.senderAgentId!=='host'||!input.runId)return;
+    const {epoch,threadId,turnId}=Object(input.payload);
+    const run=this.activeCompactionWorker(input.runId,epoch,threadId,turnId);
+    if(run?.taskId===input.taskId&&run.version===input.taskVersion)return run;
+  }
   private async processWorkerInput(input:InternalInput){
-    if(input.kind==='archive_request'&&!this.tasks.archiveRequestIsCurrent(input.messageId)){
+    const compactionNotice=input.kind==='worker_compaction_notice';
+    if((input.kind==='archive_request'&&!this.tasks.archiveRequestIsCurrent(input.messageId))||
+       (compactionNotice&&!this.workerCompactionNoticeRun(input))){
       this.store.db.prepare("UPDATE agent_receipts SET state='rejected',revision=revision+1 WHERE messageId=? AND recipientAgentId=? AND state='offered' AND revision=?")
         .run(input.messageId,this.store.meta('mainAgentId')!,input.revision);
       return;
@@ -4278,7 +4321,9 @@ export class Homer {
     const scheduleSource=input.origin==='scheduled'?JSON.parse(String(payload.sourceRef)) as ScheduleSource:undefined;
     const original=this.membershipTools&&workerReply?this.reportMediaInput(input):undefined;
     const bodyLabel=input.senderAgentId==='host'&&input.kind==='task_archived'?'[宿主归档通知]':'[Worker 原文]';
-    const prompt=input.kind==='archive_request'&&input.senderAgentId==='host'
+    const prompt=compactionNotice
+      ?'[宿主压缩提醒]\n'+JSON.stringify({taskId:input.taskId,version:input.taskVersion,workerId:payload.workerId,runId:input.runId,turnId:payload.turnId})+'\n\n'+input.text
+      :input.kind==='archive_request'&&input.senderAgentId==='host'
       ?'[宿主核验的用户归档请求；事项标题仅供识别。已提交或未知操作先核回执。]\n'+
         JSON.stringify({taskId:input.taskId,version:input.taskVersion,revision:payload.revision,operations})+'\n\n'+input.text
       :scheduleSource
@@ -4298,7 +4343,7 @@ export class Homer {
         (!context.processId||!this.processes.exact(context.processId)))sourceSettled=this.settleScheduledSource(input,error);
       if(!sourceSettled){
         if(!context.processStatus)context.processStatus='failed';
-        if(engineError(error)!=='main_user_interrupted')this.store.event(null,'internal_processing_failed',engineError(error));
+        if(!['main_user_interrupted','worker_compaction_notice_expired'].includes(engineError(error)))this.store.event(null,'internal_processing_failed',engineError(error));
       }
     }
     finally{

@@ -267,3 +267,91 @@ for(const outcome of ['completed','failed','interrupted'] as const)test('desktop
   }
  }finally{await app.close();rmSync(dir,{recursive:true,force:true});}
 });
+
+for(const scenario of ['live','ended-in-queue','ended-before-start','ended-during-notice'] as const)test('compaction reminders respect active turns and inbox order: '+scenario,async t=>{
+ const scratch=resolve('.codex/scratch');mkdirSync(scratch,{recursive:true});
+ const dir=mkdtempSync(join(scratch,'compaction-reminders-'));
+ t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ const config={workspace:join(dir,'workspace'),runtime:join(dir,'runtime'),codexHome:join(dir,'empty-home'),nativeCodexHome:join(dir,'empty-home'),codexBin:'/usr/bin/false',model:'synthetic',requiresOpenaiAuth:false,stopGraceMs:100};
+ mkdirSync(config.runtime);
+ const turns:string[]=[],steers:{turnId:string;text:string}[]=[];
+ let sequence=0,worker:Peer,main:Peer,workerStarts=0,mainCloses=0;
+ class Peer extends EventEmitter implements EngineLike{
+  threadId:string;turnId?:string;turnActive=false;release?:()=>void;
+  constructor(readonly options:EngineOptions,readonly handler:(call:ToolCall)=>Promise<unknown>){
+   super();this.threadId=options.threadId??'synthetic-thread-'+ ++sequence;
+   if(options.role==='worker')worker=this;else main=this;
+  }
+  async start(){return this.threadId;}
+  async close(){if(this.options.role!=='worker')mainCloses++;this.release?.();return true;}
+  async interrupt(){this.release?.();return true;}
+  async steer(turnId:string,text:string){steers.push({turnId,text});return {turnId};}
+  call(tool:string,args:unknown){return this.handler({threadId:this.threadId,turnId:this.turnId!,callId:'call-'+ ++sequence,tool,arguments:args});}
+  compaction(itemId:string,state='completed',turnId=this.turnId){this.emit('contextCompaction',{threadId:this.threadId,turnId,itemId,state});}
+  async turn(text:string,options?:Parameters<EngineLike['turn']>[1]):Promise<TurnResult>{
+   if(text.includes('[宿主压缩提醒]')&&scenario==='ended-before-start')worker.release?.();
+   options?.beforeStart?.();
+   const id=this.turnId='turn-'+ ++sequence;
+   this.turnActive=true;options?.onStarted?.(id);
+   try{
+    if(this.options.role==='worker'){
+     workerStarts++;
+     await new Promise<void>(done=>{this.release=()=>{this.turnActive=false;done();};});
+    }else{
+     turns.push(text);
+     if(text==='seed'){
+      await openTaskWorker(this,'Synthetic compression');
+      await new Promise<void>(done=>{this.release=done;});
+     }
+     if(text.includes('[宿主压缩提醒]')){
+      const {taskId,runId,workerId}=JSON.parse(text.split('\n')[1]!);
+      if(scenario==='ended-during-notice'){
+       worker.release?.();
+       await until(()=>app.tasks.run(runId).status==='succeeded');
+       await assert.rejects(this.call('worker_message',{workerId,message:'stale steer'}),/worker_not_ready/);
+      }else{
+       const receipt=await this.call('worker_message',{workerId,message:'live steer'}) as {route:string;state:string};
+       assert.deepEqual([receipt.route,receipt.state],['steer','received']);
+      }
+      await assert.rejects(this.call('worker_open',{taskId,message:'extra Run'}),/task_authority_source_denied/);
+     }
+    }
+    return {status:'completed',text:text==='seed'?'Synthetic user reply':''};
+   }finally{this.turnActive=false;this.release=undefined;}
+  }
+ }
+ const app=new Homer(config,async()=>{},(options,handler)=>new Peer(options,handler));
+ const reminder=()=>app.store.db.prepare("SELECT r.state,r.offeredTurnId FROM agent_messages m JOIN agent_receipts r ON r.messageId=m.id WHERE m.kind='worker_compaction_notice'").all();
+ try{
+  await app.start();app.submitMessage({requestId:'seed',text:'seed'});
+  await until(()=>!!main?.release&&!!worker?.release);
+  const seedTurn=main!.turnId;
+  main!.compaction('started-only','started');main!.compaction('c1');main!.compaction('c1');main!.compaction('old','completed','old-turn');
+  assert.equal(steers.length,0);
+  main!.compaction('c2');main!.compaction('c3');
+  assert.equal(steers.length,1);assert.equal(steers[0]!.turnId,seedTurn);assert.match(steers[0]!.text,/宿主.*2 次压缩完成事件/);
+  app.submitMessage({requestId:'ahead',text:'ahead'});
+  worker!.compaction('started-only','started');worker!.compaction('old','completed','old-turn');
+  for(let i=1;i<=4;i++){worker!.compaction('c'+i);worker!.compaction('c'+i);}
+  assert.equal(reminder().length,0);
+  worker!.compaction('c5');worker!.compaction('c5');worker!.compaction('c6');
+  assert.deepEqual(reminder().map(row=>row.state),['pending']);
+  app.submitMessage({requestId:'behind',text:'behind'});
+  assert.deepEqual(turns,['seed']);
+  if(scenario==='ended-in-queue')worker!.release?.();
+  main!.release?.();
+  await until(()=>turns.includes('behind'));
+  const alerts=turns.filter(text=>text.includes('[宿主压缩提醒]'));
+  if(scenario==='live'||scenario==='ended-during-notice'){
+   assert.equal(alerts.length,1);assert.match(alerts[0]!,/5 次压缩完成事件/);
+   assert.deepEqual(turns.slice(0,4),['seed','ahead',alerts[0],'behind']);
+   assert.equal(reminder()[0]?.state,'received');assert.ok(reminder()[0]?.offeredTurnId);
+   worker!.release?.();
+  }else{
+   assert.deepEqual(alerts,[]);assert.equal(reminder()[0]?.state,'rejected');
+   assert.equal(reminder()[0]?.offeredTurnId,null);
+  }
+  await app.idle();assert.equal(workerStarts,1);assert.equal(reminder().length,1);assert.equal(mainCloses,0);
+  assert.equal(steers.length,scenario==='live'?2:1);
+ }finally{await app.close();}
+});

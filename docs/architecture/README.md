@@ -112,6 +112,8 @@
 
 2026-11-21 Worker 续办首轮源码已接入迟到命令终态的按需对账。固定版与宿主的完整隔离回环及定向检查通过，安装版待验。Steer 到 Start 的自动回退留待单独评审。[实施计划与验收](main-worker-chat-architecture.md#worker-续办状态对账与安全恢复)
 
+2026-12-04 [运行中多次压缩提醒](main-worker-chat-architecture.md#运行中多次压缩提醒)首版已接入源码。Main 同轮第 2 次完成事件通过原生 steer 提醒一次，Worker 同轮第 5 次经信箱提醒一次。隔离合成宿主已核对计数、信箱顺序、过期拒收及活动轮消息。重复和累计 token 提醒暂缓，安装版待验。
+
 2026-11-25 Worker 续办源码补齐已确认停止的迟到命令终态对账，隔离回归通过，安装版及原线程续办待验。[停止场景与回归](main-worker-chat-architecture.md#worker-续办状态对账与安全恢复)
 
 2026-11-20 工作区已实现建项与派工分离。Homer 建项保存目标，Worker 按事项编号承接整项或指定分工。两种派工均通过固定 Codex 引擎的本地回环验收。旧 Main 工具表须使用匹配版本或独立新会话。[建项与派工契约](main-worker-chat-architecture.md#新会话的事项标题契约)

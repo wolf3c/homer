@@ -614,6 +614,18 @@ export class RecursiveTasks{
    if(row.state==='offered')this.sql("UPDATE agent_receipts SET state='received',offeredTurnId=?,revision=revision+1 WHERE messageId=? AND recipientAgentId=? AND state='offered'",turnId,messageId,this.store.meta('mainAgentId')!);
   }
  }
+ notifyWorkerCompaction(run:TaskRun,text:string){
+  const operationId='worker-compaction:'+run.id+':'+run.epoch+':'+run.turnId;
+  return this.store.transaction(()=>{
+   if(this.one("SELECT 1 FROM operations WHERE actorAgentId='host' AND scopeId=? AND operationId=?",run.taskId,operationId))return;
+   const key=id('op'),kind='worker_compaction_notice';
+   const payload={workerId:run.workerId,runId:run.id,epoch:run.epoch,threadId:run.threadId,turnId:run.turnId,text};
+   this.insertOperation(key,'host',run.taskId,operationId,kind,payload,'confirmed');
+   const messageId=this.message({agentId:'host',runId:run.id,epoch:run.epoch},key,this.store.meta('mainAgentId')!,run.taskId,run.version,kind,payload);
+   this.sql('UPDATE operations SET responseJson=? WHERE id=?',json({messageId}),key);
+   return messageId;
+  });
+ }
  queueInteraction(interactionId:string){if(!this.table('worker_interactions'))throw Error('interaction_not_found');const interaction=this.one<{runId:string;threadId:string;turnId:string;kind:string}>('SELECT runId,threadId,turnId,kind FROM worker_interactions WHERE id=?',interactionId);if(!interaction)throw Error('interaction_not_found');const run=this.run(interaction.runId),key='interaction:'+interactionId;if(this.one('SELECT 1 FROM operations WHERE id=?',key))return;this.insertOperation(key,'host',run.taskId,key,'interaction_notice',{},'confirmed');this.message({agentId:'host',runId:run.id,epoch:run.epoch},key,this.store.meta('mainAgentId')!,run.taskId,run.version,'interaction_required',{interactionId,runId:run.id,workerId:run.workerId,threadId:interaction.threadId,turnId:interaction.turnId});}
  private unresolvedInteractions(taskId:string,workerId?:string,allowQuestions=false){
   return this.table('worker_interactions')?this.one<{id:string}>(`SELECT i.id FROM worker_interactions i JOIN runs r ON r.id=i.runId
