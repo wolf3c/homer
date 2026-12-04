@@ -130,6 +130,7 @@ export type EngineLike = {
       onStarted?: (id: string, timing?: TurnTimingEvidence) => void;
       images?:EngineImage[];
       skills?:{name:string;path:string}[];
+      savedImagePathsOnly?:boolean;
     },
   ): Promise<TurnResult>;
   interrupt(waitForTerminal?:boolean): Promise<boolean>;
@@ -284,6 +285,7 @@ export class CodexEngine extends EventEmitter implements EngineLike {
     bindStart?: (result: any) => void;
     finishAtEof?: () => Promise<void> | undefined;
     nativeImageItems?:Set<string>;
+    savedImagePathsOnly?:boolean;
     nativeOutputError?:string;
     nativeOutputPaths?:string[];
     deltaFenced?:boolean;
@@ -1151,7 +1153,11 @@ export class CodexEngine extends EventEmitter implements EngineLike {
       const seen=this.active.nativeImageItems??=new Set<string>();
       if(!seen.has(p.item.id)){
         seen.add(p.item.id);
-        try{const file=materializeNativeImage(this.options.cwd,this.threadId!,p.item.id,p.item.result,p.item.savedPath,this.config.codexHome);if(file.fallback)(this.active.nativeOutputPaths??=[]).push(file.path);this.emit('nativeGeneratedFile',{threadId:p.threadId,turnId:p.turnId,...file});}
+        try{
+          const file=materializeNativeImage(this.options.cwd,this.threadId!,p.item.id,p.item.result,p.item.savedPath,this.config.codexHome,!this.active.savedImagePathsOnly);
+          if(file.fallback||this.active.savedImagePathsOnly)(this.active.nativeOutputPaths??=[]).push(file.path);
+          this.emit('nativeGeneratedFile',{threadId:p.threadId,turnId:p.turnId,...file});
+        }
         catch(error){this.active.nativeOutputError=engineError(error);}
       }
     }
@@ -1307,6 +1313,7 @@ export class CodexEngine extends EventEmitter implements EngineLike {
       onStarted?: (id: string, timing?: TurnTimingEvidence) => void;
       images?:EngineImage[];
       skills?:{name:string;path:string}[];
+      savedImagePathsOnly?:boolean;
     },
   ): Promise<TurnResult> {
     if (this.active||this.compaction||this.preparation||[...this.pending.values()].some(call=>call.method==='mcpServer/tool/call')) throw new Error("engine_turn_busy");
@@ -1344,6 +1351,7 @@ export class CodexEngine extends EventEmitter implements EngineLike {
     const execution=new TurnExecution({...this.config.executionLimits,maxConsecutiveCompactions:this.config.executionLimits?.maxConsecutiveCompactions??(deepseekProfile(this.config)?3:0)},this.usageBaseline??(!this.resumable?{inputTokens:0,cachedInputTokens:0,outputTokens:0}:undefined));
     const active: NonNullable<CodexEngine['active']> = {
       execution, resolve: resultResolve, reject: resultReject, messages: [], earlyEvents: [], earlyBytes: 0,
+      savedImagePathsOnly:options?.savedImagePathsOnly,
     };
     this.active = active;
     this.publishExecution(active);

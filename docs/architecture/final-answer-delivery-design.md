@@ -31,6 +31,24 @@ flowchart LR
 
 验收覆盖直办、Worker 回报和定时结果的本地链接均无新增附件，明确发送仍传达正确文件，渠道沿现有分段顺序和回执发送，发送时缺件沿原分片失败处理。
 
+### Codex 生成图片随首次答复展示
+
+**2026-12-04 · 已接入源码，安装版待验。** Homer 0.2.2 随包 Codex 为 `0.171.0-alpha.7`。实例中，Codex 已保存 PNG，模型侧收到图片以及生成工具写入 `output_hint` 的固定提示，提示称图片已展示且无需补链接。客户端侧，Codex 历史记录的 `imageGeneration` 项含 `savedPath` 和 Base64 `result`，解码字节与原件一致。Homer 留存了同一工具项的完成状态，首条可见答复只有文字。第二条答复里的本地链接打开了同一原件。原轮 RPC 帧未留存，实时通知中的字节与路径字段无法逐项复核。工具提示不能作为展示回执。 [Codex 生成提示](https://github.com/openai/codex/blob/rust-v0.171.0-alpha.7/codex-rs/ext/image-generation/src/artifact.rs#L67-L76) · [图片事件字段](https://github.com/openai/codex/blob/rust-v0.171.0-alpha.7/codex-rs/ext/items/src/image_generation.rs#L32-L85)
+
+**最小改动。** 本机直办沿现有 `item/completed` 归属检查和 PNG 校验，只采纳可读的 `savedPath`。缺少路径、路径越界、文件不可读或校验失败时，在答复里说明图片无法展示。即使通知带 `result`，本机展示也不会解码或写盘。Worker、定时和外送继续沿各自已有的文件处理契约，包括现有 Base64 补写。协议仍允许通知省略字节或提供 `fileId`，本机展示只依赖已保存的文件。 [完成事件](../../src/engine.ts#L1150) · [文件校验](../../src/native-generated-files.ts#L23)
+
+**关联实际答复。** 已确认完成的本机直办轮将多图和缺件说明合为一段宿主正式答复片段。普通回复保存在现有过程节点，在模型正文后显示。若现有 `request_final` 发布记录承接答复，图片片段保存在同一发布回执，由历史读取投影到已发布消息。外送正文和文件清单沿原记录读取。命令行首次答复也可取得图片路径或缺件说明。模型原文和原生项身份继续沿现有记录保存。图片成功而模型正文为空时，同一答复仍可展示图片。复用现有过程节点、历史投影及消息图片预览，无需新增表、消息类型、媒体副本或重试队列。 [正式片段持久化](../../src/main-process.ts#L240) · [发布答复投影](../../src/web-history-pages.ts#L288) · [来源校验](../../src/service.ts#L2651)
+
+**去重、刷新与失败。** 现有每轮项 ID 集合处理重复和迟到事件。定稿按规范化路径去重，并检查正式正文已有的同文件链接或内嵌图，已有入口时不再重复添加。用现有终态门禁防止重复持久化。失败、取消和终态未知的轮次不发布生成图，也不将其转挂到后续答复。刷新、历史分页和重启后从同一正式片段恢复，图片仍走现有懒加载与来源校验。旧消息保持原有读取规则，历史不扫描目录或重建图片关联。
+
+**原件生命周期。** 本机交付写入的是路径。固定版 Codex 默认在 `$CODEX_HOME/generated_images/<线程>/<调用>.<格式>` 写原件。核对固定版目录引用及保存、归档、永久删除路径，未找到针对 `generated_images` 的按时间、定期或启动回收。原生归档迁移 rollout。原生 `thread/delete` 清理线程记录、历史、rollout 和名称索引，App Server 注册的追加清理处理 Agent 消息板及启用时的 Guardian 证据板。所核路径未联删生成原件。删除原生会话可能先失去其 Codex 历史来源，原件是否存在仍按当前路径核对。 [原件命名](https://github.com/openai/codex/blob/rust-v0.171.0-alpha.7/codex-rs/ext/image-generation/src/artifact.rs#L33-L65) · [原生归档](https://github.com/openai/codex/blob/rust-v0.171.0-alpha.7/codex-rs/thread-store/src/local/archive_thread.rs) · [永久删除](https://github.com/openai/codex/blob/rust-v0.171.0-alpha.7/codex-rs/thread-store/src/local/delete_thread.rs#L278-L311) · [追加清理](https://github.com/openai/codex/blob/rust-v0.171.0-alpha.7/codex-rs/app-server/src/message_processor.rs#L325-L345)
+
+Homer 安装版及当前产品源码中，`generated_images` 用于生成文件校验和预览准入。所核产品路径未见针对它的定时删除或随事项归档删除。媒体启动清理针对 `runtime/media` 中未完成的配对 `.part`。PNG 补写失败时可删除本次新建的不完整输出，会员图片批次失败时回收该批已写结果。事项归档后的人工或 Agent 收尾仍按原授权、依赖和保留条件判断。上述源码证据范围是固定版 Codex 和所核 Homer 产品路径，实例 PNG 在本次只读复核时仍存在。系统或外部清理、手工移动、数据重置和未来版本仍可能影响原件。本次没有执行删除或长期观测。 [Homer 预览准入](../../src/service.ts#L528) · [媒体临时文件](../../src/media-store.ts#L41) · [PNG 写入失败](../../src/native-generated-files.ts#L57) · [会员图片失败收尾](../../src/membership-media.ts#L134) · [归档收尾](../task-archive-housekeeping.md)
+
+文件缺失时保留答复和出处，沿现有图片不可用及 Preview 缺件提示。配对读取取决于电脑在线、路径可读和现行通道预算。若另有脱离原路径长期保留或跨设备独立读取的需求，复用原有托管附件交付并计入媒体存储。
+
+**验收。** 合成引擎和宿主覆盖有效保存路径、Base64 无路径且不落盘、同轮多图、重复事件、过期轮次、只有缺件提示、普通和 `request_final` 答复的单条历史读取及冷启动，以及分段 Markdown 去重。完整定向集合有一项待答卡片测试在原基线同样失败。安装版首次答复、实际界面和配对真机待验。
+
 ## 文件和补丁使用现有入口
 
 以下记录附件简化前的实现和验收。本机路径、跨端附件与渠道直传的现行规则见[本地路径与实际文件交付](#本地路径与实际文件交付)。

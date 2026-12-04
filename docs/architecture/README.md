@@ -196,6 +196,8 @@
 
 [Homer 内置 Skill 随桌面版本更新](../30-tool-acquisition-requirements.md#homer-内置-skill-随桌面版本更新)已确定覆盖规则。程序启动时按精确清单从当前安装包替换或补回三个内置目录，用户 Skill 和启用／禁用配置继续保留。隔离源码候选的 569 项定向回归及 TypeScript 检查通过，固定 Codex 回环验证 Main／Worker 恢复原线程并读取新版正文。实际安装包、归档入口与原生升级待验。
 
+2026-12-04 [Codex 生成图片随首次答复展示](final-answer-delivery-design.md#codex-生成图片随首次答复展示)已接入源码。普通答复、发布答复及冷启动读回通过合成核验。安装版、实际界面及配对真机待验。直办复用经校验的 Codex 保存路径，缺件在原答复说明。Worker、定时和外送沿现有文件交付规则。
+
 2026-11-25 [网页批注随附截图](preview-web-annotation-screenshot.md)已在独立源码候选通过复核，并在 `7b11798` 上通过 49 项宿主与媒体验证及 5 项 macOS Electron 专项。保存时自动截图，相同画面复用，模型按需读图。锁页修正后的组合验证及安装版待验。
 
 Preview [无法预览说明页优化方案](preview-architecture.md#无法预览说明页优化方案)已接入源码并完成独立复审。获准的桌面本地文件优先定位，交付附件按固定版本提供正文操作。隔离 macOS Electron 宽窄界面、固定版本下载和合成系统回执通过，Linux、Windows 的实际系统交接及手机真机待验。

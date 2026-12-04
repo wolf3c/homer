@@ -14,7 +14,7 @@ import {isUtf8} from 'node:buffer';
 import {isDraftImageReference,resourceReferenceText,referencesOf,type ResourceReference} from './preview-reference.js';
 import {nativeAnswerItems} from './conversation-projection.js';
 import {previewQuoteText} from './message-quote.js';
-import {externalFileMessage,isMessageFileLink,matchesMessageWebLink,messageAttachmentDestination,messageFileDestination,messageFileDestinations,messageFileLineSuffix,messageLinks,notificationPreviewText} from './message-links.js';
+import {externalFileMessage,isMessageFileLink,matchesMessageWebLink,messageAttachmentDestination,messageFileDestination,messageFileDestinations,messageFileLineSuffix,messageImageDestinations,messageLinks,notificationPreviewText} from './message-links.js';
 import {recordInteractionTaskRelations,recordWorkerHistoryRelations,withInteractionResponses} from './web-homer.js';
 import {publicActivityName,type PublicActivity} from './activity-facts.js';
 import {WebHistoryPages} from './web-history-pages.js';
@@ -129,6 +129,7 @@ type MainContext = {
   workerInput?:InternalInput;
   publicText?:string;
   nativeFinal?:string;
+  localImageOutput?:Pick<TurnResult,'nativeOutputPaths'|'nativeOutputError'>;
   explicitSent?:boolean;
   // Worker decisions may finish silently only after their delivery is confirmed.
   interactionId?: string;
@@ -1731,13 +1732,26 @@ export class Homer {
     const staged=files?.staged;
     if(files)reply=context.nativeFinal!+(files.omitted?'\n\n部分文件未能保存为可跨端打开的版本。':'');
     const publication=files?{taskId:null,taskVersion:null,operationKey:'request-final:'+replyId}:undefined;
-    this.finishMainProcess(context,uncertain?'unknown':replyStatus);
+    let localImageAnswer:string|undefined;
+    if(nativeTerminal&&replyStatus==='completed'&&!context.explicitSent&&context.localImageOutput){
+      const node=context.processId?this.processes.exact(context.processId):undefined;
+      const bodies=publication?[reply]:node?nativeAnswerItems(node).map(item=>item.text):[];
+      const linked=new Set(bodies.flatMap(body=>[...messageFileDestinations(body),...messageImageDestinations(body)])
+        .map(destination=>this.messageFilePath(destination)));
+      const parts=[...new Set(context.localImageOutput.nativeOutputPaths)].filter(path=>!linked.has(path)&&
+        !(process.platform==='darwin'&&linked.has(path.replace(/^\/private(?=\/(?:tmp|var|etc)\/)/,''))))
+        .map(path=>`![生成图片](<${pathToFileURL(path).href}>)`);
+      if(context.localImageOutput.nativeOutputError)parts.push('有图片未能展示，Codex 未提供可读取的图片文件。');
+      localImageAnswer=parts.join('\n\n');
+    }
+    this.finishMainProcess(context,uncertain?'unknown':replyStatus,publication?undefined:localImageAnswer);
     let committed=false, desktopReplyId:string|undefined;
     try{committed=this.store.transaction(()=>{
       this.store.finishRequest(requestId,reply);
       const changed=this.history.finish(replyId,reply,uncertain?'interrupted':replyStatus,undefined,publication);
       if(changed&&publication){
-        const details={requestId,inputMessageId:queued.messageId,turnId:context.nativeActivity?.turnId,omitUnattachedLinkLabels:true,parts:files?.parts};
+        const details={requestId,inputMessageId:queued.messageId,turnId:context.nativeActivity?.turnId,omitUnattachedLinkLabels:true,parts:files?.parts,
+          ...(localImageAnswer?{localImageAnswer}:{})};
         this.store.db.prepare(`INSERT INTO operations(id,actorAgentId,scopeId,operationId,kind,payloadHash,state,detailsJson,responseJson)
           VALUES(?,'host','user-messages',?,'request_final',?,'confirmed',?,?)`).run(publication.operationKey,context.processId!,
           recursiveHash(reply),JSON.stringify(details),JSON.stringify({messageId:replyId}));
@@ -1768,12 +1782,13 @@ export class Homer {
     await context.output;
     this.receptionTimings?.mark('output_wait_end',timing);
     this.receptionTimings?.mark('reply_delivery_start',timing);
-    if(!context.explicitSent)await this.emit({type:'reply',text:reply,requestId,...(committed&&staged?{messageId:replyId,attachments:staged.refs}:{})});
+    const localReply=localImageAnswer?[reply,localImageAnswer].filter(Boolean).join('\n\n'):reply;
+    if(!context.explicitSent)await this.emit({type:'reply',text:localReply,requestId,...(committed&&staged?{messageId:replyId,attachments:staged.refs}:{})});
     this.receptionTimings?.mark('reply_delivery_end',timing);
     if(replyStatus==='completed'&&!uncertain){
       this.inputs.resumeWorkerMessages(queued.seq);
     }
-    this.receptionTimings?.mark('round_end',timing,replyStatus);return reply;
+    this.receptionTimings?.mark('round_end',timing,replyStatus);return localReply;
   }
   private authorizeReceiptFinal(input:InternalInput,node:ProcessNode|undefined){
     if(input.senderAgentId!=='host'||!node?.sourceMessageIds.includes(input.messageId))throw Error('task_authority_source_denied');
@@ -1805,7 +1820,7 @@ export class Homer {
     }catch{return;} // An unverified preview must never interrupt execution or appear in chat.
   }
   // Sinks persist these local events; adapters perform network delivery later.
-  private finishMainProcess(context:MainContext,status:'completed'|'failed'|'interrupted'|'unknown'){
+  private finishMainProcess(context:MainContext,status:'completed'|'failed'|'interrupted'|'unknown',localImageAnswer?:string){
     if(!context.processId)return;
     let committedFinal:string|undefined, desktopFinal:string|undefined;
     // Closing the writer ends ownership, not the unknown native outcome.
@@ -1858,7 +1873,8 @@ export class Homer {
         }
       }
       if(archiveRequest&&publishFinal)this.history.record(context.processId,this.store.meta('mainThread')!,'','running',null,'internal');
-      this.processes.finish(context.processId,status,context.terminalConfirmed?context.processEndEventId:undefined,publicText);
+      this.processes.finish(context.processId,status,context.terminalConfirmed?context.processEndEventId:undefined,publicText,
+        context.explicitSent?undefined:localImageAnswer);
       const node=this.processes.exact(context.processId);
       if(node?.state==='worked'){
         const prior=this.history.message(node.messageId),text=node.final?.text??prior?.text??'';
@@ -2072,7 +2088,8 @@ export class Homer {
       context.turnCwd=this.store.meta("mainWorkingDirectory")??this.config.workspace;
       this.validateWorkDirectory(context.turnCwd);
       const acceptedBy=this.main;
-      const work = acceptedBy.turn(text, {cwd:context.turnCwd, ...(skills.length?{skills}:{}), ...(images.length?{images}:{}),beforeStart:()=>{
+      const savedImagePathsOnly=!!context.queuedInput&&context.queuedInput.source!=='channel_plugin';
+      const work = acceptedBy.turn(text, {cwd:context.turnCwd, savedImagePathsOnly, ...(skills.length?{skills}:{}), ...(images.length?{images}:{}),beforeStart:()=>{
         this.checkMainStop(context);
         context.nativeStartAttempted=true;
       },onStarted: (turnId,timing) => {
@@ -2115,8 +2132,12 @@ export class Homer {
         context.nativeFinal=result.messages.filter(message=>message.phase==='final_answer').map(message=>message.text).join('\n\n').trim();
         if(context.workerInput)result.text=context.nativeFinal;
       }
-      result.text=nativeImageOutputReport(result.text,result);
-      if(context.nativeFinal!==undefined)context.nativeFinal=nativeImageOutputReport(context.nativeFinal,result);
+      if(savedImagePathsOnly){
+        if(result.nativeOutputPaths?.length||result.nativeOutputError)context.localImageOutput=result;
+      }else{
+        result.text=nativeImageOutputReport(result.text,result);
+        if(context.nativeFinal!==undefined)context.nativeFinal=nativeImageOutputReport(context.nativeFinal,result);
+      }
       let interaction=context.interactionId?this.interactions.inspect(context.interactionId):undefined;
       if(interaction?.state==='pending_main' && isWorkerNativeApproval(interaction) && context.inspectedInteractions?.has(interaction.id)){
         this.interactions.expire(interaction.id,'native_approval_review_incomplete');
@@ -2128,7 +2149,7 @@ export class Homer {
       const task=interaction?.source==='ask_main'?this.tasks.task(this.tasks.run(interaction.runId).taskId):undefined;
       const deferred=!!task&&!!interaction?.decision&&(task.state==='paused'||task.historyState==='archived');
       const queued=deferred||delivery?.kind==='worker_message'&&delivery.state==='confirmed'&&['pending','offered'].includes(delivery.receipt??'');
-      if (!result.text.trim() && !context.allowEmptyReply && !context.explicitSent) {
+      if (!result.text.trim() && !context.localImageOutput && !context.allowEmptyReply && !context.explicitSent) {
         const unanswered=interaction?.source==='ask_main'&&interaction.state==='pending_main';
         if(!context.event||!context.interactionId||!this.interactions.hasDeliveredDecision(context.interactionId)&&!inactive&&!queued&&!unanswered)throw new Error("main_empty_reply");
       }

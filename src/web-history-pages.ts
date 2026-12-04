@@ -288,15 +288,17 @@ export class WebHistoryPages{
   // Resolve the committed owner before choosing any node's body. Revocation
   // changes link visibility, but does not restore a transferred native body.
   const transferredNodes=new Set<string>();
+  const localImageAnswers=new Map<string,string>();
   const publications=bounds?.taskPublications??new Map<string,ConversationMessage>();
   const published=new Map(history.flatMap(reply=>reply.operationKey==='request-final:'+reply.id&&
    reply.role==='assistant'&&reply.audience==='user'&&reply.status==='completed'?[[reply.operationKey,reply] as const]:[]));
-  if(published.size&&nodes.length){
+  if(published.size){
    const owners=new Map(nodes.map(node=>[node.id,node]));
    const receipts=this.db.prepare(`
     SELECT o.id,o.operationId,
      json_extract(CASE WHEN json_valid(o.detailsJson) THEN o.detailsJson END,'$.requestId') requestId,
      json_extract(CASE WHEN json_valid(o.detailsJson) THEN o.detailsJson END,'$.turnId') turnId,
+     json_extract(CASE WHEN json_valid(o.detailsJson) THEN o.detailsJson END,'$.localImageAnswer') localImageAnswer,
      json_extract(CASE WHEN json_valid(o.responseJson) THEN o.responseJson END,'$.messageId') replyId
     FROM json_each(?) k CROSS JOIN operations o ON o.id=k.value
     WHERE o.actorAgentId='host' AND o.scopeId='user-messages' AND o.kind='request_final' AND o.state='confirmed'
@@ -304,14 +306,23 @@ export class WebHistoryPages{
    for(const receipt of receipts){
     const node=typeof receipt.operationId==='string'?owners.get(receipt.operationId):undefined;
     const reply=typeof receipt.id==='string'?published.get(receipt.id):undefined;
-    if(node?.sourceKind!=='user'||!reply?.requestId||node.replyMessageId!==reply.id||
-       boundary.nodeRequests.get(node.id)!==reply.requestId||receipt.requestId!==reply.requestId||
-       receipt.replyId!==reply.id||typeof receipt.turnId!=='string'||!node.turnIds.includes(receipt.turnId))continue;
+    if(!reply?.requestId||receipt.requestId!==reply.requestId||receipt.replyId!==reply.id||typeof receipt.turnId!=='string')continue;
+    if(reply.revokedAt==null&&boundary.visibleIds.has(reply.id)&&typeof receipt.localImageAnswer==='string'&&receipt.localImageAnswer)
+     localImageAnswers.set(reply.id,receipt.localImageAnswer);
+    if(node?.sourceKind!=='user'||node.replyMessageId!==reply.id||boundary.nodeRequests.get(node.id)!==reply.requestId||
+       !node.turnIds.includes(receipt.turnId))continue;
     transferredNodes.add(node.id);
     if(reply.revokedAt==null)publications.set(node.messageId,reply);
    }
   }
   const display=projectConversation(history,nodes,inbox,{...boundary,transferredNodes});
+  if(localImageAnswers.size)for(const message of display.messages){
+   const text=localImageAnswers.get(message.id);
+   if(text)message.finalAnswers=[
+    {id:message.id,text:message.text,revision:1,completed:true},
+    {id:message.id+':generated-images',text,revision:1,completed:true},
+   ];
+  }
   if(!bounds?.taskPublications&&publications.size)display.messages=display.messages.map(message=>{
    const reply=publications.get(message.id);
    return reply&&isLinkTransferCandidate(message)?{...message,sources:remainingMessageLinks(message,reply)}:message;

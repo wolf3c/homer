@@ -205,6 +205,85 @@ test('a finalized local link reads the current original independently of the tra
  }finally{await f.app.close();}
 });
 
+test('local generated images follow the visible answer through ordinary history and request_final',async()=>{
+ const f=fixture(),threadId='synthetic-main';
+ const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEElEQVR4nGOI6tkCRwzEcQCU8hmhmgeEcAAAAABJRU5ErkJggg==','base64');
+ const directory=join(realpathSync.native(f.base),'home','generated_images');
+ mkdirSync(directory,{recursive:true});
+ const images=['one.png','two.png'].map(name=>join(directory,name));
+ for(const path of images)writeFileSync(path,png);
+ const destinations=images.map(path=>pathToFileURL(path).href);
+ const report=join(realpathSync.native(f.base),'workspace','report.md');
+ writeFileSync(report,'# Report');
+ const bodies=['海报已完成',`[报告](<${pathToFileURL(report).href}>)`];
+ const ids:string[]=[];
+ const verify=(id:string,body:string)=>{
+  const page=f.app.webHistoryPages().read(threadId,{around:id,limit:1});
+  const visible=page.messages.find(row=>row.id===id);
+  assert.ok(visible);
+  assert.equal(visible.finalAnswers?.[0]?.text,body);
+  const pictures=visible.finalAnswers?.[1]?.text??'';
+  for(const destination of destinations){
+   assert.ok(pictures.includes(destination));
+   const file=f.app.readMessageFile({threadId,messageId:id,destination,inlineImage:true});
+   assert.deepEqual(file.bytes,png);
+  }
+  assert.equal((pictures.match(/!\[/g)??[]).length,2);
+  assert.match(pictures,/有图片未能/);
+ };
+ try{
+  await f.app.start();
+  const engine=f.engines.find(candidate=>!candidate.worker)!;
+  for(const [index,body] of bodies.entries()){
+   const requestId='generated-images-'+index;
+   engine.turn=async(_text,options)=>{
+    assert.equal(options?.savedImagePathsOnly,true);
+    engine.turnId=requestId+'-turn';
+    options?.onStarted?.(engine.turnId);
+    const final={itemId:'answer',phase:'final_answer',text:body};
+    engine.emit('agentMessage',{threadId,turnId:engine.turnId,...final,completed:true});
+    return {status:'completed',text:body,messages:[final],nativeOutputPaths:[...images,images[0]!],nativeOutputError:'native_image_output_invalid'};
+   };
+   await f.app.message('Show the generated images',requestId);
+   const publication=f.app.history.list(threadId).find(row=>row.requestId===requestId&&row.operationKey?.startsWith('request-final:'));
+   assert.equal(!!publication,index===1);
+   if(publication)assert.equal(publication.text,body);
+   const page=f.app.webHistoryPages().read(threadId);
+   const visible=page.messages.find(row=>row.finalAnswers?.[0]?.text===body);
+   assert.ok(visible);
+   if(publication)assert.equal(visible.id,publication.id);
+   ids.push(visible.id);
+   verify(visible.id,body);
+  }
+  await f.restart();
+  for(const [index,id] of ids.entries())verify(id,bodies[index]!);
+  const restarted=f.engines.filter(candidate=>!candidate.worker).at(-1)!;
+  restarted.turn=async(_text,options)=>{
+   restarted.turnId='missing-generated-image-turn';
+   options?.onStarted?.(restarted.turnId);
+   return {status:'completed',text:'',messages:[],nativeOutputError:'native_image_output_invalid'};
+  };
+  const missingReply=await f.app.message('Show the unavailable image','missing-generated-image');
+  assert.match(missingReply,/有图片未能展示/);
+  const missing=f.app.webHistoryPages().read(threadId).messages.find(row=>row.requestId==='missing-generated-image'&&row.role==='assistant');
+  assert.equal(missing?.status,'completed');
+  assert.match(missing?.finalAnswers?.[0]?.text??'',/有图片未能展示/);
+  assert.doesNotMatch(missing?.finalAnswers?.[0]?.text??'',/file:/);
+  restarted.turn=async(_text,options)=>{
+   restarted.turnId='split-image-reference-turn';
+   options?.onStarted?.(restarted.turnId);
+   const messages=['![海报][poster]',`[poster]: <${destinations[0]}>`].map((text,index)=>({
+    itemId:'answer-'+index,phase:'final_answer',text,
+   }));
+   for(const final of messages)restarted.emit('agentMessage',{threadId,turnId:restarted.turnId,...final,completed:true});
+   return {status:'completed',text:messages.map(item=>item.text).join('\n\n'),messages,nativeOutputPaths:[images[0]!]};
+  };
+  await f.app.message('Show the generated image with separate answer parts','split-image-reference');
+  const split=f.app.webHistoryPages().read(threadId).messages.find(row=>row.requestId==='split-image-reference'&&row.role==='assistant');
+  assert.ok(split?.finalAnswers?.[2]?.text.includes(destinations[0]!));
+ }finally{await f.app.close();rmSync(f.base,{recursive:true,force:true});}
+});
+
 test('an undelivered file remains readable from the same process link after the host finalizes its reply',async()=>{
  const f=fixture(),threadId='synthetic-main',path=join(f.base,'current.md'),destination=pathToFileURL(path).href;
  writeFileSync(path,'# Original');

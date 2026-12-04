@@ -80,6 +80,10 @@ export function messageFileDestinations(markdown:string){
   return [...new Set(fileLinks(parse(markdown)).map(link=>link.destination))];
 }
 
+export function messageImageDestinations(markdown:string){
+  return fileLinks(parse(markdown),true).map(link=>link.destination);
+}
+
 export function messageFileDestination(markdown:string,destination:string,image=false,includeRelative=false){
   const decoded=decodeMessageLink(destination);
   if(decoded!==undefined)return fileLinks(parse(markdown),image,includeRelative).find(link=>decodeMessageLink(link.destination)===decoded)?.destination;

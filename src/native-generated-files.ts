@@ -20,7 +20,7 @@ export function completePng(bytes:Buffer){
  }
  return false;
 }
-export function materializeNativeImage(cwd:string,thread:string,item:string,encoded:string,savedPath?:unknown,codexHome?:string){
+export function materializeNativeImage(cwd:string,thread:string,item:string,encoded:string,savedPath?:unknown,codexHome?:string,allowInline=true){
  if(!thread||!item||thread.length>200||item.length>200)throw Error('native_image_output_invalid');
  if(typeof savedPath==='string'&&isAbsolute(savedPath)&&
     (inside(cwd,savedPath)||codexHome&&inside(join(codexHome,'generated_images'),savedPath))&&/\.png$/i.test(extname(savedPath))){
@@ -36,6 +36,7 @@ export function materializeNativeImage(cwd:string,thread:string,item:string,enco
   }catch{/* The native item may provide its output inline instead. */}
   finally{if(fd!==undefined)closeSync(fd);}
  }
+ if(!allowInline)throw Error('native_image_output_invalid');
  const file=materializePng(cwd,'native-image-'+hash(thread+'\0'+item).slice(0,24)+'.png',encoded);
  return {...file,path:join(cwd,file.filename),fallback:true};
 }

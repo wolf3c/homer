@@ -237,7 +237,7 @@ export class MainProcessHistory {
     node.items.push({ ...fact,id:'worker:'+fact.taskId,kind:'worker',seq:node.items.length+1,revision:1 });
     node.revision++; this.save(node);
   }
-  finish(id: string, status: ProcessNode['status'], endEventId?: string,publicText?:string) {
+  finish(id: string, status: ProcessNode['status'], endEventId?: string,publicText?:string,localImageAnswer?:string) {
     const node = this.load(id); if (!node || node.state === 'worked') return;
     if (!endEventId) {
       node.status = 'unknown';
@@ -246,6 +246,8 @@ export class MainProcessHistory {
       node.revision++; this.save(node); return;
     }
     node.state = 'worked'; node.status = status; node.endEventId = endEventId;
+    if(node.sourceKind==='user'&&status==='completed'&&localImageAnswer)
+      node.items.push({id:id+':generated-images',seq:node.items.length+1,revision:1,kind:'commentary',phase:'final_answer',text:localImageAnswer,completed:true});
     if(node.sourceKind!=='user'&&publicText?.trim())node.final={id:node.messageId,text:publicText};
     if(node.startedAtMs!==undefined&&node.timingState!=='terminal')node.timingState='unknown';
     for (const item of node.items) if (item.kind === 'tool' && item.status === 'running') { if(item.label==='创建任务')item.label='创建结果待核对'; item.status = item.category&&item.category!=='host'?'unknown':'blocked'; item.revision++; }
