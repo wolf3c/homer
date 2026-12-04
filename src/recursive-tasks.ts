@@ -355,14 +355,14 @@ export class RecursiveTasks{
   return typeof cwd==='string'?cwd:run.workingDirectory;
  }
  selectWorkingDirectory(actor:Actor,path:string){this.guard(actor);directory(path);this.sql('UPDATE runs SET workingDirectory=? WHERE id=?',path,actor.runId!);return path;}
- nextQueuedRun(){return this.one<TaskRun>(`SELECT r.* FROM runs r JOIN tasks t ON t.id=r.taskId
+ nextQueuedRun(exclude:ReadonlySet<string>=new Set()){return this.one<TaskRun>(`SELECT r.* FROM runs r JOIN tasks t ON t.id=r.taskId
       WHERE t.state='open' AND t.historyState='visible'
-      AND r.status='queued' AND r.stopRequestedAt IS NULL ORDER BY r.createdAt,r.rowid LIMIT 1`);}
- claim(runId?:string):TaskRun|undefined{
+      AND r.status='queued' AND r.stopRequestedAt IS NULL AND r.id NOT IN (SELECT value FROM json_each(?)) ORDER BY r.createdAt,r.rowid LIMIT 1`,json([...exclude]));}
+ claim(runId?:string,migrating?:(run:TaskRun)=>boolean,exclude?:ReadonlySet<string>):TaskRun|undefined{
   let denied=false;
   const claimed=this.store.transaction(()=>{
    for(;;){
-    const run=runId?this.run(runId):this.nextQueuedRun();
+    const run=runId?this.run(runId):this.nextQueuedRun(exclude);
     if(!run||runId&&(run.status!=='queued'||run.stopRequestedAt!==null||!this.canStart(run)))return;
     try{this.validateQueuedQuestion(run);}catch(error){
      if(!(error instanceof Error)||error.message!=='question_not_deliverable')throw error;
@@ -373,6 +373,8 @@ export class RecursiveTasks{
      continue;
     }
     this.sql("UPDATE runs SET status='running',phase='starting',startedAt=coalesce(startedAt,?),checkpointJson=json_remove(coalesce(checkpointJson,'{}'),'$.workerExitConfirmed'),stateRevision=stateRevision+1 WHERE id=?",Date.now(),run.id);
+    if(migrating?.(run)||JSON.parse(run.checkpointJson??'{}').workerMigration==='preparing')
+     this.sql("UPDATE runs SET checkpointJson=json_set(checkpointJson,'$.workerMigration','claimed','$.workerMigrationEpoch',coalesce(json_extract(checkpointJson,'$.workerMigrationEpoch'),?)) WHERE id=?",run.epoch,run.id);
     this.sql("UPDATE agent_receipts SET state='offered',offeredRunId=?,offeredEpoch=?,revision=revision+1 WHERE state='pending' AND messageId IN (SELECT id FROM agent_messages WHERE targetRunId=? AND recipientAgentId=?)",run.id,run.epoch,run.id,recipient(run.workerId));return this.run(run.id);
    }
   });
@@ -389,10 +391,30 @@ export class RecursiveTasks{
   }
   return run;
  }
+ markMigrationStarting(runId:string,epoch:number){
+  this.guardStarting(runId,epoch);
+  this.sql("UPDATE runs SET checkpointJson=json_set(checkpointJson,'$.workerMigration','preparing') WHERE id=? AND json_extract(checkpointJson,'$.workerMigration')='claimed'",runId);
+ }
+ markMigrationTurnSending(runId:string,epoch:number){
+  this.guardStarting(runId,epoch);
+  this.sql("UPDATE runs SET checkpointJson=json_set(checkpointJson,'$.workerMigration','dispatching') WHERE id=? AND json_extract(checkpointJson,'$.workerMigration')='preparing'",runId);
+ }
+ requeueUnsentMigration(runId:string,epoch:number,code:string){
+  return this.store.transaction(()=>{
+   const run=this.run(runId),checkpoint=JSON.parse(run.checkpointJson??'{}');
+   const neverOwned=this.migrationNeverOwned(run,checkpoint.workerMigration);
+   const exited=checkpoint.workerMigration==='preparing'&&checkpoint.workerExitConfirmed===1&&!this.store.meta('lease:'+run.id);
+   if(run.epoch!==epoch||!['starting','uncertain'].includes(run.phase)||run.stopRequestedAt||!this.canStart(run)||
+     !neverOwned&&!exited||this.lifecycle?.reviewExitConfirmed?.(run)===false)return false;
+   this.sql("UPDATE runs SET status='queued',phase='ready',epoch=epoch+1,pid=NULL,startedAt=NULL,errorCode=?,stateRevision=stateRevision+1 WHERE id=?",code,runId);
+   this.sql("UPDATE agent_receipts SET state='pending',offeredRunId=NULL,offeredEpoch=NULL,revision=revision+1 WHERE offeredRunId=? AND offeredEpoch=? AND state='offered'",runId,epoch);
+   return true;
+  });
+ }
  bind(runId:string,epoch:number,threadId:string,turnId:string,cwd?:string){
   const bind=()=>{const run=this.guardStarting(runId,epoch,true);text(threadId,200);text(turnId,200);
    if(run.threadId&&run.threadId!==threadId||this.one('SELECT 1 FROM runs WHERE threadId=? AND workerId<>? LIMIT 1',threadId,run.workerId))throw Error('worker_thread_conflict');
-   this.sql("UPDATE runs SET threadId=?,turnId=?,phase='executing',stateRevision=stateRevision+1,checkpointJson=json_set(coalesce(checkpointJson,'{}'),'$.executionAcknowledged',1,'$.workerTurnCwd',?) WHERE id=?",threadId,turnId,cwd??run.workingDirectory,run.id);
+   this.sql("UPDATE runs SET threadId=?,turnId=?,phase='executing',stateRevision=stateRevision+1,checkpointJson=json_set(json_remove(coalesce(checkpointJson,'{}'),'$.workerMigration','$.workerMigrationEpoch'),'$.executionAcknowledged',1,'$.workerTurnCwd',?) WHERE id=?",threadId,turnId,cwd??run.workingDirectory,run.id);
    this.sql("UPDATE agent_receipts SET state='received',offeredTurnId=?,revision=revision+1 WHERE offeredRunId=? AND offeredEpoch=? AND state='offered'",turnId,run.id,epoch);
    if(this.table('worker_interactions'))this.sql(`UPDATE worker_interactions SET deliveredAt=? WHERE deliveredAt IS NULL AND id IN
     (SELECT json_extract(o.detailsJson,'$.questionId') FROM agent_messages m JOIN operations o ON o.id=m.operationKey JOIN agent_receipts a ON a.messageId=m.id WHERE m.targetRunId=? AND a.state='received')`,Date.now(),run.id);
@@ -439,7 +461,8 @@ export class RecursiveTasks{
   const response={messageId,state:engineClosed?'ended':'uncertain'};this.sql('UPDATE operations SET responseJson=? WHERE id=?',json(response),key);
   this.sql("UPDATE runs SET checkpointJson=json_remove(coalesce(checkpointJson,'{}'),'$.workerOutput','$.workerTerminal'),stateRevision=stateRevision+1 WHERE id=?",run.id);
   this.sql("UPDATE agent_receipts SET state='processed',processedBy=?,revision=revision+1 WHERE offeredRunId=? AND state='received'",run.id,run.id);
-  this.sql("UPDATE agent_receipts SET state=?,revision=revision+1 WHERE offeredRunId=? AND state='offered'",engineClosed?'rejected':'uncertain',run.id);
+  const sentUnconfirmed=checkpoint.workerMigration==='dispatching'&&terminal.status==='unconfirmed';
+  this.sql("UPDATE agent_receipts SET state=?,revision=revision+1 WHERE offeredRunId=? AND state='offered'",engineClosed&&!sentUnconfirmed?'rejected':'uncertain',run.id);
   return response;
  }
  endSegment(runId:string,epoch:number,terminal:TurnResult,engineClosed:boolean){return this.store.transaction(()=>this.finishSegment(this.run(runId),epoch,terminal,engineClosed));}
@@ -452,7 +475,28 @@ export class RecursiveTasks{
  private cancelInteractions(runId:string,code:string,preserveQuestions=false){if(this.table('worker_interactions'))this.sql("UPDATE worker_interactions SET state='cancelled',code=?,updatedAt=? WHERE runId=? AND state IN ('pending_main','pending_user') AND (?=0 OR source<>'ask_main')",code,Date.now(),runId,Number(preserveQuestions));}
  private exitUnconfirmed(run:TaskRun){return run.phase==='uncertain'||run.startedAt!==null&&JSON.parse(run.checkpointJson??'{}').workerExitConfirmed!==1;}
  confirmWorkerExit(runId:string,expectedLease:string|undefined){return this.store.transaction(()=>{const key='lease:'+runId,actual=this.store.meta(key);if(actual!==expectedLease)return actual===undefined&&JSON.parse(this.run(runId).checkpointJson??'{}').workerExitConfirmed===1;this.sql("UPDATE runs SET checkpointJson=json_set(coalesce(checkpointJson,'{}'),'$.workerExitConfirmed',1),phase=CASE WHEN status NOT IN ('queued','running') THEN 'ended' ELSE phase END,stateRevision=stateRevision+1 WHERE id=?",runId);if(actual!==undefined)this.sql('DELETE FROM meta WHERE key=?',key);return true;});}
- interruptWorker(runId:string){const run=this.run(runId);if(!['queued','running'].includes(run.status)||run.stopRequestedAt)return;const checkpoint=JSON.parse(run.checkpointJson??'{}'),closed=checkpoint.workerExitConfirmed===1||run.status==='queued'&&run.startedAt===null&&!this.store.meta('lease:'+run.id);const result=this.endSegment(run.id,run.epoch,checkpoint.workerTerminal??{status:'unconfirmed',text:'',errorCode:'restart_unconfirmed'},closed);this.sql('UPDATE runs SET epoch=epoch+1,stateRevision=stateRevision+1 WHERE id=?',run.id);return result;}
+ interruptWorker(runId:string){
+  const run=this.run(runId);
+  if(!['queued','running'].includes(run.status)||run.stopRequestedAt)return;
+  const checkpoint=JSON.parse(run.checkpointJson??'{}');
+  const neverOwned=this.migrationNeverOwned(run,checkpoint.workerMigration);
+  const closed=neverOwned||checkpoint.workerExitConfirmed===1||run.status==='queued'&&run.startedAt===null&&!this.store.meta('lease:'+run.id);
+  const preparing=checkpoint.workerMigration==='preparing'||neverOwned;
+  if(preparing&&!closed){
+   if(run.phase==='starting'&&!this.store.meta('lease:'+run.id))
+    this.sql("UPDATE runs SET phase='uncertain',errorCode='engine_stop_unconfirmed',stateRevision=stateRevision+1 WHERE id=?",run.id);
+   return;
+  }
+  if(preparing&&this.canStart(run)){
+   if(run.status==='running')this.requeueUnsentMigration(run.id,run.epoch,'worker_migration_interrupted');
+   return;
+  }
+  const result=this.endSegment(run.id,run.epoch,checkpoint.workerTerminal??(preparing&&closed
+   ?{status:'interrupted',text:'',errorCode:'worker_migration_interrupted'}
+   :{status:'unconfirmed',text:'',errorCode:'restart_unconfirmed'}),closed);
+  this.sql('UPDATE runs SET epoch=epoch+1,stateRevision=stateRevision+1 WHERE id=?',run.id);
+  return result;
+ }
  reconcile(pauseOldWork=false){
   for(const run of this.runs()){
    if(!['queued','running'].includes(run.status))continue;
@@ -463,7 +507,10 @@ export class RecursiveTasks{
      WHERE m.targetRunId=? AND o.kind='worker_message' AND i.deliveredAt IS NULL AND i.state IN ('answered','denied') AND r.state='pending'`,run.id))continue;
    this.interruptWorker(run.id);
   }
-  this.store.transaction(()=>{if(!pauseOldWork){this.sql("UPDATE agent_receipts SET state='uncertain',revision=revision+1 WHERE state='offered' OR state='received' AND recipientAgentId<>(SELECT value FROM meta WHERE key='mainAgentId')");this.sql("UPDATE operations SET state='uncertain',revision=revision+1 WHERE state='dispatching'");}});}
+  this.store.transaction(()=>{if(!pauseOldWork){this.sql(`UPDATE agent_receipts SET state='uncertain',revision=revision+1
+    WHERE (state='offered' AND NOT EXISTS(SELECT 1 FROM runs WHERE id=offeredRunId AND epoch=offeredEpoch
+      AND status='running' AND json_extract(checkpointJson,'$.workerMigration') IN ('claimed','preparing')))
+    OR (state='received' AND recipientAgentId<>(SELECT value FROM meta WHERE key='mainAgentId'))`);this.sql("UPDATE operations SET state='uncertain',revision=revision+1 WHERE state='dispatching'");}});}
  private requestStops(taskId:string,reason:string,workerId:string){
   const runs=this.runs(taskId,workerId).filter(active);for(const run of runs){
    if(run.stopRequestedAt!==null)continue;
@@ -509,9 +556,13 @@ export class RecursiveTasks{
  }
  private workerEffectUnconfirmed(run:TaskRun){return !!run.threadId&&this.lifecycle?.unconfirmedWorkerEffects?.(run.threadId)===true;}
  private stopExitUnconfirmed(run:TaskRun){
+  const checkpoint=JSON.parse(run.checkpointJson??'{}');
   return !!this.store.meta('lease:'+run.id)||
-    (run.startedAt!==null&&JSON.parse(run.checkpointJson??'{}').workerExitConfirmed!==1)||
+    (run.startedAt!==null&&checkpoint.workerExitConfirmed!==1&&!this.migrationNeverOwned(run,checkpoint.workerMigration))||
     this.lifecycle?.reviewExitConfirmed?.(run)===false;
+ }
+ private migrationNeverOwned(run:TaskRun,stage:unknown){
+  return stage==='claimed'&&run.pid===null&&!this.store.meta('lease:'+run.id);
  }
  recoverWorkerOperations(worker?:{taskId:string;workerId:string}){
   const pending=worker
@@ -536,9 +587,18 @@ export class RecursiveTasks{
   if(confirmed&&runs.some(run=>this.stopExitUnconfirmed(run)))throw Error('run_stop_unconfirmed');
   for(const run of runs){
    const checkpoint=JSON.parse(run.checkpointJson??'{}'),exitConfirmed=confirmed||!this.stopExitUnconfirmed(run);
-   this.saveReturn(run,checkpoint.workerTerminal??{status:'interrupted',text:'',errorCode:'worker_stopped'},exitConfirmed);
+   const terminal:TurnResult=checkpoint.workerTerminal??(checkpoint.workerMigration==='dispatching'
+    ?{status:'unconfirmed',text:'',errorCode:'engine_turn_receipt_unconfirmed'}
+    :{status:'interrupted',text:'',errorCode:'worker_stopped'});
+   this.saveReturn(run,terminal,exitConfirmed);
    this.sql("UPDATE runs SET status=?,phase=?,endedAt=?,checkpointJson=json_set(coalesce(checkpointJson,'{}'),'$.workerExitConfirmed',?),stateRevision=stateRevision+1 WHERE id=?",exitConfirmed?'cancelled':'interrupted',exitConfirmed?'ended':'uncertain',Date.now(),exitConfirmed?1:0,run.id);
-   if(exitConfirmed){this.sql("UPDATE operations SET state='cancelled',revision=revision+1 WHERE kind='worker_steer' AND state IN ('accepted','dispatching','uncertain') AND json_extract(detailsJson,'$.runId')=?",run.id);this.sql("UPDATE agent_receipts SET state='rejected',revision=revision+1 WHERE messageId IN (SELECT id FROM agent_messages WHERE targetRunId=? AND kind='worker_input') AND state IN ('pending','offered','received','uncertain')",run.id);}
+   if(exitConfirmed){
+    this.sql("UPDATE operations SET state='cancelled',revision=revision+1 WHERE kind='worker_steer' AND state IN ('accepted','dispatching','uncertain') AND json_extract(detailsJson,'$.runId')=?",run.id);
+    const sentUnconfirmed=checkpoint.workerMigration==='dispatching'&&terminal.status==='unconfirmed';
+    this.sql(`UPDATE agent_receipts SET state='rejected',revision=revision+1
+      WHERE messageId IN (SELECT id FROM agent_messages WHERE targetRunId=? AND kind='worker_input')
+      AND state IN ('pending','offered','received','uncertain') AND NOT (?=1 AND state='uncertain' AND offeredRunId IS ?)`,run.id,sentUnconfirmed?1:0,run.id);
+   }
   }
   const response={...JSON.parse(op.responseJson??'{}'),state:confirmed?'confirmed':'uncertain'};this.sql('UPDATE operations SET state=?,responseJson=?,revision=revision+1 WHERE id=?',confirmed?'confirmed':'uncertain',json(response),op.id);return response;
  });}

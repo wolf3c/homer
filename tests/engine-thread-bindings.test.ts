@@ -11,7 +11,7 @@ import{NativeThreadBindings}from'../src/native-thread-bindings.js';
 import type{Config}from'../src/config.js';
 const logical='binding-root',child='binding-child';
 type Call={method:string;threadId?:string;mode?:string;basePath?:string};
-function fixture(t:TestContext,{mode='disabled',state={}}:{mode?:'enabled'|'disabled';state?:Record<string,unknown>}={}){
+function fixture(t:TestContext,{mode='disabled',state={},registerRoot=true}:{mode?:'enabled'|'disabled';state?:Record<string,unknown>;registerRoot?:boolean}={}){
  const parent=resolve('.codex/scratch/engine-thread-bindings');mkdirSync(parent,{recursive:true});
  const root=realpathSync(mkdtempSync(join(parent,'case-'))),home=join(root,'codex');
  for(const name of['codex','runtime','workspace'])mkdirSync(join(root,name),{mode:0o700});
@@ -20,7 +20,7 @@ function fixture(t:TestContext,{mode='disabled',state={}}:{mode?:'enabled'|'disa
  seed.exec('CREATE TABLE threads(id TEXT PRIMARY KEY,model_provider TEXT,memory_mode TEXT,history TEXT)');
  seed.prepare('INSERT INTO threads VALUES(?,?,?,?)').run(logical,'openai',mode,'synthetic retained context');seed.close();
  const store=new Store(join(root,'homer.sqlite')),bindings=new NativeThreadBindings(store),engines:CodexEngine[]=[];
- bindings.publish(logical,logical,{nativeId:logical,provider:'openai',parentNativeId:null},()=>true);
+ if(registerRoot)bindings.publish(logical,logical,{nativeId:logical,provider:'openai',parentNativeId:null},()=>true);
  const config:Config={codexBin:resolve('tests/fixtures/thread-binding-app-server.mjs'),codexHome:home,nativeCodexHome:home,workspace:join(root,'workspace'),runtime:join(root,'runtime'),model:'synthetic-binding-model',baseUrl:'http://127.0.0.1:9/v1',requiresOpenaiAuth:false,fast:false,serviceTier:null,stopGraceMs:100};
  const create=(role:'main'|'worker'='worker',options:Partial<EngineOptions>={})=>{const engine=new CodexEngine(config,{role,threadId:logical,cwd:config.workspace,readRoots:[],instructions:'Synthetic binding protocol.',tools:[],nativeThreads:bindings,...options},async()=>{throw Error('unexpected_model_tool');});engines.push(engine);return engine;};
  const rows=()=>{const db=new DatabaseSync(nativePath,{readOnly:true});try{return db.prepare('SELECT * FROM threads ORDER BY id').all();}finally{db.close();}};
@@ -34,6 +34,50 @@ function fixture(t:TestContext,{mode='disabled',state={}}:{mode?:'enabled'|'disa
  return{home,config,bindings,create,rows,parentRow,original,calls,unchanged,forkPending,release:()=>writeFileSync(join(home,'release-fork'),'1')};
 }
 async function pending(home:string){for(let attempt=0;attempt<300;attempt++){if(existsSync(join(home,'fork-pending')))return;await new Promise(resolve=>setTimeout(resolve,5));}throw Error('synthetic_fork_marker_timeout');}
+
+test('tool migration creates a clean segment and cold resumes it under the original logical ID',async t=>{
+ const f=fixture(t),engine=f.create('main',{nativeTools:'main',threadMigration:{handoff:'synthetic handoff',commit:()=>{}}});
+ assert.equal(await engine.start(),logical);
+ assert.equal(engine.nativeThreadId,'binding-clean');
+ assert.equal(f.bindings.current(logical)?.nativeId,'binding-clean');
+ assert.equal(f.calls().filter(call=>call.method==='thread/fork').length,0);
+ assert.equal(f.calls().find(call=>call.method==='thread/inject_items')?.threadId,'binding-clean');
+ assert.equal(f.calls().filter(call=>call.method==='turn/start').length,0);
+ assert.deepEqual(f.parentRow(),f.original);
+ assert.deepEqual(await engine.refreshCapabilities(true),{pending:false});
+ assert.equal(f.calls().filter(call=>call.method==='thread/start').length,1);
+ assert.equal(f.calls().findLast(call=>call.method==='thread/resume')?.threadId,'binding-clean');
+ assert.equal(await engine.close(),true);
+ assert.equal(await f.create('main').start(),logical);
+ assert.equal(f.calls().findLast(call=>call.method==='thread/resume')?.threadId,'binding-clean');
+});
+
+test('an unconfirmed fork blocks tool migration even to the same target provider',async t=>{
+ const f=fixture(t);
+ f.bindings.beginFork(logical,logical,'homer',()=>true);
+ await assert.rejects(f.create('worker',{threadMigration:{handoff:'synthetic handoff',commit:()=>{}}}).start(),/native_thread_fork_unconfirmed/);
+ assert.equal(f.calls().filter(call=>call.method==='thread/start').length,0);
+ f.unchanged(true);
+});
+
+test('a migration with a failed injection does not publish or update the tool fingerprint',async t=>{
+ const f=fixture(t,{state:{rejectInjection:true}});let committed=false;
+ const engine=f.create('worker',{threadMigration:{handoff:'synthetic handoff',commit:()=>{committed=true;}}});
+ await assert.rejects(engine.start());
+ assert.equal(committed,false);
+ assert.equal(f.bindings.segment('binding-clean'),undefined);
+ f.unchanged();
+});
+
+test('a failed legacy fingerprint commit rolls back both the old root and the clean binding',async t=>{
+ const f=fixture(t,{registerRoot:false});
+ const engine=f.create('worker',{threadMigration:{handoff:'synthetic handoff',commit:()=>{throw Error('synthetic_fingerprint_conflict');}}});
+ await assert.rejects(engine.start(),/synthetic_fingerprint_conflict/);
+ assert.equal(f.bindings.segment(logical),undefined);
+ assert.equal(f.bindings.segment('binding-clean'),undefined);
+ assert.equal(f.bindings.current(logical),undefined);
+ assert.deepEqual(f.parentRow(),f.original);
+});
 
 for(const role of['main','worker'] as const)for(const mode of['enabled','disabled'] as const)test(role+' provider fork preserves native '+mode+' mode and stable logical identity across cold resume',async t=>{
  const f=fixture(t,{mode}),engine=f.create(role);

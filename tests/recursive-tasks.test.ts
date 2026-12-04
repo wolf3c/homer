@@ -3,6 +3,74 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {fixture,main,openWorker,running,complete,mutation,processReplies} from './recursive-fixture.js';
 
+for(const stage of ['claimed','preparing','dispatching'])test('Worker migration recovery respects the first turn send boundary: '+stage,()=>{
+ const f=fixture();
+ try{
+  const worker=openWorker(f),run=f.tasks.claim(worker.runId,()=>true)!;
+  const receipt=()=>f.store.db.prepare('SELECT state FROM agent_receipts WHERE offeredRunId=? OR (state=\'pending\' AND messageId IN (SELECT id FROM agent_messages WHERE targetRunId=?))').get(run.id,run.id)?.state;
+  assert.equal(receipt(),'offered');
+  if(stage!=='claimed'){
+   f.tasks.markMigrationStarting(run.id,run.epoch);
+   if(stage==='dispatching')f.tasks.markMigrationTurnSending(run.id,run.epoch);
+   f.tasks.confirmWorkerExit(run.id,undefined);
+  }
+  f.tasks.reconcile(true);
+  const dispatched=stage==='dispatching';
+  assert.equal(f.tasks.run(run.id).status,dispatched?'interrupted':'queued');
+  assert.equal(receipt(),dispatched?'uncertain':'pending');
+  assert.equal(f.tasks.runs().length,1);
+  if(!dispatched){
+   const retried=f.tasks.claim();
+   assert.equal(retried?.id,run.id);
+   assert.equal(JSON.parse(retried!.checkpointJson!).workerMigrationEpoch,run.epoch);
+  }
+  assert.equal(f.tasks.inbox(main).some(message=>message.kind==='worker_reply'),dispatched);
+ }finally{f.close();}
+});
+
+for(const stopped of ['paused','archived'])test('Worker migration restart honors a '+stopped+' execution',()=>{
+ const f=fixture();
+ try{
+  const worker=openWorker(f),run=f.tasks.claim(worker.runId,()=>true)!;
+  f.store.db.prepare("UPDATE tasks SET state='paused',historyState=? WHERE id=?").run(stopped==='archived'?'archived':'visible',run.taskId);
+  f.tasks.reconcile(true);
+  assert.equal(f.tasks.claim(),undefined);
+  assert.equal(f.tasks.run(run.id).status,'interrupted');
+  const receipt=f.store.db.prepare('SELECT state FROM agent_receipts WHERE offeredRunId=?').get(run.id);
+  assert.equal(receipt?.state,'rejected');
+ }finally{f.close();}
+});
+
+for(const stage of ['claimed','preparing','dispatching'])test('recover a Worker migration stop using actual owner and receipt evidence: '+stage,()=>{
+ const f=fixture();
+ try{
+  const worker=openWorker(f),run=f.tasks.claim(worker.runId,()=>true)!;
+  if(stage!=='claimed')f.tasks.markMigrationStarting(run.id,run.epoch);
+  if(stage==='dispatching'){
+   f.tasks.markMigrationTurnSending(run.id,run.epoch);
+   f.tasks.confirmWorkerExit(run.id,undefined);
+  }
+  const stop=f.tasks.workerStop(main,{workerId:worker.workerId,operationId:'stop-migration'});
+  f.tasks.recoverWorkerOperations();
+  assert.equal(f.tasks.operation(String(stop.operationKey)).state,stage==='preparing'?'accepted':'confirmed');
+  const receipt=f.store.db.prepare('SELECT state FROM agent_receipts WHERE offeredRunId=?').get(run.id);
+  assert.equal(receipt?.state,stage==='claimed'?'rejected':stage==='preparing'?'offered':'uncertain');
+  assert.equal(f.tasks.claim(),undefined);
+ }finally{f.close();}
+});
+
+test('missing Worker startup lease does not prove candidate owner exit',()=>{
+ const f=fixture();
+ try{
+  const worker=openWorker(f),run=f.tasks.claim(worker.runId,()=>true)!;
+  f.tasks.markMigrationStarting(run.id,run.epoch);
+  f.tasks.reconcile();
+  assert.equal(f.tasks.run(run.id).phase,'uncertain');
+  assert.equal(f.store.db.prepare('SELECT state FROM agent_receipts WHERE offeredRunId=?').get(run.id)?.state,'offered');
+  assert.equal(f.tasks.claim(),undefined);
+ }finally{f.close();}
+});
+
 test('two Workers share one Task, open replay is exact and failure keeps the Task current',()=>{
  const f=fixture();try{
   const input={operationId:'open-a',taskId:f.task.taskId,text:'Inspect page'},a=f.tasks.workerOpen(main,input),b=openWorker(f,'open-b');

@@ -119,7 +119,7 @@ for(const direct of [false,true])test('pinned media round trip in '+(direct?'Dee
       const role:Role=path.startsWith('/worker')||currentInput.includes('[宿主任务事实')?'worker':'main';
       const workerReport=currentInput.includes('[内部协作输入 · Worker 回报]');
       const delayedWorker=role==='worker'&&currentInput.includes('Run delayed synthetic generation');
-      const legacy=!delayedWorker;
+      const legacy=seedLegacy;
       const declaration=[...(data.tools??[]),...data.input.filter((i:any)=>i.type==='additional_tools').flatMap((i:any)=>i.tools)];
       const functions=declaration.flatMap((group:any)=>group.tools??[group]);
       const exec=functions.findLast((tool:any)=>tool.type==='custom'&&tool.name==='exec');
@@ -236,7 +236,7 @@ for(const direct of [false,true])test('pinned media round trip in '+(direct?'Dee
       const original=e.start.bind(e);
       e.start=async()=>{
         const thread=await original();
-        starts.push({role,method:options.threadId?'resume':'start',previous:options.threadId,thread,native:e.nativeThreadId!});
+        starts.push({role,method:options.threadMigration?'migrate':options.threadId?'resume':'start',previous:options.threadId,thread,native:e.nativeThreadId!});
         const inventory=await e.request('mcpServerStatus/list',{threadId:thread,serverName:'homer_interactions',detail:'full',limit:100});
         const tools=inventory.data.find((entry:any)=>entry.name==='homer_interactions').tools;
         for(const definition of [CREATE_MARKUP_TOOL,...(nonMember?[]:[imageTool,videoTool,audioTool])]){
@@ -334,7 +334,9 @@ for(const direct of [false,true])test('pinned media round trip in '+(direct?'Dee
     app!.store.setMeta('workerToolsHash:'+worker.threadId,mediaToolsHash(legacyTools));
     await app!.close({requireAllOwnersConfirmed:true});voiceEnabled=false;seedLegacy=false;
     unavailableVideo=false;
+    const beforeMigration=seq;
     await start();
+    assert.equal(seq,beforeMigration,'Main migration must finish before any model request');
     steps.main.push(media('generate_video',{receipt:taskId},'video/mp4'),media('generate_audio',{receipt:audio.receipt},'audio/mpeg'));
     await turn('Retrieve the original video and resend the original audio.');
     const downloaded=callbacks.filter(entry=>entry.call.tool==='generate_video').at(-1)?.value;
@@ -378,8 +380,9 @@ for(const direct of [false,true])test('pinned media round trip in '+(direct?'Dee
     assert.deepEqual(gets,['/v1/videos/'+taskId,'/v1/videos/'+workerVideoId,'/v1/videos/'+workerVideoId+'/content',
       '/v1/videos/'+taskId,'/v1/videos/'+taskId+'/content']);
     assert.deepEqual(requests,['edit-jpeg','main speech','original video','lost','lost','edit-png','worker speech','worker video']);
-    assert.deepEqual(starts.map(e=>[e.role,e.method]),[['main','start'],['worker','start'],['main','resume'],['worker','resume']]);
+    assert.deepEqual(starts.map(e=>[e.role,e.method]),[['main','start'],['worker','start'],['main','migrate'],['worker','migrate']]);
     assert.equal(starts[0]!.thread,starts[2]!.thread);assert.equal(starts[1]!.thread,starts[3]!.thread);
+    assert.notEqual(starts[0]!.native,starts[2]!.native);assert.notEqual(starts[1]!.native,starts[3]!.native);
     assert.ok(catalogs.includes('worker')&&catalogs.includes('main'));
     assert.equal(app!.store.runs().at(-1)?.status,'succeeded');
     replyPath=undefined;publishWorker=false;delayDispatch=true;
@@ -408,7 +411,7 @@ for(const direct of [false,true])test('pinned media round trip in '+(direct?'Dee
       assert.equal(alternate[1]!.thread,starts[1]!.thread);
       assert.notEqual(alternate[0]!.native,starts[0]!.native);
       assert.notEqual(alternate[1]!.native,starts[1]!.native);
-      assert.deepEqual(legacyAttempts,{main:names,worker:names});
+      assert.deepEqual(legacyAttempts,{main:[],worker:[]});
       assert.equal(requests.length,postCount);
 
       await app!.close({requireAllOwnersConfirmed:true});nonMember=false;
@@ -421,7 +424,7 @@ for(const direct of [false,true])test('pinned media round trip in '+(direct?'Dee
       await turn('Retrieve the original voice results.');
       assert.notEqual(starts[returnAt]!.native,alternate[0]!.native);
       assert.notEqual(starts[returnAt+1]!.native,alternate[1]!.native);
-      assert.deepEqual(legacyAttempts,{main:names,worker:names});
+      assert.deepEqual(legacyAttempts,{main:[],worker:[]});
       assert.equal(requests.length,postCount);
     }
     t.diagnostic('Main and Worker resumed their original directories; paid POSTs '+requests.length+', video GETs '+gets.length+', original path transferred across runs');

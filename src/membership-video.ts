@@ -96,6 +96,14 @@ function workerVideoScope(owner:string,worker:string){
   return owner+':'+hash(worker);
 }
 
+export function unconfirmedMembershipVideo(db:DatabaseSync,workerScopes?:string[]){
+  // The credential scopes retrieval, while the suffix identifies the original owner even after a connection change.
+  const owners=workerScopes?workerScopes.map(hash):['main'];
+  return !!db.prepare(`SELECT 1 FROM operations WHERE actorAgentId='host' AND kind='membership_video'
+    AND substr(scopeId,instr(scopeId,':')+1) IN (SELECT value FROM json_each(?))
+    AND state IN ('dispatching','uncertain') LIMIT 1`).get(JSON.stringify(owners));
+}
+
 export function verifiedWorkerVideo(db:DatabaseSync,gateway:Gateway,conversation:string,worker:string,path:string){
   const row=db.prepare(`SELECT responseJson FROM operations WHERE actorAgentId='host' AND kind='membership_video'
     AND scopeId=? AND state='confirmed' AND json_extract(responseJson,'$.path')=? ORDER BY rowid DESC LIMIT 1`)

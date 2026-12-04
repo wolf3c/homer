@@ -100,6 +100,7 @@ export type EngineOptions = {
   nativeThreads?: NativeThreadBindings;
   isCurrent?:()=>boolean;
   canFork?:()=>boolean;
+  threadMigration?:{handoff:string;commit:()=>void};
 };
 export type EngineLike = {
   request?(method:string,params:any):Promise<any>;
@@ -374,6 +375,7 @@ export class CodexEngine extends EventEmitter implements EngineLike {
   private windowsLease?:{pid:number;identity:string};
   private unixLease?:{pid:number;identity:string};
   private startupOperation?:object;
+  private migrationCommitted=false;
   threadId?: string;
   nativeThreadId?: string;
   turnId?: string;
@@ -465,9 +467,11 @@ export class CodexEngine extends EventEmitter implements EngineLike {
     catch{throw Error('engine_home_unavailable');}
     const preparationSignal=this.failureChecks.signal;
     const sourceSnapshot=this.sourceSnapshot(this.config);
+    const migration=this.migrationCommitted?undefined:this.options.threadMigration;
+    const resume=!!this.options.threadId&&!migration;
     let forking=false;
     const isCurrent=()=>{
-      if(this.startupOperation!==operation||this.closing||this.exited||this.stdoutEnded||this.stdinFailed||preparationSignal.aborted||this.options.isCurrent?.()===false||forking&&this.options.canFork?.()===false)return false;
+      if(this.startupOperation!==operation||this.closing||this.exited||this.stdoutEnded||this.stdinFailed||preparationSignal.aborted||this.options.isCurrent?.()===false||(forking||migration)&&this.options.canFork?.()===false)return false;
       try{return this.sourceSnapshot(effectiveModelConfig(this.sourceConfig,this.options.role))===sourceSnapshot;}catch{return false;}
     };
     const projectMarkers=this.options.prepareProjectContext?await this.options.prepareProjectContext(this.options.cwd,preparationSignal):undefined;
@@ -523,7 +527,7 @@ export class CodexEngine extends EventEmitter implements EngineLike {
         ...(this.config.keyEnv ? { env_key: this.config.keyEnv } : {}),
       };
     }
-    if(this.config.desktopModelSource==='codex'&&!this.options.controlOnly&&this.options.threadId){
+    if(this.config.desktopModelSource==='codex'&&!this.options.controlOnly&&resume){
       const bridge=await nativeHistoryBridge(proxy);
       if(this.closing){await bridge.close();throw Error('engine_closed');}
       this.historyBridge=bridge;
@@ -748,7 +752,7 @@ export class CodexEngine extends EventEmitter implements EngineLike {
       ...((desktopAutoReview||this.options.threadId)&&approvalPolicy!==undefined?{approvalPolicy}:{}),
       ...((desktopAutoReview||this.options.threadId)&&approvalsReviewer!==undefined?{approvalsReviewer}:{}),
       // Omit fresh cwd: fixed native start otherwise implicitly trusts writable unknown projects.
-      ...(this.options.threadId?{cwd:this.options.cwd}:{}),
+      ...(resume?{cwd:this.options.cwd}:{}),
       runtimeWorkspaceRoots: [this.options.cwd],
       developerInstructions: this.options.instructions,
       environments: this.options.nativeTools?[{environmentId:"local",cwd:this.options.cwd,runtimeWorkspaceRoots:[this.options.cwd,...(this.options.nativeTools==="main"?[this.config.workspace]:[])]}]:[],
@@ -771,27 +775,32 @@ export class CodexEngine extends EventEmitter implements EngineLike {
     const saved=logical?bindings?.current(logical):undefined;
     const parentId=saved?.nativeId??logical;
     let parentProvider=saved?.provider,forked=false;
+    if(migration&&(!logical||!bindings||this.options.tools.length!==0))throw Error('engine_thread_migration_invalid');
+    if(migration)bindings!.assertMigrationAllowed(logical!);
     if(logical&&bindings){
       const previous=(await this.nativeRequest('thread/read',{threadId:parentId,includeTurns:false})).thread;
       if(previous?.id!==parentId||!['openai','homer'].includes(previous.modelProvider)||saved&&saved.provider!==previous.modelProvider)throw Error('engine_native_provider_mismatch');
       parentProvider=previous.modelProvider;
-      if(!saved)bindings.publish(logical,logical,{nativeId:logical,provider:previous.modelProvider,parentNativeId:null},isCurrent);
-      forked=parentProvider!==params.modelProvider;
+      if(migration&&previous.status?.type!=='notLoaded')throw Error('native_thread_migration_source_busy');
+      if(!saved&&!migration)bindings.publish(logical,logical,{nativeId:logical,provider:previous.modelProvider,parentNativeId:null},isCurrent);
+      forked=!migration&&parentProvider!==params.modelProvider;
       forking=forked;
     }
     if(!isCurrent())throw Error('native_thread_owner_changed');
-    if(forked&&effective.config?.sqlite_home&&resolve(effective.config.sqlite_home)!==resolve(this.config.codexHome))throw Error('native_memory_home_mismatch');
-    const memory=forked?readNativeMemoryMode(this.config.codexHome,parentId!):undefined;
-    const sourceGoal=forked&&effective.config?.features?.goals===true?(await this.nativeRequest('thread/goal/get',{threadId:parentId})).goal:undefined;
+    if((forked||migration)&&effective.config?.sqlite_home&&resolve(effective.config.sqlite_home)!==resolve(this.config.codexHome))throw Error('native_memory_home_mismatch');
+    const memory=forked||migration?readNativeMemoryMode(this.config.codexHome,parentId!):undefined;
+    const sourceGoal=(forked||migration)&&effective.config?.features?.goals===true?(await this.nativeRequest('thread/goal/get',{threadId:parentId})).goal:undefined;
+    if(migration&&sourceGoal&&sourceGoal.status!=='paused'&&sourceGoal.status!=='complete')throw Error('native_thread_migration_source_busy');
     if(!isCurrent())throw Error('native_thread_owner_changed');
     // A provider fork inherits the parent's permissions unless explicitly replaced.
     if(forked&&!desktopAutoReview)Object.assign(params,{approvalsReviewer:effective.config.approvals_reviewer??'user',approvalPolicy:effective.config.approval_policy??'on-request'});
     if(forked)bindings!.beginFork(logical!,parentId!,this.config.baseUrl?'homer':'openai',isCurrent);
-    const response=await this.nativeRequest(forked?'thread/fork':logical?'thread/resume':'thread/start',
-      logical?{...params,threadId:parentId,...(forked?{deferGoalContinuation:true}:{}),excludeTurns:true}:{...params,dynamicTools:this.options.tools});
+    const response=await this.nativeRequest(forked?'thread/fork':resume?'thread/resume':'thread/start',
+      resume?{...params,threadId:parentId,...(forked?{deferGoalContinuation:true}:{}),excludeTurns:true}:{...params,dynamicTools:this.options.tools});
     if(desktopAutoReview&&(response.approvalsReviewer!==approvalsReviewer||(approvalPolicy!==undefined&&JSON.stringify(response.approvalPolicy)!==JSON.stringify(approvalPolicy))))throw Error('engine_approval_config_mismatch');
     const actual=response.thread?.id;
-    if(typeof actual!=='string'||logical&&!forked&&actual!==parentId)throw Error('engine_resume_thread_mismatch');
+    if(typeof actual!=='string'||resume&&!forked&&actual!==parentId)throw Error('engine_resume_thread_mismatch');
+    if(migration&&(!actual||actual===parentId||response.thread.forkedFromId!=null||bindings!.segment(actual)))throw Error('engine_thread_migration_invalid');
     if(bindings&&(response.thread.modelProvider!==params.modelProvider||response.modelProvider!==params.modelProvider||forked&&(actual===parentId||response.thread.forkedFromId!==parentId)))throw Error('engine_native_provider_mismatch');
     if(!isCurrent())throw Error('native_thread_owner_changed');
     this.threadId=logical??actual;this.nativeThreadId=actual;
@@ -799,7 +808,7 @@ export class CodexEngine extends EventEmitter implements EngineLike {
       await this.nativeRequest('thread/memoryMode/set',{threadId:actual,mode:memory});
       await confirmNativeMemoryMode(this.config.codexHome,actual,memory,isCurrent);
     }
-    if(sourceGoal!==undefined){
+    if(forked&&sourceGoal!==undefined){
       const childGoal=(await this.nativeRequest('thread/goal/get',{threadId:actual})).goal;
       if(childGoal&&childGoal.threadId!==actual||JSON.stringify(childGoal?{...childGoal,threadId:parentId}:childGoal)!==JSON.stringify(sourceGoal))throw Error('engine_native_goal_mismatch');
     }
@@ -816,7 +825,12 @@ export class CodexEngine extends EventEmitter implements EngineLike {
         throw new Error("engine_interaction_tools_unavailable");
     }
     if(this.options.nativeTools){this.appliedVersion=effective.layers?.find((l:any)=>l.name?.type==="user"&&resolve(l.name.file)===resolve(this.config.codexHome,"config.toml"))?.version;await this.refreshBackground();}
-    if(bindings){
+    if(migration){
+      if(this.nativeBusy||!isCurrent())throw Error('native_thread_owner_changed');
+      await this.nativeRequest('thread/inject_items',{threadId:actual,items:[{type:'message',role:'user',content:[{type:'input_text',text:migration.handoff}]}]});
+      bindings!.publishMigration(logical!,parentId!,parentProvider!,{nativeId:actual,provider:params.modelProvider as 'openai'|'homer',parentNativeId:parentId!},isCurrent,migration.commit);
+      this.migrationCommitted=true;
+    }else if(bindings){
       bindings.publish(this.threadId!,parentId??actual,{nativeId:actual,provider:params.modelProvider as 'openai'|'homer',parentNativeId:forked?parentId!:saved?.parentNativeId??null},isCurrent);
     }
     this.emit("thread", this.threadId);

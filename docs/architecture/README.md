@@ -100,6 +100,8 @@
 
 2026-11-26 [ChatGPT 恢复会话的历史兼容代理](account-and-model-connection.md#历史兼容代理复核2026-11-26)已用随包固定 Codex 回环复核。原生 fork 保留混合历史中的异源明文推理，继续沿用现有桥接条件。真实套餐路由和异源密文可读性待验。
 
+2026-12-04 [持久化动态工具迁移](host-tool-upgrades.md#codex-持久化动态工具迁移)已接入源码，仅迁移已识别旧会员动态工具合同。Main 在接单前迁移，Worker 在续办时处理。当前空目录沿现有接续流程，安装版与真实账号待验。
+
 2026-11-27 [主 Agent 异步压缩方案](account-and-model-connection.md#主-agent-异步压缩方案2026-11-27)已接入源码，默认限定 ChatGPT 套餐 Main 根会话。固定引擎回环已验证后台 HTTP 压缩与前台 WebSocket 并行、密文回放、冷恢复和前台 HTTP 降级；真实套餐路由与正式候选待验。
 
 2026-11-20 Homer 审核 Worker 正式回报时会读到当前事项的完整目标和工作笔记。隔离宿主测试已核对排队后更新的长笔记、跨版本回报和多事项交错回报。[工作表与回报](main-worker-chat-architecture.md#字段与存放位置)

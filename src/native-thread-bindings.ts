@@ -63,9 +63,23 @@ export class NativeThreadBindings{
   });
  }
  publish(logicalId:string,expectedNativeId:string,next:Omit<NativeThreadBinding,'logicalId'>,isCurrent:()=>boolean):void{
+  this.store.transaction(()=>this.publishBinding(logicalId,expectedNativeId,next,isCurrent));
+ }
+ assertMigrationAllowed(logicalId:string){
+  if(this.store.meta(forkKey(logicalId))!==undefined)throw Error('native_thread_fork_unconfirmed');
+ }
+ publishMigration(logicalId:string,parentNativeId:string,parentProvider:NativeThreadBinding['provider'],next:Omit<NativeThreadBinding,'logicalId'>,isCurrent:()=>boolean,commit:()=>void){
+  this.store.transaction(()=>{
+   this.assertMigrationAllowed(logicalId);
+   if(!this.current(logicalId))this.publishBinding(logicalId,logicalId,{nativeId:logicalId,provider:parentProvider,parentNativeId:null},isCurrent);
+   this.publishBinding(logicalId,parentNativeId,next,isCurrent);
+   commit();
+   assertOwner(isCurrent);
+  });
+ }
+ private publishBinding(logicalId:string,expectedNativeId:string,next:Omit<NativeThreadBinding,'logicalId'>,isCurrent:()=>boolean):void{
   if(!validId(logicalId)||!validId(expectedNativeId)||!next||typeof next!=='object'||Object.keys(next).length!==3)return invalid();
   const proposed=binding({logicalId,...next});
-  this.store.transaction(()=>{
    assertOwner(isCurrent);
    const current=this.current(logicalId);
    if((current?.nativeId??logicalId)!==expectedNativeId)throw Error('native_thread_binding_conflict');
@@ -82,7 +96,6 @@ export class NativeThreadBindings{
     if(pending!==undefined)this.store.db.prepare('DELETE FROM meta WHERE key=?').run(forkKey(logicalId));
    }
    assertOwner(isCurrent);
-  });
  }
  turn(logicalId:string,turnId:string):NativeThreadTurn|undefined{
   if(!validId(logicalId)||!validId(turnId))throw Error('native_thread_turn_invalid');

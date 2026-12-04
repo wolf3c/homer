@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+import {createHash} from 'node:crypto';
 import {loadPrompts} from '../src/prompts.js';
 import {MAIN_TOOLS} from '../src/tools.js';
 import {MAIN_TOOLS_HASH, RECURSIVE_TOOLS, validateToolArguments} from '../src/recursive-tools.js';
@@ -9,6 +10,8 @@ import {HOST_MCP_TOOLS, WORKER_HOST_MCP_TOOLS} from '../src/worker-interaction-m
 import {WORKER_FILE_TOOLS} from '../src/media-tools.js';
 import {fixture, until} from './fixtures/worker-chat-host.js';
 import {Homer} from '../src/service.js';
+import {mediaToolsHash,membershipMediaTools} from '../src/membership-media.js';
+import type {TaskRun} from '../src/recursive-tasks.js';
 
 test('incompatible native tool catalog preserves the original thread and refuses to start', async () => {
   const f = fixture(), hash = '615506d5ebbfc9ade218daa6793de1b0318d10a3016463b99da0395d498aaccf';
@@ -29,6 +32,44 @@ test('incompatible native tool catalog preserves the original thread and refuses
       assert.equal(desktop.store.meta('desktopUserQueueBoundary'), undefined);
     } finally {await desktop.close();}
   } finally {await f.close();}
+});
+
+test('Main migration preserves an old unknown turn before startup reconciliation',async()=>{
+  const f=fixture(),threadId='previous-native-thread',hash=mediaToolsHash(membershipMediaTools(true,false));
+  try{
+    f.app.store.setMeta('mainThread',threadId);
+    f.app.store.setMeta('mainToolsHash',hash);
+    const key='publicMainNode:v1:synthetic-unknown';
+    const previous=JSON.stringify({threadId,status:'unknown',state:'working',items:[]});
+    f.app.store.setMeta(key,previous);
+    await assert.rejects(f.app.start({keepManagementOnFailure:true}),/native_thread_migration_source_busy/);
+    assert.equal(f.app.store.meta(key),previous);
+    assert.equal(f.app.store.meta('mainToolsHash'),hash);
+    assert.equal(f.engines.length,0);
+  }finally{await f.close();}
+});
+
+for(const kind of ['membership_audio','membership_video'])test('Worker migration recognizes the persisted owner of an unknown '+kind+' receipt',async()=>{
+  const f=fixture();
+  try{
+    await f.app.start();
+    const {tasks,store}=f.app,main={agentId:store.meta('mainAgentId')!};
+    const task=tasks.createTask(main,{operationId:'migration-task',goal:'Synthetic task'});
+    const worker=tasks.workerOpen(main,{taskId:task.taskId,operationId:'migration-open'});
+    const original=tasks.claim(worker.runId)!;
+    tasks.bind(original.id,original.epoch,'synthetic-worker-thread','synthetic-turn');
+    tasks.endSegment(original.id,original.epoch,{status:'completed',text:''},true);
+    const next=tasks.workerMessage(main,{workerId:worker.workerId,operationId:'migration-next',text:'Continue'});
+    const run=tasks.run(next.runId),scope=JSON.stringify([original.taskId,original.version,original.workerId]);
+    const migrationAllowed=()=> (f.app as unknown as {nativeMigrationAllowed(threadId:string,run:TaskRun):boolean})
+      .nativeMigrationAllowed(run.threadId!,run);
+    assert.equal(migrationAllowed(),true);
+    store.db.prepare(`INSERT INTO operations(id,actorAgentId,scopeId,operationId,kind,payloadHash,state,detailsJson)
+      VALUES('synthetic-media','host',?,'synthetic-media',?,'synthetic','uncertain',?)`).run(
+        kind==='membership_audio'?'membership_audio:'+store.meta('mainThread'):'0'.repeat(64)+':'+createHash('sha256').update(scope).digest('hex'),
+        kind,kind==='membership_audio'?JSON.stringify({worker:scope}):'{}');
+    assert.equal(migrationAllowed(),false);
+  }finally{await f.close();}
 });
 
 test('ordinary collaboration accepts a titled goal or message without host identity', () => {
