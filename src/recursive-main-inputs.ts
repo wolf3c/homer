@@ -229,7 +229,7 @@ export class MainInputs {
     return view==='active'&&this.dispatchPolicy?rows.filter(row=>!this.pausedActiveMessages.has(row.id)):rows;
   }
   private dispatchSnapshot(){
-    const rows=this.dispatchRows();
+    const rows=this.dispatchRows().filter(row=>row.kind!=='archive_request');
     const movable=rows.map(row=>this.rowEditable(row));
     const orderVersion=recursiveHash(rows.map((row,index)=>[row.id,row.revision,row.receiptState,this.order(row),movable[index]]));
     return {rows,movable,orderVersion,totalWaiting:rows.filter(row=>row.receiptState==='pending').length};
@@ -241,7 +241,7 @@ export class MainInputs {
       ||rows.some(row=>row.kind!=='user_input'&&row.receiptState==='uncertain')&&!!this.db.prepare(`SELECT 1 ${recoveryRows} AND r.state='uncertain' LIMIT 1`).get(this.agent,this.store.meta('mainThread')!);
     const unscoped=Number(this.db.prepare(`SELECT count(*) total FROM agent_receipts r CROSS JOIN agent_messages m ON m.id=r.messageId
       ${workerSource}
-      WHERE r.recipientAgentId=(SELECT value FROM meta WHERE key='mainAgentId') AND m.recipientAgentId=r.recipientAgentId AND m.kind NOT IN ('user_input','scheduled_message') AND m.targetRunId IS NULL
+      WHERE r.recipientAgentId=(SELECT value FROM meta WHERE key='mainAgentId') AND m.recipientAgentId=r.recipientAgentId AND m.kind NOT IN ('user_input','scheduled_message','archive_request') AND m.targetRunId IS NULL
         AND r.state IN ('pending','offered','received','uncertain','blocked') AND ${mainThread} IS NULL`).get()!.total);
     return {orderVersion,totalWaiting,...(awaitingUser?{awaitingUser:true as const}:{}),...(unscoped?{unscoped}:{})};
   }

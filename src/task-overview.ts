@@ -105,14 +105,11 @@ export function readTaskOverview(db:DatabaseSync,page:OverviewPage={},taskId?:st
  }
  for(const item of replies){const worker=byWorker.get(item.workerId);if(worker)worker.pendingMain+=item.pendingMain;}
  if(view==='archived'){
-  const issues=db.prepare(`SELECT t.id,coalesce(json_extract(o.detailsJson,'$.reviewIssue'),
-      CASE r.state WHEN 'rejected' THEN 'failed' WHEN 'uncertain' THEN 'unknown' END) issue
+  const issues=db.prepare(`SELECT t.id,json_extract(o.detailsJson,'$.reviewIssue') issue
     FROM tasks t JOIN agent_messages m ON m.taskId=t.id AND m.kind='task_archived' AND m.senderAgentId='host'
       AND json_extract(m.payloadJson,'$.revision')=t.revision
     JOIN operations o ON o.id=m.operationKey AND o.kind='archive_work' AND o.state='confirmed'
-    JOIN agent_receipts r ON r.messageId=m.id AND r.recipientAgentId=m.recipientAgentId
-    WHERE ${inPage}
-      AND (json_extract(o.detailsJson,'$.reviewIssue') IN ('failed','unknown') OR r.state IN ('rejected','uncertain'))`).all(ids) as {id:string;issue:'failed'|'unknown'}[];
+    WHERE ${inPage} AND json_extract(o.detailsJson,'$.reviewIssue') IN ('failed','unknown')`).all(ids) as {id:string;issue:'failed'|'unknown'}[];
   for(const {id,issue} of issues)byTask.get(id)!.archiveReviewIssue=issue;
  }
  const tail=tasks.at(-1)!;

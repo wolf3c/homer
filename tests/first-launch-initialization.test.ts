@@ -57,7 +57,7 @@ for(const connected of [false,true])test('fresh profile has no model turn at sta
   await s.app.idle();
   await s.app.close();await s.open();await s.app.idle();
   assert.deepEqual(s.turns,[]);
-  assert.deepEqual(readdirSync(join(s.home,'skills')).sort(),['homer-archive-review','homer-feedback','homer-tool-management']);
+  assert.deepEqual(readdirSync(join(s.home,'skills')).sort(),['homer-archive-task','homer-feedback','homer-tool-management']);
   await s.app.message('完成我的实际任务','real-task');
   assert.deepEqual(s.turns,['完成我的实际任务']);
  }finally{await s.cleanup();}

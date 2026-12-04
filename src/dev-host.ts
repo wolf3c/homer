@@ -302,6 +302,7 @@ async function receive(raw: unknown) {
       else if(m.method==='history.queue')value=await bridge.history!.queue(m.input.after,m.input.readEpoch);
       else if(m.method==='history.dispatchQueue')value=await bridge.history!.dispatchQueue!(m.input);
       else if(m.method==='history.interactions')value=await bridge.history!.interactions(m.input.after,m.input.readEpoch,m.input.id);
+      else if(m.method==='taskOverview.archiveRequest')value=await bridge.taskOverview!.archiveRequest!(m.input);
       else if(m.method==='taskOverview.archive')value=await bridge.taskOverview!.archive!(m.input);
       else if(m.method==='taskOverview.progress'){if(!bridge.taskOverview?.progress)throw Error('task_overview_unavailable');value=await bridge.taskOverview.progress(m.input.id);}
       else if(m.method==='taskOverview.list')value=await bridge.taskOverview!.list(m.input);

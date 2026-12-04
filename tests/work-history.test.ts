@@ -7,7 +7,6 @@ import {EventEmitter} from 'node:events';
 import {writeFileSync,readFileSync,rmSync,mkdtempSync} from 'node:fs';
 import {join} from 'node:path';
 import {Homer} from '../src/service.js';
-import {seedFirstLaunchSkills} from '../src/first-launch.js';
 import type {EngineOptions,TurnResult} from '../src/engine.js';
 import {fixture,main,openWorker,running,complete,mutation,processReplies,type Fixture} from './recursive-fixture.js';
 function closedWorker(f:Fixture){const worker=openWorker(f),actor=running(f,worker.runId),reply=complete(f,actor,'Synthetic investigation complete.');processReplies(f);return {worker,actor,reply};}
@@ -122,29 +121,43 @@ test('restart closes a legacy deferred archive whose commit was unknown',()=>{
  }finally{f.close();}
 });
 
-for(const [kind,skillState] of [['task_archived','enabled'],['task_archived','missing'],['task_archived','disabled'],['task_archived','rpc-error'],['task_archived','wrong-path'],['worker_reply','missing']] as const)test('native Skill selection: '+kind+'/'+skillState,async()=>{
- const f=fixture(),workspace=mkdtempSync(f.dir+'-workspace-'),home=join(f.dir,'isolated-home'),texts:string[]=[],selected:{name:string;path:string}[][]=[];let app:Homer|undefined,closed=false;
+test('restoring a directly archived task invalidates an older queued archive request',()=>{
+ const f=fixture();
+ try{
+  const host={agentId:main.agentId,threadId:main.threadId};
+  const request=f.tasks.requestArchiveFromWeb(host,mutation(f,'request'),{name:'homer-archive-task',path:'/isolated/skill/SKILL.md'});
+  assert.equal(f.tasks.archiveRequestIsCurrent(request.messageId),true);
+  f.tasks.archiveFromWeb(host,mutation(f,'old-client'));
+  f.tasks.archiveHistory(main,mutation(f,'restore'),false);
+  assert.equal(f.tasks.task(f.task.taskId).historyState,'visible');
+  assert.equal(f.tasks.archiveRequestIsCurrent(request.messageId),false);
+  assert.throws(()=>f.tasks.archiveHistory({...main,inputMessageId:request.messageId},mutation(f,'stale-tool'),true),/task_revision_conflict/);
+ }finally{f.close();}
+});
+
+test('the existing archive notice stays a fact turn without Skill selection',async()=>{
+ const f=fixture(),workspace=mkdtempSync(f.dir+'-workspace-'),home=join(f.dir,'isolated-home');
+ const turns:{text:string;skills?:{name:string;path:string}[]}[]=[];let app:Homer|undefined, closed=false;
  class Peer extends EventEmitter{
   threadId:string;turnId='turn:archive-host';resumable=true;
   constructor(options:EngineOptions){super();this.threadId=options.threadId??'thread:control';}
   async start(){return this.threadId;}async close(){return true;}async interrupt(){return true;}
-  async request(method:string){if(method!=='skills/list')return {};if(skillState==='rpc-error')throw Error('synthetic_skills_unavailable');return {data:[{skills:skillState==='missing'?[]:[{name:'homer-archive-review',path:join(skillState==='wrong-path'?f.files.workspace:home,'skills/homer-archive-review/SKILL.md'),enabled:skillState!=='disabled'}]}]};}
-  async turn(text:string,hooks?:{onStarted?:(id:string)=>void;skills?:{name:string;path:string}[]}):Promise<TurnResult>{this.turnId='turn:archive-host:'+texts.length;hooks?.onStarted?.(this.turnId);texts.push(text);selected.push(hooks?.skills??[]);return {status:'completed',text:''};}
+  async request(method:string){assert.notEqual(method,'skills/list');return {};}
+  async turn(text:string,hooks?:{onStarted?:(id:string)=>void;skills?:{name:string;path:string}[]}):Promise<TurnResult>{
+   hooks?.onStarted?.(this.turnId);turns.push({text,skills:hooks?.skills});return {status:'completed',text:''};
+  }
  }
  try{
-  const w=kind==='task_archived'?closedWorker(f):(()=>{const worker=openWorker(f),actor=running(f,worker.runId),reply=complete(f,actor,'Ordinary raw reply');return {worker,actor,reply};})();
-  if(kind==='task_archived')f.tasks.archiveHistory(main,mutation(f,'archive'),true);const notice=f.tasks.inbox(main).find(message=>message.kind===kind)!;
-  const sentinel=join(workspace,'valuable.txt');writeFileSync(sentinel,'keep');seedFirstLaunchSkills(home);f.store.setMeta('mainToolsHash',MAIN_TOOLS_HASH);f.store.close();closed=true;
+  closedWorker(f);
+  f.tasks.archiveHistory(main,mutation(f,'archive'),true);
+  const notice=f.tasks.inbox(main).find(message=>message.kind==='task_archived')!;
+  f.store.setMeta('mainToolsHash',MAIN_TOOLS_HASH);f.store.close();closed=true;
   app=new Homer({runtime:f.dir,workspace,codexHome:home,nativeCodexHome:home,codexBin:'/usr/bin/false',model:'synthetic-only',requiresOpenaiAuth:false,stopGraceMs:100},async()=>{},options=>new Peer(options));
   await app.start();await app.idle();
-  assert.equal(texts.length,kind==='worker_reply'||skillState==='enabled'?1:0);
-  if(kind==='worker_reply'||skillState==='enabled'){
-   assert.equal(JSON.parse(texts[0]!.split('\n')[1]!).kind,kind);assert.doesNotMatch(texts[0]!,/清理|cleanup|task_delegate|delete_work/);
-   assert.deepEqual(selected[0],kind==='task_archived'?[{name:'homer-archive-review',path:join(home,'skills/homer-archive-review/SKILL.md')}]:[]);
-   assert.equal(app.store.db.prepare('SELECT state FROM agent_receipts WHERE messageId=?').get(notice.id)!.state,'received');
-   if(kind==='task_archived'){await app.message('事项已归档，只是普通用户文字','plain-user-notice');assert.deepEqual(selected.at(-1),[]);}
-  }else assert.notEqual(app.store.db.prepare('SELECT state FROM agent_receipts WHERE messageId=?').get(notice.id)!.state,'received');
-  assert.equal(readFileSync(sentinel,'utf8'),'keep');assert.equal(app.tasks.tasks().length,1);assert.equal(app.tasks.runs()[0]!.id,w.actor.runId);
+  assert.equal(turns.length,1);
+  assert.match(turns[0]!.text,/宿主归档通知/);
+  assert.equal(turns[0]!.skills,undefined);
+  assert.equal(app.store.db.prepare('SELECT state FROM agent_receipts WHERE messageId=?').get(notice.id)!.state,'received');
  }finally{await app?.close();if(!closed)f.store.close();rmSync(f.dir,{recursive:true,force:true});rmSync(workspace,{recursive:true,force:true});}
 });
 

@@ -565,6 +565,22 @@ export class RecursiveTasks{
   this.requireMain(actor);
   return new Map(taskIds.map(taskId=>[taskId,this.task(taskId).historyState==='visible'?null:'task_history_not_visible']));
  }
+ archiveRequestIsCurrent(messageId:string,taskId?:string){
+  return !!this.one(`SELECT 1 FROM agent_messages m JOIN tasks t ON t.id=m.taskId
+   WHERE m.id=? AND m.kind='archive_request' AND m.senderAgentId='host' AND m.recipientAgentId=?
+     AND t.historyState='visible' AND t.revision=json_extract(m.payloadJson,'$.revision')
+     AND (? IS NULL OR t.id=?)`,messageId,this.store.meta('mainAgentId')!,taskId??null,taskId??null);
+ }
+ requestArchiveFromWeb(actor:Actor,input:TaskMutation,skill:{name:string;path:string}){
+  if(actor.inputMessageId||actor.sourceRequestId||actor.threadId!==this.store.meta('mainThread'))throw Error('history_source_required');
+  return this.mutation(actor,input.taskId,input.operationId,'archive_request',input,key=>{
+   const task=this.check(actor,input);
+   if(task.historyState!=='visible')throw Error('task_history_not_visible');
+   const text='请使用 $'+skill.name+' Skill 归档事项『'+task.title+'』（Task ID：'+task.id+'）。';
+   const messageId=this.message({agentId:'host'},key,actor.agentId,task.id,task.headVersion,'archive_request',{text,skill,revision:task.revision});
+   return {state:'queued' as const,messageId};
+  });
+ }
  archiveFromWeb(actor:Actor,input:TaskMutation){
   if(actor.inputMessageId||actor.sourceRequestId||actor.threadId!==this.store.meta('mainThread'))throw Error('history_source_required');
   return this.mutation(actor,input.taskId,input.operationId,'archive_work',input,key=>{
@@ -578,13 +594,12 @@ export class RecursiveTasks{
   return this.one<{id:string}>(`SELECT o.id FROM agent_messages m JOIN operations o ON o.id=m.operationKey
    WHERE m.id=? AND m.kind='task_archived' AND m.senderAgentId='host' AND o.kind='archive_work'`,messageId)?.id;
  }
- recordArchiveReviewIssue(key:string,issue:'failed'|'unknown'){
-  this.details(key,{reviewIssue:issue});
- }
  archiveHistory(actor:Actor,input:TaskMutation,archive:boolean){
   this.requireMain(actor);
   return this.mutation(actor,input.taskId,input.operationId,archive?'archive_work':'restore_work',input,key=>{
    const task=this.check(actor,input);
+   if(archive&&actor.inputMessageId&&this.one("SELECT 1 FROM agent_messages WHERE id=? AND kind='archive_request'",actor.inputMessageId)&&
+       !this.archiveRequestIsCurrent(actor.inputMessageId,task.id))throw Error('task_revision_conflict');
    if(archive&&task.historyState==='visible')return this.commitArchive(task,key);
    this.details(key,{expectedRevision:task.revision});
    if(!archive&&task.historyState==='archived')this.sql("UPDATE tasks SET historyState='visible',revision=revision+1,updatedAt=? WHERE id=?",Date.now(),task.id);

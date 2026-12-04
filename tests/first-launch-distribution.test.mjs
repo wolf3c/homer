@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import {syncBuiltinESMExports} from 'node:module';
 import {mkdtempSync,mkdirSync,readFileSync,writeFileSync,readdirSync,rmSync,symlinkSync,existsSync,lstatSync,renameSync} from 'node:fs';
 import {join,resolve} from 'node:path';
+import {getStaticTOMLValue,parseTOML} from 'toml-eslint-parser';
 import * as bundledSkills from '../src/first-launch.ts';
 const {seedFirstLaunchSkills,syncDesktopBundledSkills}=bundledSkills;
 const base=resolve('.codex/scratch/first-launch-distribution');mkdirSync(base,{recursive:true});
@@ -27,9 +28,9 @@ test('distribution preserves an existing empty Skill directory without claiming 
  finally{rmSync(dir,{recursive:true,force:true});}
 });
 
-test('archive review ships unchanged and existing edits or removal remain user-owned',()=>{
- const dir=mkdtempSync(join(base,'archive-')),home=join(dir,'codex'),entry=join(home,'skills/homer-archive-review/SKILL.md');
- try{seedFirstLaunchSkills(home);assert.equal(readFileSync(entry,'utf8'),readFileSync('.codex/skills/homer-archive-review/SKILL.md','utf8'));writeFileSync(entry,'User maintained archive method');seedFirstLaunchSkills(home);assert.equal(readFileSync(entry,'utf8'),'User maintained archive method');rmSync(entry);seedFirstLaunchSkills(home);assert.equal(existsSync(entry),false);}
+test('archive Skill ships unchanged and existing edits or removal remain user-owned',()=>{
+ const dir=mkdtempSync(join(base,'archive-')),home=join(dir,'codex'),entry=join(home,'skills/homer-archive-task/SKILL.md');
+ try{seedFirstLaunchSkills(home);assert.equal(readFileSync(entry,'utf8'),readFileSync('.codex/skills/homer-archive-task/SKILL.md','utf8'));writeFileSync(entry,'User maintained archive method');seedFirstLaunchSkills(home);assert.equal(readFileSync(entry,'utf8'),'User maintained archive method');rmSync(entry);seedFirstLaunchSkills(home);assert.equal(existsSync(entry),false);}
  finally{rmSync(dir,{recursive:true,force:true});}
 });
 
@@ -50,7 +51,7 @@ test('desktop startup replaces complete bundled directories and preserves everyt
   syncDesktopBundledSkills(home,(...args)=>failures.push(args));
 
   assert.deepEqual(failures,[]);
-  assert.deepEqual(readdirSync(skills).sort(),['homer-archive-review','homer-feedback','homer-tool-management','my-own-tool']);
+  assert.deepEqual(readdirSync(skills).sort(),['homer-archive-task','homer-feedback','homer-tool-management','my-own-tool']);
   assert.deepEqual(readFileSync(join(tool,'SKILL.md')),readFileSync('.codex/skills/homer-tool-management/SKILL.md'));
   assert.deepEqual(readdirSync(join(tool,'references')).sort(),readdirSync('.codex/skills/homer-tool-management/references').filter(n=>n!=='.DS_Store').sort());
   assert.deepEqual(readFileSync(join(skills,'homer-feedback/scripts/submit-feedback.mjs')),readFileSync('.codex/skills/homer-feedback/scripts/submit-feedback.mjs'));
@@ -72,7 +73,7 @@ test('desktop startup skips an abnormal managed path while other managed skills 
   assert.equal(lstatSync(blocked).isSymbolicLink(),true);
   assert.deepEqual(readdirSync(outside),[]);
   assert.equal(existsSync(join(skills,'homer-feedback/SKILL.md')),true);
-  assert.equal(existsSync(join(skills,'homer-archive-review/SKILL.md')),true);
+  assert.equal(existsSync(join(skills,'homer-archive-task/SKILL.md')),true);
  }finally{rmSync(dir,{recursive:true,force:true});}
 });
 
@@ -151,5 +152,63 @@ test('desktop startup restores the old directory when the new directory cannot b
 
   syncDesktopBundledSkills(home,(...args)=>assert.fail(args.join(': ')));
   assert.deepEqual(readFileSync(entry),readFileSync('.codex/skills/homer-feedback/SKILL.md'));
+ }finally{rmSync(dir,{recursive:true,force:true});}
+});
+
+for(const [name,format,oldDirectory,explicitNew] of [
+ ['native tables',entries=>entries.map(entry=>'[[skills.config]]\npath = '+JSON.stringify(entry.path)+'\nenabled = '+entry.enabled+'\n').join('\n'),true,false],
+ ['inline config',entries=>'[skills]\nconfig = ['+entries.map(entry=>'{path = '+JSON.stringify(entry.path)+', enabled = '+entry.enabled+'}').join(', ')+']\n',false,true],
+])test('archive Skill rename migrates an exact path disable in '+name,()=>{
+ const dir=mkdtempSync(join(base,'archive-rename-')),home=join(dir,'codex'),skills=join(home,'skills');
+ try{
+  mkdirSync(skills,{recursive:true});
+  const old=join(skills,'homer-archive-review'),next=join(skills,'homer-archive-task');
+  if(oldDirectory){mkdirSync(old);writeFileSync(join(old,'SKILL.md'),'old bundle');}
+  const oldPath=join(old,'SKILL.md'),newPath=join(next,'SKILL.md'),userPath=join(skills,'user-owned','SKILL.md');
+  const config=join(home,'config.toml');
+  writeFileSync(config,'# Keep this comment.\n'+format([{path:oldPath,enabled:false},
+    {path:userPath,enabled:false},...(explicitNew?[{path:newPath,enabled:true}]:[])]));
+  const failures=[];
+  syncDesktopBundledSkills(home,(...args)=>failures.push(args));
+  assert.deepEqual(failures,[]);
+  assert.equal(existsSync(old),false);
+  assert.match(readFileSync(join(next,'SKILL.md'),'utf8'),/name: homer-archive-task/);
+  const migrated=readFileSync(config,'utf8');
+  assert.equal(migrated.includes(oldPath),false);
+  assert.ok(migrated.startsWith('# Keep this comment.\n'));
+  const entries=getStaticTOMLValue(parseTOML(migrated)).skills.config;
+  assert.deepEqual(entries.find(entry=>entry.path===newPath),{path:newPath,enabled:explicitNew});
+  assert.deepEqual(entries.find(entry=>entry.path===userPath),{path:userPath,enabled:false});
+  syncDesktopBundledSkills(home,(...args)=>failures.push(args));
+  assert.deepEqual(failures,[]);
+  assert.equal(readFileSync(config,'utf8'),migrated);
+ }finally{rmSync(dir,{recursive:true,force:true});}
+});
+
+test('desktop cold restart completes an interrupted archive Skill rename',t=>{
+ const dir=mkdtempSync(join(base,'archive-rename-retry-')),home=join(dir,'codex'),skills=join(home,'skills');
+ const old=join(skills,'homer-archive-review'),target=join(skills,'homer-archive-task');
+ const config=join(home,'config.toml'),rename=fs.renameSync;
+ try{
+  mkdirSync(old,{recursive:true});writeFileSync(join(old,'SKILL.md'),'previous edition');
+  writeFileSync(config,'[[skills.config]]\npath = '+JSON.stringify(join(old,'SKILL.md'))+'\nenabled = false\n');
+  const failure=t.mock.method(fs,'renameSync',(source,destination)=>{
+   if(destination===target&&source.endsWith(join('homer-archive-task','next')))throw Error('synthetic_install_failure');
+   return rename(source,destination);
+  });
+  syncBuiltinESMExports();
+  try{
+   const failures=[];
+   syncDesktopBundledSkills(home,(...args)=>failures.push(args));
+   assert.deepEqual(failures,[['homer-archive-task','replace']]);
+   assert.equal(existsSync(old),false);
+   assert.equal(existsSync(target),false);
+   assert.equal(readFileSync(join(home,'.homer-bundled-skills/homer-archive-task/retired/SKILL.md'),'utf8'),'previous edition');
+  }finally{failure.mock.restore();syncBuiltinESMExports();}
+  syncDesktopBundledSkills(home,(...args)=>assert.fail(args.join(': ')));
+  assert.match(readFileSync(join(target,'SKILL.md'),'utf8'),/name: homer-archive-task/);
+  assert.deepEqual(getStaticTOMLValue(parseTOML(readFileSync(config,'utf8'))).skills.config,
+    [{path:join(target,'SKILL.md'),enabled:false}]);
+  assert.equal(existsSync(join(home,'.homer-bundled-skills/homer-archive-task')),false);
  }finally{rmSync(dir,{recursive:true,force:true});}
 });

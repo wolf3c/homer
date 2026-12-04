@@ -111,7 +111,7 @@ test('role instructions and archive Skill refer only to tools actually available
   const prompts = loadPrompts();
   const f=fixture([{id:'synthetic',async send(){throw Error('unexpected_channel_send');}}]);
   const worker = WORKER_HOST_MCP_TOOLS;
-  const archive = readFileSync(new URL('../.codex/skills/homer-archive-review/SKILL.md', import.meta.url), 'utf8');
+  const archive = readFileSync(new URL('../.codex/skills/homer-archive-task/SKILL.md', import.meta.url), 'utf8');
   try{
     await f.app.start();
     const main=f.engines[0]!.options.interactionMcp!.catalog;

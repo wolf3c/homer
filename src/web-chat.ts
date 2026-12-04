@@ -49,10 +49,14 @@ export function createWebChat(bridge:WebBridge){
   }
   if(op.startsWith('tasks.')){
    const owner=bridge.taskOverview;if(!owner)throw Error('task_overview_unavailable');
-   if(op==='tasks.archive'){
+   if(op==='tasks.archive'||op==='tasks.archiveRequest'){
     if(!id(input?.taskId)||!id(input.operationId)||!id(input.threadId)||!id(input.readEpoch)||
        !Number.isSafeInteger(input.expectedRevision)||input.expectedRevision<0||
        Object.keys(input).some(key=>!['taskId','operationId','expectedRevision','threadId','readEpoch'].includes(key)))throw Error('task_archive_invalid');
+    if(op==='tasks.archiveRequest'){
+      if(!owner.archiveRequest)throw Error('task_archive_unavailable');
+      return owner.archiveRequest(input);
+    }
     if(!owner.archive)throw Error('task_archive_unavailable');
     return owner.archive(input);
    }

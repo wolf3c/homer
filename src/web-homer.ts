@@ -300,6 +300,7 @@ export function withTaskSources(db:DatabaseSync,messages:readonly DisplayMessage
   if(node?.sourceKind==='worker'&&node.turnIds.length)for(const id of node.sourceMessageIds){
    if(eventMessages.has(id)&&!includeCoveredSources)continue;
    const notice=notices.get(id),run=notice?.senderRunId?runs.get(notice.senderRunId):undefined;
+   if(notice?.kind==='archive_request'&&notice.senderAgentId==='host')continue;
    if(!notice||notice.senderAgentId!=='host'||notice.operationState!=='confirmed'||notice.scopeId!==notice.taskId){unresolved.add(message.id);continue;}
    const runMatches=run&&run.taskId===notice.taskId&&run.version===notice.taskVersion&&notice.senderEpoch!=null&&notice.senderEpoch<=run.epoch;
    const received=typeof notice.receivedTurnId==='string'&&node.turnIds.includes(notice.receivedTurnId);
@@ -788,7 +789,7 @@ export function homerWebBridge(app: Homer,{draftUpload=true}:{draftUpload?:boole
           if(receipt)activity.finalText=app.liveReceiptText(receipt);
         }
         return {...current,threadId,messages:recent.messages,queue:queue.items,artifacts,inactiveInteractions,work:[],interactions,elicitationInteractions,elicitationReceipt,conversationView:CONVERSATION_VIEW,acceptedRequestIds:[],processNodes:[],taskOverviewRevision:pageReader().taskOverviewRevision,
-        favoriteVisibilityRevision:pageReader().favoriteVisibilityRevision,queueDispatch:app.inputs.dispatchSummary(),runningTaskIds:app.runningTaskIds?.(),features:{messageFavorites:1,pairedFile:1,pairedHtml:1,pairedTransfer:1,draftUpload,taskOverview:true,taskRecentOrder:1,taskConversation:1,taskArchive:1,taskReference:1,scheduleReference:1,workerEventCards:1,queueDispatch:1,queueSources:1,nativeQuestionAnswers:1,previewReferences:1,previewReferenceCollections:2},upgrade:{phase:'running'},
+        favoriteVisibilityRevision:pageReader().favoriteVisibilityRevision,queueDispatch:app.inputs.dispatchSummary(),runningTaskIds:app.runningTaskIds?.(),features:{messageFavorites:1,pairedFile:1,pairedHtml:1,pairedTransfer:1,draftUpload,taskOverview:true,taskRecentOrder:1,taskConversation:1,taskArchive:2,taskReference:1,scheduleReference:1,workerEventCards:1,queueDispatch:1,queueSources:1,nativeQuestionAnswers:1,previewReferences:1,previewReferenceCollections:2},upgrade:{phase:'running'},
         history:{protocol:3,readEpoch:app.webReadEpoch,page:pageInfo,moreQueue:queue.after,moreInteractions:pending.after}};
         };
         return app.receptionTimings?app.receptionTimings.measure('state_history',build):build();
@@ -803,6 +804,7 @@ export function homerWebBridge(app: Homer,{draftUpload=true}:{draftUpload?:boole
     schedules:async input=>app.readSchedules(input),
     onStateChange: listener=>app.onStateChange(listener),
     taskOverview:{
+      ...(app.requestArchiveFromWeb?{archiveRequest:async input=>app.requestArchiveFromWeb(input)}:{}),
       ...(app.archiveTaskFromWeb?{archive:async input=>app.archiveTaskFromWeb(input)}:{}),
       list:async page=>{
         const scope=page?.recent||page?.around?{readEpoch:app.webReadEpoch,revision:pageReader().taskOverviewRevision}:undefined;

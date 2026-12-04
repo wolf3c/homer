@@ -60,7 +60,7 @@ test('overview revision tracks committed projection changes independently of pro
   f.tasks.archiveHistory(f.actor,{operationId:'revision-archive',taskId:f.taskId,expectedRevision:f.tasks.task(f.taskId).revision},true);
   const archived=reader.taskOverviewRevision;
   const operation=db.prepare("SELECT id FROM operations WHERE operationId='revision-archive'").get()!;
-  f.tasks.recordArchiveReviewIssue(String(operation.id),'failed');
+  db.prepare("UPDATE operations SET detailsJson=json_set(detailsJson,'$.reviewIssue','failed') WHERE id=?").run(String(operation.id));
   assert.ok(reader.taskOverviewRevision>archived);
   assert.equal(readTaskOverview(db,{view:'archived'}).tasks[0]!.archiveReviewIssue,'failed');
  }finally{f.close();}

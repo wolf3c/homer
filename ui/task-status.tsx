@@ -1,7 +1,7 @@
 import {useEffect,useId,useLayoutEffect,useMemo,useRef,useState} from 'react';
 import {ArchiveIcon,ListTodoIcon,ChevronRightIcon,BotIcon,MessageCirclePlus} from 'lucide-react';
 import {Collapsible} from '@base-ui/react/collapsible';
-import type {TaskArchiveResult,WebState} from '../src/web-contract';
+import type {TaskArchiveRequestReceipt,WebState} from '../src/web-contract';
 import type {OverviewTask,TaskDetail,TaskOverview} from '../src/task-overview';
 import type {TaskReference} from '../src/web-history';
 import {connectionFetch} from './web-connection-client';
@@ -99,15 +99,14 @@ function TaskList({activeTaskId,connected,refreshKey,running,onReference,onOpen,
  const archiveGroup=useRef<HTMLDivElement>(null),archiveToggle=useRef<HTMLButtonElement>(null);
  const currentTail=useRef<HTMLDivElement>(null),archiveTail=useRef<HTMLDivElement>(null);
  const anchor=useRef<ReturnType<typeof readAnchor>>(null);
- const [target,setTarget]=useState<{view:'visible'|'archived';data:TaskOverview}|null>(null);
+ const [target,setTarget]=useState<{taskId:string;view:'visible'|'archived';data:TaskOverview}|null>(null);
  const [locationError,setLocationError]=useState(false);
  const locationAnchor=useRef<ReturnType<typeof readAnchor>>(null);
  const locateFocus=useRef<string|undefined>(undefined);
  const archiveRequests=useRef(new Set<string>());
  const [archiving,setArchiving]=useState<ReadonlySet<string>>(()=>new Set());
- const [archiveNotice,setArchiveNotice]=useState('');
  const [archiveRefresh,setArchiveRefresh]=useState(0);
- const [archiveRevisions,setArchiveRevisions]=useState<ReadonlyMap<string,number>>(()=>new Map());
+ const uncertainArchiveRequests=useRef(new Map<string,{revision:number;operationId:string}>());
  const latestOverviewRevision=useRef(0);
  const listRefreshKey=useMemo(()=>({refreshKey,archiveRefresh}),[refreshKey,archiveRefresh]);
 
@@ -191,7 +190,7 @@ function TaskList({activeTaskId,connected,refreshKey,running,onReference,onOpen,
     if(signal.aborted||!view)throw Error('task_location_unavailable');
     if(!target)locationAnchor.current=readAnchor(archived);
     locateFocus.current=taskId;
-    setTarget({view,data});
+    setTarget({taskId,view,data});
    }catch{if(!signal.aborted||signal.reason==='task_location_timeout')setLocationError(true);}
    finally{clearTimeout(timeout);if(!signal.aborted||signal.reason==='task_location_timeout')onLocated?.();}
   })();
@@ -234,65 +233,62 @@ function TaskList({activeTaskId,connected,refreshKey,running,onReference,onOpen,
   }
  },[archived]);
 
+ const visibleTargetId=target?.view==='visible'?target.taskId:undefined;
+ useEffect(()=>{
+  if(!connected||!visibleTargetId)return;
+  const controller=new AbortController();
+  void connectionFetch('/api/tasks/'+encodeURIComponent(visibleTargetId)+'/summary',{signal:controller.signal})
+   .then(async response=>{
+    if(!response.ok)return;
+    const detail:TaskDetail=await response.json();
+    if(!controller.signal.aborted&&detail.historyState==='archived')
+     setTarget(value=>value?.taskId===visibleTargetId&&value.view==='visible'?null:value);
+   }).catch(()=>{});
+  return()=>controller.abort();
+ },[connected,visibleTargetId,overviewRevision,archiveRefresh]);
+
  async function archiveTask(task:OverviewTask){
   if(!archiveScope||!connected||task.archiveBlocker!==null||archiveRequests.current.has(task.id))return;
-  const title=taskName(task).text;
   const requests=archiveRequests.current;
+  const uncertain=uncertainArchiveRequests.current;
+  const previous=uncertain.get(task.id);
+  const operationId=previous?.revision===task.revision?previous.operationId:crypto.randomUUID();
+  uncertain.set(task.id,{revision:task.revision,operationId});
   requests.add(task.id);
   setArchiving(new Set(requests));
-  setArchiveNotice('正在归档「'+title+'」…');
   try{
-   const response=await connectionFetch('/api/tasks/archive',{
+   const response=await connectionFetch('/api/tasks/archive-request',{
     method:'POST',headers:{'Content-Type':'application/json'},signal:AbortSignal.timeout(15000),
-    body:JSON.stringify({...archiveScope,taskId:task.id,expectedRevision:task.revision,operationId:crypto.randomUUID()}),
+    body:JSON.stringify({...archiveScope,taskId:task.id,expectedRevision:task.revision,operationId}),
    });
-   if(!response.ok){
-    const error=(await response.json().catch(()=>null))?.error;
-    if(['task_revision_conflict','history_epoch_changed','queue_thread_conflict'].includes(error)){
-     setArchiveNotice('事项列表已变更，暂未归档。');
-     return;
-    }
-    if(['archive_review_skill_unavailable','main_engine_unavailable'].includes(error)){
-     setArchiveNotice('「'+title+'」暂不能归档。'+archiveReason(error));
-     return;
-    }
-    throw Error('task_archive_unconfirmed');
+   if(response.ok){
+    const result:TaskArchiveRequestReceipt=await response.json();
+    if(result.state==='queued')uncertain.delete(task.id);
+   }else if(response.status<500){
+    const failure=await response.json().catch(()=>null);
+    if(failure?.error!=='web_receipt_unconfirmed')uncertain.delete(task.id);
    }
-   const result:TaskArchiveResult=await response.json();
-   if(result.state==='skipped'){
-    setArchiveNotice('「'+title+'」暂不能归档。'+archiveReason(result.reason));
-    return;
-   }
-   if(result.state!=='archived'||result.revision!==task.revision+1)throw Error('task_archive_unconfirmed');
-   const focused=document.activeElement?.closest('[data-todo-id]')?.getAttribute('data-todo-id')===task.id;
-   if(focused)(archiveToggle.current??list.current)?.focus({preventScroll:true});
-   setTarget(value=>value?.view==='visible'&&value.data.tasks.some(item=>item.id===task.id)?null:value);
-   setArchiveRevisions(value=>new Map(value).set(task.id,result.revision));
-   setArchiveNotice('已归档「'+title+'」，已通知 Homer 复核。');
-  }catch{
-   setArchiveNotice('未确认「'+title+'」的归档结果，正在刷新事项列表。');
-  }finally{
+  }catch{/* Keep the original operation ID if the response was lost. */}
+  finally{
    requests.delete(task.id);
    setArchiving(new Set(requests));
    setArchiveRefresh(value=>value+1);
   }
  }
  const onArchive=archiveScope?archiveTask:undefined;
- const stillCurrent=(task:OverviewTask)=>task.revision>=(archiveRevisions.get(task.id)??-1);
  const currentTasks=current.data?.tasks??[],archivedTasks=archived?history.data?.tasks??[]:[];
  const currentRevisions=new Map(currentTasks.map(task=>[task.id,task.revision]));
  const archivedRevisions=new Map(archivedTasks.map(task=>[task.id,task.revision]));
  return <div className="status-list" ref={list} role="region" aria-label="事项列表" tabIndex={0}
   onFocusCapture={wakeCurrent} onBlurCapture={wakeCurrent} onScroll={wakeCurrent}>
   {locationError&&<p role="status">暂时无法定位所引用的事项。</p>}
-  <div className="status-archive-notice" role="status">{archiveNotice}</div>
   {target?<><button type="button" className={ghostButton+' min-h-11 px-2 text-xs'} onClick={()=>{setTarget(null);list.current?.focus({preventScroll:true});}}>返回事项列表</button>
    <TaskSection activeTaskId={activeTaskId} archived={target.view==='archived'} connected={connected} read={{...current,data:target.data,reading:null,failure:null,stale:!connected}}
-    tasks={target.view==='visible'?target.data.tasks.filter(stillCurrent):target.data.tasks} tail={currentTail}
+    tasks={target.data.tasks} tail={currentTail}
     running={running} onReference={onReference} onOpen={onOpen} onArchive={onArchive} archiving={archiving}/>
   </>:<>
   <TaskSection activeTaskId={activeTaskId} archived={false} connected={connected} read={current} tail={currentTail} running={running} onReference={onReference} onOpen={onOpen}
-   onArchive={onArchive} archiving={archiving} tasks={currentTasks.filter(task=>stillCurrent(task)&&task.revision>=(archivedRevisions.get(task.id)??-1))}/>
+   onArchive={onArchive} archiving={archiving} tasks={currentTasks.filter(task=>task.revision>=(archivedRevisions.get(task.id)??-1))}/>
   <div ref={archiveGroup}>
    <Collapsible.Root open={archived} onOpenChange={value=>{if(value)beforeArchive.current=readAnchor();setArchived(value);}}>
     <Collapsible.Trigger ref={archiveToggle} className={ghostButton+' status-archive-toggle min-h-11 w-full gap-1 px-1.5 text-xs'}>
@@ -320,7 +316,7 @@ export function TaskStatusPopover({state,activeTaskId,connected,refreshKey,aside
  const recentEpoch=state.features?.taskRecentOrder===1?state.history?.readEpoch:undefined;
  const content=<TaskList activeTaskId={activeTaskId} key={state.threadId+':'+(state.history?.readEpoch??'legacy')+':'+(recentEpoch?'recent':'created')}
   connected={connected} refreshKey={state.taskOverviewRevision??refreshKey} recentEpoch={recentEpoch} overviewRevision={state.taskOverviewRevision}
-  archiveScope={state.features?.taskArchive&&state.history&&state.threadId?{threadId:state.threadId,readEpoch:state.history.readEpoch}:undefined}
+  archiveScope={state.features?.taskArchive===2&&state.history&&state.threadId?{threadId:state.threadId,readEpoch:state.history.readEpoch}:undefined}
   running={running} onOpen={onOpen&&((task,trigger)=>{if(!wide)setPopupOpen(false);onOpen(task,wide?trigger:document.getElementById('task-status-trigger')??trigger);})} location={scopedLocation} onLocated={onLocated} onReference={onReference&&((ref)=>{
    if(onReference(ref)&&!wide){focusComposer.current=true;setPopupOpen(false);}
   })}/>;

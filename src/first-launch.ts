@@ -1,9 +1,13 @@
-import {closeSync, cpSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, renameSync, rmSync, rmdirSync} from 'node:fs';
+import {closeSync, cpSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmSync, rmdirSync, writeFileSync} from 'node:fs';
 import {basename, dirname, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {capabilityHome, usesHomerNativeHome, type Config} from './config.js';
 
-const bundledSkills = ['homer-tool-management', 'homer-feedback', 'homer-archive-review'] as const;
+import {renameArchiveSkillDisable} from './archive-skill-config.js';
+
+export const archiveSkillName='homer-archive-task';
+const oldArchiveSkillName='homer-archive-review';
+const bundledSkills = ['homer-tool-management', 'homer-feedback', archiveSkillName] as const;
 const source = fileURLToPath(new URL('../.codex/skills/', import.meta.url));
 
 export function shouldSeedFirstLaunchSkills(config: Config) {
@@ -64,6 +68,35 @@ export function seedFirstLaunchSkills(home: string) {
 
 type SyncFailure = (skill: typeof bundledSkills[number] | 'skills', stage: string) => void;
 
+function retireArchiveSkill(home:string,parent:string,staging:string) {
+  const old=join(parent,oldArchiveSkillName);
+  const retired=join(staging,'retired');
+  const moved=exactDirectoryExists(old);
+  if(moved) {
+    if(exactDirectoryExists(retired))throw Error('skill_retirement_path_conflict');
+    renameSync(old,retired);
+  }
+  try {
+    const config=join(home,'config.toml');
+    const nextConfig=join(staging,'next-config.toml');
+    rmSync(nextConfig,{force:true});
+    const stat=lstatSync(config,{throwIfNoEntry:false});
+    if(stat) {
+      if(!stat.isFile()||stat.nlink!==1)throw Error('skill_config_not_regular_file');
+      const text=readFileSync(config,'utf8');
+      const updated=renameArchiveSkillDisable(text,join(old,'SKILL.md'),join(parent,archiveSkillName,'SKILL.md'));
+      if(updated!==text) {
+        writeFileSync(nextConfig,updated,{mode:stat.mode&0o777,flag:'wx'});
+        renameSync(nextConfig,config);
+      }
+    }
+  } catch(error) {
+    if(moved)renameSync(retired,old);
+    throw error;
+  }
+  return retired;
+}
+
 // Only the verified desktop startup calls this, while holding the profile owner.
 export function syncDesktopBundledSkills(home: string, onFailure: SyncFailure) {
   const parent = join(home, 'skills');
@@ -104,6 +137,8 @@ export function syncDesktopBundledSkills(home: string, onFailure: SyncFailure) {
       stage = 'copy';
       copyBundledSkill(name, next);
 
+      stage = 'migrate';
+      const retired=name===archiveSkillName?retireArchiveSkill(home,parent,staging):undefined;
       stage = 'replace';
       if (installed) renameSync(target, previous);
       try {
@@ -119,6 +154,7 @@ export function syncDesktopBundledSkills(home: string, onFailure: SyncFailure) {
 
       stage = 'cleanup';
       if (installed) rmSync(previous, {recursive: true});
+      if(retired&&exactDirectoryExists(retired))rmSync(retired,{recursive:true});
       rmdirSync(staging);
     } catch {
       onFailure(name, stage);

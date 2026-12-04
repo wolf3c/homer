@@ -202,6 +202,8 @@ Main／Worker 已在现有原则中补充“投入相称，达标即交付”，
 
 2026-11-18 主提示词补充交付表达与授权内推进，Main／Worker 同步明确最小改动原则。提示词资源与旧线程恢复测试合计 6/6 通过，真实模型行为待验证。[原则与验证](main-worker-chat-architecture.md)
 
+[归档按钮提交内部请求](../task-archive-housekeeping.md#归档按钮向-homer-提交归档请求)已在源码接入。按钮向 Homer 发送一条内部消息，附事项信息和与 Composer 相同的原生 Skill 引用 `{name,path}`。默认桌面实例通过内置 Skill 启动同步取得新路径。各归档入口保留 `task_archived` 通知及历史，统一停止事后自动加载归档 Skill。安装版和实际模型待验。
+
 归档触发与职责见主架构。历次生命周期方案、资源保全及隔离试验见[事项归档与工作环境收尾方案](../task-archive-housekeeping.md)。旧协作设计与阶段记录可从[需求与方案索引](../README.md)查阅。
 
 引擎调用、上下文压缩和关闭的契约见 [Native RPC 生命周期](../38-native-rpc-lifecycle.md)。

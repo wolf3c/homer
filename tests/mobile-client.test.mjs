@@ -45,6 +45,20 @@ test('desktop requests omit ambient cookies and reject foreign origins',async()=
  await module.exports.connectionFetch('/api/history/state');assert.equal(calls[0][1].credentials,'omit');
  assert.throws(()=>module.exports.connectionFetch('https://foreign.example/api/history/state'),/web_connection_origin_denied/);assert.equal(calls.length,1);
 });
+test('paired archive request preserves the unconfirmed receipt code in its HTTP response',async()=>{
+ const module={exports:{}};
+ Function('window','document','module','exports',build('ui/mobile-request.ts'))(new EventTarget(),new EventTarget(),module,module.exports);
+ const input={taskId:'task-1',threadId:'thread-1',readEpoch:'epoch-1',expectedRevision:1,operationId:'archive-1'};
+ const response=await module.exports.mobileFetch(new Request('https://phone.example/api/tasks/archive-request',{
+  method:'POST',body:JSON.stringify(input),
+ }),async(op,received)=>{
+  assert.equal(op,'tasks.archiveRequest');
+  assert.deepEqual(received,input);
+  throw Error('web_receipt_unconfirmed');
+ });
+ assert.equal(response.status,409);
+ assert.deepEqual(await response.json(),{error:'web_receipt_unconfirmed'});
+});
 test('mobile file sharing uses downloaded bytes without cookies, and refuses oversized bridge messages',async()=>{
  const module={exports:{}},messages=[];let beforeLoad=()=>{};
  class Reader{readAsDataURL(blob){void blob.arrayBuffer().then(bytes=>{beforeLoad();this.result='data:application/octet-stream;base64,'+Buffer.from(bytes).toString('base64');this.onload();});}}

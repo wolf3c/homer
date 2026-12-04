@@ -3,8 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {existsSync,readFileSync,unlinkSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
-import {fixture as hostFixture,until} from './fixtures/worker-chat-host.js';
-import {openTaskWorker} from './fixtures/open-task-worker.js';
+import {fixture as hostFixture} from './fixtures/worker-chat-host.js';
 import {RecursiveTools} from '../src/recursive-tools.js';
 import {fixture,main,authority,openWorker,running,complete,mutation} from './recursive-fixture.js';
 import {htmlAttachmentFixture} from './canvas-html-publication-fixture.js';
@@ -69,94 +68,127 @@ test('new requirements preserve the version and text of a previously committed a
 });
 
 
-for(const entry of ['conversation','work status'])test(`${entry} archive review lets Homer remove the authorized preview and preserve the editable source`,async()=>{
+test('the archive button delivers a hidden request before actually archiving',async()=>{
  const f=hostFixture();
+ let allowArchive!:()=>void;
+ const readyToArchive=new Promise<void>(resolve=>{allowArchive=resolve;});
  try{
+  let taskId='',requestTurns=0,notices=0;
   const bridge=homerWebBridge(f.app),chat=createWebChat(bridge);
+  const title='Keep the source';
   const preview=join(f.app.config.workspace,'preview.txt'),source=join(f.app.config.workspace,'source.txt');
-  const instruction='Keep the editable source. Remove only the temporary preview at archive.';
-  let taskId='',reviews=0;
+  writeFileSync(source,'Editable original');writeFileSync(preview,'Temporary preview');
   f.setScript(async(main,text)=>{
-   if(text===instruction){
-    taskId=(await openTaskWorker(main,instruction)).taskId;
-    return {status:'completed',text:'Assigned'};
-   }
-   if(text==='Archive this record'){
-    await main.call('archive_work',{taskId});
+   if(text===title){
+    taskId=(await main.call('task_create',{title,goal:title})).taskId;
     return {status:'completed',text:'Recorded'};
    }
-   const notice=JSON.parse(text.split('\n')[1]!);
-   if(notice.kind==='task_archived'){
-    assert.deepEqual(main.skills,[{name:'homer-archive-review',path:join(f.app.config.codexHome,'skills/homer-archive-review/SKILL.md')}]);
-    const record=await main.call('work_inspect',{taskId});
-    assert.equal(record.task.historyState,'archived');
-    assert.equal(record.goal,instruction);
-    assert.equal(f.app.tasks.version(taskId,1).sourceRequestId,'original');
-    assert.equal(readFileSync(preview,'utf8'),'Temporary preview');
-    assert.equal(readFileSync(source,'utf8'),'Editable original');
+   if(text.includes('[宿主核验的用户归档请求')){
+    requestTurns++;
+    assert.match(text,/请使用 \$homer-archive-task Skill 归档事项『Keep the source』/);
+    assert.ok(text.includes('（Task ID：'+taskId+'）。'));
+    assert.deepEqual(main.skills,[{name:'homer-archive-task',path:join(f.app.config.codexHome,'skills/homer-archive-task/SKILL.md')}]);
+    assert.equal(f.app.tasks.task(taskId).historyState,'visible');
+    await readyToArchive;
     unlinkSync(preview);
-    reviews++;
+    await main.call('archive_work',{taskId});
+   }
+   if(text.includes('[宿主归档通知]')){
+    notices++;
+    assert.equal(main.skills,undefined);
    }
    return {status:'completed',text:''};
   });
   await f.app.start();
-  await f.app.message(instruction,'original');
-  const worker=()=>f.engines.find(engine=>engine.options.role==='worker'&&engine.finish);
-  await until(()=>!!worker());
-  writeFileSync(source,'Editable original');writeFileSync(preview,'Temporary preview');
-  const request=(operationId:string)=>({taskId,operationId,expectedRevision:f.app.tasks.task(taskId).revision,
-   threadId:f.app.store.meta('mainThread')!,readEpoch:f.app.webReadEpoch});
-  worker()!.finish!({status:'completed',text:'Source and preview are ready.'});
+  await f.app.message(title,'original');
+  await f.app.idle();
+  const main=f.engines[0]!;
+  const requestNative=main.request.bind(main);
+  main.request=async method=>{assert.notEqual(method,'skills/list');return requestNative(method);};
+  const request={taskId,expectedRevision:f.app.tasks.task(taskId).revision,operationId:'click',
+    threadId:f.app.store.meta('mainThread')!,readEpoch:f.app.webReadEpoch};
+  await assert.rejects(()=>chat('tasks.archiveRequest',{...request,readEpoch:'stale'}),/history_epoch_changed/);
+  await assert.rejects(()=>chat('tasks.archiveRequest',{...request,threadId:'foreign'}),/queue_thread_conflict/);
+  await assert.rejects(()=>chat('tasks.archiveRequest',{...request,skill:{name:'forged'}}),/task_archive_invalid/);
+  await assert.rejects(()=>chat('tasks.archiveRequest',{...request,expectedRevision:request.expectedRevision+1}),/task_revision_conflict/);
+  const queued=f.app.inputs.dispatchPage(undefined,f.app.webReadEpoch,'all');
+  const receipt=await chat('tasks.archiveRequest',request);
+  assert.equal((receipt as {state:string}).state,'queued');
+  assert.deepEqual(await chat('tasks.archiveRequest',request),receipt);
+  assert.deepEqual(f.app.inputs.dispatchPage(undefined,f.app.webReadEpoch,'all'),queued);
+  assert.equal((await bridge.taskOverview!.list()).tasks[0]?.id,taskId);
+  assert.equal(existsSync(preview),true);
+  allowArchive();
+  await f.app.idle();
+  assert.equal(requestTurns,1);assert.equal(notices,1);
+  assert.equal(existsSync(preview),false);
+  assert.equal(readFileSync(source,'utf8'),'Editable original');
+  assert.equal((await bridge.taskOverview!.list({view:'archived'})).tasks[0]?.id,taskId);
+  const processId=f.app.store.db.prepare(`SELECT json_extract(value,'$.messageId') id FROM meta
+    WHERE key GLOB 'publicMainNode:v1:*' AND ? IN (SELECT value FROM json_each(meta.value,'$.sourceMessageIds'))`)
+    .get((receipt as {messageId:string}).messageId)?.id;
+  assert.ok(processId);
+  assert.equal(f.app.history.message(String(processId)),undefined);
+  assert.deepEqual(await chat('tasks.archiveRequest',request),receipt);
+ }finally{allowArchive();await f.close();}
+});
+
+test('Homer can report a blocker without exposing the internal archive request',async()=>{
+ const f=hostFixture();
+ try{
+  let taskId='';
+  const bridge=homerWebBridge(f.app),chat=createWebChat(bridge);
+  const explanation='仍在等待合同审批，事项暂未归档。';
+  f.setScript(async(main,text)=>{
+   if(text.includes('[宿主核验的用户归档请求'))return {status:'completed',text:explanation,messages:[{itemId:'blocked-final',phase:'final_answer',text:explanation}]};
+   taskId=(await main.call('task_create',{title:'Wait for the contract',goal:text})).taskId;
+   return {status:'completed',text:'Recorded'};
+  });
+  await f.app.start();
+  await f.app.message('Wait for the contract','original');
+  await f.app.idle();
+  const threadId=f.app.store.meta('mainThread')!;
+  await chat('tasks.archiveRequest',{taskId,expectedRevision:f.app.tasks.task(taskId).revision,
+    operationId:'blocked',threadId,readEpoch:f.app.webReadEpoch});
   await f.app.idle();
   assert.equal(f.app.tasks.task(taskId).historyState,'visible');
-  assert.ok(existsSync(preview));
-  if(entry==='conversation')await f.app.message('Archive this record','archive');
-  else{
-   const pending=request('valid');
-   await assert.rejects(()=>chat('tasks.archive',{...pending,readEpoch:'stale'}),/history_epoch_changed/);
-   await assert.rejects(()=>chat('tasks.archive',{...pending,threadId:'foreign'}),/queue_thread_conflict/);
-   await assert.rejects(()=>chat('tasks.archive',{...pending,sourceRequestId:'forged'}),/task_archive_invalid/);
-   await assert.rejects(()=>chat('tasks.archive',{...pending,expectedRevision:pending.expectedRevision+1}),/task_revision_conflict/);
-
-   const [receipt,replay]=await Promise.all([chat('tasks.archive',pending),chat('tasks.archive',pending)]);
-   assert.equal((receipt as {state:string}).state,'archived');
-   assert.deepEqual(replay,receipt);
-   assert.equal((await bridge.taskOverview!.list({view:'archived'})).tasks[0]?.id,taskId);
-  }
-  await f.app.idle();
-  assert.equal(reviews,1);assert.equal(existsSync(preview),false);
-  assert.equal(readFileSync(source,'utf8'),'Editable original');
-  assert.equal(f.app.tasks.runs(taskId).length,1);
+  assert.equal(f.app.history.list(threadId).some(message=>message.audience==='user'&&message.text===explanation),true);
+  assert.equal(f.app.history.list(threadId).some(message=>message.text.includes('请使用 $homer-archive-task')),false);
+  const history=await bridge.history!.page({readEpoch:f.app.webReadEpoch,request:{limit:20}});
+  const reply=history.messages.find(message=>message.text===explanation);
+  assert.ok(reply);
+  assert.equal(reply.taskSourceUnresolved,undefined);
+  assert.doesNotMatch(JSON.stringify(history),/请使用 \$homer-archive-task/);
  }finally{await f.close();}
 });
 
-test('work status keeps an archived receipt and exposes a review failure without replaying it',async()=>{
+test('the old direct archive preserves the fact notice without a review failure status',async()=>{
  const f=hostFixture();
  try{
-  let taskId='',reviewTurns=0;
+  let taskId='',noticeTurns=0;
   const bridge=homerWebBridge(f.app),chat=createWebChat(bridge);
   f.setScript(async(main,text)=>{
    if(text==='Keep this unassigned'){
     taskId=(await main.call('task_create',{title:text,goal:text})).taskId;
-   }else if(text.includes('"kind":"task_archived"'))reviewTurns++;
+   }else if(text.includes('[宿主归档通知]')){
+    noticeTurns++;
+    assert.equal(main.skills,undefined);
+    return {status:'failed',text:''};
+   }
    return {status:'completed',text:'Recorded'};
   });
   await f.app.start();
   await f.app.message('Keep this unassigned','original');
   await f.app.idle();
-  const task=f.app.tasks.task(taskId);
-  const main=f.app['main']!,listSkills=main.request!.bind(main);
-  let reads=0;
-  main.request=async(method,...args)=>method==='skills/list'&&++reads>=1?{data:[]}:listSkills(method,...args);
-  const request={taskId,expectedRevision:task.revision,operationId:'click',threadId:f.app.store.meta('mainThread')!,readEpoch:f.app.webReadEpoch};
+  const request={taskId,expectedRevision:f.app.tasks.task(taskId).revision,operationId:'click',
+    threadId:f.app.store.meta('mainThread')!,readEpoch:f.app.webReadEpoch};
   const receipt=await chat('tasks.archive',request);
   assert.equal((receipt as {state:string}).state,'archived');
   await f.app.idle();
   assert.deepEqual(await chat('tasks.archive',request),receipt);
   const archived=(await bridge.taskOverview!.list({view:'archived'})).tasks[0];
   assert.equal(archived?.id,taskId);
-  assert.equal(archived?.archiveReviewIssue,'failed');
-  assert.equal(reviewTurns,0);
-  assert.equal(reads,1);
+  assert.equal(archived?.archiveReviewIssue,undefined);
+  assert.equal(noticeTurns,1);
  }finally{await f.close();}
 });
