@@ -14,19 +14,20 @@ test('desktop before readiness exposes state only; removed capability APIs stay 
  }
 });
 test('desktop private IPC reuses native state/login/cancel and exposes no web account mutation',async()=>{
- const calls=[],sent=[],process=new EventEmitter();
+ const calls=[],sent=[],startup=[],process=new EventEmitter();
  Object.assign(process,{connected:true,env:{},send:(value,callback)=>{sent.push(value);callback();},disconnect(){}});
  let state={account:'none',connected:false,phase:'idle'};
  class Homer{
-  constructor(config){this.config=config;this.modelConfig={keyEnv:'SYNTHETIC_MISSING',baseUrl:'http://127.0.0.1'};this.schedules={start(){}};}
+  constructor(config){startup.push('store-opened');this.config=config;this.modelConfig=config;this.store={event:(...args)=>startup.push(args)};this.schedules={start(){}};}
   onStateChange(){}
+  onDesktopNotification(){}
   bindDesktopPowerProtection(){return ()=>{};}
   bindBrowserPreview(){return ()=>{};}
   onScheduleChanged(){return ()=>{};}
   desktopPowerFacts(){return {executing:false,displayRequired:false};}
   nextScheduledMessageAt(){return null;}
   async close(){}
-  async manageNativeAccount(input){calls.push(input);if(input.action==='account_login')return state={...state,phase:'waiting',loginId:'synthetic-login'};if(input.action==='account_cancel')return state={account:'none',connected:false,phase:'cancelled'};return state;}
+  async manageNativeAccount(input){startup.push('account-check');calls.push(input);if(input.action==='account_login')return state={...state,phase:'waiting',loginId:'synthetic-login'};if(input.action==='account_cancel')return state={account:'none',connected:false,phase:'cancelled'};return state;}
  }
  const require=createRequire(import.meta.url),code=transpileModule(readFileSync('src/dev-host.ts','utf8'),{compilerOptions:{module:ModuleKind.CommonJS}}).outputText;
  const receive=Function('require','process','exports',code+'\nreturn receive;')(name=>{
@@ -38,12 +39,20 @@ test('desktop private IPC reuses native state/login/cancel and exposes no web ac
   if(name==='./dingtalk-channel.js')return {dingtalkChannel:()=>undefined};
   if(name==='./desktop-channels.js')return {DesktopChannels};
   if(name==='./media-decode.js')return {configureDesktopImageDecoder(){}};
+  if(name==='./first-launch.js')return {syncDesktopBundledSkills(home,report){
+   assert.equal(home,'/synthetic/codex');
+   startup.push('skills-synced');
+   report('homer-feedback','replace');
+  }};
   if(name.startsWith('./'))return {};
   return require(name);
  },process,{});
  const request=async(method,kind='desktop_account')=>{await receive({kind,id:'synthetic',method});return sent.findLast(value=>value.id==='synthetic');};
  assert.equal((await request('state')).error,'desktop_account_forbidden');
- await receive({kind:'init',desktop:true,config:{desktopResources:{},pauseOldDesktopWork:true}});
+ await receive({kind:'init',desktop:true,config:{codexHome:'/synthetic/codex',desktopResources:{},pauseOldDesktopWork:true}});
+ assert.deepEqual(startup,['store-opened','skills-synced',[null,'desktop_bundled_skill_sync_failed','homer-feedback:replace'],'account-check']);
+ assert.ok(sent.some(message=>message.kind==='management_ready'));
+ assert.ok(sent.some(message=>message.kind==='chat_unavailable'&&message.code==='desktop_account_required'));
  assert.equal((await request('state')).value.account,'none');
  assert.equal((await request('connect')).value.phase,'waiting');
  assert.deepEqual(calls.at(-1),{action:'account_login',approve:true});
@@ -70,10 +79,11 @@ test('live model private IPC writes the real desktop profile separately from ado
   if(name==='./telegram-channel.js')return{telegramChannel:()=>undefined};if(name==='./wechat-channel.js')return{wechatChannel:()=>undefined};if(name==='./dingtalk-channel.js')return{dingtalkChannel:()=>undefined};
   if(name==='./desktop-channels.js')return {DesktopChannels};
   if(name==='./media-decode.js')return{configureDesktopImageDecoder(){}};
+  if(name==='./first-launch.js')return {syncDesktopBundledSkills(){assert.fail('adopted home must never be synchronized');}};
   if(name.startsWith('./'))return{};return require(name);
  },process,{});
  try{
-  await receive({kind:'init',desktop:true,config:{appData:legacy,desktopProfile:profile,runtime,workspace,codexHome:home,nativeCodexHome:home,codexBin:resolve('tests/fixtures/model-settings-app-server.mjs'),model:'synthetic-hot-text',requiresOpenaiAuth:true,stopGraceMs:100,desktopModelSource:'codex',desktopResources:{bundleRoot:'synthetic',manifestSha256:'a'.repeat(64)},pauseOldDesktopWork:true}});
+  await receive({kind:'init',desktop:true,config:{appData:legacy,desktopAdopted:true,desktopProfile:profile,runtime,workspace,codexHome:home,nativeCodexHome:home,codexBin:resolve('tests/fixtures/model-settings-app-server.mjs'),model:'synthetic-hot-text',requiresOpenaiAuth:true,stopGraceMs:100,desktopModelSource:'codex',desktopResources:{bundleRoot:'synthetic',manifestSha256:'a'.repeat(64)},pauseOldDesktopWork:true}});
   await receive({kind:'desktop_account',id:'save',method:'apply-models',input:roles});assert.equal(sent.findLast(value=>value.id==='save').value,true);
   assert.deepEqual(JSON.parse(readFileSync(marker)).chatgpt,roles);assert.deepEqual(app.config.chatgpt,roles);assert.equal(existsSync(join(legacy,'desktop-profile.json')),false);
   const before=readFileSync(marker,'utf8');writeFileSync(marker+'.pending','held',{mode:0o600});

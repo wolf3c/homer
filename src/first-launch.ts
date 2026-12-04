@@ -1,26 +1,127 @@
-import {cpSync,existsSync,lstatSync,mkdirSync,mkdtempSync,renameSync,rmSync} from 'node:fs';
-import {join,resolve,basename} from 'node:path';
-import {capabilityHome,usesHomerNativeHome,type Config} from './config.js';
+import {closeSync, cpSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, renameSync, rmSync, rmdirSync} from 'node:fs';
+import {basename, dirname, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {capabilityHome, usesHomerNativeHome, type Config} from './config.js';
 
-const BUNDLED_SKILLS=['homer-tool-management','homer-feedback','homer-archive-review'] as const;
-// Only the default app-data instance owns first-launch Skill distribution.
-export function shouldSeedFirstLaunchSkills(config:Config){
- return !!config.appData&&usesHomerNativeHome(config)&&resolve(config.runtime)===join(resolve(config.appData),'runtime')&&resolve(capabilityHome(config))===join(resolve(config.appData),'codex');
+const bundledSkills = ['homer-tool-management', 'homer-feedback', 'homer-archive-review'] as const;
+const source = fileURLToPath(new URL('../.codex/skills/', import.meta.url));
+
+export function shouldSeedFirstLaunchSkills(config: Config) {
+  return !config.desktopResources && !!config.appData && usesHomerNativeHome(config)
+    && resolve(config.runtime) === join(resolve(config.appData), 'runtime')
+    && resolve(capabilityHome(config)) === join(resolve(config.appData), 'codex');
 }
-// Only called for a newly created Homer main conversation. Existing instances,
-// user edits and later removals are never replenished by application updates.
-export function seedFirstLaunchSkills(home:string){
- const source=fileURLToPath(new URL('../.codex/skills/',import.meta.url)),parent=join(home,'skills');
- for(const path of [home,parent]){const stat=lstatSync(path,{throwIfNoEntry:false});if(stat&&(!stat.isDirectory()||stat.isSymbolicLink()))throw Error('first_launch_directory_symlink_or_not_directory');mkdirSync(path,{recursive:true});}
- for(const name of BUNDLED_SKILLS){
-  const target=join(parent,name);
-  const existing=lstatSync(target,{throwIfNoEntry:false});
-  if(existing){if(existing.isSymbolicLink()||!existing.isDirectory())throw Error('first_launch_directory_symlink_or_not_directory');continue;}
-  if(!existsSync(join(source,name,'SKILL.md')))throw Error('first_launch_skill_bundle_missing');
-  mkdirSync(parent,{recursive:true});
-  const staging=mkdtempSync(join(parent,'.homer-seed-'));
-  try{cpSync(join(source,name),join(staging,name),{recursive:true,errorOnExist:true,force:false,filter:path=>{if(basename(path)==='.DS_Store')return false;if(lstatSync(path).isSymbolicLink())throw Error('first_launch_source_symlink');return true;}});renameSync(join(staging,name),target);}
-  finally{rmSync(staging,{recursive:true,force:true});}
- }
+
+function directoryExists(path: string) {
+  const stat = lstatSync(path, {throwIfNoEntry: false});
+  if (stat && !stat.isDirectory()) throw Error('first_launch_directory_symlink_or_not_directory');
+  return !!stat;
+}
+
+function ensureDirectory(path: string) {
+  if (!directoryExists(path)) mkdirSync(path, {mode: 0o700});
+}
+
+// A differently cased directory can resolve to the same path on macOS or Windows.
+function exactDirectoryExists(path: string) {
+  if (!directoryExists(path)) return false;
+  if (!readdirSync(dirname(path)).includes(basename(path))) throw Error('skill_sync_path_case_mismatch');
+  return true;
+}
+
+function copyBundledSkill(name: typeof bundledSkills[number], destination: string) {
+  const directory = join(source, name);
+  if (!lstatSync(join(directory, 'SKILL.md'), {throwIfNoEntry: false})?.isFile()) {
+    throw Error('first_launch_skill_bundle_missing');
+  }
+  cpSync(directory, destination, {
+    recursive: true, errorOnExist: true, force: false,
+    filter: path => {
+      if (basename(path) === '.DS_Store') return false;
+      if (lstatSync(path).isSymbolicLink()) throw Error('first_launch_source_symlink');
+      return true;
+    },
+  });
+}
+
+// The CLI seeds new conversations and leaves existing directories alone.
+export function seedFirstLaunchSkills(home: string) {
+  if (!directoryExists(home)) mkdirSync(home, {recursive: true});
+  const parent = join(home, 'skills');
+  ensureDirectory(parent);
+  for (const name of bundledSkills) {
+    const target = join(parent, name);
+    if (directoryExists(target)) continue;
+    const staging = mkdtempSync(join(parent, '.homer-seed-'));
+    try {
+      copyBundledSkill(name, join(staging, name));
+      renameSync(join(staging, name), target);
+    } finally {
+      rmSync(staging, {recursive: true, force: true});
+    }
+  }
+}
+
+type SyncFailure = (skill: typeof bundledSkills[number] | 'skills', stage: string) => void;
+
+// Only the verified desktop startup calls this, while holding the profile owner.
+export function syncDesktopBundledSkills(home: string, onFailure: SyncFailure) {
+  const parent = join(home, 'skills');
+  const scratch = join(home, '.homer-bundled-skills');
+  const marker = join(scratch, 'owner');
+  try {
+    ensureDirectory(home);
+    if (!exactDirectoryExists(parent)) mkdirSync(parent, {mode: 0o700});
+    if (!exactDirectoryExists(scratch)) mkdirSync(scratch, {mode: 0o700});
+    const stat = lstatSync(marker, {throwIfNoEntry: false});
+    if (!stat && readdirSync(scratch).length === 0) closeSync(openSync(marker, 'wx', 0o600));
+    else if (!stat?.isFile() || stat.nlink !== 1 || stat.size !== 0 || !readdirSync(scratch).includes('owner')) {
+      throw Error('skill_sync_scratch_unowned');
+    }
+  } catch {
+    onFailure('skills', 'prepare');
+    return;
+  }
+
+  for (const name of bundledSkills) {
+    const target = join(parent, name);
+    const staging = join(scratch, name);
+    const next = join(staging, 'next');
+    const previous = join(staging, 'previous');
+    let stage = 'prepare';
+    try {
+      let installed = exactDirectoryExists(target);
+      if (!exactDirectoryExists(staging)) mkdirSync(staging, {mode: 0o700});
+      stage = 'recover';
+      if (exactDirectoryExists(previous)) {
+        if (installed) rmSync(previous, {recursive: true});
+        else {
+          renameSync(previous, target);
+          installed = true;
+        }
+      }
+      if (exactDirectoryExists(next)) rmSync(next, {recursive: true});
+      stage = 'copy';
+      copyBundledSkill(name, next);
+
+      stage = 'replace';
+      if (installed) renameSync(target, previous);
+      try {
+        renameSync(next, target);
+      } catch (error) {
+        if (installed) {
+          stage = 'restore';
+          renameSync(previous, target);
+          stage = 'replace';
+        }
+        throw error;
+      }
+
+      stage = 'cleanup';
+      if (installed) rmSync(previous, {recursive: true});
+      rmdirSync(staging);
+    } catch {
+      onFailure(name, stage);
+    }
+  }
 }

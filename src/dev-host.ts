@@ -1,6 +1,7 @@
 // Private IPC endpoint. Only the stable development launcher owns stdin.
 import { randomUUID } from "node:crypto";
 import { DesktopReviewRequired, Homer, type Message } from "./service.js";
+import {syncDesktopBundledSkills} from './first-launch.js';
 import type { Config } from "./config.js";
 import { effectiveEffort } from "./model-config.js";
 import { engineError, codexVersion } from "./engine.js";
@@ -210,6 +211,12 @@ async function receive(raw: unknown) {
     if (m.thread && app.store.meta("mainThread") !== m.thread)
       throw new Error("main_resume_thread_mismatch");
     if(desktop){
+      // The verified launcher holds the profile and gateway locks, and Homer now
+      // holds the runtime lock with a recoverable store. No Codex process has started.
+      if(!m.config.desktopAdopted)syncDesktopBundledSkills(m.config.codexHome,(skill,stage)=>{
+        try{app!.store.event(null,'desktop_bundled_skill_sync_failed',skill+':'+stage);}
+        catch{console.warn('Homer bundled Skill synchronization failed',skill,stage);}
+      });
       desktopRetryBlocked=app.mainToolsMigrationRequired;
       if(!desktopRetryBlocked)app.schedules.start();
       frozen=false;

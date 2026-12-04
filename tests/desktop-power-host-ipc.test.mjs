@@ -25,8 +25,9 @@ async function fixture(schedules={start(){}}){
  const modules={
   'node:crypto':{randomUUID:()=> 'synthetic-id'},
   './service.js':{Homer:App,DesktopReviewRequired:class extends Error{}},'./model-config.js':{effectiveEffort:value=>value},'./engine.js':{engineError:()=> 'synthetic_failure',codexVersion:()=> 'synthetic'},
-  './web-homer.js':{homerWebBridge:()=>({})},'./desktop-management.js':{desktopManagementAllowed:()=>false},'./media-decode.js':{configureDesktopImageDecoder:()=>{}},'../scripts/desktop-profile.mjs':{saveDesktopModelSource:()=>{}},
+  './web-homer.js':{homerWebBridge:()=>({})},'./desktop-management.js':{desktopManagementAllowed:()=>false},'./media-decode.js':{configureDesktopImageDecoder:()=>{}},'../scripts/desktop-profile.mjs':{saveDesktopModelSource:()=>{},saveDesktopMemberConfig:()=>{}},
   './desktop-channels.js':{DesktopChannels:class{async close(){}}},
+  './first-launch.js':{syncDesktopBundledSkills(){}},
   ...Object.fromEntries(['telegram','wechat','dingtalk'].map(id=>['./'+id+'-channel.js',{[id+'Channel']:()=>undefined}])),
  };
  const context=vm.createContext({process:proc,Buffer,console,queueMicrotask,setTimeout,clearTimeout,
