@@ -879,6 +879,8 @@ HOMER_BROWSER_EVIDENCE=/absolute/task-evidence \
 node --import tsx tests/task-conversation.browser.mjs
 ```
 
+在同一命令前加 `HOMER_TASK_FAVORITES_ONLY=1`，可单独验证[收藏消息打开事项](architecture/conversation-data-ownership.md#收藏消息打开事项)。用例沿用隔离合成宿主，在 1440／390／320 CSS px 覆盖当前、归档事项和消息回执，以及摘要异常、迟到响应和回原文。
+
 使用同一组目录变量执行 `node --import tsx tests/task-conversation-pagination.browser.mjs`，可单独验证事项历史续读与范围恢复。专项覆盖 1440／390／320 CSS px 的稀疏首屏、滚轮、触屏和键盘、旧引用向下补页、原阅读位置、范围失败、传输超限和草稿保留。宽屏还检查断线和切换标签时的迟到响应，以及正文合同不匹配提示。240／241 边界、撤回及归属由 `tests/web-history-loading.test.ts` 检查。
 
 可单独执行 `HISTORY_FOLLOWUP_BUILD=/absolute/isolated-web-build HOMER_BROWSER_EVIDENCE=/absolute/evidence node tests/main-processing-indicator.browser.mjs`。用 805／390 CSS px 的隔离 Chrome 检查处理 GIF 实际播放、40／26px 之间的滚动缩放、队列出现和消失、悬停／键盘／触屏、减少动态效果、图片解码失败、断线及恢复。HTTP 和队列内容均为合成，证据写入 `main-processing-indicator/`。

@@ -8,6 +8,7 @@ import {MainInputs} from '../src/recursive-main-inputs.js';
 import {readTaskReference} from '../src/task-overview.js';
 
 const chrome=await isolatedChrome(resolve(process.env.HOMER_BROWSER_EVIDENCE),{mockKeychain:true});
+const favoritesOnly=process.env.HOMER_TASK_FAVORITES_ONLY==='1';
 let checks=0;
 const check=(value,label)=>{assert.ok(value,label);checks++;};
 try{
@@ -17,10 +18,17 @@ try{
   const page=await chrome.page(f.server.url,width);
   await page.command('Network.enable');
   await page.command('Network.setExtraHTTPHeaders',{headers:{'X-Homer-Desktop-Access':desktopAccessToken}});
-  const click=async selector=>{
+  const click=async (selector,touch=false)=>{
    await exists(selector);
+   if(touch)await page.command('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:1});
    const box=await page.evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});if(!e)return; e.scrollIntoView({block:'nearest'});const r=e.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2};})()`);
    assert.ok(box,selector);
+   if(touch){
+    await page.command('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[box]});
+    await page.command('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+    await page.command('Emulation.setTouchEmulationEnabled',{enabled:false});
+    return;
+   }
    await page.command('Input.dispatchMouseEvent',{type:'mousePressed',button:'left',clickCount:1,...box});
    await page.command('Input.dispatchMouseEvent',{type:'mouseReleased',button:'left',clickCount:1,...box});
   };
@@ -121,13 +129,36 @@ try{
    const messageA=publish('合成事项入口 A',a);
    const continuation=publish('连续事项入口 A',a);
    const messageC=publish('历史归档事项入口',c);
+   const starredReceipt=favoritesOnly?publish('收藏中的事项回执',a):undefined;
    const addTitles=messages=>messages.map(message=>message.id===messageC?{...message,taskSources:[
     {title:archivedTitle,target:{taskId:c,version:1},previewVerified:true},
     {title:archivedTitle,target:{taskId:secondTitleTask,version:1},previewVerified:true},
     {title:'证据不足的历史事项标题'.repeat(6),target:{taskId:'legacy',version:1}},
    ]}:message.id==='node-9'?{...message,receipts:[{key:'legacy-update',kind:'task',status:'已更新',title:'旧历史事项更新',targetId:a}]}:message.id===staticReply?{...message,taskSources:[{title:'合成事项 A',target:{taskId:a,version:1}}]}:message);
    const stateWithTasks=f.bridge.history.state;
-   f.bridge.history.state=async()=>{const state=await stateWithTasks();return {...state,messages:addTitles(state.messages)};};
+   let taskNavigation=true;
+   f.bridge.history.state=async()=>{
+    const state=await stateWithTasks();
+    return {...state,messages:addTitles(state.messages),features:{...state.features,taskConversation:taskNavigation?state.features.taskConversation:undefined}};
+   };
+   if(favoritesOnly){
+    const scope={threadId:thread,readEpoch:'synthetic-browser-epoch'};
+    const revoked=publish('已撤回的收藏消息',a);
+    for(const messageId of [messageA,messageC,staticReply,starredReceipt,revoked]){
+     await f.bridge.favorites.set({...scope,messageId,favorite:true});
+    }
+    f.history.revokeMessage(thread,revoked);
+    const readFavorites=f.bridge.favorites.page;
+    f.bridge.favorites.page=async input=>{
+     const result=await readFavorites(input);
+     return {...result,items:result.items.map(item=>{
+      if(!item.message)return item;
+      let [message]=addTitles([item.message]);
+      if(item.messageId===starredReceipt)message={...message,createdTasks:[{taskId:b,title:'合成事项 B'}]};
+      return {...item,message};
+     })};
+    };
+   }
    let denyOriginal=false,originalReads=0;
    const historyPage=f.bridge.history.page;
    f.bridge.history.page=async input=>{
@@ -192,6 +223,56 @@ try{
    const focus=async selector=>{await exists(selector);await page.evaluate(`document.querySelector(${JSON.stringify(selector)}).focus()`);};
    const focused=selector=>{expectedFocus=selector;return page.until(`document.activeElement.matches(${JSON.stringify(selector)})`,7000);};
    const closed=()=>page.until(()=>!document.querySelector('#canvas-panel'),7000);
+   if(favoritesOnly){
+    const favoriteTab='#canvas-panel [role=tab][aria-label="收藏"]';
+    const favoriteTitle=id=>'#favorite-message-'+id+' .message-task-open';
+    await click('.conversation-header button[aria-label="收藏"]');
+    await exists('#favorite-message-'+staticReply+' .message-task-static');
+    check(!await text(favoriteTitle(staticReply)),'unverified favorite title remains static');
+    check((await text('.favorite-revoked')).includes('原消息已撤回'),'revoked favorite remains a placeholder');
+    check(await text(favoriteTitle(messageA))==='合成事项 A','verified current favorite title is a button');
+    await focus(favoriteTitle(messageA));
+    await key('Enter',13);
+    await exists(taskReader(a));
+    await click(taskReader(a)+' .task-conversation-toolbar button');
+    await exists(taskReader(a)+' .task-conversation-info');
+    await click(favoriteTab);
+    const archiveTitle=favoriteTitle(messageC)+':first-child';
+    await click(archiveTitle);
+    await page.until(()=>document.querySelector('.history-navigation')?.textContent.includes('暂时无法打开事项'),7000);
+    check(await text(archiveTitle)===archivedTitle,'wrong summary leaves the favorite available for retry');
+    summaryMode='delay';
+    await click(archiveTitle);
+    for(let attempt=0;!releaseSummary&&attempt<70;attempt++)await new Promise(resolve=>setTimeout(resolve,30));
+    assert.ok(releaseSummary);
+    await click('#canvas-panel [role=tab][aria-label="合成事项 A"]');
+    releaseSummary();
+    await page.until(()=>window.archivedSummaries===2,7000);
+    check(await text(taskReader(a)+' h2')==='合成事项 A','late summary preserves the selected task');
+    await click(favoriteTab);
+    await click(archiveTitle,width<700);
+    await exists(taskReader(c));
+    await click(taskReader(c)+' .task-conversation-toolbar button');
+    check(await text(taskReader(c)+' h2')===archivedTitle,'archived favorite opens the archived task details');
+    await click(favoriteTab);
+    await click('#favorite-message-'+starredReceipt+' .message-created-tasks button');
+    await exists(taskReader(b));
+    await click(favoriteTab);
+    await click(favoriteTitle(messageA));
+    await exists(taskReader(a));
+    check(await page.evaluate(()=>document.querySelectorAll('#canvas-panel [role=tab]').length===4),'favorite navigation reuses existing tabs');
+    await click(favoriteTab);
+    await click('#favorite-message-'+messageC+' [aria-label="在主对话查看"]');
+    if(width<700)await closed();
+    await focused('#message-'+messageC);
+    await click('.conversation-header button[aria-label="收藏"]');
+    taskNavigation=false;
+    f.server.publish();
+    await exists('#favorite-message-'+messageA+' .message-task-static');
+    check(!await text(favoriteTitle(messageA))&&!await text('#favorite-message-'+starredReceipt+' .message-created-tasks button'),'feature off removes favorite task navigation');
+    check(!page.errors.length,'favorite navigation has no browser errors');
+    continue;
+   }
    if(process.env.HOMER_TASK_IMAGE_DRAFT==='1'){
     await insert(primary,'主对话合成草稿');
     await focus(title(messageA));

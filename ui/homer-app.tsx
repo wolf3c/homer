@@ -3510,8 +3510,10 @@ function HomerApp() {
         onOriginal={original} render={(page,view,locate,task,refresh,onScroll,onRows)=><TaskReceiptNavigationContext.Provider value={canOpenTask?openTaskConversation:undefined}><TaskReader key={task.id} page={page} view={view} locate={locate}
          original={(id,source,onUnavailable)=>locateMessage(id,undefined,{generation:previewScope.current.generation,source,onUnavailable})} task={task} state={state}
          connected={connected} onSend={sendInput} submitScoped={(input,scope,snapshot)=>scopedSend.current?.send(input,scope,snapshot)} checkScoped={()=>scopedSend.current?.check()} taskUploads={uploads} desktopDraft={desktopDraft} scopeReceipts={scopeReceipts} refresh={refresh} onScroll={onScroll} onRows={onRows} openFile={openArtifact} openLink={openBrowserLink}/></TaskReceiptNavigationContext.Provider>}/>;
-      }} favoriteContent={<FavoriteReader openFile={openArtifact} openLink={openBrowserLink} original={(id,source,onUnavailable)=>
-        locateMessage(id,undefined,{generation:previewScope.current.generation,source,onUnavailable,favorite:true})}/>} scheduleContent={connected&&state.history?<ScheduledMessages key={state.history.readEpoch} threadId={state.threadId} readEpoch={state.history.readEpoch} refreshKey={hostStateFrame.current} onDetails={openScheduleDetail} onExample={example=>{
+      }} favoriteContent={<TaskPreviewNavigationContext.Provider value={canOpenTask?openTaskConversation:undefined}>
+        <FavoriteReader openFile={openArtifact} openLink={openBrowserLink} original={(id,source,onUnavailable)=>
+          locateMessage(id,undefined,{generation:previewScope.current.generation,source,onUnavailable,favorite:true})}/>
+      </TaskPreviewNavigationContext.Provider>} scheduleContent={connected&&state.history?<ScheduledMessages key={state.history.readEpoch} threadId={state.threadId} readEpoch={state.history.readEpoch} refreshKey={hostStateFrame.current} onDetails={openScheduleDetail} onExample={example=>{
         const composer=previewComposer.current;
         if(!composer)return '暂时无法输入，请稍后重试。';
         return composer.insertScheduleExample(example,narrowPreview?()=>{canvasTrigger.current=null;closeCanvas();}:undefined);
