@@ -40,6 +40,8 @@ try{
  if(at<0||!args[at+1]||args.some((arg,index)=>index!==at+1&&!['--profile','--test-profile','--deepseek-daily'].includes(arg))||args.filter(arg=>arg==='--profile').length!==1||args.filter(arg=>arg==='--deepseek-daily').length>1)throw Error('desktop_explicit_profile_required');
  const profile=resolve(args[at+1]),test=args.includes('--test-profile'),daily=args.includes('--deepseek-daily');
  const diagnostic=manifest.diagnosticProfile===true;
+ const diagnosticDaily=manifest.diagnosticDaily===true;
+ if(diagnosticDaily&&(diagnostic||windows||process.arch!=='arm64'||manifest.localWorkingTree||manifest.preparation||manifest.publishable!==false||manifest.appId!=='app.homer.desktop'||manifest.releaseChannel!=='stable'))throw Error('desktop_diagnostic_profile_invalid');
  const expectedDiagnostic=join(userInfo().homedir,'Library/Application Support/Homer Diagnostics');
  if(diagnostic&&((!manifest.localWorkingTree&&manifest.appId!=='app.homer.desktop')||manifest.publishable!==false||(!test&&profile!==expectedDiagnostic)||existsSync(join(profile,'desktop-adoption.json'))))throw Error('desktop_diagnostic_profile_invalid');
  const userHome=test||diagnostic?join(profile,'host-home'):userInfo().homedir;
@@ -167,7 +169,7 @@ try{
   }catch{}
  });
  reader.on('close',quit);
- const result=await runDev({root:homer,input,output,...mobileConfig,mobileTurnAccount,json:false,webPort:0,fixedBuild:build,desktop:{diagnostic,bindBrowserReply:callback=>{browserReply=callback;},bindAccount:callback=>{nativeAccount=callback;},bindPower:callback=>{power=callback;},bindUpdateStop:callback=>{updateStop=callback;},onHostSpawn:()=>{hostStarted=true;},onEvent:value=>{const sent=send(value);if(['desktop_notification','native-account-changed','native-account-disconnected','member-models-changed'].includes(value.kind))void sent.catch(()=>{});}}});
+ const result=await runDev({root:homer,input,output,...mobileConfig,mobileTurnAccount,json:false,webPort:0,fixedBuild:build,desktop:{diagnostic:diagnostic||diagnosticDaily,bindBrowserReply:callback=>{browserReply=callback;},bindAccount:callback=>{nativeAccount=callback;},bindPower:callback=>{power=callback;},bindUpdateStop:callback=>{updateStop=callback;},onHostSpawn:()=>{hostStarted=true;},onEvent:value=>{const sent=send(value);if(['desktop_notification','native-account-changed','native-account-disconnected','member-models-changed'].includes(value.kind))void sent.catch(()=>{});}}});
  reader.close();input.destroy();process.stdin.pause();
  if(!result?.stoppedConfirmed&&!result?.noHostStarted)throw Error('desktop_stop_unconfirmed');
  // A successful host close includes all main/control/Worker/MCP owner evidence.

@@ -22,7 +22,7 @@ export function planBuild({kind,target,expectedSha,actualSha}){
 
 export function assertDiagnosticActions(env,expectedSha){
  if(env.GITHUB_ACTIONS!=='true'||env.GITHUB_REPOSITORY!=='wolf3c/homer'||env.GITHUB_EVENT_NAME!=='workflow_dispatch'||
-    env.GITHUB_REF!=='refs/heads/diagnostic/stream-state-0.2.2'||env.GITHUB_SHA!==expectedSha||
+    env.GITHUB_REF!=='refs/heads/diagnostic/daily-stream-state-0.2.2'||env.GITHUB_SHA!==expectedSha||
     !/^[a-f0-9]{40}$/.test(expectedSha??'')||!env.GITHUB_EVENT_PATH)throw Error('diagnostic_artifact_scope_required');
  const inputs=JSON.parse(readFileSync(env.GITHUB_EVENT_PATH,'utf8')).inputs;
  if(inputs?.kind!=='desktop'||inputs.target!=='macos-arm64'||inputs.expected_sha!==expectedSha||

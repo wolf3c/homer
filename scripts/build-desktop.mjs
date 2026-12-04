@@ -126,9 +126,10 @@ const product=JSON.parse(readFileSync(join(stage,'package.json'))),electron=prod
 const build=distribution?.build??Number(execFileSync(git,['rev-list','--count',sourceSha],{cwd:root,encoding:'utf8'}));
 const {validateHomerOrigins}=await import(pathToFileURL(join(homer,'dist/homer-account.js')).href);
 const account=validateHomerOrigins({websiteOrigin,gatewayOrigin},provenance.preparation);
-const diagnosticProfile=!!distribution||process.argv.includes('--diagnostic-profile');
-if(diagnosticProfile&&(process.platform!=='darwin'||arch!=='arm64'||(!distribution&&!provenance.localWorkingTree)))throw Error('desktop_diagnostic_candidate_required');
-const metadata={account,arch,minimumMacOS,powerWake:1,...(diagnosticProfile?{diagnosticProfile:true}:{}),...(windows?{platform:'win32'}:{}),...(distribution?{appId:'app.homer.desktop',releaseChannel:'stable'}:{}),...(provenance.localWorkingTree?{localWorkingTree:true}:{}),format:2,version:product.version,build,gitSha:sourceSha,preparation:provenance.preparation,publishable:!diagnosticProfile&&provenance.publishable,sourceHash,manifest,uiHash,schema:schemaHash(sourceSnapshot(stage)),toolsHash:MAIN_TOOLS_HASH,node:'22.22.0',codex:CODEX_VERSION,electron};
+const diagnosticDaily=!!distribution;
+const diagnosticProfile=process.argv.includes('--diagnostic-profile');
+if((diagnosticDaily||diagnosticProfile)&&(process.platform!=='darwin'||arch!=='arm64'||diagnosticProfile&&(diagnosticDaily||!provenance.localWorkingTree)))throw Error('desktop_diagnostic_candidate_required');
+const metadata={account,arch,minimumMacOS,powerWake:1,...(diagnosticDaily?{diagnosticDaily:true}:diagnosticProfile?{diagnosticProfile:true}:{}),...(windows?{platform:'win32'}:{}),...(distribution?{appId:'app.homer.desktop',releaseChannel:'stable'}:{}),...(provenance.localWorkingTree?{localWorkingTree:true}:{}),format:2,version:product.version,build,gitSha:sourceSha,preparation:provenance.preparation,publishable:!diagnosticDaily&&!diagnosticProfile&&provenance.publishable,sourceHash,manifest,uiHash,schema:schemaHash(sourceSnapshot(stage)),toolsHash:MAIN_TOOLS_HASH,node:'22.22.0',codex:CODEX_VERSION,electron};
 cpSync(join(stage,'packaging/electron/main.mjs'),join(shell,'main.mjs'));
 cpSync(join(stage,'packaging/electron/preload.cjs'),join(shell,'preload.cjs'));
 cpSync(join(stage,'packaging/electron/capture-panel-preload.cjs'),join(shell,'capture-panel-preload.cjs'));
