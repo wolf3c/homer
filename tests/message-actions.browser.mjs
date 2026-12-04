@@ -188,6 +188,11 @@ try{
    }else await openMore(page,shortRow);
    await wait(()=>document.querySelectorAll('[role="menuitem"]').length===2&&!document.querySelectorAll('[role="menuitem"]')[1].hasAttribute('aria-disabled'));
    await check('the menu puts Copy before Favorite',()=>[...document.querySelectorAll('[role="menuitem"]')].map(item=>item.textContent).join('/')==='复制消息/收藏消息');
+   await check('copy and favorite show their decorative icons beside the labels',()=>{
+    const [copy,favorite]=[...document.querySelectorAll('[role="menuitem"]')];
+    const copyIcon=copy.querySelector('svg.lucide-copy'),bookmark=favorite.querySelector('svg.lucide-bookmark');
+    return [copyIcon,bookmark].every(icon=>icon?.getAttribute('aria-hidden')==='true'&&icon.getBoundingClientRect().width===18)&&bookmark.getAttribute('fill')==='none';
+   });
    await page.screenshot('more-menu-'+width+'.png');
    await page.evaluate(()=>document.querySelectorAll('[role="menuitem"]')[1].focus());
    await key(page,'Enter');
@@ -201,6 +206,8 @@ try{
     await wait(()=>!!document.querySelector('#favorite-message-quote-user time.message-timestamp-favorite'));
     await openMore(page,'#favorite-message-quote-user');
     await wait(()=>[...document.querySelectorAll('[role="menuitem"]')].some(item=>item.textContent==='取消收藏'));
+    await check('cancel favorite shows the filled bookmark',()=>document.querySelector('[role="menuitem"] svg.lucide-bookmark')?.getAttribute('fill')==='currentColor');
+    await page.screenshot('more-menu-saved-'+width+'.png');
     await key(page,'Escape');
     await wait(()=>document.activeElement===document.querySelector('#favorite-message-quote-user [aria-label="更多"]'));
     await openMore(page,'#favorite-message-quote-user');

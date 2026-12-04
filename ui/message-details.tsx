@@ -5,7 +5,7 @@ import {useComposerInputFocus} from './homer-composer-input';
 import type { ConversationMessage } from '../src/web-history';
 import './message-details.css';
 import {useMessageFavorite} from './message-favorites';
-import {Check,Ellipsis,MessageSquareReply} from 'lucide-react';
+import {Bookmark,Check,Copy,Ellipsis,MessageSquareReply} from 'lucide-react';
 import {Menu} from '@base-ui/react/menu';
 import {hasMessageBody,previewQuoteText,sourceQuote,sourceMessageText} from '../src/message-quote';
 import {MessageActions} from './vendor/assistant-ui/message-actions';
@@ -120,11 +120,15 @@ export function MessageDetails({ message, runtime = false, children, afterBubble
         focusAfterMenu.current=null;
         return target??true;
       }}>
-        {hasBody&&<Menu.Item className="preview-more-item message-menu-item" disabled={busy} onClick={()=>void copy()}>复制消息</Menu.Item>}
+        {hasBody&&<Menu.Item className="preview-more-item message-menu-item" disabled={busy} onClick={()=>void copy()}>
+          <Copy size={18} aria-hidden/>复制消息
+        </Menu.Item>}
         {favorite&&<Menu.Item className="preview-more-item message-menu-item" disabled={favorite.disabled} onClick={()=>{
           if(favorite.selected)focusAfterMenu.current=rowRef.current?.closest<HTMLElement>('.favorite-history')??null;
           favorite.toggle();
-        }}>{favorite.label}</Menu.Item>}
+        }}>
+          <Bookmark size={18} aria-hidden fill={favorite.selected?'currentColor':'none'}/>{favorite.label}
+        </Menu.Item>}
       </Menu.Popup>
     </Menu.Positioner></Menu.Portal>
   </Menu.Root>;
