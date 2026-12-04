@@ -45,6 +45,27 @@
 .preview-selection-positioner{z-index:1}
 .preview-selection-positioner[data-anchor-hidden]{visibility:hidden;pointer-events:none}
 .canvas-note{font-size:13px;color:var(--muted);line-height:1.5}
+.preview-home-scroll{flex:1;min-height:0;overflow:auto}
+.preview-home{box-sizing:border-box;max-width:560px;margin:auto;padding:clamp(38px,12vh,106px) clamp(12px,5cqi,28px) 28px}
+.preview-home h2{margin:0;font-size:24px;line-height:1.25;font-weight:650}
+.preview-home p{margin:8px 0 24px;color:var(--muted);font-size:13px}
+.preview-home-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.preview-home-actions>button{display:grid;grid-template-columns:34px minmax(0,1fr) 14px;align-items:center;gap:10px;min-height:76px;padding:12px;border:1px solid var(--line);border-radius:11px;background:var(--canvas);color:var(--ink);text-align:left;cursor:pointer}
+.preview-home-actions>button:hover{background:var(--soft)}
+.preview-home-actions>button[aria-disabled=true]{opacity:.65;cursor:default}
+.preview-home-icon{display:grid;place-items:center;width:34px;height:34px;border-radius:8px;background:var(--soft)}
+.preview-home-actions small{display:block;margin-top:2px;color:var(--muted);font-size:12px;line-height:1.5}
+@container canvas-panel (max-width:540px){
+ .preview-home{padding-top:42px}
+ .preview-home h2{font-size:21px}
+ .preview-home-actions{grid-template-columns:1fr}
+ .preview-home-actions>button{min-height:66px}
+}
+[data-slot=dialog-portal]:has(.preview-address-dialog){position:relative;z-index:101}
+.preview-address-dialog input{display:block;box-sizing:border-box;width:100%;margin-top:6px;padding:8px;border:1px solid var(--line);border-radius:6px;background:var(--surface);color:var(--ink)}
+.preview-address-dialog [role=alert]{margin-top:8px;color:var(--ink)}
+.preview-address-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:12px}
+.preview-address-actions button{min-height:36px;padding:6px 12px;border:1px solid var(--line);border-radius:6px;background:var(--soft);color:var(--ink)}
 .canvas-media{display:flex;flex-direction:column;gap:8px;min-width:0}
 .canvas-media>.canvas-note{margin:0;overflow-wrap:anywhere}
 .canvas-media audio{display:block;width:100%;max-width:32rem}

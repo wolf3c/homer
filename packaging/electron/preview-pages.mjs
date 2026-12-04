@@ -2,6 +2,7 @@ import{WebContentsView,session,protocol,shell,dialog}from'electron';
 import{constants,openSync,readSync,closeSync,fstatSync,readFileSync,writeFileSync,renameSync,lstatSync,realpathSync}from'node:fs';
 import{basename,isAbsolute,join,posix}from'node:path';
 import{createHash,randomUUID}from'node:crypto';
+import{pathToFileURL}from'node:url';
 import{previewAutomation}from'./preview-automation.mjs';
 
 function previewLockCover(){
@@ -74,7 +75,7 @@ motion.addEventListener('change',hideHint);
 }
 
 export function registerPreviewScheme(){protocol.registerSchemesAsPrivileged([{scheme:'homer-preview',privileges:{standard:true,secure:true,supportFetchAPI:true}}]);}
-export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,uiCaller,fetchAttachment,fetchAttachmentOriginal,fetchMessageFile,actOnMessageFile,readLocalFile,readLocalFileResource,resolvePreviewFileLink,decodePreviewText,fileCanOpen=()=>false,permissionFile,permissionEvent}){
+export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,uiCaller,pickPreviewFile,fetchAttachment,fetchAttachmentOriginal,fetchMessageFile,actOnMessageFile,readLocalFile,readLocalFileResource,resolvePreviewFileLink,decodePreviewText,fileCanOpen=()=>false,permissionFile,permissionEvent}){
  const pages=new Map(),pending=new Map();let selected,cover,layoutFrame,layoutRevision=0;
  let focusRevision=0,focusWindow;
  const focusChanged=()=>{focusRevision++;};
@@ -691,19 +692,19 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
   origin.fileLinkTarget={...result,ticket,expires:Date.now()+10000};
   return {...result,navigation:{pageId:origin.id,document:origin.document,ticket}};
  });
+ function webAddress(value){
+  const parsed=typeof value==='string'&&value.length<=16000&&URL.parse(value);
+  if(!parsed||!['http:','https:'].includes(parsed.protocol)||parsed.username||parsed.password)throw Error('preview_url_invalid');
+  return parsed.href;
+ }
  ipcMain.handle('homer:preview:open-web',(event,{threadId,source,url,origin}={})=>{
   if(!uiCaller(event)||typeof threadId!=='string'||!threadId||!['web','browser'].includes(source?.kind)||
      typeof source.title!=='string'||typeof source.url!=='string'||typeof (url??source.url)!=='string'||(url??source.url).length>16000)
    throw Error('preview_sender_denied');
-  function address(value){
-   const parsed=new URL(value);
-   if(!['http:','https:'].includes(parsed.protocol)||parsed.username||parsed.password)throw Error('preview_url_invalid');
-   return parsed.href;
-  }
-  const start=address(source.url),target=address(url??start);
+  const start=webAddress(source.url),target=webAddress(url??start);
   if(origin){
    const parent=currentLinkPage(threadId,origin);
-   if(address(origin.href)!==target)throw Error('preview_user_action_required');
+   if(webAddress(origin.href)!==target)throw Error('preview_user_action_required');
    consumeUserLink(parent,origin.href);
   }
   const {kind,title,messageId,requestId,sourceId}=source;
@@ -713,9 +714,24 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
    url:target,user:true,show:false
   });
  });
+ ipcMain.handle('homer:preview:open-home',async(event,{threadId,url}={})=>{
+  if(!uiCaller(event)||typeof threadId!=='string'||!threadId)throw Error('preview_sender_denied');
+  let source;
+  if(url!==undefined){
+   const target=webAddress(url);
+   source={kind:'browser',url:target,title:new URL(target).hostname};
+  }else{
+   const path=await pickPreviewFile?.(event);
+   if(!path)return null;
+   source={kind:'message-file',messageId:'local-preview',destination:pathToFileURL(path).href,title:basename(path)};
+  }
+  let created=false;
+  const page=await execute({threadId,owner:'main:'+threadId},'open',{source,url:source.url,user:true,show:false},()=>{created=true;});
+  return {page,created};
+ });
  for(const method of ['list','present','control','annotations','reply','location-grants','revoke-location'])ipcMain.handle('homer:preview:'+method,async(event,input)=>{
   if(!uiCaller(event))throw Error('preview_sender_denied');
-  if(method==='list')return [...pages.values()].filter(p=>p.threadId===input&&!p.directFile?.unloaded).map(publicPage);
+  if(method==='list')return [...pages.values()].filter(p=>p.threadId===input&&!p.pendingHome&&!p.directFile?.unloaded).map(publicPage);
   if(method==='location-grants')return [...grants].sort();
   if(method==='revoke-location'){if(grants.has(input))saveGrant(input,false);return [...grants].sort();}
   const p=page(input?.pageId);if(method==='annotations'&&p.threadId!==input.threadId)throw Error('preview_scope_denied');
@@ -728,6 +744,12 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
   }
   if(method==='control'){
    const a=input.action;
+   if(a==='accept-home'){
+    if(p.threadId!==input.threadId||!p.pendingHome)throw Error('preview_scope_denied');
+    const start=p.pendingHome;
+    p.pendingHome=undefined;
+    void start();changed();return;
+   }
    if(a==='render'){
     if(!p.directFile?.unloaded||p.closed||locked(p))throw Error('preview_document_changed');
     const {file,info}=p.directFile;
@@ -765,7 +787,7 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
    return true;
   }
  });
- async function execute(actor,action,input){
+ async function execute(actor,action,input,onCreate){
   const deadline=Date.now()+15000;
   if(action==='reveal-file'||action==='open-file'){
    if(typeof input.path!=='string'||!isAbsolute(input.path))throw Error('preview_system_action_unavailable');
@@ -806,7 +828,7 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
     return publicPage(page(input.pageId));
    }
    if(localSource(input.source)&&input.url)throw Error('preview_action_denied');
-   const existing=[...pages.values()].find(p=>(input.user||p.agentAssigned)&&p.threadId===actor.threadId&&p.owner===actor.owner&&p.resource===input.resource&&Object.keys(p.source).length===Object.keys(input.source).length&&Object.keys(p.source).every(key=>p.source[key]===input.source[key])&&(!input.url||input.url===p.openingUrl||input.url===p.view.webContents.getURL()));
+   const existing=[...pages.values()].find(p=>!p.pendingHome&&(input.user||p.agentAssigned)&&p.threadId===actor.threadId&&p.owner===actor.owner&&p.resource===input.resource&&Object.keys(p.source).length===Object.keys(input.source).length&&Object.keys(p.source).every(key=>p.source[key]===input.source[key])&&(!input.url||input.url===p.openingUrl||input.url===p.view.webContents.getURL()));
    if(existing){
     if(!input.user&&existing.inFlight)throw Error('preview_page_busy');
     if(!input.user&&existing.directFile&&existing.fileError&&!existing.manualHelp){
@@ -818,10 +840,14 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
     return publicPage(existing);
    }
    const p=make({...actor,source:input.source,url:input.url});if(!input.user)acquire(p);p.agentAssigned=!input.user;p.loading=true;
+   const startOpening=start=>{
+    if(!onCreate)return start();
+    p.pendingHome=start;onCreate();return Promise.resolve();
+   };
    p.resource=input.resource;p.localPath=input.localPath;
    if(localSource(p.source)&&(!input.user||!p.resource&&!p.source.resource&&(readLocalFile||p.source.kind==='attachment'))){
     p.directFile={};
-    const loaded=loadDirectPage(p);
+    const loaded=startOpening(()=>loadDirectPage(p));
     if(!input.user)await waitForWork(p,loaded,actor,deadline,{sent:true});
     else if(input.show!==false)window().webContents.send('homer:preview:show',publicPage(p));
     return publicPage(p);
@@ -829,11 +855,11 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
    const target=input.url??(input.source.kind==='message-file'?'homer-preview://'+p.id+'/local/'+(input.source.resource??'index.html'):input.source.kind==='attachment'?'homer-preview://'+p.id+'/attachment/'+(p.resource??'index.html'):input.source.url);
    p.openingUrl=target;
    const operation=p.operation;
-   const loaded=p.view.webContents.loadURL(target).catch(error=>{
+   const loaded=startOpening(()=>p.view.webContents.loadURL(target).catch(error=>{
     if(!p.closed){p.loading=false;p.loadFailed=true;if(!p.resultUnknown)p.error=error.message;changed();}
    }).finally(()=>{p.openingUrl=undefined;}).then(()=>{
     if(!input.user&&(p.closed||p.operation!==operation))throw Error('preview_call_expired');
-   });
+   }));
    if(input.user&&input.show!==false)window().webContents.send('homer:preview:show',publicPage(p));
    else if(!input.user)await waitForWork(p,loaded,actor,deadline,{sent:true});
    return publicPage(p);
@@ -930,7 +956,7 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
      resume.exact||!help.ambiguous&&(resume.turnId===help.turnId&&resume.runId===help.runId||help.messageIds?.some(id=>resume.messageIds?.includes(id)))
     ))p.manualHelp=undefined;
     p.readActor=p.manualHelp?undefined:actor;p.readDocument=document;
-    const related=[...pages.values()].filter(other=>other!==p&&!other.directFile&&(other.popupParentId===p.id||other.threadId===actor.threadId&&other.owner===actor.owner));
+    const related=[...pages.values()].filter(other=>other!==p&&!other.pendingHome&&!other.directFile&&(other.popupParentId===p.id||other.threadId===actor.threadId&&other.owner===actor.owner));
     return {...publicPage(p),...result,humanHelpPending:!!p.manualHelp,relatedPages:related.slice(0,20).map(other=>({pageId:other.id,url:other.view.webContents.getURL(),title:other.view.webContents.getTitle()})),relatedPagesTruncated:related.length>20};
    }
    if(action==='screenshot'){const image=await p.view.webContents.capturePage(undefined,{stayHidden:true});guard();return {...publicPage(p),mime:'image/png',data:image.toPNG().toString('base64')};}

@@ -1228,6 +1228,12 @@ function createWindow(){
  window.on('close',event=>{if(!allowQuit){event.preventDefault();if(process.platform==='win32'){if(windowsRecovery())void recoverUpdateExit();else app.quit();}else window.hide();}});
  const contents=window.webContents;
  if(!browserPreview)browserPreview=createBrowserPreview({window:()=>window,runtimeDirectory:join(resources,'homer/dist/browser-preview'),preload:join(fileURLToPath(new URL('.',import.meta.url)),'preview-content-preload.cjs'),ipcMain,uiCaller:event=>permissionCaller(event,event.senderFrame),
+ pickPreviewFile:async event=>{
+  const frame=event.senderFrame,navigation=permissionNavigation;
+  const picked=await dialog.showOpenDialog(window,{properties:['openFile']});
+  if(picked.canceled||navigation!==permissionNavigation||!permissionCaller(event,frame))return;
+  return picked.filePaths[0];
+ },
  permissionFile:join(app.getPath('userData'),'preview-location.json'),
  fileCanOpen:previewFileCanOpen,readLocalFile,readLocalFileResource,resolvePreviewFileLink,decodePreviewText,
  actOnMessageFile:async(action,input)=>{

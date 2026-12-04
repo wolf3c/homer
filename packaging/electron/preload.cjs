@@ -45,6 +45,8 @@ if(process.isMainFrame===true){
   },
   openWeb:input=>input?.origin||userTarget(input?.source,input?.url??input?.source?.url)
    ?ipcRenderer.invoke('homer:preview:open-web',input):Promise.reject(new Error('preview_user_action_required')),
+  openHome:input=>navigator.userActivation.isActive
+   ?ipcRenderer.invoke('homer:preview:open-home',input):Promise.reject(new Error('preview_user_action_required')),
   more:input=>navigator.userActivation.isActive
    ?ipcRenderer.invoke('homer:preview:more',input):Promise.reject(new Error('preview_user_action_required')),
   onNativePointer:callback=>{const listener=(_event,id)=>callback(id);ipcRenderer.on('homer:preview:native-pointer',listener);return()=>ipcRenderer.removeListener('homer:preview:native-pointer',listener);},

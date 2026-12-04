@@ -1946,6 +1946,8 @@ async function runLocalOfflinePreview(){
   await new Promise(resolve=>oldFrame.listen(0,'127.0.0.1',resolve));
   await f.app.start();
   const threadId=f.app.store.meta('mainThread'),file=join(scratch,'direct.html'),css=join(scratch,'style.css');
+  const homeFile=join(scratch,'home.md');
+  await writeFile(homeFile,'# 首页选件原文\n\n![相邻图片](relative.png)');
   await mkdir(join(scratch,'nested'));
   await writeFile(css,'@import "nested/color.css";');
   await writeFile(join(scratch,'nested/color.css'),'h1 { color: rgb(1, 2, 3) }');
@@ -2006,8 +2008,19 @@ app.setPath('userData',${JSON.stringify(join(scratch,'profile'))});
  const window=new BrowserWindow({width:1280,height:900,webPreferences:{preload:${JSON.stringify(resolve('packaging/electron/preload.cjs'))},contextIsolation:true,sandbox:true}});
  window.webContents.session.webRequest.onBeforeSendHeaders({urls:[${JSON.stringify(address+'/api/*')}]},(d,done)=>done({requestHeaders:{...d.requestHeaders,'X-Homer-Desktop-Access':${JSON.stringify(token)}}}));
  globalThis.reads=0;globalThis.resourceReads=0;globalThis.fixedReads=0;globalThis.testWindow=window;
- const preview=createBrowserPreview({window:()=>window,runtimeDirectory:${JSON.stringify(resolve(runtime))},preload:${JSON.stringify(resolve('packaging/electron/preview-content-preload.cjs'))},ipcMain,
+ const preview=createBrowserPreview({window:()=>window,runtimeDirectory:${JSON.stringify(resolve(runtime))},preload:${JSON.stringify(resolve('packaging/electron/preview-content-preload.cjs'))},
+ ipcMain:{on:ipcMain.on.bind(ipcMain),handle(name,handler){
+  if(name==='homer:preview:open-home')globalThis.probePendingHome=input=>handler({sender:window.webContents,senderFrame:window.webContents.mainFrame},input);
+  ipcMain.handle(name,async(event,input)=>{
+  try{
+  const result=await handler(event,input);
+  if(name==='homer:preview:open-home')globalThis.lastHomeOpen=result;
+  if(name==='homer:preview:control'&&input.action==='close')globalThis.lastPreviewClose=input.pageId;
+  return result;
+  }catch(error){globalThis.lastPreviewError=name+': '+error.message;throw error;}
+ });}},
  uiCaller:event=>event.sender===window.webContents&&event.senderFrame===window.webContents.mainFrame,
+ pickPreviewFile:()=>new Promise(resolve=>{globalThis.finishPreviewPicker=path=>{delete globalThis.finishPreviewPicker;resolve(path);};}),
  readLocalFile:(...args)=>{if(!args[4])globalThis.reads++;return readLocalFile(...args);},
  readLocalFileResource:(...args)=>{globalThis.resourceReads++;return readLocalFileResource(...args);},
  fileCanOpen:(path,platform)=>(${previewFileCanOpen.toString()})(path,globalThis.testFileOpenPlatform??platform),resolvePreviewFileLink,decodePreviewText,
@@ -2057,6 +2070,80 @@ app.setPath('userData',${JSON.stringify(join(scratch,'profile'))});
   const pages=()=>host.evaluate(thread=>window.homerBrowserPreview.list(thread),threadId);
   await link.waitFor();
   await host.waitForFunction(async id=>{const response=await fetch('/api/history/state');return response.ok&&(await response.json()).threadId===id;},threadId);
+  const openPreview=host.getByRole('button',{name:'预览',exact:true});
+  const home=host.locator('#canvas-panel');
+  const addressButton=home.getByRole('button',{name:/^打开网页/});
+  const pickFile=home.getByRole('button',{name:/^查看文件/});
+  const selectFile=async path=>{
+   await until(()=>electron.evaluate(()=>typeof globalThis.finishPreviewPicker==='function'));
+   await electron.evaluate((_,path)=>globalThis.finishPreviewPicker(path),path);
+  };
+  await openPreview.click();
+  await home.getByRole('button',{name:/^收藏/}).waitFor();
+  await host.screenshot({path:join(evidence,'desktop-preview-home.png')});
+  await home.getByRole('button',{name:/^收藏/}).click();
+  await home.getByRole('tab',{name:'收藏',selected:true}).waitFor();
+  await home.getByRole('button',{name:'关闭收藏',exact:true}).click();
+  await home.waitFor({state:'hidden'});
+  await openPreview.click();
+  await addressButton.click();
+  const urlInput=host.getByRole('textbox',{name:'网页地址'});
+  await urlInput.waitFor();
+  await host.keyboard.press('Escape');
+  await urlInput.waitFor({state:'hidden'});
+  await host.waitForFunction(()=>document.activeElement?.textContent.includes('打开网页'));
+  await addressButton.click();
+  await urlInput.fill('file:///tmp/forbidden');
+  await urlInput.press('Enter');
+  await host.getByRole('alert').filter({hasText:'有效的 HTTP 或 HTTPS'}).waitFor();
+  const localWeb='http://127.0.0.1:'+oldFrame.address().port+'/offline-destination';
+  await urlInput.fill(localWeb);
+  await urlInput.press('Enter');
+  await home.getByRole('tab',{name:'Offline web destination',selected:true}).waitFor();
+  await home.getByRole('button',{name:'关闭Offline web destination',exact:true}).click();
+  await home.waitFor({state:'hidden'});
+  await openPreview.click();
+  await pickFile.click();
+  await selectFile(null);
+  await host.waitForFunction(()=>document.activeElement?.textContent.includes('查看文件'));
+  assert.deepEqual(await pages(),[]);
+  await pickFile.click();
+  await home.getByRole('button',{name:'收起预览'}).click();
+  const beforeLateSelection=await electron.evaluate(()=>globalThis.reads);
+  await selectFile(homeFile);
+  await until(()=>electron.evaluate(()=>globalThis.lastHomeOpen?.page.source.messageId==='local-preview'&&globalThis.lastHomeOpen.page.id===globalThis.lastPreviewClose))
+   .catch(async error=>{throw Error(error.message+' '+JSON.stringify(await electron.evaluate(()=>({opened:globalThis.lastHomeOpen,closed:globalThis.lastPreviewClose,error:globalThis.lastPreviewError}))));});
+  assert.equal(await electron.evaluate(async(_,threadId)=>{
+   try{
+    await globalThis.testPreview.execute({threadId,owner:'main:'+threadId},'open',{pageId:globalThis.lastPreviewClose});
+    return 'still-open';
+   }catch(error){return error.message;}
+  },threadId),'preview_page_unavailable');
+  assert.equal(await electron.evaluate(()=>globalThis.reads),beforeLateSelection);
+  await until(async()=>!(await pages()).length&&await openPreview.count()===1);
+  await openPreview.click();
+  await home.getByRole('heading',{name:'打开内容'}).waitFor();
+  const sourceReads=[];
+  const watchHomeRequest=request=>{if(new URL(request.url()).pathname==='/api/preview/message-file')sourceReads.push(request.url());};
+  host.on('request',watchHomeRequest);
+  await pickFile.click();
+  await selectFile(homeFile);
+  await home.getByRole('heading',{name:'首页选件原文'}).waitFor();
+  assert.equal(await home.getByRole('button',{name:'批注',exact:true}).count(),0);
+  assert.deepEqual(sourceReads,[]);
+  host.off('request',watchHomeRequest);
+  const accepted=(await pages()).find(page=>page.title==='home.md');
+  const pending=await electron.evaluate((_,input)=>globalThis.probePendingHome(input),{threadId,url:localWeb});
+  assert.equal(pending.created,true);
+  assert.equal(pending.page.url,'');
+  assert.ok(!(await pages()).some(page=>page.id===pending.page.id));
+  const inspected=await electron.evaluate((_,{threadId,id})=>
+   globalThis.testPreview.execute({threadId,owner:'main:'+threadId},'read',{pageId:id}),{threadId,id:accepted.id});
+  assert.deepEqual(inspected.relatedPages,[]);
+  await host.evaluate(input=>window.homerBrowserPreview.control(input),{threadId,pageId:pending.page.id,action:'close'});
+  await home.getByRole('button',{name:'关闭home.md',exact:true}).click();
+  await home.waitFor({state:'hidden'});
+  console.log('PASS Preview home URL, cancel, Markdown origin and late native selection');
   const fixedMessage=host.locator('[data-conversation-message="'+fixed.messageId+'"]');
   await fixedMessage.getByRole('button',{name:'预览 fixed-preview.html',exact:true}).click();
   await until(async()=>(await pages()).some(page=>page.title==='Fixed delivery'&&!page.loading));
@@ -2169,7 +2256,7 @@ app.setPath('userData',${JSON.stringify(join(scratch,'profile'))});
   await writeFile(file,Buffer.from([0,1,2]));
   await host.getByRole('button',{name:'重新加载'}).click();
   await host.getByRole('alert').filter({hasText:'此文件暂不支持预览'}).waitFor();
-  await host.getByRole('button',{name:'更多',exact:true}).click();
+  await home.getByRole('button',{name:'更多',exact:true}).click();
   await host.getByRole('menuitem',{name:/在\s*(Finder|文件资源管理器|文件夹)\s*中显示/}).waitFor();
   await host.keyboard.press('Escape');
   await writeFile(file,html('Delayed original')+'<iframe src="http://127.0.0.1:'+oldFrame.address().port+'"></iframe>');
@@ -2259,7 +2346,8 @@ app.setPath('userData',${JSON.stringify(join(scratch,'profile'))});
   assert.deepEqual(await exit,{code:0,signal:null});
   assert.equal(watchdogFired,false);
   await writeFile(join(evidence,'desktop-direct-report.json'),JSON.stringify({exit:{code:0,signal:null},watchdog:watchdogFired,systemActions,windowsPython,
-   checks:['fixed-version one read, source reuse, refresh and revoked version','offline local HTML, CSS and nested CSS',
+   checks:['Preview home opens favorites and HTTP, cancels selection and discards stale selection without reading, displays unassociated Markdown',
+    'fixed-version one read, source reuse, refresh and revoked version','offline local HTML, CSS and nested CSS',
     'source from loaded bytes','refresh across MIME change','legacy Agent page opens its resource after user handoff','known direct HTML page is readable by distinct requests','stale native document rejected','offline line-linked HTML, Markdown, native image and HTTP redirect',
     'offline system dispatch receives the canonical original','zero Preview gateway requests after gateway exit']},null,2));
  }finally{

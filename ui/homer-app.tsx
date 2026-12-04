@@ -3102,6 +3102,20 @@ function HomerApp() {
     setPreviewTabs(old=>({...old,tabs:old.tabs.some(tab=>tab.id==='favorites')?old.tabs:[...old.tabs,{id:'favorites',kind:'favorites',title:'收藏',trigger}],activeId:'favorites'}));
     setCanvasOpen(true);
   }
+  async function openFromPreviewHome(trigger:HTMLElement,url?:string){
+    const bridge=window.homerBrowserPreview;
+    if(!bridge?.openHome)return;
+    const current=claimPreviewOpen();
+    const result=await bridge.openHome({threadId:state.threadId,url});
+    if(!result)return;
+    const target={pageId:result.page.id,threadId:result.page.threadId};
+    if(!current()){
+      if(result.created)await bridge.control({...target,action:'close'});
+      return;
+    }
+    if(result.created)await bridge.control({...target,action:'accept-home'});
+    if(current())showBrowser(result.page,undefined,false,undefined,trigger);
+  }
   function requestBrowserPage(source:Parameters<typeof openBrowserPreview>[1],show:(page:BrowserPage)=>void,url?:string,onError?:(error:Error)=>void,origin?:import('../src/browser-preview').PreviewWebOrigin){
     const current=claimPreviewOpen();
     void openBrowserPreview(state.threadId,source,url,false,origin)
@@ -3182,7 +3196,9 @@ function HomerApp() {
     if(/^https?:/i.test(href)&&window.homerBrowserPreview?.openWeb&&(source.kind==='message-file'||source.kind==='attachment')){
       void current().then(valid=>{
         const url=new URL(href);
-        if(valid)requestBrowserPage({kind:'browser',messageId:source.messageId,url:url.href,title:url.hostname},page=>showBrowser(page),undefined,undefined,nativePage?{pageId:nativePage.id,document:nativePage.document,href}:undefined);
+        const browserSource={kind:'browser' as const,url:url.href,title:url.hostname};
+        if(valid)requestBrowserPage(source.messageId==='local-preview'?browserSource:{...browserSource,messageId:source.messageId},
+          page=>showBrowser(page),undefined,undefined,nativePage?{pageId:nativePage.id,document:nativePage.document,href}:undefined);
       }).catch(()=>{if(claimed())setPageNotice('链接无法打开。');});
       return;
     }
@@ -3479,7 +3495,11 @@ function HomerApp() {
            })} key={state.threadId} answerTarget={answerTarget?.historyThreadId===state.threadId?answerTarget:undefined} onAnswerTarget={item=>setAnswerTarget(item?{...item,historyThreadId:state.threadId}:undefined)} interactionsVerified={connected&&!activePages.current.interactions.checking} attachmentOwner={attachmentOwner} composerRuntime={runtime.thread.composer} bindAttachments={read=>{attachmentContext.current=read;}} state={state} connected={connected} onSend={sendInput} editDraft={editDraft} onQueueBusy={setComposerBusy} queueContent={<HomerMessageQueue processing={processing?{docked:indicator.docked,anchor:indicator.setQueueAnchor}:undefined} state={state} connected={connected} operations={queueOperations} editorBusy={composerBusy||(!state.features?.queueDispatch&&activePages.current.queue.checking)}/>}/>}
           <HomerSelectionToolbar key={'quote-'+state.threadId} viewport={viewport} splitPreview={splitNativePreview} />
         </ThreadPrimitive.Root></ComposerInputFocusContext.Provider>
-      </main><div className="status-aside-slot" ref={setStatusContainer}/></div></div></Panel>{canvasOpen&&<><Separator className="preview-separator"/><Panel id="preview" className="preview-side-panel" minSize={narrowPreview?'0px':'181px'}><CanvasPanel narrow={narrowPreview} annotationDraft={annotationDraft} key={state.threadId} threadId={state.threadId} tabs={previewTabs.tabs} activeId={previewTabs.activeId} taskContent={tab=>{
+      </main><div className="status-aside-slot" ref={setStatusContainer}/></div></div></Panel>{canvasOpen&&<><Separator className="preview-separator"/><Panel id="preview" className="preview-side-panel" minSize={narrowPreview?'0px':'181px'}><CanvasPanel narrow={narrowPreview} annotationDraft={annotationDraft} key={state.threadId} threadId={state.threadId} tabs={previewTabs.tabs} activeId={previewTabs.activeId} homeActions={{
+       schedules:state.history?openSchedules:undefined,
+       favorites:state.features?.messageFavorites?openFavorites:undefined,
+       open:!mobileView&&window.homerBrowserPreview?.openHome?openFromPreviewHome:undefined,
+      }} taskContent={tab=>{
        if(!state.history||!draftReady)return null;
        const historyKey=JSON.stringify([state.history.readEpoch,tab.task.id]);
        let cache=taskViews.current.get(historyKey);

@@ -12,7 +12,8 @@ import {useAnnotationDraft,type AnnotationDraft} from './annotation-draft';
 import {referenceKey,referencesOf} from '../src/preview-reference';
 import {Dialog} from '@base-ui/react/dialog';
 import {Tabs} from '@base-ui/react/tabs';
-import {FileIcon,PanelRight,XIcon} from 'lucide-react';
+import {Bookmark,ChevronRight,Clock3,FileIcon,Globe,PanelRight,XIcon} from 'lucide-react';
+import {DialogContent,DialogTitle,DialogTrigger} from './vendor/assistant-ui/attachment-dialog';
 import {createPortal} from 'react-dom';
 import type {Annotation} from './vendor/agentation-3.1.2/index.mjs';
 import {previewAnnotations,type PreviewSource} from '../src/preview-reference';
@@ -163,12 +164,84 @@ const markdownComponents:Components={
 };
 type CanvasPanelProps={annotationDraft:AnnotationDraft;annotationFocus?:{key:string;id:string;nonce:string;history?:PreviewRequest};artifact:CanvasArtifact|null;webSource?:WebPreviewSource;onClose:()=>void;onLocationApproval?:(id:string)=>void;onSourceView?:(page:BrowserPage)=>void;onNativeFile?:(page:BrowserPage)=>void;returnFocusTo?:HTMLElement|null|(()=>HTMLElement|false|null);onReference:SavePreviewReference;referencesEnabled?:boolean;threadId?:string;tabs?:readonly (PreviewTab&{returnTo?:string})[];activeId?:string|null;scheduleContent?:ReactNode;favoriteContent?:ReactNode;taskContent?:(tab:Extract<PreviewTab,{kind:'task'}>)=>ReactNode;onSelectArtifact?:(id:string)=>void;onCloseArtifact?:(id:string,handoff?:PreviewSaveHandoff)=>void;onOpenLink?:(source:PreviewSource,href?:string,sourceCurrent?:()=>Promise<boolean>)=>void;isCurrent?:PreviewImportGuard;onImageDone?:(handoff?:PreviewSaveHandoff)=>void};
 
-export function CanvasPanel({tabs,activeId,scheduleContent,favoriteContent,taskContent,threadId='',onSelectArtifact,onCloseArtifact,returnFocusTo,narrow,...readerProps}:CanvasPanelProps&{narrow:boolean}) {
+type PreviewHomeActions={
+  schedules?:(trigger:HTMLElement)=>void;
+  favorites?:(trigger:HTMLElement)=>void;
+  open?:(trigger:HTMLElement,url?:string)=>Promise<void>;
+};
+
+function PreviewHome({schedules,favorites,open}:PreviewHomeActions){
+  const webButton=useRef<HTMLButtonElement>(null);
+  const addressInput=useRef<HTMLInputElement>(null);
+  const [addressOpen,setAddressOpen]=useState(false);
+  const [addressError,setAddressError]=useState('');
+  const [fileError,setFileError]=useState('');
+  const [opening,setOpening]=useState(false);
+  const entries=[
+    {icon:Clock3,title:'定时任务',detail:'查看计划和下次运行',onClick:schedules},
+    {icon:Bookmark,title:'收藏',detail:'查找收藏过的消息',onClick:favorites},
+  ];
+  function label(Icon:typeof Clock3,title:string,detail:string){
+    return <><span className="preview-home-icon"><Icon size={18} aria-hidden/></span><span><strong>{title}</strong><small>{detail}</small></span><ChevronRight size={14} aria-hidden/></>;
+  }
+  return <div className="preview-home-scroll"><div className="preview-home">
+    <h2>打开内容</h2>
+    <p>也可以从对话中打开链接或成果。</p>
+    <div className="preview-home-actions">
+      {entries.filter(entry=>entry.onClick).map(({icon,title,detail,onClick})=>
+        <button key={title} type="button" onClick={event=>onClick?.(event.currentTarget)}>{label(icon,title,detail)}</button>)}
+      {open&&<><Dialog.Root open={addressOpen} onOpenChange={next=>{
+        if(opening)return;
+        setAddressError('');setAddressOpen(next);
+      }}>
+        <DialogTrigger ref={webButton}>{label(Globe,'打开网页','输入网址，在这里浏览')}</DialogTrigger>
+        <DialogContent className="preview-address-dialog" showCloseButton={false} initialFocus={addressInput} finalFocus={webButton}>
+          <DialogTitle>打开网页</DialogTitle>
+          <form onSubmit={async event=>{
+            event.preventDefault();
+            if(opening||!webButton.current)return;
+            const input=addressInput.current?.value.trim()??'';
+            const explicitScheme=/^[a-z][a-z\d+.-]*:(?!\d+(?:[/?#]|$))/i.test(input);
+            const url=input&&URL.parse(explicitScheme?input:'https://'+input);
+            if(!url||!['http:','https:'].includes(url.protocol)||url.username||url.password){
+              setAddressError('请输入有效的 HTTP 或 HTTPS 网址。');return;
+            }
+            setAddressError('');setOpening(true);
+            try{await open(webButton.current,url.href);setAddressOpen(false);}
+            catch{setAddressError('网页未能打开，请重试。');}
+            finally{setOpening(false);}
+          }}>
+            <label>网页地址<input ref={addressInput} placeholder="https://example.com" inputMode="url" autoComplete="off" maxLength={16000} required aria-invalid={!!addressError}/></label>
+            {addressError&&<p role="alert">{addressError}</p>}
+            <div className="preview-address-actions">
+              <Dialog.Close type="button" disabled={opening}>取消</Dialog.Close>
+              <button type="submit" disabled={opening}>打开</button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog.Root>
+      <button type="button" aria-disabled={opening} onClick={async event=>{
+        if(opening)return;
+        const trigger=event.currentTarget;
+        setFileError('');setOpening(true);
+        try{await open(trigger);}
+        catch{setFileError('文件未能打开，请重试。');}
+        finally{setOpening(false);if(trigger.isConnected)trigger.focus();}
+      }}>{label(FileIcon,'查看文件','从电脑选择文件')}</button></>}
+    </div>
+    {fileError&&<p role="alert">{fileError}</p>}
+  </div></div>;
+}
+
+export function CanvasPanel({tabs,activeId,scheduleContent,favoriteContent,taskContent,threadId='',onSelectArtifact,onCloseArtifact,returnFocusTo,narrow,homeActions,...readerProps}:CanvasPanelProps&{narrow:boolean;homeActions?:PreviewHomeActions}) {
   const {artifact,webSource,onClose}=readerProps;
   const selected=activeId??artifact?.id??null;
   const host=useRef<HTMLDivElement>(null),panel=useRef<HTMLDivElement>(null),collapseButton=useRef<HTMLButtonElement>(null),rail=useRef<HTMLDivElement>(null);
   const [actions,setActions]=useState<HTMLDivElement|null>(null);
   const imageControl=useRef<ImageAnnotationControl|null>(null),focusAfterClose=useRef(false),visibleTab=useRef<Element|null>(null),pointerFocus=useRef(false);
+  const hasTabs=!!tabs?.length&&!webSource;
+  const showHome=!!homeActions&&!hasTabs&&!artifact&&!webSource;
+  const wasHome=useRef(showHome);
   useLayoutEffect(()=>{
     if(narrow&&document.hasFocus()&&!panel.current?.contains(document.activeElement)){
       (rail.current?.querySelector<HTMLElement>('[role=tab][aria-selected=true]')??collapseButton.current)?.focus({preventScroll:true});
@@ -180,16 +253,20 @@ export function CanvasPanel({tabs,activeId,scheduleContent,favoriteContent,taskC
     if(t.left<r.left)list.scrollLeft+=t.left-r.left;else if(t.right>r.right)list.scrollLeft+=t.right-r.right;
   }
   useLayoutEffect(()=>{
+    if(showHome)wasHome.current=true;
     const list=rail.current;if(!list)return;
     const active=list.querySelector<HTMLElement>('[role=tab][aria-selected=true]');
-    if(focusAfterClose.current){focusAfterClose.current=false;active?.focus({preventScroll:true});}
+    if(!active)return;
+    if(focusAfterClose.current||wasHome.current&&document.activeElement===document.body){
+      focusAfterClose.current=false;active?.focus({preventScroll:true});
+    }
+    wasHome.current=false;
     visibleTab.current=active;
     ensureVisible(active);
     const observer=new ResizeObserver(()=>ensureVisible(visibleTab.current?.isConnected?visibleTab.current:list.querySelector('[role=tab][aria-selected=true]')));
     observer.observe(list);return()=>observer.disconnect();
-  },[selected,tabs,actions]);
-  const hasTabs=!!tabs?.length&&!webSource;
-  const title='预览：'+(webSource?.title??tabs?.find(tab=>tab.id===selected)?.title??artifact?.title??'从对话中选择成果');
+  },[selected,tabs,actions,showHome]);
+  const title=showHome?'预览':'预览：'+(webSource?.title??tabs?.find(tab=>tab.id===selected)?.title??artifact?.title??'从对话中选择成果');
   const collapse=<button type="button" ref={collapseButton} className="canvas-collapse" aria-controls="canvas-panel" aria-expanded={true} aria-label="收起预览" title="收起预览" onClick={onClose}><PanelRight size={18} aria-hidden/></button>;
   const browser=tabs?.find(tab=>tab.id===selected&&'kind'in tab&&tab.kind==='browser');
   const fileReader=browser&&'kind'in browser&&browser.kind==='browser'&&browser.page.fileReader&&!browser.page.loading?browser.page:undefined;
@@ -241,7 +318,7 @@ export function CanvasPanel({tabs,activeId,scheduleContent,favoriteContent,taskC
       {collapse}</div>
       {tabs.map(tab=><Tabs.Panel className="canvas-tab-panel" key={tab.id} value={tab.id} keepMounted hidden={tab.id!==selected}>{'kind'in tab&&tab.kind==='task'&&(tab.id===selected||tab.id===draftOwner)?taskContent?.(tab):
         tab.id===selected?<>{statusBar}{reader}</>:null}</Tabs.Panel>)}
-    </Tabs.Root>:<><div className="canvas-tab-bar"><span className="canvas-preview-label" title={webSource?.title??artifact?.title??'预览'}>{webSource?.title??artifact?.title??'预览'}</span>{collapse}</div>{statusBar}{reader}</>}
+    </Tabs.Root>:<><div className="canvas-tab-bar"><span className="canvas-preview-label" title={webSource?.title??artifact?.title??'预览'}>{webSource?.title??artifact?.title??'预览'}</span>{collapse}</div>{showHome?<PreviewHome {...homeActions}/>:<>{statusBar}{reader}</>}</>}
     </Dialog.Popup>
   </Dialog.Portal></Dialog.Root></div>;
 }
@@ -273,7 +350,7 @@ function ImageTabReader({tab,actions,control,enabled,onDone}:{
 
 function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,local,webSource,threadId='',onClose,onReference:saveReference,onOpenLink,onNativeFile,referencesEnabled:referenceCapability=false,isCurrent=()=>true,actions,imageControl,onImageDone}:CanvasPanelProps&{local?:MessageFileTab;actions:HTMLElement|null;imageControl:RefObject<ImageAnnotationControl|null>}) {
   const draft=useAnnotationDraft(annotationDraft);
-  const referencesEnabled=referenceCapability&&!draft.frozen;
+  const referencesEnabled=referenceCapability&&!draft.frozen&&local?.messageId!=='local-preview';
   const generation=useRef(0),alive=useRef(true),owner=useRef(isCurrent);owner.current=isCurrent;
   const readerCurrent=()=>alive.current&&owner.current();
   useLayoutEffect(()=>{alive.current=true;return()=>{alive.current=false;generation.current++;};},[]);
@@ -343,7 +420,8 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
   const canOpenLinks=!!onOpenLink&&!!window.homerBrowserPreview;
   const previewMarkdownComponents=useMemo<Components>(()=>({...markdownComponents,
     ...(local&&!local.resource?{img:({src,alt})=>src&&!/^(?:[a-z][a-z\d+.-]*:|[\\/]|[?#])/i.test(src)
-      ?<LazyMarkdownImage src="/api/preview/message-file" alt={alt} body={JSON.stringify({threadId,messageId:local.messageId,destination:local.destination,resource:src})}/>
+      ?(local.messageId==='local-preview'?<span>{alt||'图片'}</span>
+      :<LazyMarkdownImage src="/api/preview/message-file" alt={alt} body={JSON.stringify({threadId,messageId:local.messageId,destination:local.destination,resource:src})}/>)
       :<LazyMarkdownImage src={src} alt={alt}/>} : {}),
     ...(attachmentPath?{img:({src,alt})=>{
       const relative=src&&!/^(?:[a-z][a-z\d+.-]*:|[\\/]|[?#])/i.test(src);

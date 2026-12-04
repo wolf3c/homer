@@ -45,13 +45,14 @@ export type BrowserPreviewBridge={
  cancelFile?(readId:string):Promise<void>;
  fileLink?(input:{threadId:string;source:Extract<PreviewSource,{kind:'message-file'}>;page?:PreviewDocument;href:string;destinations:string[]}):Promise<PreviewLinkResult>;
  openWeb?(input:{threadId:string;source:Extract<PreviewSource,{kind:'browser'|'web'}>;url?:string;origin?:PreviewWebOrigin}):Promise<BrowserPage>;
+ openHome?(input:{threadId:string;url?:string}):Promise<{page:BrowserPage;created:boolean}|null>;
  more?(input:PreviewMoreAction):Promise<PreviewMoreResult>;
  onNativePointer?(listener:(pageId:string)=>void):()=>void;
  list(threadId:string):Promise<BrowserPage[]>;
  locationGrants?():Promise<string[]>;
  revokeLocation?(key:string):Promise<string[]>;
  present(input:{pageId:string;threadId:string;revision:number;bounds:{x:number;y:number;width:number;height:number}|null}):Promise<boolean>;
- control(input:{pageId:string;threadId:string;action:'takeover'|'close'|'back'|'forward'|'reload'|'render'}):Promise<BrowserPage|void>;
+ control(input:{pageId:string;threadId:string;action:'takeover'|'close'|'back'|'forward'|'reload'|'render'|'accept-home'}):Promise<BrowserPage|void>;
  annotations(input:{pageId:string;threadId:string;state:BrowserAnnotationState}):Promise<void>;
  reply(input:{pageId:string;changeId:string;state:BrowserAnnotationReply;focusComposer?:true}):Promise<true|void>;
  onChanged(listener:()=>void):()=>void;
