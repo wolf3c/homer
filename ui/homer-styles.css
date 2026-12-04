@@ -76,13 +76,13 @@ html[data-theme-pending] #homer-root{visibility:hidden}
 .mobile-settings-page-content :is(h2,h3),.settings-about h3{margin:0 2px 6px;color:var(--muted);font-size:13px;font-weight:600}
 .mobile-settings-page-content .settings-row{min-height:46px;font-size:16px}
 
-.conversation-header .header-actions button,.canvas-panel .canvas-collapse{display:flex;flex:none;align-items:center;justify-content:center;width:44px;height:44px;padding:0;background:transparent;color:var(--muted)}
+.conversation-header .header-actions button,.canvas-panel :is(.canvas-collapse,.canvas-tab-new){display:flex;flex:none;align-items:center;justify-content:center;width:44px;height:44px;padding:0;background:transparent;color:var(--muted)}
 .conversation-header .header-actions button[aria-controls="canvas-panel"]{position:relative}
 .conversation-header .header-actions button[hidden]{display:none}
-.conversation-header .header-actions button:hover,.canvas-panel .canvas-collapse:hover{background:var(--soft)}
-.conversation-header .header-actions button>svg,.canvas-panel .canvas-collapse>svg{flex:none;width:18px;height:18px}
+.conversation-header .header-actions button:hover,.canvas-panel :is(.canvas-collapse,.canvas-tab-new):hover{background:var(--soft)}
+.conversation-header .header-actions button>svg,.canvas-panel :is(.canvas-collapse,.canvas-tab-new)>svg{flex:none;width:18px;height:18px}
 .conversation-header .header-actions button[aria-controls="canvas-panel"]:focus-visible,
-.canvas-panel button.canvas-collapse:focus-visible{outline-offset:-2px}
+.canvas-panel button:is(.canvas-collapse,.canvas-tab-new):focus-visible{outline-offset:-2px}
 @container conversation-panel (max-width:239.98px){.header-brand-label{display:none}}
 @media(max-width:800px),(pointer:coarse){.conversation-header{height:52px}}
 /* WCO supplies current safe geometry, including zero inset in fullscreen. */

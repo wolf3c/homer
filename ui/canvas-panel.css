@@ -19,7 +19,7 @@
 .canvas-tab-actions{display:flex;flex:none;align-items:center;gap:4px;min-width:0}
 .canvas-tab-actions:empty{display:none}
 .app-shell[data-native-titlebar] .canvas-tab-bar{-webkit-app-region:drag;user-select:none}
-.app-shell[data-native-titlebar] :is(.canvas-tab-rail,.canvas-tab-item,.canvas-tab-actions,.preview-separator),.app-shell[data-native-titlebar] .preview-separator::before,.app-shell[data-native-titlebar] .preview-separator::after{-webkit-app-region:no-drag}
+.app-shell[data-native-titlebar] :is(.canvas-tab-rail,.canvas-tab-item,.canvas-tab-actions,.canvas-tab-new,.preview-separator),.app-shell[data-native-titlebar] .preview-separator::before,.app-shell[data-native-titlebar] .preview-separator::after{-webkit-app-region:no-drag}
 /* Electron 45 includes offscreen child regions despite the rail's overflow clip.
    The visible rail alone excludes native dragging for all of its controls. */
 .app-shell[data-native-titlebar] .canvas-tab-bar .canvas-tab-rail *{-webkit-app-region:initial}
