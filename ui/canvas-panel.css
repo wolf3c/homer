@@ -84,6 +84,7 @@
 }
 [data-narrow-preview] .canvas-web-narrow-note{display:block}
 [data-narrow-preview] .canvas-panel{position:fixed;inset:0;z-index:100;width:100%;height:100dvh;border:0;padding-top:env(safe-area-inset-top);padding-bottom:env(safe-area-inset-bottom)}
+html[data-mobile] [data-narrow-preview] .canvas-panel{padding-top:0}
 [data-narrow-preview] .preview-side-panel{display:contents}
 [data-narrow-preview] .preview-separator{display:none}
 .canvas-backdrop{position:fixed;inset:0;z-index:99;background:var(--canvas)}

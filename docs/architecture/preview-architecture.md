@@ -301,6 +301,21 @@ Preview 是主聊天旁的查看界面。用户可以查看从消息和事项打
 
 隔离 Chrome 覆盖 1440、768、700、699、390 和 320 CSS px，含窄屏触摸、0／1／多个标签、去重、收起重开、关闭、会话标识保护和重新载入后的数量。1440 和 390 CSS px 核对 `99` 与 `99+`、完整可访问名称和图标位置。移动内嵌 UI 构建通过，既有移动冒烟等待输入框超时。桌面安装版、配对手机真机和原生读屏待验。
 
+### 配对手机 Preview 顶部安全区
+
+2026-12-04，已在隔离源码候选实施。Pixel 8 Pro 的 Android 0.2.2 build 12 在系统状态栏与 Preview 标题栏之间多出约 150 个物理像素，约 50 CSS px。发行核验记录显示已安装 APK 与交付包一致。独立核对了 APK 的版本、SHA-256 和 Hermes 内嵌页面，确认包内页面与发行构建产物逐字节一致。
+
+**布局与证据。** [App 原生容器](../../mobile/App.tsx#L342)用 `SafeAreaView` 为 WebView 留出四边安全区。[窄屏 Preview](../../ui/canvas-panel.css#L86)在 WebView 内铺满视口，并另用 `env(safe-area-inset-top)` 加顶部内边距。隔离 Chrome 使用同一份包内页面，以 448 CSS px 宽和 3 倍像素密度注入 50 CSS px 顶部 inset，分隔线落在距 WebView 顶部 303 个物理像素处，与现场截图一致。合成候选清除网页层的上下内边距后，分隔线回到 153 个物理像素处，标题栏仍高 52 CSS px。六组合成场景通过，Chrome 退出码为 0。Pixel 实际收到的 WebView inset 尚未读回，底部也没有同类缺陷的现场证据。此前扫码安全区修复处理独立弹窗，对话顶栏修复调整背景色。
+
+**适用入口。** 正式手机入口是安装 App 后扫码配对。桌面网页服务只监听本机，普通浏览器场景用于检验共享 UI。网页和 App 包内页面沿用同一 viewport 声明，未设置 `viewport-fit=cover`。Safari 默认把网页内容约束在安全区内，Android Chrome 普通标签页的顶部由浏览器处理，边到边行为主要影响底部手势区。浏览器对照中的非零顶部 inset 为合成注入。Android WebView 可根据版本和窗口重叠情况向页面提供系统栏 inset。 [桌面监听](../../src/web-server.ts#L233) · [共享 viewport](../../ui/index.html#L5) · [Safari](https://webkit.org/blog/7929/designing-websites-for-iphone-x/) · [Chrome](https://developer.chrome.com/docs/css-ui/edge-to-edge) · [Android WebView](https://developer.android.com/develop/ui/views/layout/webapps/understand-window-insets)
+
+**最小实现。** 在现有窄屏规则旁使用 `html[data-mobile] [data-narrow-preview] .canvas-panel { padding-top: 0; }`，复用 [App 已有标记](../../ui/appearance.tsx#L31)。顶部安全区由现有原生容器负责，底部沿用现行规则。Preview 首页和已打开标签共用这一个面板。实现只涉及 `ui/canvas-panel.css`，复用原生容器、窄屏断点和顶部栏。
+
+**实施与验收**
+
+1. 从同一固定源码基线分别生成移动内嵌页面，使用隔离 Chrome 注入 inset。基线在 50 CSS px 顶部 inset 下复现失败。实际构建的单条规则候选通过五组对照，涵盖 0、50 和 47 CSS px 顶部 inset、浅深色、普通窄屏网页和宽屏分栏。App 标题栏贴到 WebView 顶边，仍高 52 CSS px，首页间距、打开和收起正常。两组 App 底部 inset 仍为 24 和 34 CSS px，普通窄屏网页保留 50／24 CSS px 上下内边距。现有 [Preview 开关专项](../../tests/preview-toggle.browser.mjs)通过 1440／768／700／699／390／320 CSS px 六档验证，覆盖回焦和标签恢复。两次 Chrome 验证均正常退出，无 watchdog。原生壳组件测试 25 项通过，使用 Android 和 iOS 模拟分支。
+2. 用分别内嵌修复后页面的 Android 和 iOS 隔离安装候选，打开对话、Preview 首页、已打开标签。按各设备状态栏底边核对标题栏对齐、点击区域和收起回对话。旋转和收起键盘后复查顶部、底部手势或导航区及最低可点控件。记录机型、系统、App 构建和 WebView 版本，能读回时一并记录实际顶部 inset。安装候选通过后更新实施状态与实测边界。
+
 ## Preview 网页自动交接实施方案
 
 **状态**：已在隔离候选实现。Preview 宿主契约 11 项及隔离 macOS Electron 专项 6 项通过，含原生整窗截图。与网页批注截图的隔离 macOS Electron 组合专项 6 项通过，核对了锁页阻止取帧及切页后迟到截图不进入草稿。目标是在获准的任务页上由 AI 自动开始一段网页操作，结束即放行。首版省去网页上的人工抢占入口。需要人工操作时，由主 Agent 在原对话明确说明。

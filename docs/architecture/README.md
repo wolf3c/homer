@@ -1,5 +1,7 @@
 # Homer 核心架构
 
+2026-12-04 [配对手机 Preview 顶部安全区](preview-architecture.md#配对手机-preview-顶部安全区)已在隔离源码候选复用 App 标记调整窄屏顶部内边距。移动内嵌页面、合成 inset、网页开关及原生壳组件回归通过。Pixel 实际 inset 读回和 Android／iOS 安装候选验收待办。
+
 2026-12-04 [停用导航按钮的悬停样式](preview-architecture.md#停用导航按钮的悬停样式)已接入源码。停用的后退、前进和重新加载按钮保持变灰且无悬停底色，复用现有网页写入锁。隔离 macOS Electron 锁页专项 8 组通过，安装包及 Windows 实机待验。
 
 2026-12-04 [Preview 工具栏优化](preview-architecture.md#工具栏优化方案2026-12-04)已接入源码。竖向三点固定在最右端，文件重读和适用的源码切换移入菜单。隔离 Electron 三项通过，安装版和配对真机待验。
