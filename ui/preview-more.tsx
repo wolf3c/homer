@@ -1,6 +1,6 @@
 import{Menu}from'@base-ui/react/menu';
-import{Ellipsis}from'lucide-react';
-import{useEffect,useRef,useState}from'react';
+import{EllipsisVertical}from'lucide-react';
+import{useEffect,useRef,useState,type KeyboardEvent}from'react';
 import{previewFileCanOpen,previewFileCanReveal,type PreviewMoreAction}from'../src/browser-preview';
 import{saveBlob}from'./file-download';
 
@@ -63,28 +63,47 @@ export async function runPreviewMore(input:PreviewMoreAction,isCurrent:()=>boole
  }
 }
 
-export function PreviewMoreMenu({items,onAction,nativePageId,onPopup}:{items:PreviewMoreItem[];onAction:(input:PreviewMoreAction)=>void;nativePageId?:string;onPopup?:(element:HTMLDivElement|null)=>void}){
+export type PreviewMenuCommand={label:string;run:()=>void;disabled?:boolean;changesView?:boolean;target?:{'data-preview-target':string;'data-preview-message'?:string}};
+
+// Let a file-target button produce the trusted native Space click required by preload.
+function keepNativeSpace(event:KeyboardEvent<HTMLButtonElement>){
+ if(event.key===' ')event.stopPropagation();
+}
+
+export function PreviewMoreMenu({items,nativePageId,onPopup}:{items:PreviewMenuCommand[];nativePageId?:string;onPopup?:(element:HTMLDivElement|null)=>void}){
  const [open,setOpen]=useState(false);
- const trigger=useRef<HTMLButtonElement>(null);
+ const trigger=useRef<HTMLButtonElement>(null),skipReturnFocus=useRef(false);
  useEffect(()=>{
   if(!open||!nativePageId)return;
   return window.homerBrowserPreview?.onNativePointer?.(id=>{if(id===nativePageId)setOpen(false);});
  },[open,nativePageId]);
  if(!items.length)return null;
- return <Menu.Root modal={false} open={open} onOpenChange={setOpen}>
-  <Menu.Trigger ref={trigger} className="aui-button-icon" aria-label="更多" title="更多"><Ellipsis size={16} aria-hidden/></Menu.Trigger>
+ function activate(command:PreviewMenuCommand){
+  if(command.changesView){
+   skipReturnFocus.current=true;
+   trigger.current?.focus({preventScroll:true});
+  }
+  command.run();
+ }
+ return <Menu.Root modal={false} open={open} onOpenChange={(next,{reason})=>{
+   if(next)skipReturnFocus.current=false;
+   else if(reason==='outside-press'||reason==='focus-out')skipReturnFocus.current=true;
+   setOpen(next);
+  }}>
+  <Menu.Trigger ref={trigger} className="aui-button-icon" aria-label="更多" title="更多"><EllipsisVertical size={16} aria-hidden/></Menu.Trigger>
   <Menu.Portal><Menu.Positioner side="bottom" align="end" sideOffset={4} collisionAvoidance={{side:'none',align:'shift'}} className="preview-more-positioner">
-   <Menu.Popup ref={onPopup} data-preview-native-more={nativePageId} className="preview-more-menu" aria-label="更多操作">
-    {items.map(({label,input})=><Menu.Item key={input.action} nativeButton render={<button type="button"/>} className="preview-more-item"
+   <Menu.Popup finalFocus={()=>!skipReturnFocus.current} ref={onPopup} data-preview-native-more={nativePageId} className="preview-more-menu" aria-label="更多操作">
+    {items.map(command=><Menu.Item key={command.label} nativeButton disabled={command.disabled} className="preview-more-item"
+     render={<button type="button" {...command.target} onKeyDownCapture={command.target?keepNativeSpace:undefined} onKeyUpCapture={command.target?keepNativeSpace:undefined}/>}
      onKeyDown={event=>{
-      if(event.key!==' '||!event.isTrusted||event.repeat)return;
+      if(command.disabled||event.key!==' '||!event.isTrusted||event.repeat)return;
       // Base UI synthesizes Space clicks even for native menu buttons.
       event.preventDefault();
       setOpen(false);
       trigger.current?.focus();
-      onAction(input);
+      activate(command);
      }}
-     onClick={event=>{if(event.isTrusted)onAction(input);}}>{label}</Menu.Item>)}
+     onClick={event=>{if(!command.disabled&&event.isTrusted)activate(command);}}>{command.label}</Menu.Item>)}
    </Menu.Popup>
   </Menu.Positioner></Menu.Portal>
  </Menu.Root>;

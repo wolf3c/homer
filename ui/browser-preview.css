@@ -28,6 +28,7 @@
 }
 @container (max-width:365px){
  .browser-preview .preview-toolbar:has(.preview-toolbar-site){display:grid;grid-template-columns:minmax(0,1fr) auto}
+ .browser-preview .preview-toolbar:has(.preview-toolbar-site):has(.preview-toolbar-more:not(:empty)){grid-template-columns:minmax(0,1fr) auto auto}
  .browser-preview .preview-toolbar:has(.preview-toolbar-site) .preview-toolbar-navigation{grid-column:1/-1}
  .browser-preview .preview-toolbar-site .preview-toolbar-identity{flex:1}
 }

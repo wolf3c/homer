@@ -8,7 +8,7 @@ import{ArrowLeft,ArrowRight,RotateCw,MapPin,Clock,X,ChevronRight}from'lucide-rea
 import{TooltipIconButton}from'./vendor/assistant-ui/attachment-icon-button';
 import{PreviewToolbar}from'./preview-toolbar';
 import{AnnotationButton}from'./annotation-button';
-import{attachmentMoreItems,attachmentResourceItems,localMoreItems,PreviewMoreMenu,runPreviewMore,type PreviewMoreItem}from'./preview-more';
+import{attachmentMoreItems,attachmentResourceItems,localMoreItems,PreviewMoreMenu,runPreviewMore,type PreviewMoreItem,type PreviewMenuCommand}from'./preview-more';
 declare global{interface Window{homerBrowserPreview?:BrowserPreviewBridge;}}
 export const BrowserPreviewContext=createContext<{openLink:(url:string,trigger:HTMLAnchorElement)=>boolean;openReference:(reference:PreviewRequest,id?:string,history?:boolean,trigger?:HTMLElement)=>void;openDraftImage?:(tab:import('./canvas-panel').DraftImageTab,trigger?:HTMLElement)=>void;
  openLinkedImage?:(src:string,title:string,trigger:HTMLElement)=>void;
@@ -219,12 +219,13 @@ export function BrowserPreview({page,annotationDraft,onReference,enabled:referen
  const siteGrants=shown?.grants?.filter(key=>key.split(' ')[0]===origin);
  const grants=shown?.history?shown.grants:siteGrants;
  const siteButton=(canManage||settings)&&<button type="button" className="aui-button-icon" ref={locationButton} title="网站定位权限" aria-label="网站定位权限" aria-expanded={!!shown} aria-controls={shown?locationId:undefined} onClick={toggleLocation}><MapPin size={16} aria-hidden/></button>;
- return <div className="browser-preview" data-location-open={shown?'true':undefined}><PreviewToolbar title={page.title} detail={page.loading?domain+' · 加载中':domain} identityStart={siteButton} identityEnd={approval&&<button type="button" className="aui-button-icon browser-location-pending" title="查看定位审批" aria-label="查看定位审批" onClick={()=>{dismissLocation();onLocationApproval?.(approval);}}><Clock size={16} aria-hidden/><span>待审批</span></button>} leading={<>{([{action:'back',label:'后退',Icon:ArrowLeft},{action:'forward',label:'前进',Icon:ArrowRight},{action:'reload',label:'重新加载',Icon:RotateCw}]as const).map(({action,label,Icon})=><TooltipIconButton side="top" key={action} disabled={page.locked} aria-label={label} tooltip={label} onClick={()=>void control(action)}><Icon size={16} aria-hidden/></TooltipIconButton>)}</>}>
-  <AnnotationButton disabled={!enabled||fileUnavailable||page.loading||syncing||page.locked} aria-busy={syncing} active={active} aria-label="批注" tooltip={active?'退出网页批注':'选择网页元素批注'} onClick={()=>void control('takeover').then(ok=>{if(ok)setActive(value=>!value);})}/>
-  {canViewSource&&<div className="canvas-source-location"><button type="button" onClick={()=>{if(isCurrent())onSourceView?.(page);}}>查看源码</button></div>}
-  {items.length>0&&<PreviewMoreMenu key={JSON.stringify([page.id,page.document])} nativePageId={page.id} onPopup={setMorePopup} items={items} onAction={input=>{
+ const moreCommands:PreviewMenuCommand[]=items.map(({label,input})=>({label,run:()=>{
    void runPreviewMore(input,()=>latest.current.isCurrent()&&latest.current.page.id===stamp.pageId&&latest.current.page.document===stamp.document,setNotice);
-  }}/>}
+ }}));
+ if(canViewSource)moreCommands.unshift({label:'查看源码',changesView:true,run:()=>{if(isCurrent())onSourceView?.(page);}});
+ return <div className="browser-preview" data-location-open={shown?'true':undefined}><PreviewToolbar
+  more={<PreviewMoreMenu key={JSON.stringify([page.id,page.document])} nativePageId={page.id} onPopup={setMorePopup} items={moreCommands}/>} title={page.title} detail={page.loading?domain+' · 加载中':domain} identityStart={siteButton} identityEnd={approval&&<button type="button" className="aui-button-icon browser-location-pending" title="查看定位审批" aria-label="查看定位审批" onClick={()=>{dismissLocation();onLocationApproval?.(approval);}}><Clock size={16} aria-hidden/><span>待审批</span></button>} leading={<>{([{action:'back',label:'后退',Icon:ArrowLeft},{action:'forward',label:'前进',Icon:ArrowRight},{action:'reload',label:'重新加载',Icon:RotateCw}]as const).map(({action,label,Icon})=><TooltipIconButton side="top" key={action} disabled={page.locked} aria-label={label} tooltip={label} onClick={()=>void control(action)}><Icon size={16} aria-hidden/></TooltipIconButton>)}</>}>
+  <AnnotationButton disabled={!enabled||fileUnavailable||page.loading||syncing||page.locked} aria-busy={syncing} active={active} aria-label="批注" tooltip={active?'退出网页批注':'选择网页元素批注'} onClick={()=>void control('takeover').then(ok=>{if(ok)setActive(value=>!value);})}/>
  </PreviewToolbar>
  {shown&&<section className="browser-location-panel" id={locationId} ref={locationPanel} tabIndex={-1} aria-labelledby={locationId+'-title'}>
   <header><div><h2 id={locationId+'-title'}>{shown.history?'已记住的网站':'网站定位'}</h2>{!shown.history&&origin&&<p>{origin}</p>}</div><button type="button" aria-label="关闭网站定位" onClick={()=>dismissLocation(true)}><X size={16} aria-hidden/></button></header>

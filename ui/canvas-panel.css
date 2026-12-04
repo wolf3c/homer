@@ -144,7 +144,6 @@
 .canvas-panel .canvas-markdown :is(ol,ul){list-style:revert}
 .canvas-panel .canvas-markdown .task-list-item{list-style-type:none}
 .canvas-source-location{display:flex;align-items:center;flex-wrap:wrap;gap:4px;color:var(--ink);font-size:12px}
-.canvas-source-location button{padding:4px 6px;border:1px solid var(--line);border-radius:6px;background:var(--soft);color:inherit}
 .canvas-panel{
   --source-range-fill:#fff3d6;
   --source-range-edge:#92703e;
@@ -184,9 +183,6 @@
 .canvas-panel [data-preview-text]:has([data-preview-source-target])::selection{
   background:#d7e6fa;
   color:#233650;
-}
-@media(max-width:600px),(pointer:coarse){
-  .canvas-source-location button{min-height:44px}
 }
 @media(max-width:380px){
   .preview-toolbar:has(.canvas-source-location) .preview-toolbar-identity{flex-basis:100%}

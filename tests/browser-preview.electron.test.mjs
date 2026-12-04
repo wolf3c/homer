@@ -24,6 +24,11 @@ test('real Preview UI, service provenance, Worker MCP and native page content cl
 test('desktop Preview locates linked source lines in Markdown and plain text', {timeout:60000},()=>runPreview(false,false,true));
 test('desktop Preview more actions follow the current document and real native viewport', {timeout:120000},()=>runPreview(false,false,false,true));
 test('native Preview AI lock preserves real page input and handoff', {timeout:60000},()=>runPreview(false,false,false,false,true));
+async function choosePreviewAction(host,name){
+ const more=host.locator('#canvas-panel').getByRole('button',{name:'更多',exact:true});
+ await more.click();
+ await host.getByRole('menuitem',{name,exact:true}).click();
+}
 async function runPreview(linksOnly,modalOnly=false,linesOnly=false,moreOnly=false,lockOnly=false){
  const scratch=await mkdtemp('/private/tmp/homer-preview-product-'),out=resolve(evidence,linksOnly?'links':modalOnly?'modal':linesOnly?'lines':moreOnly?'more':lockOnly?'lock':'.');await mkdir(out,{recursive:true});
  const openFilesDirectory=join(scratch,'exports'),oldExport=join(openFilesDirectory,'snapshot-staled');
@@ -750,15 +755,24 @@ async function runPreview(linksOnly,modalOnly=false,linesOnly=false,moreOnly=fal
   await host.getByRole('link',{name:'打开本地文档',exact:true}).click();
   await host.getByRole('heading',{name:'合成本地原文',exact:true}).waitFor();
   if(moreOnly){
-   const more=host.getByRole('button',{name:'更多',exact:true});
+   const more=host.locator('#canvas-panel').getByRole('button',{name:'更多',exact:true});
    const item=name=>host.getByRole('menuitem',{name,exact:true});
    const menu=host.locator('[role="menu"].preview-more-menu');
    const closeTab=name=>host.getByRole('button',{name:'关闭'+name,exact:true}).click();
    const snapshot=await realpath(localPath);
    const dispatches=()=>electron.evaluate(()=>({files:globalThis.openRequests,urls:globalThis.browserRequests,reveal:globalThis.revealRequests}));
+   assert.equal(await more.locator('svg.lucide-ellipsis-vertical').count(),1);
    await more.press('ArrowDown');
-   await until(()=>item('在 Finder 中显示').evaluate(el=>el===document.activeElement));
-   await item('在 Finder 中显示').press('End');
+   await until(()=>item('查看源码').evaluate(el=>el===document.activeElement));
+   await item('查看源码').press('Escape');
+   await until(()=>more.evaluate(el=>el===document.activeElement));
+   await more.click();
+   const composerInput=host.getByRole('textbox',{name:'给荷马发消息'});
+   await composerInput.click();
+   await menu.waitFor({state:'hidden'});
+   assert.equal(await composerInput.evaluate(el=>el===document.activeElement),true);
+   await more.press('ArrowDown');
+   await item('查看源码').press('End');
    await item('用默认应用打开').press('Enter');
    await host.getByText('已向系统发送打开请求。',{exact:true}).waitFor();
    assert.deepEqual((await dispatches()).files,[snapshot]);
@@ -1135,7 +1149,7 @@ async function runPreview(linksOnly,modalOnly=false,linesOnly=false,moreOnly=fal
    assert.match(await target.first().textContent(),/前一项/);
    assert.match(await target.last().textContent(),/工具能力/);
    await host.screenshot({path:join(out,'range-narrow.png')});
-   await panel.getByRole('button',{name:'查看源码',exact:true}).click();
+   await choosePreviewAction(host,'查看源码');
    await located('7. 前一项\n\n8. **工具能力','MARK');
    assert.match(await target.textContent(),/^7\. 前一项[\s\S]*隐性业务限制。$/);
    await openOther('打开列表范围');
@@ -1182,7 +1196,7 @@ async function runPreview(linksOnly,modalOnly=false,linesOnly=false,moreOnly=fal
    }finally{release();await host.unroute(fileRoute,delay);}
    await openOther('打开 HTML 源码');
    await located('<h1>页面原样</h1>','MARK');
-   await panel.getByRole('button',{name:'查看页面',exact:true}).click();
+   await choosePreviewAction(host,'查看页面');
    await until(()=>electron.context().pages().some(page=>page.url().startsWith('homer-preview:')));
    const page=electron.context().pages().find(page=>page.url().startsWith('homer-preview:'));
    await page.getByRole('heading',{name:'页面原样',exact:true}).waitFor();
@@ -1208,7 +1222,7 @@ async function runPreview(linksOnly,modalOnly=false,linesOnly=false,moreOnly=fal
     try{
      await host.getByRole('link',{name:'交互 Demo',exact:true}).click();
      await host.getByText('本地文件访问受限。',{exact:true}).waitFor();
-     await host.getByRole('button',{name:'更多',exact:true}).click();
+     await host.locator('#canvas-panel').getByRole('button',{name:'更多',exact:true}).click();
      await host.getByRole('menuitem',{name:/在(?: Finder |文件夹|文件资源管理器)中显示/}).click();
      await host.getByText('已请求在系统中显示文件。',{exact:true}).waitFor();
      assert.equal(await electron.evaluate(()=>globalThis.revealRequests.at(-1)),await realpath(demoPath));
@@ -2148,11 +2162,16 @@ app.setPath('userData',${JSON.stringify(join(scratch,'profile'))});
   await fixedMessage.getByRole('button',{name:'预览 fixed-preview.html',exact:true}).click();
   await until(async()=>(await pages()).some(page=>page.title==='Fixed delivery'&&!page.loading));
   assert.equal(await electron.evaluate(()=>globalThis.fixedReads),1,'fixed HTML main document is read once');
-  await host.getByRole('button',{name:'查看源码'}).click();
+  await host.locator('#canvas-panel').getByRole('button',{name:'更多',exact:true}).press('ArrowDown');
+  await host.getByRole('menuitem',{name:'查看源码',exact:true}).press('Enter');
   await host.waitForFunction(()=>document.querySelector('#canvas-panel [data-preview-text]')?.textContent.includes('Saved version'),undefined,{timeout:5000})
    .catch(async error=>{throw Error((await host.locator('body').innerText()).slice(-3000)+'\n'+error.message);});
   assert.equal(await electron.evaluate(()=>globalThis.fixedReads),1,'fixed HTML source uses the same bytes');
-  await host.getByRole('button',{name:'查看页面'}).click();
+  await until(()=>host.locator('#canvas-panel').getByRole('button',{name:'更多',exact:true}).evaluate(el=>el===document.activeElement));
+  await host.locator('#canvas-panel').getByRole('button',{name:'更多',exact:true}).press('ArrowDown');
+  await host.getByRole('menuitem',{name:'查看页面',exact:true}).press('Enter');
+  await host.getByRole('button',{name:'重新加载'}).waitFor();
+  await until(()=>host.locator('#canvas-panel').getByRole('button',{name:'更多',exact:true}).evaluate(el=>el===document.activeElement));
   await host.getByRole('button',{name:'重新加载'}).click();
   await until(async()=>(await pages()).some(page=>page.title==='Fixed delivery'&&!page.loading)&&await electron.evaluate(()=>globalThis.fixedReads)===2);
   f.app.store.db.prepare("UPDATE conversation_messages SET revokedAt=? WHERE id=?").run(Date.now(),fixed.messageId);
@@ -2230,7 +2249,7 @@ app.setPath('userData',${JSON.stringify(join(scratch,'profile'))});
 
   assert.equal(await electron.evaluate(()=>globalThis.reads),readsBeforeOffline+1,'handoff keeps the original page and its loaded bytes');
   await writeFile(file,html('Second original'));
-  await host.getByRole('button',{name:'查看源码'}).click();
+  await choosePreviewAction(host,'查看源码');
   await host.locator('[data-preview-text]').getByText('First original',{exact:false}).first().waitFor();
   assert.equal(await electron.evaluate(()=>globalThis.reads),readsBeforeOffline+1,'source uses original loaded bytes');
   await host.getByRole('tab',{name:/First original/}).click();
@@ -2242,7 +2261,7 @@ app.setPath('userData',${JSON.stringify(join(scratch,'profile'))});
   assert.ok(native);
   await native.getByRole('link',{name:'Adjacent CSS',exact:true}).click();
   await host.locator('[data-preview-text]').getByText('nested/color.css',{exact:false}).first().waitFor();
-  await host.getByRole('button',{name:'重新读取'}).click();
+  await choosePreviewAction(host,'重新读取');
   await host.locator('[data-preview-text]').getByText('nested/color.css',{exact:false}).first().waitFor();
   await host.getByRole('tab',{name:'Second original',exact:true}).click();
   const stale=await host.evaluate(input=>window.homerBrowserPreview.file(input),{threadId,page:{pageId:opened.id,document:opened.document}});
@@ -2251,8 +2270,9 @@ app.setPath('userData',${JSON.stringify(join(scratch,'profile'))});
   await host.getByRole('button',{name:'重新加载'}).click();
   await host.locator('[data-preview-text]').getByText('Plain text replaced native HTML',{exact:false}).first().waitFor();
   await writeFile(file,html('HTML restored'));
-  await host.getByRole('button',{name:'重新读取'}).click();
+  await choosePreviewAction(host,'重新读取');
   await until(async()=>await view('HTML restored')==='rgb(1, 2, 3)');
+  await until(()=>host.locator('#canvas-panel').getByRole('button',{name:'更多',exact:true}).evaluate(el=>el===document.activeElement));
   await writeFile(file,Buffer.from([0,1,2]));
   await host.getByRole('button',{name:'重新加载'}).click();
   await host.getByRole('alert').filter({hasText:'此文件暂不支持预览'}).waitFor();
@@ -2278,12 +2298,21 @@ app.setPath('userData',${JSON.stringify(join(scratch,'profile'))});
   host.on('request',request=>{if(new URL(request.url()).pathname.startsWith('/api/preview/'))requests.push(request.url());});
   await host.getByRole('link',{name:'离线 HTML 源码',exact:true}).click();
   await host.locator('[data-preview-text]').getByText('Keyboard original',{exact:false}).first().waitFor();
-  await host.getByRole('button',{name:'查看页面'}).click();
+  await choosePreviewAction(host,'查看页面');
   await until(async()=>(await pages()).some(page=>page.title==='Keyboard original'&&page.id!==opened.id&&!page.loading));
   assert.equal(await electron.evaluate(()=>globalThis.reads),htmlReadCount+1,'HTML with source lines opens its page from the same read');
   await host.getByRole('link',{name:'离线 Markdown',exact:true}).click();
   await host.getByRole('heading',{name:'Offline Markdown'}).waitFor();
   const more=host.locator('#canvas-panel').getByRole('button',{name:'更多',exact:true});
+  await choosePreviewAction(host,'查看源码');
+  await host.locator('[data-preview-text=source]').waitFor();
+  await choosePreviewAction(host,'查看排版');
+  await host.getByRole('heading',{name:'Offline Markdown'}).waitFor();
+  await writeFile(text,(await readFile(text,'utf8'))+'\n\nReloaded via Space');
+  await more.click();
+  await host.getByRole('menuitem',{name:'重新读取',exact:true}).press('Space');
+  await host.getByText('Reloaded via Space',{exact:true}).waitFor();
+  await until(()=>more.evaluate(el=>el===document.activeElement));
   await more.click();
   await host.getByRole('menuitem',{name:'用默认应用打开',exact:true}).click();
   await until(()=>electron.evaluate(()=>globalThis.systemActions.length===1));
@@ -2339,6 +2368,20 @@ app.setPath('userData',${JSON.stringify(join(scratch,'profile'))});
   await host.getByRole('link',{name:'错误扩展名',exact:true}).click();
   await host.waitForFunction(()=>[...document.querySelectorAll('#canvas-panel img')].some(img=>img.complete&&img.naturalWidth>0),undefined,{timeout:8000})
    .catch(async error=>{throw Error((await host.locator('#canvas-panel').innerText())+'\n'+error.message);});
+  await electron.evaluate(()=>globalThis.testWindow.setContentSize(390,760));
+  await host.waitForFunction(()=>window.innerWidth===390);
+  const toolbar=host.locator('#canvas-panel .preview-toolbar:visible');
+  assert.equal(await toolbar.getByRole('button',{name:'缩小图片',exact:true}).count(),1);
+  await more.click();
+  await host.getByRole('menuitem',{name:'重新读取',exact:true}).waitFor();
+  assert.ok(await more.evaluate(button=>{
+   const geometry=button.getBoundingClientRect(),toolbar=button.closest('.preview-toolbar');
+   return toolbar.getBoundingClientRect().right-geometry.right<=12
+    && [...toolbar.querySelectorAll('button')].every(control=>(control.closest('.canvas-image-controls')??control).getBoundingClientRect().right<=geometry.right);
+  }));
+  await host.screenshot({path:join(evidence,'image-more-narrow.png')});
+  await host.keyboard.press('Escape');
+  await electron.evaluate(()=>globalThis.testWindow.setContentSize(1280,900));
   await host.getByRole('link',{name:'离线网页',exact:true}).click();
   await until(()=>electron.evaluate(()=>globalThis.testWindow.contentView.children.some(child=>child.webContents?.getTitle()==='Offline web destination')));
   assert.deepEqual(requests,[]);

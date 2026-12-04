@@ -1,5 +1,7 @@
 # Homer 核心架构
 
+2026-12-04 [Preview 工具栏优化](preview-architecture.md#工具栏优化方案2026-12-04)已接入源码。竖向三点固定在最右端，文件重读和适用的源码切换移入菜单。隔离 Electron 三项通过，安装版和配对真机待验。
+
 2026-12-04 [Preview 空白页入口](preview-architecture.md#preview-空白页入口)已接入源码并完成独立代码复审。定时任务和收藏复用现有标签，桌面网页和文件沿现有浏览器与原件阅读器打开。隔离 Chrome 六组视口及 macOS Electron 定向通过。安装包、系统文件对话框和配对真机待验。
 
 2026-12-04 [去掉 Preview 的重复范围判断](preview-architecture.md#去掉-preview-的重复范围判断)已对照 build 319 与当前源码，覆盖桌面用户、Main／Worker、普通 Web 和配对端。记录了拟移除的重复目录及来源判断、实际执行边界、Agent HTML 桌面网关和子宿主 IPC 漏接，以及真实 `runDev` 和原生专项验收。隔离候选通过真实桌面网关和原生取数验证。桌面用户与 Agent 已统一采用桌面系统权限，安装版、跨端真机及发布验收待验证。
