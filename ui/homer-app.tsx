@@ -1,3 +1,5 @@
+import {ComposerSkillPicker,SkillDraftSources,restoreSkillDraft} from './homer-skill-picker';
+import type {LexicalEditor} from 'lexical';
 import type {MobileFileOperation} from '../src/paired-transfer-contract';
 import {mobileTransferConnection} from './mobile-connection';
 import type {BrowserCaptureRegion} from '../src/browser-preview';
@@ -86,7 +88,7 @@ import { ElicitationForm } from './vendor/assistant-ui/elicitation-form';
 import {questionReply} from '../src/question-schema';
 import type { ConversationInput, MessageQuote, AnnotatedQuote, TaskReference } from "../src/web-history";
 import {scheduleMessageBody} from '../src/schedule-reference';
-import {scheduleMessageText,type ScheduleContext, canAcceptInput, prepareMessage, prepareInteractionResponse, draftQuotes, canSubmitMessage, homerFeedbackPrompt, restoreComposerDraft,restoreRejectedSourceDraft,singleComposerDraft,unconfirmedInputs,quoteDrafts,protocolQuotes,type QuoteDraft,type UnconfirmedInput } from "./conversation-client";
+import {scheduleMessageText,type ScheduleContext, canAcceptInput, type DraftSkill, skillReferences, prepareMessage, prepareInteractionResponse, draftQuotes, canSubmitMessage, homerFeedbackPrompt, restoreComposerDraft,restoreRejectedSourceDraft,singleComposerDraft,unconfirmedInputs,quoteDrafts,protocolQuotes,type QuoteDraft,type UnconfirmedInput } from "./conversation-client";
 import type {AttachmentRef,MediaView} from '../src/media-store';
 import {DesktopSettings,DesktopAccount,ModelFailureNotice,type CaptureShortcutBridge,type DesktopNotice,type DesktopUpdateState} from './desktop-permissions';
 import {DesktopFeatureTour} from './desktop-feature-tour';
@@ -620,7 +622,7 @@ function HomerSelectionToolbar({viewport,splitPreview}:{viewport:React.RefObject
   </Popover.Root>;
 }
 type ComposerSnapshot={
-  text:string;taskReference?:TaskReference;scheduleContext?:ScheduleContext;quote?:MessageQuote;quotes?:AnnotatedQuote[];
+  skillDraft?:DraftSkill[];text:string;taskReference?:TaskReference;scheduleContext?:ScheduleContext;quote?:MessageQuote;quotes?:AnnotatedQuote[];
   resourceReference?:ResourceReference;resourceReferences?:ResourceReference[];requestId?:string;attachments?:MediaView[];
   unconfirmedUploads?:boolean;answerItem?:WebInteraction;contextOrder?:string[];
 }&Pick<AnnotationDraftState,'htmlMetadata'|'imageAssets'|'preparingImages'>;
@@ -706,7 +708,7 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
   const screenshotCurrent=(scope:CaptureScope)=>composerMounted.current&&scope.threadId===state.threadId&&scope.requestId===draftRequest.current&&scope.epoch===annotationDraft.read().epoch&&!answerRef.current;
   function pickerBusy(busy:boolean){if(mobileView)window.ReactNativeWebView?.postMessage(JSON.stringify({type:'update-busy',busy,nonce:window.__homerMobileNonce}));}
   const focusInput=useComposerInputFocus();
-  const [answerEditing,setAnswerEditing]=useState<{item:WebInteraction;original:{text:string;quotes:AnnotatedQuote[];requestId:string;scheduleContext?:ScheduleContext}}|null>(null);
+  const [answerEditing,setAnswerEditing]=useState<{item:WebInteraction;original:{skillDraft?:DraftSkill[];text:string;quotes:AnnotatedQuote[];requestId:string;scheduleContext?:ScheduleContext}}|null>(null);
   const answerRef=useRef(answerEditing);answerRef.current=answerEditing;
   useLayoutEffect(()=>{annotationDraft.freeze(!!answerEditing);},[annotationDraft,!!answerEditing]);
   useEffect(()=>()=>{answerRef.current=null;},[]);
@@ -763,6 +765,22 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
     const value={...editor.quote,annotation:editor.annotation,draftId:editor.draftId};
     const next=editor.existing?quotesRef.current.map(q=>q.draftId===editor.draftId?value:q):[...quotesRef.current,value];
     try{checkQuotes(next);replaceQuotes(next);dismissQuote(!mobileView);setDraftNotice('');}catch(error){const next={...editor,error:(error as Error).message};quoteEditorRef.current=next;setQuoteEditor(next);}
+  }
+  const skillEditor=useRef<LexicalEditor|null>(null);
+  const skillAnchor=useRef<HTMLDivElement|null>(null);
+  const skillPopover=useRef<HTMLElement|null>(null);
+  const skillDraftRef=useRef<DraftSkill[]|undefined>(undefined);
+  const [skillDraft,setSkillDraft]=useState<DraftSkill[]>();
+  const [composing,setComposing]=useState(false);
+  const composingRef=useRef(false);
+  const resolvingSkill=useRef(false);
+  const onSkillsChange=useCallback((value:DraftSkill[]|undefined)=>{
+    skillDraftRef.current=value;setSkillDraft(value);
+  },[]);
+  const onResolvingSkill=useCallback((value:boolean)=>{resolvingSkill.current=value;},[]);
+  function setDraftText(text:string,skills?:DraftSkill[]){
+    if(skillEditor.current&&(skills?.length||skillDraftRef.current?.length))restoreSkillDraft(skillEditor.current,text,skills??[]);
+    else aui.composer().setText(text);
   }
   const restored = useRef(false), submitting = useRef(false),pendingRef=useRef<UnconfirmedInput[]>([]);
   const sending=useRef(new Set<UnconfirmedInput>()),reconciled=useRef(new WeakSet<UnconfirmedInput>());
@@ -822,7 +840,7 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
     contextOrder.current=new ContextOrder(draft?.contextOrder);
     setScheduleContext(single.scheduleContext);setTaskReference(single.taskReference);
     annotationDraft.restore({...single,htmlMetadata:draft?.htmlMetadata,imageAssets:draft?.imageAssets,preparingImages:draft?.preparingImages});
-    aui.composer().setText(single.text);replaceQuotes(single.quotes);aui.composer().setQuote(undefined);
+    setDraftText(single.text,single.skillDraft);replaceQuotes(single.quotes);aui.composer().setQuote(undefined);
     if(single.requestId)draftRequest.current=single.requestId;
     setDraftNotice(single.notice??'');
     try{
@@ -926,12 +944,12 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
     }
     if(!restore){setDraftNotice(error==='request_too_large'?'原请求超出96KiB，原请求内容及当前草稿已保留。':'原请求未获接收，已保留原请求内容及当前草稿。');return;}
     if(unsent)restore.text=unsent.body;
-    const snapshot=draft.snapshot??{...restore,quotes:draft.quotes,attachments:draft.attachments,contextOrder:draft.contextOrder,...draft.resources};
+    const snapshot=draft.snapshot??{...restore,skillDraft:draft.skillDraft,quotes:draft.quotes,attachments:draft.attachments,contextOrder:draft.contextOrder,...draft.resources};
     if(desktopDraft)void savePending(pendingRef.current.filter(value=>value!==item),[['main',snapshot]]);
     setRestoring(true);try{
       setScheduleContext(snapshot.scheduleContext);setTaskReference(snapshot.taskReference);
       draftRequest.current=snapshot.requestId??input.requestId;contextOrder.current=new ContextOrder(snapshot.contextOrder);
-      annotationDraft.restore(snapshot);aui.composer().setText(snapshot.text);replaceQuotes(snapshot.quotes);
+      annotationDraft.restore(snapshot);setDraftText(snapshot.text,snapshot.skillDraft);replaceQuotes(snapshot.quotes);
       const restoredResources=annotationDraft.read();
       for(const [index,asset] of (snapshot.attachments??[]).entries()){
         const current=aui.composer().getState();
@@ -958,7 +976,7 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
         const asset=attachmentAsset(attachment);
         if(asset&&removed.has(asset.assetId))await composer.attachment({id:attachment.id}).remove();
       }
-      composer.setText([composer.getState().text,...comments].filter(Boolean).join('\n\n'));
+      setDraftText([composer.getState().text,...comments].filter(Boolean).join('\n\n'),skillDraftRef.current);
       annotationDraft.replace(referencesOf(annotationDraft.read()).filter(ref=>!local.some(removed=>referenceKey(removed)===referenceKey(ref))));
       setDraftNotice('已将本地图片批注备注放入正文。');focusInput();
     }finally{uploadingRef.current=false;setUploading(false);}
@@ -1034,13 +1052,13 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
       !draftAttachments.some(attachment=>attachment.homer.uploadId===id&&attachmentAsset(attachment)));
     const unconfirmedUploads=uploading||retryAttachments.length>0;
     const storedTaskReference=desktopDraft&&boundTask?undefined:taskReference;
-    const snapshot={text,quotes,scheduleContext,taskReference:storedTaskReference,resourceReference,resourceReferences,htmlMetadata:resourceState.htmlMetadata,
+    const snapshot={text,quotes,skillDraft,scheduleContext,taskReference:storedTaskReference,resourceReference,resourceReferences,htmlMetadata:resourceState.htmlMetadata,
       imageAssets:resourceState.imageAssets,preparingImages:resourceState.preparingImages,requestId:draftRequest.current,attachments,
       contextOrder:contextOrder.current.snapshot(),unconfirmedUploads,...(pendingIds.length?{pendingUploadIds:pendingIds}:{})};
     const hasDraft=!!(text||quotes.length||scheduleContext||storedTaskReference||referencesOf(snapshot).length
       ||Object.keys(resourceState.preparingImages??{}).length||attachments.length||unconfirmedUploads||pendingIds.length);
     writeDraft(desktopDraft&&!hasDraft?undefined:snapshot);
-  },[state.threadId,key,text,quotes,scheduleContext,taskReference,resourceState,draftAttachments,uploading,restoring,answerEditing]);
+  },[state.threadId,key,text,quotes,skillDraft,scheduleContext,taskReference,resourceState,draftAttachments,uploading,restoring,answerEditing]);
   useEffect(()=>{
     if(!mobileView||!connected||state.features?.pairedTransfer!==1||restoring||uploading||answerEditing)return;
     const draft=storage.read<UploadDraft>(key),requestId=draftRequest.current;
@@ -1069,7 +1087,7 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
     if(screenshotRef.current){setDraftNotice('请先完成或取消截图。');onAnswerTarget(undefined);return;}
     if(quoteEditorRef.current){setDraftNotice('请先保存或取消引用批注。');onAnswerTarget(undefined);return;}
     if(answerRef.current){if(answerRef.current.item.id!==answerTarget.id){setDraftNotice('请先退出当前答复，再回答另一问题。');onAnswerTarget(answerRef.current.item);}return;}
-    const original={text:aui.composer().getState().text,quotes,scheduleContext:scheduleRef.current,resourceReference,resourceReferences,htmlMetadata:resourceState.htmlMetadata,imageAssets:resourceState.imageAssets,preparingImages:resourceState.preparingImages,requestId:draftRequest.current,contextOrder:contextOrder.current.snapshot()};
+    const original={text:aui.composer().getState().text,skillDraft:skillDraftRef.current,quotes,scheduleContext:scheduleRef.current,resourceReference,resourceReferences,htmlMetadata:resourceState.htmlMetadata,imageAssets:resourceState.imageAssets,preparingImages:resourceState.preparingImages,requestId:draftRequest.current,contextOrder:contextOrder.current.snapshot()};
     if(!desktopDraft)storage.write(key,{...original,attachments,unconfirmedUploads:retryAttachments.length>0,answerItem:answerTarget});
     const draft=interactionDraft(answerDraftKey(answerTarget.id));
     const answerKey='answer:'+answerTarget.id;
@@ -1079,14 +1097,14 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
       legacyAnswerSources.current.set(answerTarget.id,draft.consume);
       saveAnswer(answerTarget.id,saved);
     }
-    setScheduleContext(undefined);setAnswerEditing({item:answerTarget,original});aui.composer().setText(saved);aui.composer().setQuote(undefined);setDraftNotice('');focusInput();
+    setScheduleContext(undefined);setAnswerEditing({item:answerTarget,original});setDraftText(saved);aui.composer().setQuote(undefined);setDraftNotice('');focusInput();
   },[answerTarget?.id,restoring,uploading]);
   function closeAnswer(store=true){
     const session=answerRef.current;if(!session)return;
     answerRef.current=null;
     if(store)saveAnswer(session.item.id,aui.composer().getState().text);
     if(!desktopDraft)storage.write(key,{...session.original,attachments,unconfirmedUploads:retryAttachments.length>0});
-    setScheduleContext(session.original.scheduleContext);aui.composer().setText(session.original.text);replaceQuotes(session.original.quotes);aui.composer().setQuote(undefined);draftRequest.current=session.original.requestId;
+    setScheduleContext(session.original.scheduleContext);setDraftText(session.original.text,session.original.skillDraft);replaceQuotes(session.original.quotes);aui.composer().setQuote(undefined);draftRequest.current=session.original.requestId;
     setAnswerEditing(null);onAnswerTarget(undefined);setDraftNotice('');focusInput();
   }
   const answerItem=answerEditing?state.interactions.find(item=>item.id===answerEditing.item.id):undefined;
@@ -1219,7 +1237,7 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
       writeDraft({...stored,...withoutDraftImage(stored,asset,keys),attachments:stored.attachments?.filter(ref=>!matches(ref))});
     }}));
   useEffect(()=>{onQueueBusy?.(uploading||restoring||!!answerEditing);},[uploading,restoring,!!answerEditing]);
-  useEffect(()=>{if(editDraft){if(answerRef.current){setDraftNotice(editDraft.source==='welcome'?'请先退出当前答复，再选择示例。':'请先退出当前编辑，再把历史文字加入新草稿。');return;}const current=aui.composer().getState().text;aui.composer().setText(current.trim()?current+'\n\n'+editDraft.text:editDraft.text);setDraftNotice(editDraft.source==='welcome'?'示例已加入输入框，确认后发送。':'已复制原消息到草稿，编辑后将作为新消息发送；历史记录保留。');}},[editDraft?.id,aui]);
+  useEffect(()=>{if(editDraft){if(answerRef.current){setDraftNotice(editDraft.source==='welcome'?'请先退出当前答复，再选择示例。':'请先退出当前编辑，再把历史文字加入新草稿。');return;}const current=aui.composer().getState().text;setDraftText(current.trim()?current+'\n\n'+editDraft.text:editDraft.text,skillDraftRef.current);setDraftNotice(editDraft.source==='welcome'?'示例已加入输入框，确认后发送。':'已复制原消息到草稿，编辑后将作为新消息发送；历史记录保留。');}},[editDraft?.id,aui]);
   function uploadIssue(files:File[]){
     if(files.some(f=>!f.size&&f.type.startsWith('image/')))return 'Homer 无法解码空图片，空普通文件可上传。';
     if(files.some(f=>f.size>attachmentBytes||/[\x00-\x1f/\\]/.test(f.name)))return `Homer 每个上传文件最多 ${attachmentBytes/1048576} MiB，文件名不能包含路径或控制字符。`;
@@ -1299,7 +1317,7 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
   }
   function readCaptureDraft(){
     const composer=composerRuntime.getState();
-    return {text:composer.text,ids:composer.attachments.map(item=>item.id),quotes:quotesRef.current,resources:annotationDraft.read()};
+    return {text:composer.text,skills:skillDraftRef.current,ids:composer.attachments.map(item=>item.id),quotes:quotesRef.current,resources:annotationDraft.read()};
   }
   async function finishScreenshot(editor:ScreenshotEdit,annotations:PreviewImageAnnotation[],ax?:WindowAXNode[],approved?:ReturnType<typeof readCaptureDraft>){
     const current=()=>screenshotRef.current===editor&&screenshotCurrent(editor.scope);
@@ -1353,7 +1371,7 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
       setDraftNotice('');
       if(approved&&before){
         const otherIds=before.ids.filter(id=>id!==staged.id);
-        if(approved.text===before.text&&approved.quotes===before.quotes&&approved.resources===before.resources
+        if(approved.text===before.text&&approved.skills===before.skills&&approved.quotes===before.quotes&&approved.resources===before.resources
           &&approved.ids.length===otherIds.length&&approved.ids.every((id,i)=>id===otherIds[i]))latestSubmitDraft.current(editor);
         else setDraftNotice('截图已加入草稿。草稿有新编辑，请核对后发送。');
       }
@@ -1482,6 +1500,7 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
     }).finally(()=>{sending.current.delete(item);submitting.current=false;if(scopeCurrent())setPending([...pendingRef.current]);checkReceipts();});
   }
   function submit(){
+    if(composingRef.current)return;
     if(screenshotRef.current)return;
     if(quoteEditorRef.current){setDraftNotice('请先保存或取消引用批注，再发送。');return;}
     if(answerEditing){
@@ -1509,6 +1528,7 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
     submitDraft();
   }
   function submitDraft(capture?:ScreenshotEdit){
+    if(resolvingSkill.current){setDraftNotice('正在选中 Skill，请稍候发送。');return;}
     if(desktopDraft&&!scopeCurrent())return;
     const composer=composerRuntime.getState(),text=composer.text;
     const draftAttachments=composer.attachments;
@@ -1531,15 +1551,18 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
     if(!canSubmitMessage(submissionText,quotes,attachments,resourceReference,resourceReferences)){setDraftNotice('加入定时任务引用后内容过长，请缩短后发送。');return;}
     const input=prepareMessage(submissionText,protocolQuotes(quotes),undefined,()=>draftRequest.current,attachments,resourceReference,resourceReferences,selectedTask);
     if(schedule&&state.features?.scheduleReference)input.scheduleReference=schedule;
+    const skills=skillReferences(skillDraftRef.current);
+    if(skills.length>20){setDraftNotice('一条消息可选择最多 20 个 Skill，请移除多余项。');return;}
+    if(skills.length)input.skills=skills;
     if(new TextEncoder().encode(JSON.stringify(input)).length>96*1024){setDraftNotice('整条消息超过96KiB，请缩短引用或减少内容后发送；正文、引用和附件已保留。');return;}
     try{checkQuotes(quotes);}catch(error){setDraftNotice((error as Error).message);return;}
-    const snapshot=desktopDraft?{text,quotes:[...quotes],requestId:input.requestId,attachments:[...attachments],
+    const snapshot=desktopDraft?{text,skillDraft:skillDraftRef.current,quotes:[...quotes],requestId:input.requestId,attachments:[...attachments],
       taskReference:boundTask?undefined:taskReferenceRef.current,scheduleContext:schedule,resourceReference,resourceReferences,
       htmlMetadata:resourceState.htmlMetadata,imageAssets:resourceState.imageAssets,contextOrder:contextOrder.current.snapshot()}:undefined;
     if(boundTask){if(!scopedStale)submitScoped?.(input,key,snapshot);return;}
     submitting.current=true;
     const clearedRequestId=crypto.randomUUID();
-    const item:UnconfirmedInput={input,...(pause?{pauseId:pause.id}:{}),draft:snapshot?{snapshot,clearedRequestId}:{clearedRequestId,attachments:[...attachments],quotes:[...quotesRef.current],contextOrder:contextOrder.current.snapshot(),resources:{htmlMetadata:resourceState.htmlMetadata,imageAssets:resourceState.imageAssets}}};
+    const item:UnconfirmedInput={input,...(pause?{pauseId:pause.id}:{}),draft:snapshot?{snapshot,clearedRequestId}:{clearedRequestId,skillDraft:skillDraftRef.current,attachments:[...attachments],quotes:[...quotesRef.current],contextOrder:contextOrder.current.snapshot(),resources:{htmlMetadata:resourceState.htmlMetadata,imageAssets:resourceState.imageAssets}}};
     sending.current.add(item);
     if(item.pauseId)setMainControlPending(true);
     setDraftNotice('');
@@ -1752,7 +1775,7 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
       if(next.length>16000)return '草稿过长，缩短后可加入反馈引导。';
       // Release the modal focus trap within the same user gesture.
       flushSync(()=>{
-        if(next!==text)aui.composer().setText(next);
+        if(next!==text)setDraftText(next,skillDraftRef.current?.map(skill=>({...skill,offset:skill.offset+prefix.length})));
         setDraftNotice('');
         closeSettings();
       });
@@ -1774,7 +1797,7 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
     const next=text.includes(example)?text:text+separator+example;
     if(next.length>16000)return '草稿过长，缩短后可加入示例。';
     flushSync(()=>{
-      if(next!==text)aui.composer().setText(next);
+      if(next!==text)setDraftText(next,skillDraftRef.current);
       setDraftNotice('');
       revealInput?.();
     });
@@ -1851,7 +1874,10 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
     </Popover.Root>
     {queueContent}
     {answerEditing&&<div className="composer-answer-target"><span>回答：{answerEditing.item.questions?.[0]?.question??answerEditing.item.question}</span><button type="button" onClick={()=>closeAnswer()}>退出答复</button></div>}
+    <ComposerPrimitive.TriggerPopoverRoot>
     <ComposerPrimitive.Root className={'composer'+(blocked?' is-blocked':'')} onSubmit={event=>{event.preventDefault();submit();}}
+      onCompositionStartCapture={()=>{composingRef.current=true;setComposing(true);}}
+      onCompositionEndCapture={()=>{composingRef.current=false;setComposing(false);}}
       onDragOver={event=>{if(Array.from(event.dataTransfer.types).includes('Files')){event.preventDefault();event.dataTransfer.dropEffect=blocked||uploading||!state.features?.draftUpload||state.upgrade.phase!=='running'?'none':'copy';}}}
       onDrop={event=>{if(event.defaultPrevented)return;const files=Array.from(event.dataTransfer.files);if(files.length){event.preventDefault();void selectAttachments(files);}}}>
     {!answerEditing&&(scheduleContext||taskReference||quotes[0]||chipReferences.length>0||attachments.length>0||retryAttachments.length>0||uploading)&&<div className="composer-context">
@@ -1893,7 +1919,13 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
     {!answerEditing&&uploading&&pairedUpload&&draftAttachments.some(item=>item.file.size>8*1024*1024&&item.status.type==='running')&&
       <div className="composer-upload-actions"><button type="button" onClick={()=>attachmentOwner.cancelPairedUpload()}>取消上传</button></div>}
     {!answerEditing&&retryAttachments.length>0&&<div className="composer-upload-actions"><button type="button" disabled={uploading||blocked||state.upgrade.phase!=='running'} onClick={()=>void uploadFiles(retryAttachments.map(attachment=>attachmentOwner.retryFile(attachment)))}>重试上传</button><button type="button" disabled={uploading||blocked} onClick={()=>void discardUnconfirmed()}>不添加这些附件</button></div>}
-    <HomerComposerInput className="composer-input" aria-label={boundTask?'给事项发消息':'给荷马发消息'} placeholder={boundTask?'补充这项事项…':answerEditing?'回答上面的问题…':accountRequired?'请先连接账号':connected ? quotes.length ? "说说你对这段原文的要求…" : state.queueDispatch?.awaitingUser ? "发送消息，说明如何继续…" : "说说你想办的事…" : "连接恢复后继续发送，草稿会保留"} autoFocus={!boundTask} disabled={blocked} onFiles={(files,source)=>void(source==='drop'?selectAttachments(files):uploadFiles(files))} onPaste={answerEditing?event=>{if(event.clipboardData?.files.length){event.preventDefault();setDraftNotice('答复时不能添加附件，原普通草稿已保留。');}}:undefined}/>
+    <SkillDraftSources.Provider value={skillDraft}>
+    <HomerComposerInput ref={skillAnchor} skillEditor={skillEditor} skillPopover={skillPopover} onSkillsChange={onSkillsChange} className="composer-input" aria-label={boundTask?'给事项发消息':'给荷马发消息'} placeholder={boundTask?'补充这项事项…':answerEditing?'回答上面的问题…':accountRequired?'请先连接账号':connected ? quotes.length ? "说说你对这段原文的要求…" : state.queueDispatch?.awaitingUser ? "发送消息，说明如何继续…" : "说说你想办的事…" : "连接恢复后继续发送，草稿会保留"} autoFocus={!boundTask} disabled={blocked} onFiles={(files,source)=>void(source==='drop'?selectAttachments(files):uploadFiles(files))} onPaste={answerEditing?event=>{if(event.clipboardData?.files.length){event.preventDefault();setDraftNotice('答复时不能添加附件，原普通草稿已保留。');}}:undefined}/>
+    </SkillDraftSources.Provider>
+    {!blocked&&!answerEditing&&state.features?.composerSkills&&state.history&&<ComposerSkillPicker
+      key={state.history.readEpoch+':'+(state.composerSkillContext??'')} scope={{threadId:state.threadId,readEpoch:state.history.readEpoch}}
+      anchor={skillAnchor} popover={skillPopover} editorRef={skillEditor} composing={composing} onResolving={onResolvingSkill}
+      onFailure={()=>setDraftNotice('此 Skill 暂时无法选中，已保留输入文字。')}/>}
     <div className="composer-toolbar">
       {!answerEditing&&state.features?.draftUpload&&<><input ref={node=>{fileInput.current=node;if(node)node.oncancel=()=>pickerBusy(false);}} type="file" multiple hidden aria-label="选择附件" onChange={event=>{pickerBusy(false);void uploadFiles(Array.from(event.target.files??[]));}}/><button type="button" className="attach-button" aria-label="添加附件" title="添加附件" aria-busy={uploading} disabled={blocked||uploading||state.upgrade.phase!=='running'} onClick={()=>void selectAttachments()}><ComposerIcon name="paperclip"/></button></>}
       <div className="composer-actions">
@@ -1908,6 +1940,7 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
       </button>
     </div></div>
   </ComposerPrimitive.Root>
+  </ComposerPrimitive.TriggerPopoverRoot>
   {!boundTask&&<ExecutionUsage usage={state.usage?.execution} stale={!connected}/>}
   {pendingContinue&&(pendingContinue.resumeRejected
     ?<p className="draft-notice">{hasDraft?'当前草稿清空后，可恢复上一条未发送消息。':'上一条消息未发送。'}<button type="button" disabled={blocked||hasDraft}

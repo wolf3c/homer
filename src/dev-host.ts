@@ -294,6 +294,7 @@ async function receive(raw: unknown) {
       else if(m.method==='favorites.status')value=await bridge.favorites!.status(m.input);
       else if(m.method==='favorites.page')value=await bridge.favorites!.page(m.input);
       else if(m.method==='favorites.set')value=await bridge.favorites!.set(m.input);
+      else if(m.method==='composer.skills')value=await bridge.composerSkills!(m.input);
       else if(m.method==='schedules.read')value=await bridge.schedules!(m.input);
       else if(m.method==='history.page')value=await bridge.history!.page(m.input);
       else if(m.method==='history.process')value=await bridge.history!.process(m.input);

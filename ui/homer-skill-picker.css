@@ -1,0 +1,70 @@
+.composer-skill-picker {
+  position: fixed;
+  z-index: 32;
+  background: var(--surface, #fff);
+  box-shadow: 0 8px 24px #29282524;
+  border-radius: 14px;
+  padding: 6px;
+  color: var(--ink);
+}
+.composer-skill-picker[hidden] { display: none }
+.composer-skill-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 5px 9px 6px;
+  font-size: 13px;
+  font-weight: 650;
+}
+.composer-skill-heading span + span { font-size: 11px; font-weight: 400; color: var(--muted) }
+.composer-skill-rows {
+  position: relative;
+  max-height: min(240px, var(--skill-rows-height, 34svh));
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.composer-skill-row {
+  display: grid;
+  grid-template-columns: 32px minmax(0,1fr) minmax(0,max-content);
+  gap: 9px;
+  align-items: center;
+  text-align: left;
+  width: 100%;
+  min-height: 48px;
+  border-radius: 8px;
+  padding: 5px 8px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+}
+.composer-skill-row[data-highlighted], .composer-skill-row:hover { background: var(--soft) }
+.composer-skill-glyph {
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  background: var(--soft);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+}
+.composer-skill-detail { min-width: 0; display: flex; flex-direction: column }
+.composer-skill-detail strong { font-size: 13px; font-weight: 650; overflow-wrap: anywhere }
+.composer-skill-detail span, .composer-skill-source { font-size: 12px; line-height: 1.4; color: var(--muted) }
+.composer-skill-source { align-self: start; padding-top: 4px; font-size: 11px; max-width: 104px; overflow-wrap: anywhere }
+.composer-skill-status { color: var(--muted); font-size: 12px; margin: 6px 9px }
+.composer-skill-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 1px 6px;
+  border-radius: 6px;
+  font-size: .86em;
+  background: var(--soft);
+  overflow-wrap: anywhere;
+}
+.composer-skill-chip small { color: var(--muted); font-size: .82em }
+.composer-skill-chip svg { flex-shrink: 0 }
+@media (pointer: coarse) {
+  .composer-skill-heading span + span { display: none }
+}

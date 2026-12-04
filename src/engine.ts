@@ -104,6 +104,7 @@ export type EngineOptions = {
 export type EngineLike = {
   request?(method:string,params:any):Promise<any>;
   refreshCapabilities?(force?:boolean):Promise<void|{pending:boolean}>;
+  readonly composerSkillCatalog?:{cwd:string;data:unknown};
   readonly nativeBusy?:boolean;
   readonly turnActive?:boolean;
   readonly nativeInteractionPending?:boolean;
@@ -991,6 +992,7 @@ export class CodexEngine extends EventEmitter implements EngineLike {
       }
       return;
     }
+    if(m.method==='skills/changed'&&m.id===undefined)this.skillCatalog=undefined;
     const raw=m.params,p=this.projectRoot(raw);
     // The RPC acknowledgement is authoritative. Notifications can precede it;
     // hold them until the accepted turn ID and onStarted callback are bound.
@@ -1382,6 +1384,8 @@ export class CodexEngine extends EventEmitter implements EngineLike {
     }finally{if(this.preparation===operation)this.preparation=undefined;this.emitIdle();}
   }
   // Registry/credential changes may force resume; Skill-only writes use native reload.
+  private skillCatalog?:{cwd:string;data:unknown};
+  get composerSkillCatalog(){return this.skillCatalog;}
   async refreshCapabilities(force=true){
     if(this.active||this.compaction||this.preparation)throw Error('capability_engine_busy');
     if(this.closing||this.exited)throw Error('engine_closed');
@@ -1397,7 +1401,10 @@ export class CodexEngine extends EventEmitter implements EngineLike {
     // Native reload is useful even when a pinned per-thread configuration
     // subsequently requires resume. Never turn a Skill-only write into close().
     await this.prepared(operation,this.request('config/mcpServer/reload',undefined));
-    await this.prepared(operation,this.request('skills/list',{cwds:[this.options.cwd],forceReload:true}));
+    const cwd=this.options.cwd;
+    this.skillCatalog=undefined;
+    const skills=await this.prepared(operation,this.request('skills/list',{cwds:[cwd],forceReload:true}));
+    this.skillCatalog={cwd,data:skills?.data};
     if(this.options.nativeTools&&(force||version!==this.appliedVersion)){
       await this.prepared(operation,this.refreshBackground());
       if(this.nativeBusy||!this.resumable)return {pending:true};
@@ -1469,6 +1476,7 @@ export class CodexEngine extends EventEmitter implements EngineLike {
     return this.processClose??=this.closeProcessOwned().finally(()=>{this.processClose=undefined;});
   }
   private async closeProcessOwned(): Promise<boolean> {
+    this.skillCatalog=undefined;
     this.closing = true;
     if(this.backgroundTimer){clearTimeout(this.backgroundTimer);this.backgroundTimer=undefined;}
     this.fail(new Error("engine_closed"));

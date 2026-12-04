@@ -14,7 +14,7 @@ import { conversationInput, encodeConversationReferences, type ConversationHisto
 function withoutQuoteDisplay<T extends Pick<ConversationInput,'quote'|'quotes'>>(input:T){
  return {...input,...(input.quote?{quote:quoteContent(input.quote)}:{}),...(input.quotes?{quotes:input.quotes.map(quoteContent)}:{})};
 }
-function inputHash({scheduleReference:_reference,...input}:ConversationInput){return recursiveHash(withoutQuoteDisplay(input));}
+function inputHash({scheduleReference:_reference,skills,...input}:ConversationInput){return recursiveHash(withoutQuoteDisplay({...input,...(skills?.length?{skills}:{})}));}
 type InterruptTarget = {
   generationId: string;
   messageId: string;
@@ -162,7 +162,7 @@ export class MainInputs {
     message ??= this.history.inputs(row.threadId, [p.requestId]).get(p.requestId);
     if (!message) throw Error('queue_input_missing');
     const details = JSON.parse(row.detailsJson ?? '{}');
-    const input = conversationInput({ requestId: p.requestId, text: message.text,taskReference:message.taskReference,scheduleReference:message.scheduleReference,...(message.attachments?{attachments:message.attachments}:{}),...(message.resourceReference?{resourceReference:message.resourceReference}:{}),...(message.resourceReferences?{resourceReferences:message.resourceReferences}:{}), ...(message.quotes ? { quotes: message.quotes } : message.quote ? { quote: message.quote } : {}), ...(details.interactionId ? { interactionId: details.interactionId } : {}) });
+    const input = conversationInput({ requestId: p.requestId, text: message.text,skills:message.skills,taskReference:message.taskReference,scheduleReference:message.scheduleReference,...(message.attachments?{attachments:message.attachments}:{}),...(message.resourceReference?{resourceReference:message.resourceReference}:{}),...(message.resourceReferences?{resourceReferences:message.resourceReferences}:{}), ...(message.quotes ? { quotes: message.quotes } : message.quote ? { quote: message.quote } : {}), ...(details.interactionId ? { interactionId: details.interactionId } : {}) });
     return { origin:'user',messageId: row.id, seq: row.seq, revision: row.revision, inputRevision: p.inputRevision, input, replyId: row.replyId, source: p.source,editable:this.rowEditable(row),...(row.receiptState==='pending'?{preparation:this.preparation(input,p.source)}:{}), state: p.terminal ?? (row.receiptState === 'pending' ? 'queued' : ['offered', 'received'].includes(row.receiptState) ? 'processing' : row.receiptState === 'uncertain' ? 'uncertain' : 'failed'), ...(row.offeredTurnId ? { generationId: row.offeredTurnId } : {}), ...(p.interruptState ? { interruptState: p.interruptState, interruptTarget: p.interrupt } : {}) };
   }
   list(): QueuedInput[] {
@@ -425,6 +425,7 @@ export class MainInputs {
       this.scope(row,input);
       this.editable(row, input.expectedRevision);
       const previous=this.current(row).input;
+      if(updated.skills===undefined&&previous.skills)updated={...updated,skills:previous.skills};
       const sameQuotes=JSON.stringify(withoutQuoteDisplay(updated).quotes??withoutQuoteDisplay(updated).quote)===JSON.stringify(withoutQuoteDisplay(previous).quotes??withoutQuoteDisplay(previous).quote);
       if(sameQuotes){
         if(updated.quote&&previous.quote?.whole)updated.quote={...updated.quote,whole:true};

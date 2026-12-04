@@ -3,6 +3,7 @@ export const WEB_PROTOCOL = 2;
 export const CONVERSATION_VIEW = 5;
 // One mapping for the existing chat callers and the two transports.
 export const WEB_CHAT_POST:Readonly<Record<string,{op:string;status:number}>>={
+  '/api/composer/skills':{op:'composer.skills',status:200},
   '/api/preview/open':{op:'preview.open',status:200},
   '/api/favorites/status':{op:'favorites.status',status:200},'/api/favorites/page':{op:'favorites.page',status:200},
   '/api/favorites/set':{op:'favorites.set',status:200},
@@ -84,7 +85,8 @@ export type WebState = {
   // Current host observation only; never reconstruct it from legacy message text.
   modelFailure?:{messageId:string;code:'engine_quota_insufficient'|'engine_rate_limited'|'engine_authentication_failed'|'engine_account_status_unconfirmed'|'engine_model_unavailable'|'main_turn_failed';source?:'codex'|'website'};
   processNodes?: import('./main-process.js').ProcessNode[];
-  features?:{messageFavorites?:1;pairedFile?:1;pairedHtml?:1;pairedTransfer?:1;draftUpload?:boolean;taskOverview?:boolean;taskRecentOrder?:1;taskConversation?:1;taskArchive?:1|2;taskReference?:1;scheduleReference?:1;workerExecution?:1;workerEventCards?:1;queueDispatch?:1;queueSources?:1;nativeQuestionAnswers?:1;previewReferences?:1;previewReferenceCollections?:1|2};
+  composerSkillContext?:string;
+  features?:{composerSkills?:1;messageFavorites?:1;pairedFile?:1;pairedHtml?:1;pairedTransfer?:1;draftUpload?:boolean;taskOverview?:boolean;taskRecentOrder?:1;taskConversation?:1;taskArchive?:1|2;taskReference?:1;scheduleReference?:1;workerExecution?:1;workerEventCards?:1;queueDispatch?:1;queueSources?:1;nativeQuestionAnswers?:1;previewReferences?:1;previewReferenceCollections?:1|2};
   runningTaskIds?:string[];
   threadId: string; messages: import('./conversation-projection.js').DisplayMessage[]; isRunning: boolean; activeMessageId: string | null;
   queue?: (QueuedInput & Partial<import('./conversation-projection.js').DisplayQueueInput>)[];generation?:MainGeneration|null;
@@ -96,6 +98,7 @@ export type MessageFileBytes={filename:string;mime:string;bytes:Buffer;sourceLin
 export type PairedFileBytes=AttachmentBytes&{identity:'fixed'|'current';sourceLine?:string};
 export type AttachmentBytes={filename:string;mime:string;data:string;sha256?:string;hasOriginal?:boolean};
 export type WebBridge = {
+  composerSkills?(input:WebSendScope&{id?:string}):Promise<unknown>;
   openPreview?(input:unknown):Promise<unknown>;
   readPreviewOriginal?(input:unknown):MessageFileBytes|Promise<MessageFileBytes>;
   pairedTransfer?(owner:import('./paired-transfer.js').PairedTransferOwner,input:unknown):unknown|Promise<unknown>;

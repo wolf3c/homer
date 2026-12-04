@@ -12,7 +12,7 @@
   "dependencies": {
     "@annotorious/react": "3.9.5",
     "@assistant-ui/core": "0.3.30",
-    "@assistant-ui/react": "0.15.29",
+    "@assistant-ui/react": "0.15.30",
     "@assistant-ui/react-lexical": "0.2.19",
     "@assistant-ui/react-markdown": "0.14.23",
     "@base-ui/react": "1.8.0",

@@ -172,6 +172,8 @@
 
 桌面普通重启已在 `41a24f7` 的隔离 macOS App 中用真实 ChatGPT 验证原线程、原回执和不重放边界。旧首启轮退役合入 `4aa2612` 后，隔离 macOS 包 `a9ddfb0` 用真实 ChatGPT 验证首启零模型轮、只取消从未领取的旧输入、未知轮次不重放，以及普通排队消息沿原线程执行一次。见[重启验证](main-worker-chat-architecture.md#重启后原任务怎样继续)与[精简方案基线](homer-simplification-plan.md#1-从现状继续精简)。
 
+2026-12-04 [Composer Skill 选择](main-worker-chat-architecture.md#composer-skill-选择)进入隔离源码候选。真实 Composer 组件使用本地合成数据完成宽窄屏检查，固定 Codex 回环验证原路径输入及已有能力刷新回包。已接入工作区外多根发现、macOS 分根 Spotlight 查询及 Windows Search，合成目录和伪索引覆盖范围与回退。启用 Spotlight 后的实机命中、Windows 实机索引、真实模型、配对真机和安装版待验。
+
 [Homer 内置 Skill 随桌面版本更新](../30-tool-acquisition-requirements.md#homer-内置-skill-随桌面版本更新)已确定覆盖规则。程序启动时按精确清单从当前安装包替换或补回三个内置目录，用户 Skill 和启用／禁用配置继续保留。隔离源码候选的 569 项定向回归及 TypeScript 检查通过，固定 Codex 回环验证 Main／Worker 恢复原线程并读取新版正文。实际安装包、归档入口与原生升级待验。
 
 2026-11-25 [网页批注随附截图](preview-web-annotation-screenshot.md)已在独立源码候选通过复核，并在 `7b11798` 上通过 49 项宿主与媒体验证及 5 项 macOS Electron 专项。保存时自动截图，相同画面复用，模型按需读图。锁页修正后的组合验证及安装版待验。

@@ -47,7 +47,7 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
     child.send(message, error => { if (error) void notice("dev_ipc_send_failed；已提交请求执行结果不确定，不自动重放。"); });
     return true;
   };
-  const isWebMutation=item=>item.commit||!item.method.startsWith("history.")&&!["favorites.status","favorites.page","schedules.read","channel-state","taskOverview.progress", "taskOverview.list","taskOverview.detail", "taskOverview.summary", "taskOverview.origin","media.origin","media.read","media.file","media.transfer","media.transferClose","media.preview","preview.messageFile","preview.messageFileInfo"].includes(item.method);
+  const isWebMutation=item=>item.commit||!item.method.startsWith("history.")&&!["composer.skills","favorites.status","favorites.page","schedules.read","channel-state","taskOverview.progress", "taskOverview.list","taskOverview.detail", "taskOverview.summary", "taskOverview.origin","media.origin","media.read","media.file","media.transfer","media.transferClose","media.preview","preview.messageFile","preview.messageFileInfo"].includes(item.method);
   const hasWebMutation=()=>[...webRequests.values()].some(isWebMutation);
   const expireWebRequest=(id,error)=>{
     const request=webRequests.get(id);
@@ -64,7 +64,7 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
     if(method.startsWith('history.')&&webHistoryProtocol!==3)throw Error('history_protocol_required');
     // Only unsent reads may wait across a handoff. Mutations retain their exact
     // live context and fail visibly instead of running later in a new version.
-    if (method.startsWith("history.") || ["favorites.status","favorites.page","taskOverview.progress", "taskOverview.list", "taskOverview.detail", "taskOverview.summary", "taskOverview.origin", "media.origin", "media.preview"].includes(method)) {
+    if (method.startsWith("history.") || ["composer.skills","favorites.status","favorites.page","taskOverview.progress", "taskOverview.list", "taskOverview.detail", "taskOverview.summary", "taskOverview.origin", "media.origin", "media.preview"].includes(method)) {
       const deadline = Date.now() + 5000;
       while (phase !== "running" && !(desktop&&phase==='management'&&managementAllowed(method,request)) && !stopped && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 25));
     }
@@ -171,7 +171,7 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
         approvedSourceHash=hash;review=undefined;publish();return {approved:true};
       }}}:{}),
       getAssets: version => ({ uiDirectory: version ? uiBuilds.has(version) ? join(uiBuilds.get(version).directory, "dist/web") : undefined : join(uiCurrent.directory, "dist/web"), logoPath: join(current.directory, "assets/branding/odysseus-20261030/homer-odysseus-256.png") }),
-      bridge: {mainControl:input=>invokeWeb('main.control',input),pairedTransfer,closePairedTransfers,readPairedFile:input=>invokeWeb('media.file',input),schedules:input=>invokeWeb('schedules.read',input),
+      bridge: {mainControl:input=>invokeWeb('main.control',input),pairedTransfer,closePairedTransfers,readPairedFile:input=>invokeWeb('media.file',input),schedules:input=>invokeWeb('schedules.read',input),composerSkills:input=>invokeWeb('composer.skills',input),
         favorites:{status:input=>invokeWeb('favorites.status',input),page:input=>invokeWeb('favorites.page',input),set:input=>invokeWeb('favorites.set',input)},...(desktop?{
         openPreview:input=>invokeWeb('preview.open',input),
         messageFileInfo:(source,operation)=>invokeWeb(operation==='open'?'preview.openMessageFile':operation?'preview.revealMessageFile':'preview.messageFileInfo',source),

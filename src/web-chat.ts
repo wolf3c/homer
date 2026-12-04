@@ -8,6 +8,12 @@ export function createWebChat(bridge:WebBridge){
  const boundedRead=async<T,>(read:()=>Promise<T>)=>{if(reading>=4)throw Error('history_read_busy');reading++;try{return await read();}finally{reading--;}};
  const id=(value:unknown)=>typeof value==='string'&&/^[\w:-]{1,100}$/.test(value);
  return async(op:string,input:any={}):Promise<unknown>=>{
+  if(op==='composer.skills'){
+   if(!bridge.composerSkills)throw Error('skill_candidates_unavailable');
+   if(!id(input?.threadId)||!id(input.readEpoch)||input.id!==undefined&&!/^[a-f0-9]{64}$/.test(input.id)||
+      Object.keys(input).some(key=>!['threadId','readEpoch','id'].includes(key)))throw Error('skill_candidates_invalid');
+   return boundedRead(()=>bridge.composerSkills!(input));
+  }
   if(op==='preview.open'){if(!bridge.openPreview)throw Error('preview_unavailable');return bridge.openPreview(input);}
   if(['messages.submit','messages.edit','messages.interrupt','main.control'].includes(op)&&Buffer.byteLength(JSON.stringify(input))>96*1024)throw Error('request_too_large');
   if(op.startsWith('favorites.')){

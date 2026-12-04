@@ -3,8 +3,10 @@ import { useAuiState } from '@assistant-ui/react';
 import { LexicalComposerInput, type LexicalComposerInputProps } from '@assistant-ui/react-lexical';
 import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext';
 import { mergeRegister } from '@lexical/utils';
-import { $addUpdateTag, $getRoot, $getSelection, COMMAND_PRIORITY_CRITICAL, DROP_COMMAND, KEY_DOWN_COMMAND, PASTE_COMMAND, SKIP_SCROLL_INTO_VIEW_TAG } from 'lexical';
+import { $addUpdateTag, $getRoot, $getSelection, $isRangeSelection, COMMAND_PRIORITY_CRITICAL, DROP_COMMAND, KEY_DOWN_COMMAND, PASTE_COMMAND, SKIP_SCROLL_INTO_VIEW_TAG, type LexicalEditor } from 'lexical';
 import { mobileView } from './web-connection-client';
+import {SkillChip,SkillDraftPlugin,skillFormatter} from './homer-skill-picker';
+import type {DraftSkill} from './conversation-client';
 import './homer-composer-input.css';
 
 // The thread owns this callback; the mounted Lexical editor supplies focus.
@@ -41,6 +43,9 @@ function HomerFocusPlugin() {
 export type HomerComposerInputProps = Omit<LexicalComposerInputProps,
   'children' | 'onKeyDown' | 'onPaste' | 'onDrop' | 'submitMode' | 'formatter' | 'directivePluginProps' | 'directiveChip'> & {
   disabled?: boolean;
+  skillEditor?:RefObject<LexicalEditor|null>;
+  skillPopover?:RefObject<HTMLElement|null>;
+  onSkillsChange?:(skills:DraftSkill[]|undefined)=>void;
   /** Native events run before Lexical. preventDefault() consumes the event. */
   onKeyDown?: (event: KeyboardEvent) => void;
   onPaste?: (event: ClipboardEvent) => void;
@@ -48,7 +53,7 @@ export type HomerComposerInputProps = Omit<LexicalComposerInputProps,
   onFiles?: (files: File[],source:'paste'|'drop') => void;
 };
 
-function HomerInputPlugin({ disabled = false, onKeyDown, onPaste, onDrop, onFiles }: HomerComposerInputProps) {
+function HomerInputPlugin({ disabled = false, onKeyDown, onPaste, onDrop, onFiles, skillPopover }: HomerComposerInputProps) {
   const [editor] = useLexicalComposerContext();
   const runtimeDisabled = useAuiState(s => !!(s.thread.isDisabled || s.composer.dictation?.inputDisabled));
   const blocked = disabled || runtimeDisabled;
@@ -60,6 +65,21 @@ function HomerInputPlugin({ disabled = false, onKeyDown, onPaste, onDrop, onFile
       if (editor.isComposing() || event.isComposing || event.keyCode === 229) return false;
       onKeyDown?.(event);
       if (event.defaultPrevented) return true;
+      const popup=skillPopover?.current;
+      if(popup&&!popup.hidden&&!event.shiftKey&&
+        !event.metaKey&&!event.altKey&&!event.ctrlKey){
+        const hasOption=!!popup.querySelector('[role=option]');
+        if(event.key==='Tab'&&!hasOption)return true;
+        if(event.key==='Enter'){
+          if(hasOption)return false;
+          const selection=$getSelection();
+          if(mobileView&&$isRangeSelection(selection)){
+            event.preventDefault();
+            selection.insertParagraph();
+            return true;
+          }
+        }
+      }
       if (!mobileView && event.key === 'Enter' && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
         const form = editor.getRootElement()?.closest('form');
         if (form) {
@@ -77,6 +97,11 @@ function HomerInputPlugin({ disabled = false, onKeyDown, onPaste, onDrop, onFile
       if (event.defaultPrevented) return true;
       const files = Array.from(event.clipboardData?.files ?? []);
       if (files.length && onFiles) { event.preventDefault(); const text=event.clipboardData?.getData('text/plain');if(text)$getSelection()?.insertRawText(text);onFiles(files,'paste'); return true; }
+      if(event.clipboardData?.types.includes('text/plain')){
+        event.preventDefault();
+        $getSelection()?.insertRawText(event.clipboardData.getData('text/plain'));
+        return true;
+      }
       return false;
     }, COMMAND_PRIORITY_CRITICAL),
     editor.registerCommand(DROP_COMMAND, event => {
@@ -87,7 +112,7 @@ function HomerInputPlugin({ disabled = false, onKeyDown, onPaste, onDrop, onFile
       if (files.length && onFiles) { event.preventDefault(); onFiles(files,'drop'); return true; }
       return false;
     }, COMMAND_PRIORITY_CRITICAL),
-  ), [editor, blocked, onKeyDown, onPaste, onDrop, onFiles]);
+  ), [editor, blocked, onKeyDown, onPaste, onDrop, onFiles, skillPopover]);
   return null;
 }
 
@@ -99,8 +124,8 @@ function HomerInputPlugin({ disabled = false, onKeyDown, onPaste, onDrop, onFile
  * Desktop Enter requests the containing form. Mobile Enter and Shift+Enter insert a line break.
  */
 export const HomerComposerInput = forwardRef<HTMLDivElement, HomerComposerInputProps>(
-  function HomerComposerInput({ disabled = false, onKeyDown, onPaste, onDrop, onFiles, className, onDragOver, ...props }, ref) {
-    return <LexicalComposerInput {...props} ref={ref} submitMode="none"
+  function HomerComposerInput({ disabled = false, onKeyDown, onPaste, onDrop, onFiles, className, onDragOver, skillEditor, skillPopover, onSkillsChange, ...props }, ref) {
+    return <LexicalComposerInput {...props} ref={ref} submitMode="none" formatter={skillFormatter} directiveChip={SkillChip}
       className={['homer-composer-input', className].filter(Boolean).join(' ')}
       aria-disabled={disabled || undefined}
       onDragOver={event => {
@@ -108,7 +133,8 @@ export const HomerComposerInput = forwardRef<HTMLDivElement, HomerComposerInputP
         if (onFiles && Array.from(event.dataTransfer.types).includes('Files')) event.preventDefault();
       }}>
       <HomerFocusPlugin />
-      <HomerInputPlugin disabled={disabled} onKeyDown={onKeyDown} onPaste={onPaste} onDrop={onDrop} onFiles={onFiles} />
+      {skillEditor&&onSkillsChange&&<SkillDraftPlugin editorRef={skillEditor} onChange={onSkillsChange}/>}
+      <HomerInputPlugin skillPopover={skillPopover} disabled={disabled} onKeyDown={onKeyDown} onPaste={onPaste} onDrop={onDrop} onFiles={onFiles} />
     </LexicalComposerInput>;
   },
 );

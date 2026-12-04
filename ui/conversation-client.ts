@@ -1,3 +1,6 @@
+import type {ComposerSkillChoice} from '../src/composer-skills.js';
+
+export type DraftSkill=ComposerSkillChoice&{offset:number};
 import {resourceHasComment,referencesOf,type ResourceReference} from '../src/preview-reference.js';
 import {scheduleMessageText,scheduleMessageBody,type ScheduleReference} from '../src/schedule-reference.js';
 import {quoteContent} from '../src/message-quote.js';
@@ -11,7 +14,7 @@ export function draftQuotes(value: { quote?: MessageQuote; quotes?: AnnotatedQuo
 }
 export type ScheduleContext=ScheduleReference;
 export {scheduleMessageText};
-export type ComposerDraft = { taskReference?:TaskReference; scheduleContext?:ScheduleContext; text: string; quotes: AnnotatedQuote[]; resourceReference?:ResourceReference; resourceReferences?:ResourceReference[]; requestId?:string; attachments?:import('../src/media-store.js').MediaView[] };
+export type ComposerDraft = { skillDraft?:DraftSkill[]; taskReference?:TaskReference; scheduleContext?:ScheduleContext; text: string; quotes: AnnotatedQuote[]; resourceReference?:ResourceReference; resourceReferences?:ResourceReference[]; requestId?:string; attachments?:import('../src/media-store.js').MediaView[] };
 export type QuoteDraft=AnnotatedQuote&{draftId:string};
 export function quoteDrafts(quotes:readonly AnnotatedQuote[],newId:()=>string):QuoteDraft[]{
  const used=new Set<string>();return quotes.map(q=>{let id=(q as QuoteDraft).draftId;if(typeof id!=='string'||!id||used.has(id))id=newId();used.add(id);return {...q,draftId:id};});
@@ -28,20 +31,23 @@ export type PendingDraftSnapshot=ComposerDraft & Pick<import('./annotation-draft
 export type UnconfirmedInput={input:ConversationInput;taskScope?:string;answerRevision?:string;pauseId?:string;rejected?:true;resumeRejected?:true;target?:{messageId:string;generationId:string};draft?:{
   clearedRequestId:string;
 } & ({snapshot:PendingDraftSnapshot} | {
-  snapshot?:undefined;attachments:NonNullable<ComposerDraft['attachments']>;quotes:QuoteDraft[];contextOrder:string[];
+  snapshot?:undefined;skillDraft?:DraftSkill[];attachments:NonNullable<ComposerDraft['attachments']>;quotes:QuoteDraft[];contextOrder:string[];
   resources:Pick<PendingDraftSnapshot,'htmlMetadata'|'imageAssets'>;
 })};
 export function unconfirmedInputs(items:readonly UnconfirmedInput[],accepted:readonly (string|{role:string;requestId?:string|null})[]):UnconfirmedInput[]{
   const ids=new Set(accepted.flatMap(item=>typeof item==='string'?[item]:item.role==='user'&&item.requestId?[item.requestId]:[]));
   return items.filter(item=>!ids.has(item.input.requestId));
 }
-export function restoreComposerDraft(draft: { taskReference?:TaskReference; scheduleContext?:ScheduleContext; text: string; quote?: MessageQuote; quotes?: AnnotatedQuote[];resourceReference?:ResourceReference; resourceReferences?:ResourceReference[];requestId?:string;attachments?:ComposerDraft['attachments'] } | undefined, pending: ConversationInput | undefined, accepted: boolean): ComposerDraft | undefined {
-  const current = draft ? { text: draft.text, quotes: draftQuotes(draft),...(draft.taskReference?{taskReference:draft.taskReference}:{}),...(draft.scheduleContext?{scheduleContext:draft.scheduleContext}:{}),...(draft.resourceReference?{resourceReference:draft.resourceReference}:{}),...(draft.resourceReferences?{resourceReferences:draft.resourceReferences}:{}),...(draft.requestId?{requestId:draft.requestId}:{}),...(draft.attachments?.length?{attachments:draft.attachments}:{}) } : undefined;
+export function restoreComposerDraft(draft: { skillDraft?:DraftSkill[];taskReference?:TaskReference; scheduleContext?:ScheduleContext; text: string; quote?: MessageQuote; quotes?: AnnotatedQuote[];resourceReference?:ResourceReference; resourceReferences?:ResourceReference[];requestId?:string;attachments?:ComposerDraft['attachments'] } | undefined, pending: ConversationInput | undefined, accepted: boolean): ComposerDraft | undefined {
+  const current = draft ? { text: draft.text, quotes: draftQuotes(draft),...(draft.skillDraft?.length?{skillDraft:draft.skillDraft}:{}),...(draft.taskReference?{taskReference:draft.taskReference}:{}),...(draft.scheduleContext?{scheduleContext:draft.scheduleContext}:{}),...(draft.resourceReference?{resourceReference:draft.resourceReference}:{}),...(draft.resourceReferences?{resourceReferences:draft.resourceReferences}:{}),...(draft.requestId?{requestId:draft.requestId}:{}),...(draft.attachments?.length?{attachments:draft.attachments}:{}) } : undefined;
   if (!pending) return current;
   const previous = { ...scheduleDraft(pending), quotes: draftQuotes(pending),...(pending.taskReference?{taskReference:pending.taskReference}:{}),...(pending.resourceReference?{resourceReference:pending.resourceReference}:{}),...(pending.resourceReferences?{resourceReferences:pending.resourceReferences}:{}) };
-  const same = current && (!current.requestId||current.requestId===pending.requestId)&&JSON.stringify(current.taskReference)===JSON.stringify(pending.taskReference)&&JSON.stringify(current.resourceReference)===JSON.stringify(pending.resourceReference)&&JSON.stringify(current.resourceReferences)===JSON.stringify(pending.resourceReferences)&& scheduleMessageText(current.text,current.scheduleContext) === pending.text && JSON.stringify(current.attachments?.map(({assetId,revision})=>({assetId,revision}))??[])===JSON.stringify(pending.attachments??[])&&sameQuoteContent(current.quotes,previous.quotes);
+  const same = current && (!current.requestId||current.requestId===pending.requestId)&&JSON.stringify(current.taskReference)===JSON.stringify(pending.taskReference)&&JSON.stringify(current.resourceReference)===JSON.stringify(pending.resourceReference)&&JSON.stringify(current.resourceReferences)===JSON.stringify(pending.resourceReferences)&& scheduleMessageText(current.text,current.scheduleContext) === pending.text && JSON.stringify(current.attachments?.map(({assetId,revision})=>({assetId,revision}))??[])===JSON.stringify(pending.attachments??[])&&sameQuoteContent(current.quotes,previous.quotes)&&JSON.stringify(skillReferences(current.skillDraft))===JSON.stringify(pending.skills??[]);
   if (accepted) return same ? undefined : current;
   return current ?? previous;
+}
+export function skillReferences(skills:readonly DraftSkill[]|undefined){
+  return [...new Map(skills?.map(({name,path})=>[JSON.stringify([name,path]),{name,path}])).values()];
 }
 function scheduleDraft(input:ConversationInput){
   const body=scheduleMessageBody(input.text,input.scheduleReference);

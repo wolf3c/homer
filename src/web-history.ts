@@ -1,3 +1,4 @@
+import {isAbsolute} from "node:path";
 import {CONVERSATION_MESSAGE_TASKS_SCHEMA,inheritRequestTaskRelations,recordConversationDelivery,replaceConversationReferences} from './conversation-message-tasks.js';
 import { createHash, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
@@ -18,8 +19,10 @@ function quotePosition(value:unknown,text:string):MessageQuote['position']{
 }
 export type AnnotatedQuote = MessageQuote & { annotation: string };
 export type TaskReference = {taskId:string;version:number;title:string};
-export type ConversationInput = { requestId: string; text: string; taskReference?:TaskReference; scheduleReference?:ScheduleReference; quote?: MessageQuote; quotes?: AnnotatedQuote[]; resourceReference?:ResourceReference; resourceReferences?:ResourceReference[]; interactionId?: string; questionAnswers?: Record<string,string[]>; attachments?: AttachmentRef[] };
+export type SkillReference = {name:string;path:string};
+export type ConversationInput = { skills?:SkillReference[]; requestId: string; text: string; taskReference?:TaskReference; scheduleReference?:ScheduleReference; quote?: MessageQuote; quotes?: AnnotatedQuote[]; resourceReference?:ResourceReference; resourceReferences?:ResourceReference[]; interactionId?: string; questionAnswers?: Record<string,string[]>; attachments?: AttachmentRef[] };
 export type ConversationMessage = {
+  skills?:SkillReference[];
   id: string; threadId: string; requestId: string | null;
   role: "user" | "assistant"; text: string;
   status: "queued" | "processing" | "cancelled" | "running" | "completed" | "interrupted" | "failed";
@@ -42,12 +45,13 @@ type AssistantMessage = {
   threadId: string; requestId?: string | null; text: string; attachments?: readonly AttachmentRef[];
   taskId?: string | null; taskVersion?: number | null; operationKey: string;
 };
-type ConversationReferences = Pick<ConversationInput,'quote'|'quotes'|'resourceReference'|'resourceReferences'|'taskReference'>;
+type ConversationReferences = Pick<ConversationInput,'quote'|'quotes'|'resourceReference'|'resourceReferences'|'taskReference'|'skills'>;
 type Row = Omit<ConversationMessage, keyof ConversationReferences|'scheduleReference'> & { quote: string | null; scheduleReferenceJson:string|null };
 // Preserve the legacy single-owner JSON bytes; only mixed inputs use both keys.
 export function encodeConversationReferences(input: ConversationReferences): string | null {
   const resources = input.resourceReferences ? { resourceReferences: input.resourceReferences } : input.resourceReference ? { resourceReference: input.resourceReference } : undefined;
   const messages = input.quotes ? { quotes: input.quotes } : input.quote ? { quote: input.quote } : {};
+  if(input.skills?.length)return JSON.stringify({...resources,...messages,taskReference:input.taskReference,skills:input.skills});
   if(input.taskReference)return JSON.stringify({...resources,...messages,taskReference:input.taskReference});
   return resources ? JSON.stringify({ ...resources, ...messages }) : input.quotes ? JSON.stringify(input.quotes) : input.quote ? JSON.stringify(input.quote) : null;
 }
@@ -55,15 +59,17 @@ export function decodeConversationReferences(json: string | null): ConversationR
   const value: unknown = json ? JSON.parse(json) : undefined;
   if (Array.isArray(value)) return { quotes: value as AnnotatedQuote[] };
   if (!value || typeof value !== 'object') return {};
-  if ('resourceReferences' in value || 'resourceReference' in value || 'taskReference' in value) return {
+  if ('resourceReferences' in value || 'resourceReference' in value || 'taskReference' in value || 'skills' in value) return {
+    ...('skills' in value ? {skills:parseSkillReferences(value.skills)} : {}),
     ...('taskReference' in value ? {taskReference:parseTaskReference(value.taskReference)} : {}),
     ...('resourceReferences' in value ? { resourceReferences: parseResourceReferences(value.resourceReferences) } : 'resourceReference' in value ? { resourceReference: parseResourceReference(value.resourceReference) } : {}),
     ...('quotes' in value ? { quotes: value.quotes as AnnotatedQuote[] } : 'quote' in value ? { quote: value.quote as MessageQuote } : {}),
   };
   return { quote: value as MessageQuote };
 }
-const parse = ({ quote, scheduleReferenceJson, ...row }: Row): ConversationMessage => {
-  const message={...row,...decodeConversationReferences(quote)};
+const parse = ({ quote, scheduleReferenceJson, ...row }: Row, includeSkills=false): ConversationMessage => {
+  const {skills,...references}=decodeConversationReferences(quote);
+  const message={...row,...references,...(includeSkills&&skills?.length?{skills}:{})};
   if(row.role==='user'&&scheduleReferenceJson)try{
     const scheduleReference=parseScheduleReference(JSON.parse(scheduleReferenceJson));
     if(scheduleMessageBody(row.text,scheduleReference)!==undefined)return {...message,scheduleReference};
@@ -83,9 +89,23 @@ function parseScheduleReference(value:unknown):ScheduleReference{
     throw Error('invalid_schedule_reference');
   return {scheduleId:ref.scheduleId,label:ref.label};
 }
+function parseSkillReferences(value:unknown):SkillReference[]{
+  if(!Array.isArray(value)||value.length>20)throw Error('invalid_skill_references');
+  const refs=new Map<string,SkillReference>();
+  for(const item of value){
+    if(!item||typeof item.name!=='string'||!item.name.trim()||item.name.length>256||
+      typeof item.path!=='string'||item.path.length>4096||!isAbsolute(item.path)||/\0/.test(item.path))
+      throw Error('invalid_skill_references');
+    const ref={name:item.name,path:item.path};
+    refs.set(JSON.stringify(ref),ref);
+  }
+  return [...refs.values()];
+}
 export function conversationInput(value: unknown): ConversationInput {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("invalid_message");
   const input = value as ConversationInput;
+  const skills=input.skills===undefined?undefined:parseSkillReferences(input.skills);
+  if(skills?.length&&(input.interactionId!==undefined||input.questionAnswers!==undefined))throw Error('interaction_response_kind');
   const taskReference=input.taskReference===undefined?undefined:parseTaskReference(input.taskReference);
   const scheduleReference=input.scheduleReference===undefined?undefined:parseScheduleReference(input.scheduleReference);
   if(scheduleReference&&(input.interactionId!==undefined||input.questionAnswers!==undefined||typeof input.text!=='string'||scheduleMessageBody(input.text,scheduleReference)===undefined))
@@ -121,7 +141,7 @@ export function conversationInput(value: unknown): ConversationInput {
       Object.entries(answers).some(([id,list])=>!id.trim()||id.length>200||!Array.isArray(list)||!list.length||list.length>16||list.some(value=>typeof value!=='string'||!value.trim()||value.length>16000))||JSON.stringify(answers).length>64000)throw Error('interaction_answer_scope');
     questionAnswers=Object.fromEntries(Object.entries(answers).sort(([a],[b])=>a<b?-1:a>b?1:0).map(([id,list])=>[id,[...list]]));
   }
-  return { requestId: input.requestId, text: input.text,...(scheduleReference?{scheduleReference}:{}),...(taskReference?{taskReference}:{}),...(resourceReference?{resourceReference}:{}),...(resourceReferences?{resourceReferences}:{}),
+  return { requestId: input.requestId, text: input.text,...(skills?{skills}:{}),...(scheduleReference?{scheduleReference}:{}),...(taskReference?{taskReference}:{}),...(resourceReference?{resourceReference}:{}),...(resourceReferences?{resourceReferences}:{}),
     ...(input.quote ? { quote: { messageId: input.quote.messageId, text: input.quote.text,...(input.quote.whole?{whole:input.quote.whole}:{}),...(input.quote.itemIds?{itemIds:[...input.quote.itemIds]}:{}),...(input.quote.position!==undefined?{position:quotePosition(input.quote.position,input.quote.text)}:{}) } } : {}),
     ...(quotes?.length ? { quotes } : {}), ...(attachments?.length?{attachments}:{}), ...(input.interactionId ? { interactionId: input.interactionId } : {}),...(questionAnswers?{questionAnswers}:{}) };
 }
@@ -165,7 +185,7 @@ export class ConversationHistory {
         WHERE m.threadId=? AND m.requestId IN (${ids.map(() => '?').join(',')}) AND m.role='user'
         ORDER BY m.createdAt,m.rowid`).all(threadId, ...ids) as unknown as (Row & {refsJson:string|null})[];
       for (const {refsJson, ...row} of rows) if (!result.has(row.requestId!))
-        result.set(row.requestId!, {...parse(row), ...(refsJson ? {attachments:JSON.parse(refsJson)} : {})});
+        result.set(row.requestId!, {...parse(row,true), ...(refsJson ? {attachments:JSON.parse(refsJson)} : {})});
     }
     return result;
   }
@@ -305,7 +325,7 @@ export class ConversationHistory {
   accept(threadId: string, value: ConversationInput, options: AcceptOptions = {}) {
     const input = conversationInput(value);
     if (options.source !== undefined && !/^[a-z][a-z0-9_:-]{1,100}$/.test(options.source)) throw new Error("invalid_input_source");
-    const hash = createHash("sha256").update(JSON.stringify([input.text, input.quotes ? { quotes: input.quotes.map(quoteContent) } : input.quote ? quoteContent(input.quote) : null, input.interactionId ?? null, ...(options.source ? [options.source] : []),...(options.optionId?[{optionId:options.optionId}]:[]),...(input.attachments? [{attachments:input.attachments}]:[]),...(input.questionAnswers?[{questionAnswers:input.questionAnswers}]:[]),...(input.resourceReference?[{resourceReference:input.resourceReference}]:[]),...(input.resourceReferences?[{resourceReferences:input.resourceReferences}]:[]),...(input.taskReference?[{taskReference:input.taskReference}]:[])])).digest("hex");
+    const hash = createHash("sha256").update(JSON.stringify([input.text, input.quotes ? { quotes: input.quotes.map(quoteContent) } : input.quote ? quoteContent(input.quote) : null, input.interactionId ?? null, ...(options.source ? [options.source] : []),...(options.optionId?[{optionId:options.optionId}]:[]),...(input.attachments? [{attachments:input.attachments}]:[]),...(input.questionAnswers?[{questionAnswers:input.questionAnswers}]:[]),...(input.resourceReference?[{resourceReference:input.resourceReference}]:[]),...(input.resourceReferences?[{resourceReferences:input.resourceReferences}]:[]),...(input.taskReference?[{taskReference:input.taskReference}]:[]),...(input.skills?.length?[{skills:input.skills}]:[])])).digest("hex");
     const persist = (receipt: ConversationReceipt) => {
       const result: unknown = options.persist?.(receipt);
       if (result && typeof (result as PromiseLike<unknown>).then === "function") throw new Error("accept_hook_must_be_synchronous");

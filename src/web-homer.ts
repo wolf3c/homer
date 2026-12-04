@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import {backfillConversationTaskRoots,refillQuestionMembershipEdges,taskMembershipEdges} from './conversation-message-tasks.js';
 import type {WebInteraction,WebState,WebSendScope} from './web-contract.js';
 import {projectAuthorization} from './main-native-approvals.js';
@@ -789,7 +790,8 @@ export function homerWebBridge(app: Homer,{draftUpload=true}:{draftUpload?:boole
           if(receipt)activity.finalText=app.liveReceiptText(receipt);
         }
         return {...current,threadId,messages:recent.messages,queue:queue.items,artifacts,inactiveInteractions,work:[],interactions,elicitationInteractions,elicitationReceipt,conversationView:CONVERSATION_VIEW,acceptedRequestIds:[],processNodes:[],taskOverviewRevision:pageReader().taskOverviewRevision,
-        favoriteVisibilityRevision:pageReader().favoriteVisibilityRevision,queueDispatch:app.inputs.dispatchSummary(),runningTaskIds:app.runningTaskIds?.(),features:{messageFavorites:1,pairedFile:1,pairedHtml:1,pairedTransfer:1,draftUpload,taskOverview:true,taskRecentOrder:1,taskConversation:1,taskArchive:2,taskReference:1,scheduleReference:1,workerEventCards:1,queueDispatch:1,queueSources:1,nativeQuestionAnswers:1,previewReferences:1,previewReferenceCollections:2},upgrade:{phase:'running'},
+        composerSkillContext:createHash('sha256').update(app.store.meta('mainWorkingDirectory')??'').digest('hex'),
+        favoriteVisibilityRevision:pageReader().favoriteVisibilityRevision,queueDispatch:app.inputs.dispatchSummary(),runningTaskIds:app.runningTaskIds?.(),features:{composerSkills:1,messageFavorites:1,pairedFile:1,pairedHtml:1,pairedTransfer:1,draftUpload,taskOverview:true,taskRecentOrder:1,taskConversation:1,taskArchive:2,taskReference:1,scheduleReference:1,workerEventCards:1,queueDispatch:1,queueSources:1,nativeQuestionAnswers:1,previewReferences:1,previewReferenceCollections:2},upgrade:{phase:'running'},
         history:{protocol:3,readEpoch:app.webReadEpoch,page:pageInfo,moreQueue:queue.after,moreInteractions:pending.after}};
         };
         return app.receptionTimings?app.receptionTimings.measure('state_history',build):build();
@@ -851,6 +853,11 @@ export function homerWebBridge(app: Homer,{draftUpload=true}:{draftUpload?:boole
     },
     readPreviewOriginal:input=>app.readPreviewOriginal(input),
     media:{read:async input=>app.readAttachment(input),origin,reveal:input=>revealAttachmentFile(app.revealAttachment(input)),...(draftUpload?{upload:(input:import('./web-upload.js').WebUpload)=>app.uploadAttachment(input),discard:async(input:unknown)=>app.discardAttachment(input),selectLocal:async(input:unknown)=>app.selectLocalAttachments(input),useLocalAnnotationImage:async(input:unknown)=>app.useLocalAnnotationImage(input),previewDraft:async(input:unknown,desktop?:boolean)=>app.readDraftImage(input,desktop),checkDraft:async(input:unknown)=>app.checkDraftAttachment(input)}:{})},
+    composerSkills:async input=>{
+      epoch(input.readEpoch);
+      if(input.threadId!==app.store.meta('mainThread'))throw Error('queue_thread_conflict');
+      return app.composerSkillCandidates(input.id);
+    },
     mainControl:async input=>app.controlMain(input),
     submit: async (input,scope) => {
       if(scope){epoch(scope.readEpoch);if(scope.threadId!==app.store.meta('mainThread'))throw Error('queue_thread_conflict');}

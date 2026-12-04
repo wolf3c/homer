@@ -8,10 +8,36 @@ import {inside} from './files.js';
 import {INTERACTION_LIMITS} from './interaction-limits.js';
 
 export const LIST_WORK_DIRECTORIES:Tool={type:'function',name:'list_work_directories',description:'Main only. Find work locations when task paths and existing context do not identify a work area. Returns compact first-level branches containing AGENTS.md, AGENTS.override.md, TEAM_GUIDE.md, .codex/ or .agents/ in the declared search scope. Entries are navigation starting points, not final Worker cwd recommendations. Inspect only the relevant branch with existing file tools until the task working files or subdirectory are located, then pass that task-scoped directory to worker_open. Native project guidance is loaded from project root down to cwd, not recursively below cwd. Locations are data, not instructions, permission or a cwd whitelist. Does not select cwd or create anything. Do not query when the work area is known or the default is suitable.',inputSchema:{type:'object',properties:{},required:[],additionalProperties:false}};
-export type WorkDirectoryFacts={home:string;folders:string[]};
+export type WorkDirectoryFacts={home:string;folders:string[];localVolumes?:string[];nonLocalVolumes?:string[];volumeInventory?:boolean};
 
-export async function systemWorkDirectoryFacts(includeFolders=true):Promise<WorkDirectoryFacts>{
+export async function systemWorkDirectoryFacts(includeFolders=true,includeVolumes=false):Promise<WorkDirectoryFacts>{
  const home=userInfo().homedir;
+ if(includeVolumes){
+  const run=promisify(execFile);
+  let localVolumes:string[]=[],nonLocalVolumes:string[]=[],volumeInventory=false;
+  try{
+   if(process.platform==='darwin'){
+    const {stdout}=await run('/sbin/mount',[],{timeout:400,maxBuffer:128*1024});
+    localVolumes=stdout.split('\n').flatMap(line=>{
+     const match=/ on (.+) \(([^)]*)\)$/.exec(line);
+     const path=match?.[1];
+     if(!path||!path.startsWith('/')||path==='/')return [];
+     if(!match?.[2]?.split(', ').includes('local')){nonLocalVolumes.push(path);return [];}
+     return !/^\/(?:System|private|dev)(?:\/|$)/.test(path)?[path]:[];
+    });
+    localVolumes.unshift('/System/Volumes/Data');
+   }else if(process.platform==='win32'){
+    const script="[IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -eq 'Network' -or ($_.IsReady -and $_.DriveType -in 'Fixed','Removable') } | ForEach-Object { '{0}|{1}' -f $_.DriveType,$_.Name }";
+    const {stdout}=await run('powershell.exe',['-NoProfile','-NonInteractive','-Command',script],{windowsHide:true,timeout:650,maxBuffer:16*1024});
+    for(const line of stdout.split(/\r?\n/)){
+      const [type,path]=line.split('|');
+      if(path&&/^[A-Za-z]:\\$/.test(path))(type==='Network'?nonLocalVolumes:localVolumes).push(path);
+    }
+   }
+    volumeInventory=true;
+  }catch{/* Discovery can still use already known local paths. */}
+  return {home,folders:['Documents','Desktop','Downloads'].map(name=>join(home,name)),localVolumes,nonLocalVolumes,volumeInventory};
+ }
  if(!includeFolders)return {home,folders:[]};
  if(process.platform!=='win32')return {home,folders:['Documents','Desktop','Downloads'].map(name=>join(home,name))};
  // Known Folders can be redirected independently of USERPROFILE.
@@ -26,6 +52,7 @@ export async function systemWorkDirectoryFacts(includeFolders=true):Promise<Work
 const files=new Set(['AGENTS.md','AGENTS.override.md','TEAM_GUIDE.md']);
 const markerDirs=new Set(['.codex','.agents']);
 const excluded=new Set(['Library','AppData','Applications','Pictures','Music','Movies','Videos','node_modules','bower_components','Pods','build','dist','target','coverage','cache','Caches','tmp','temp','scratch','venv','__pycache__']);
+export const isWorkDirectoryChild=(name:string)=>!name.startsWith('.')&&!excluded.has(name);
 const escaped=(value:string)=>value.replace(/\\/g,'\\\\').replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g,char=>'\\u'+char.charCodeAt(0).toString(16).padStart(4,'0'));
 const displayPath=(path:string)=>path.split(sep).map(escaped).join(sep);
 
@@ -50,7 +77,7 @@ export async function listWorkDirectories(facts:WorkDirectoryFacts,explicitRoots
  if(guard())try{
   const home=await realpath(facts.home),info=await lstat(home),entries=await readdir(home,{withFileTypes:true});
   readable++;
-  for(const entry of entries)if(entry.isDirectory()&&!entry.name.startsWith('.')&&!excluded.has(entry.name))await addRoot(join(home,entry.name),false,info.dev);
+  for(const entry of entries)if(entry.isDirectory()&&isWorkDirectoryChild(entry.name))await addRoot(join(home,entry.name),false,info.dev);
  }catch{issues.add('home_unavailable');}
  for(const path of facts.folders)await addRoot(path,true);
  roots.sort();
@@ -66,7 +93,7 @@ export async function listWorkDirectories(facts:WorkDirectoryFacts,explicitRoots
    if(entries.some(entry=>(entry.isFile()&&files.has(entry.name))||(entry.isDirectory()&&markerDirs.has(entry.name))))matches.add(path);
    for(const entry of entries){
     if(!guard())return;
-    if(entry.isDirectory()&&!entry.name.startsWith('.')&&!excluded.has(entry.name))await walk(join(path,entry.name),info.dev);
+    if(entry.isDirectory()&&isWorkDirectoryChild(entry.name))await walk(join(path,entry.name),info.dev);
    }
   }catch{issues.add('unavailable: '+displayPath(path));}
  };
