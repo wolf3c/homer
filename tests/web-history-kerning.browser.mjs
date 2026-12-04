@@ -8,7 +8,7 @@ import remarkParse from 'remark-parse';
 import remarkGfm from 'remark-gfm';
 import {toString} from 'mdast-util-to-string';
 import {fixture} from './web-history-followup-fixture.mjs';
-import {isolatedChrome,probeScript} from './web-history-browser-cdp.mjs';
+import {clickMessageCopy,isolatedChrome,probeScript} from './web-history-browser-cdp.mjs';
 
 const destination=resolve(process.env.HOMER_BROWSER_EVIDENCE??'.codex/scratch/web-history-kerning');
 const red=process.argv.includes('--scope-only'),rows=[];
@@ -93,7 +93,7 @@ try{
      if(kind==='working')assert.equal(await page.evaluate(()=>document.querySelector('#message-node-39 [data-slot=run-activity]').dataset.status),'running');
      let copy=null;
      if(kind==='body'){
-      await page.evaluate(()=>document.querySelector('#message-node-39 [aria-label="复制"]').click());await page.until(()=>window.__copied.length===1);
+      await clickMessageCopy(page,'#message-node-39');await page.until(()=>window.__copied.length===1);
       const copied=await page.evaluate(()=>window.__copied[0]);assert.equal(copied,text);copy={bytes:Buffer.byteLength(copied),sha256:sha(copied),method:'real UI copy click; clipboard.writeText captured, OS clipboard not modified'};
      }
      const inputMs=await inputSamples(page,5);await delay(100);

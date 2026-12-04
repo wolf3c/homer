@@ -1,12 +1,12 @@
-import { createContext,useContext,useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext,useContext,useEffect,useLayoutEffect, useRef, useState, type ReactNode,type MouseEvent } from 'react';
 import {PreviewActionsContext} from './preview-reference';
 import {useAuiState} from '@assistant-ui/react';
 import {useComposerInputFocus} from './homer-composer-input';
 import type { ConversationMessage } from '../src/web-history';
 import './message-details.css';
-import {FavoriteBookmark} from './message-favorites';
-import {MessageSquareReply} from 'lucide-react';
-import {useActionBarCopy} from '@assistant-ui/core/react';
+import {useMessageFavorite} from './message-favorites';
+import {Check,Ellipsis,MessageSquareReply} from 'lucide-react';
+import {Menu} from '@base-ui/react/menu';
 import {hasMessageBody,previewQuoteText,sourceQuote,sourceMessageText} from '../src/message-quote';
 import {MessageActions} from './vendor/assistant-ui/message-actions';
 import {MessageTimestamp} from './message-timestamps';
@@ -21,6 +21,7 @@ export function MessageBubble({side,messageId,fitTitle,children}:{
   side:'user'|'assistant';messageId:string;fitTitle?:boolean;children:ReactNode;
 }){
   const ref=useRef<HTMLDivElement>(null);
+  const favorite=useMessageFavorite(messageId);
   useLayoutEffect(()=>{
     if(!fitTitle||typeof ResizeObserver==='undefined')return;
     const bubble=ref.current;
@@ -39,7 +40,7 @@ export function MessageBubble({side,messageId,fitTitle,children}:{
       message.style.removeProperty('--message-bubble-width');
     };
   },[fitTitle]);
-  return <div ref={ref} className={side+'-message-bubble'}>{children}<FavoriteBookmark messageId={messageId}/><MessageTimestamp messageId={messageId}/></div>;
+  return <div ref={ref} className={side+'-message-bubble'}>{children}<MessageTimestamp messageId={messageId} favorite={favorite?.selected}/></div>;
 }
 
 const desktopActions='(hover:hover) and (pointer:fine) and (not (any-pointer:coarse))';
@@ -48,14 +49,25 @@ export function MessageDetails({ message, runtime = false, children, afterBubble
   const hasBody=hasMessageBody(message);
   const [notice, setNotice] = useState(''), [busy, setBusy] = useState(false);
   const copying = useRef(false), current=useRef(message.id);
+  const favorite=useMessageFavorite(message.id);
+  const [menu,setMenu]=useState<boolean|{getBoundingClientRect:()=>DOMRect}>(false);
   const rowRef=useRef<HTMLDivElement>(null);
-  useLayoutEffect(()=>{current.current=message.id;copying.current=false;setBusy(false);setNotice('');},[message.id]);
+  const focusAfterMenu=useRef<HTMLElement|null>(null);
+  useEffect(()=>{
+    if(typeof menu!=='object')return;
+    function closeOnScroll(event:Event){
+      if(event.target instanceof Element&&event.target.contains(rowRef.current))setMenu(false);
+    }
+    window.addEventListener('scroll',closeOnScroll,true);
+    return ()=>window.removeEventListener('scroll',closeOnScroll,true);
+  },[menu]);
+  useLayoutEffect(()=>{current.current=message.id;copying.current=false;setBusy(false);setNotice('');setMenu(false);focusAfterMenu.current=null;},[message.id]);
   useLayoutEffect(()=>{
     if(typeof ResizeObserver==='undefined')return;
     const row=rowRef.current, list=row?.closest('.messages');
     if(!row||!list)return;
     const bubble=row.firstElementChild;
-    const body=bubble&&[...bubble.children].filter(child=>!child.matches('time, .message-bookmark, .message-attachments:empty'));
+    const body=bubble&&[...bubble.children].filter(child=>!child.matches('.message-timestamp, .message-attachments:empty'));
     const markdown=body?.length===1&&body[0].matches('[data-aui-quote-selectable]')&&body[0].querySelectorAll('.markdown');
     const paragraph=markdown&&markdown.length===1&&markdown[0].children.length===1&&markdown[0].firstElementChild;
     if(!hasBody||!paragraph||!paragraph.matches('p')){
@@ -82,27 +94,60 @@ export function MessageDetails({ message, runtime = false, children, afterBubble
     measure();
     return ()=>{observer.disconnect();desktop.removeEventListener('change',measure);};
   },[children,message.text,message.finalAnswers]);
-  async function copy(text:string) {
-    if (copying.current) throw Error('copy_pending');
+  async function copy() {
+    if (copying.current) return;
     const id=message.id;
     copying.current = true; setBusy(true); setNotice('');
     try {
       if (typeof navigator === 'undefined' || typeof navigator.clipboard?.writeText !== 'function') throw new Error('当前环境不支持剪贴板，请手动选择文本复制');
-      await navigator.clipboard.writeText(text);
-      if(current.current===id&&!runtime)setNotice('已复制');
+      await navigator.clipboard.writeText(sourceMessageText(message));
+      if(current.current===id)setNotice('已复制');
     } catch (e) {
       if(current.current===id)setNotice('复制失败：' + (e instanceof Error ? e.message : '请重试或手动选择文本复制'));
-      throw e;
     } finally {
       if(current.current===id){copying.current = false; setBusy(false);}
     }
   }
   const openOrigin=useContext(TaskMessageOriginContext);
   const sources = !!message.sources?.length && <MessageSources key={JSON.stringify([message.threadId,message.id])} sources={message.sources}/>;
+  const more=(hasBody||favorite)&&<Menu.Root modal={false} open={!!menu} onOpenChange={setMenu}>
+    <Menu.Trigger className="aui-message-action" aria-label="更多" title="更多">
+      <Ellipsis aria-hidden/>{notice==='已复制'&&<Check className="message-copy-confirmed" aria-hidden/>}
+    </Menu.Trigger>
+    <Menu.Portal><Menu.Positioner anchor={typeof menu==='object'?menu:undefined} sideOffset={4} align={typeof menu==='object'?'start':'end'} className="preview-more-positioner">
+      <Menu.Popup className="preview-more-menu" aria-label="消息菜单" finalFocus={()=>{
+        const target=focusAfterMenu.current;
+        focusAfterMenu.current=null;
+        return target??true;
+      }}>
+        {hasBody&&<Menu.Item className="preview-more-item message-menu-item" disabled={busy} onClick={()=>void copy()}>复制消息</Menu.Item>}
+        {favorite&&<Menu.Item className="preview-more-item message-menu-item" disabled={favorite.disabled} onClick={()=>{
+          if(favorite.selected)focusAfterMenu.current=rowRef.current?.closest<HTMLElement>('.favorite-history')??null;
+          favorite.toggle();
+        }}>{favorite.label}</Menu.Item>}
+      </Menu.Popup>
+    </Menu.Positioner></Menu.Portal>
+  </Menu.Root>;
+  function openContextMenu(event:MouseEvent<HTMLDivElement>){
+    const bubble=event.currentTarget.firstElementChild;
+    if(!more||!window.matchMedia(desktopActions).matches||
+      ('pointerType' in event.nativeEvent&&event.nativeEvent.pointerType==='touch')||
+      (event.button!==2&&!event.ctrlKey)||
+      !bubble?.matches('.assistant-message-bubble,.user-message-bubble')||
+      !(event.target instanceof Element)||!bubble.contains(event.target)||
+      event.target.closest('a,button,input,textarea,select,summary,img,video,audio,[role="button"],[contenteditable]')||
+      window.getSelection()?.isCollapsed===false)return;
+    event.preventDefault();
+    const {clientX,clientY}=event;
+    setMenu(clientX||clientY?{getBoundingClientRect:()=>new DOMRect(clientX,clientY,0,0)}:true);
+  }
   const actions = runtime
-    ? hasRuntimeMessageActions(message,!!openOrigin)&&<RuntimeMessageActions message={message} write={copy} busy={busy} notice={notice} onNotice={setNotice} showTimestamp={!children}/>
-    : hasBody&&<><MessageActions className="message-actions" aria-label="消息操作" copied={notice==='已复制'} copying={busy} onCopy={()=>void copy(sourceMessageText(message)).catch(()=>{})}><MessageTimestamp messageId={message.id}/></MessageActions>{notice&&<p className={'message-action-notice'+(notice==='已复制'?' sr-only':'')} role="status">{notice}</p>}</>;
-  return children||afterBubble ? <><div ref={rowRef} className="message-bubble-row">{children}{afterBubble}{actions}</div>{sources}</> : <>{sources}{actions}</>;
+    ? (more||openOrigin)&&<RuntimeMessageActions message={message} more={more} onNotice={setNotice} showTimestamp={!children}/>
+    : more&&<MessageActions className="message-actions" aria-label="消息操作">{more}{!children&&<MessageTimestamp messageId={message.id}/>}</MessageActions>;
+  const feedback=notice&&<p className={'message-action-notice'+(notice==='已复制'?' sr-only':'')} role="status">{notice}</p>;
+  return children||afterBubble
+    ? <><div ref={rowRef} className="message-bubble-row" onContextMenu={openContextMenu}>{children}{afterBubble}{actions}{feedback}</div>{sources}</>
+    : <>{sources}{actions}{feedback}</>;
 }
 export function hasRuntimeMessageActions(message:Pick<import('../src/conversation-projection').DisplayMessage,'text'|'finalAnswers'>,hasOrigin=false){
   return hasMessageBody(message)||hasOrigin;
@@ -117,12 +162,11 @@ function MessageSources({sources}:{sources:NonNullable<ConversationMessage['sour
   if(!visible.length)return null;
   return <div className="message-link-sources"><Sources sources={visible} open={open} onOpenChange={setOpen} layout="list" locale="zh-CN"/>{open&&<p className="message-source-note">来自本条回复中的链接，未经独立核验。</p>}</div>;
 }
-function RuntimeMessageActions({message,write,busy,notice,onNotice,showTimestamp=true}:{message:import('../src/conversation-projection').DisplayMessage;write:(text:string)=>Promise<void>;busy:boolean;notice:string;onNotice:(text:string)=>void;showTimestamp?:boolean}){
+function RuntimeMessageActions({message,more,onNotice,showTimestamp}:{message:import('../src/conversation-projection').DisplayMessage;more:ReactNode;onNotice:(text:string)=>void;showTimestamp:boolean}){
   const {canQuote,appendQuote}=useContext(PreviewActionsContext);
   const openOrigin=useContext(TaskMessageOriginContext);
   const originLabel='在主对话查看';
   const disabled=useAuiState(s=>s.thread.isDisabled),focusInput=useComposerInputFocus();
-  const {copy,isCopied}=useActionBarCopy({copyToClipboard:()=>write(sourceMessageText(message))});
   function quote(){
     if(disabled)return;
     const parts=message.finalAnswers,selected=parts?sourceQuote(parts):{text:previewQuoteText(message.text)},text=selected.text.trim();
@@ -133,10 +177,9 @@ function RuntimeMessageActions({message,write,busy,notice,onNotice,showTimestamp
     window.getSelection()?.removeAllRanges();focusInput();
   }
   const hasBody=hasMessageBody(message);
-  const feedback=notice||(!busy&&isCopied?'已复制':'');
-  // Keep the writer synchronous in the user gesture and allow streaming copy.
-  return <><MessageActions className="message-actions" aria-label="消息操作" copied={!busy&&isCopied} copying={busy} onCopy={hasBody?copy:undefined} onQuote={hasBody?quote:undefined} quoteDisabled={disabled}>
+  return <MessageActions className="message-actions" aria-label="消息操作" onQuote={hasBody?quote:undefined} quoteDisabled={disabled}>
+    {more}
     {openOrigin&&<button type="button" className="aui-message-action task-message-origin-action" aria-label={originLabel} title={originLabel}
       aria-busy={openOrigin.pendingId===message.id||undefined} onClick={()=>openOrigin.open(message.id)}><MessageSquareReply aria-hidden="true"/></button>}
-    {showTimestamp&&hasBody&&<MessageTimestamp messageId={message.id}/>}</MessageActions>{feedback&&<p className={'message-action-notice'+(feedback==='已复制'?' sr-only':'')} role="status">{feedback}</p>}</>;
+    {showTimestamp&&hasBody&&<MessageTimestamp messageId={message.id}/>}</MessageActions>;
 }

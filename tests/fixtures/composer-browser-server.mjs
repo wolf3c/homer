@@ -2,7 +2,7 @@
 import http from 'node:http';
 import {readFile} from 'node:fs/promises';
 import path from 'node:path';
-export async function composerFixture({webDir,beforeDir,branding,resource,interaction,historyPage,historyBefore}) {
+export async function composerFixture({webDir,beforeDir,branding,resource,interaction,historyPage,historyBefore,favorites}) {
  const streams=new Set(),received={messages:[],uploads:[],discards:[],denied:[]};
  let state,mode={},held=[],revision=0;
  const task={id:"synthetic-task",headVersion:1,revision:1,goal:"核对合成材料",notes:"",state:"open",historyState:"visible",workers:[],sourceRequestId:null};
@@ -29,6 +29,7 @@ export async function composerFixture({webDir,beforeDir,branding,resource,intera
     return json(value);
    }
    const body=JSON.parse(data.toString()||'{}');
+   if(favorites&&url.pathname.startsWith('/api/favorites/'))return favorites({action:url.pathname.slice('/api/favorites/'.length),body,json});
    if(/^\/api\/interactions\/[^/]+$/.test(url.pathname)&&interaction)return interaction({url,body,res,json});
    if(url.pathname==='/api/history/page'&&historyPage)return historyPage({body,res,json,revision});
    if(url.pathname==='/api/history/receipts')return json({statuses:body.requestIds.map(requestId=>({requestId,state:state.acceptedRequestIds.includes(requestId)?'accepted':'unconfirmed'})),acceptedRequestIds:state.acceptedRequestIds});

@@ -8,8 +8,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
 import { AssistantRuntimeProvider, MessagePrimitive, ThreadPrimitive, useAuiState, useExternalStoreRuntime, type ThreadMessageLike } from '@assistant-ui/react';
 import * as AssistantUI from '@assistant-ui/react';
-import { useActionBarCopy } from '@assistant-ui/core/react';
-import { MessageCirclePlus } from 'lucide-react';
+import { Menu } from '@base-ui/react/menu';
+import { Ellipsis, MessageCirclePlus } from 'lucide-react';
 import { referencesOf } from '../src/preview-reference.js';
 import { previewQuoteText,hasMessageBody,sourceQuote,sourceMessageText } from '../src/message-quote.js';
 import { conversationTimestamps, isVisibleConversationMessage } from '../ui/chat-date.js';
@@ -201,9 +201,9 @@ Function('require', 'exports', ts.transpileModule(readFileSync(actionPath, 'utf8
 }).outputText)(require, actionExports);
 const detailsExports: any = {};
 const quotedActions:unknown[]=[];
-Function('require', 'exports', 'useContext', 'useLayoutEffect', 'useRef', 'useState', 'useAui', 'useAuiState', 'useActionBarCopy', 'PreviewActionsContext', 'TaskMessageOriginContext', 'useComposerInputFocus', 'previewQuoteText', 'hasMessageBody', 'sourceQuote', 'sourceMessageText', 'MessageActions', 'MessageTimestamp',
+Function('require', 'exports', 'useContext', 'useEffect', 'useLayoutEffect', 'useRef', 'useState', 'useAui', 'useAuiState', 'Menu', 'Ellipsis', 'useMessageFavorite', 'Check', 'PreviewActionsContext', 'TaskMessageOriginContext', 'useComposerInputFocus', 'previewQuoteText', 'hasMessageBody', 'sourceQuote', 'sourceMessageText', 'MessageActions', 'MessageTimestamp',
   declarations('../ui/message-details.tsx', ['titleWidths', 'MessageBubble', 'MessageDetails', 'hasRuntimeMessageActions', 'RuntimeMessageActions']))(
-  require, detailsExports, React.useContext, React.useLayoutEffect, React.useRef, React.useState, AssistantUI.useAui, useAuiState, useActionBarCopy,
+  require, detailsExports, React.useContext, React.useEffect, React.useLayoutEffect, React.useRef, React.useState, AssistantUI.useAui, useAuiState, Menu, Ellipsis, () => undefined, require('lucide-react').Check,
   React.createContext({ canQuote: () => true,appendQuote:(quote:unknown)=>quotedActions.push(quote) }), React.createContext(undefined), () => () => {}, previewQuoteText,hasMessageBody,sourceQuote,sourceMessageText, actionExports.MessageActions, timestampExports.MessageTimestamp);
 const processExports: any = {};
 Function('require', 'exports', 'useMemo', 'useAuiState', 'MessagePrimitive', 'HomerToolFallback', declarations('../ui/process-message.tsx', ['isAnswerPart', 'useProcessParts']))(
@@ -281,7 +281,7 @@ test('each reply displays its verified task names directly above its own bubble'
     ['隔离 Chrome 排查', '检查附件来源', '检查附件来源'], ['后台工作'],
   ]);
   assert.doesNotMatch(html, /重复来源|没有对应气泡|任务来源|事项 ·/);
-  assert.match(html, /保留原正文[\s\S]*aria-label="复制"[\s\S]*aria-label="引用"/);
+  assert.match(html, /保留原正文[\s\S]*aria-label="引用"[\s\S]*aria-label="更多"/);
 });
 
 test('task title buttons depend on each verified source and remain local to the main reader',()=>{
@@ -376,15 +376,16 @@ test('bubbles own the only time, while tool-only and invalid messages retain the
   const rows = html.split(/<div(?= [^>]*data-conversation-message=)/).slice(1);
   assert.equal(rows.length, 5);
   for (const [i, row] of rows.entries()) {
+    assert.doesNotMatch(row, /aria-label="复制"/);
     assert.equal((row.match(/class="message-timestamp"/g) ?? []).length, i === 4 ? 0 : 1);
     if (i < 2) {
       assert.match(row, /class="(?:user|assistant)-message-bubble"[\s\S]*<time class="message-timestamp"[\s\S]*<div data-slot="message-actions"/);
-      assert.match(row.match(/<div data-slot="message-actions"[\s\S]*?<\/div>/)?.[0] ?? '', /aria-label="引用"[\s\S]*aria-label="复制"/);
+      assert.match(row.match(/<div data-slot="message-actions"[\s\S]*?<\/div>/)?.[0] ?? '', /aria-label="引用"[\s\S]*aria-label="更多"/);
     }
     else if (i < 4) { assert.ok(!row.includes('data-slot="message-actions"')); assert.match(row, /<time class="message-timestamp"/); }
   }
   const plain = renderToStaticMarkup(h(timestampExports.MessageTimestamps, { messages: [m('plain', 5000)] }, h(detailsExports.MessageDetails, { message: m('plain', 5000) })));
-  assert.match(plain, /aria-label="复制"[\s\S]*<time class="message-timestamp"/);
+  assert.match(plain, /aria-label="更多"[\s\S]*<time class="message-timestamp"/);
   assert.equal((plain.match(/class="message-timestamp"/g) ?? []).length, 1);
 });
 
@@ -434,21 +435,11 @@ test('React reconciliation retains message, date and time DOM nodes across text 
   await d.render(h(ConversationHarness, { source: [...source, m('next', '2025-01-02T10:00:00Z')] }));
   assert.equal(d.find((n: any) => n.attrs['data-conversation-message'] === 'a'), row);
   assert.equal(d.all().filter((n: any) => n.attrs.class === 'message-day-separator').length, 2);
-  // Exercise the real action handlers and runtime with a fake OS clipboard.
-  const navigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
-  const copied: string[] = [];
-  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { clipboard: { writeText: async (text: string) => { copied.push(text); } } } });
+  // Clipboard activation and the portaled More menu are covered in the browser fixture.
   d.doc.defaultView.getSelection = () => null;
-  try {
-    const action = (label: string) => d.find((n: any) => n.attrs['aria-label'] === label && row.contains(n));
-    await d.click(action('复制'));
-    assert.deepEqual(copied, ['第一部分']);
-    await d.click(action('引用'));
-    assert.deepEqual(quotedActions.at(-1), { messageId: 'a', text: '第一部分' });
-  } finally {
-    if (navigatorDescriptor) Object.defineProperty(globalThis, 'navigator', navigatorDescriptor);
-    else Reflect.deleteProperty(globalThis, 'navigator');
-  }
+  const quote = d.find((n: any) => n.attrs['aria-label'] === '引用' && row.contains(n));
+  await d.click(quote);
+  assert.deepEqual(quotedActions.at(-1), { messageId: 'a', text: '第一部分' });
 }).catch((error: any) => { if (error.errors) console.error(error.errors); throw error; }));
 
 test('production CSS exposes time on row hover, keyboard focus and touch while retaining a focusable time', () => {
@@ -459,4 +450,10 @@ test('production CSS exposes time on row hover, keyboard focus and touch while r
   assert.match(css, /\.message-bubble-row[^{}]+>\.message-timestamp\{\s*position:absolute/);
   const source = readFileSync(new URL('../ui/homer-app.tsx', import.meta.url), 'utf8');
   assert.match(source, /<MessageTimestamps messages=\{state.messages\}>(?:(?!<\/MessageTimestamps>)[\s\S])*?<VirtualMessage id=\{rows\[row.index\].id\}/);
+});
+
+test('copy-only message details expose More instead of a standalone clipboard button', () => {
+  const html = renderToStaticMarkup(h(detailsExports.MessageDetails, { message: m('menu', 5000) }));
+  assert.match(html, /aria-label="更多"/);
+  assert.doesNotMatch(html, /aria-label="复制"/);
 });

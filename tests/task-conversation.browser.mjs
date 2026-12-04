@@ -408,7 +408,9 @@ try{
     await page.evaluate(()=>{
      Object.defineProperty(navigator,'clipboard',{configurable:true,value:{async writeText(text){window.createdMessageCopy=text;}}});
     });
-    await focus(nodeSelector+' [aria-label="复制"]');
+    await focus(nodeSelector+' [aria-label="更多"]');
+    await key('Enter',13);
+    await focus('[role="menuitem"]');
     await key('Enter',13);
     await page.until(()=>window.createdMessageCopy==='已创建。\n\n可以点击下方入口查看。',7000);
     await focus(nodeSelector+' [aria-label="引用"]');

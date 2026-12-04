@@ -51,10 +51,18 @@
   }
   .message-bubble-row[data-single-line]>.message-actions{position:static;align-self:center;flex-direction:row}
   .user-message>.message-bubble-row>.message-actions{grid-column:1;grid-row:1}
-  .message-bubble-row:is(:hover,:focus-within)>.message-actions,.message:focus-visible .message-bubble-row>.message-actions{opacity:1}
+  .message-bubble-row:is(:hover,:focus-within)>.message-actions,.message-bubble-row>.message-actions:has([aria-expanded="true"]),.message:focus-visible .message-bubble-row>.message-actions{opacity:1}
   .message-bubble-row>.message-actions>.aui-message-action{width:36px;height:36px}
   .message-bubble-row>.message-actions>.aui-message-action svg{width:18px;height:18px}
   .message-bubble-row>.message-actions>.aui-message-action:focus-visible{outline-offset:-2px}
   .message-bubble-row>.message-action-notice{grid-column:1/-1}
 }
 @media(hover:none),(pointer:coarse),(any-pointer:coarse){.message .message-actions>.aui-message-action{width:44px;height:44px}}
+
+.aui-message-action:has(>.message-copy-confirmed)>svg{grid-area:1/1}
+.aui-message-action:has(>.message-copy-confirmed)>svg:first-child{animation:message-more-after-copy 3s step-end}
+.message-copy-confirmed{animation:message-copy-confirmation 3s step-end forwards;pointer-events:none}
+@keyframes message-more-after-copy{from{opacity:0}to{opacity:1}}
+@keyframes message-copy-confirmation{from{opacity:1}to{opacity:0}}
+.message-menu-item[data-disabled]{opacity:.55;cursor:default}
+@media(hover:none),(pointer:coarse),(any-pointer:coarse){.message-menu-item{min-height:44px}}

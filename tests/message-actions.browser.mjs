@@ -11,7 +11,18 @@ const webDir=resolve(process.env.HOMER_COMPONENT_BUILD??process.env.HISTORY_FOLL
 mkdirSync(destination,{recursive:true});
 let earlier,releaseBefore,screenshotReads=0,httpFailures=0,decodeFailures=0,recoveredReads=0,recoverScreenshot=false;
 const sampleImage=readFileSync('assets/branding/odysseus-20261030/homer-odysseus-256.png');
+const saved=new Set();
 const fixture=await composerFixture({
+ favorites({action,body,json}){
+  if(action==='status')return json(Object.fromEntries(body.ids.filter(id=>['quote-user','quote-assistant','same-task','favorite-file'].includes(id)).map(id=>[id,saved.has(id)])));
+  if(action==='set'){
+   if(body.favorite)saved.add(body.messageId);
+   else saved.delete(body.messageId);
+   return json({ok:true});
+  }
+  if(action==='page')return json({items:messages.filter(message=>saved.has(message.id)).map(message=>({messageId:message.id,message})),artifacts:[],after:null});
+  return json({error:'fixture_route_not_allowed'},404);
+ },
  webDir,beforeDir:webDir,branding:resolve('assets/branding/odysseus-20261030/homer-odysseus-256.png'),
  resource(req,res,url){
   if(!/^\/api\/media\/web-mixed\/asset-00000000-0000-0000-0000-00000000000[1345]\/1$/.test(url.pathname)){res.writeHead(404).end();return;}
@@ -56,16 +67,27 @@ const messages=[
  taskReply('same-task','已阅。','one'),
  taskReply('other-task','这是另一事项。','two'),
  message('attachment-only','assistant',''),
+ {...message('favorite-file','user',''), media:[{id:'favorite-file-asset',filename:'收藏附件.txt'}]},
 ];
 async function key(page,key){await page.command('Input.dispatchKeyEvent',{type:'keyDown',key,code:key,...(key==='Enter'?{text:'\r',windowsVirtualKeyCode:13}:key==='Tab'?{windowsVirtualKeyCode:9}:{})});await page.command('Input.dispatchKeyEvent',{type:'keyUp',key,code:key});}
 async function press(page,selector){await page.evaluate('document.querySelector('+JSON.stringify(selector)+').focus()');await key(page,'Enter');}
+async function openMore(page,row){
+ await press(page,row+' [aria-label="更多"]');
+ await page.until(()=>!!document.querySelector('[role="menu"]'));
+}
+async function copyFrom(page,row){
+ await openMore(page,row);
+ await page.evaluate(()=>document.querySelector('[role="menu"] [role="menuitem"]').focus());
+ await key(page,'Enter');
+ await page.until(()=>!document.querySelector('[role="menu"]'));
+}
 async function input(page,text){await page.evaluate(()=>{const e=document.querySelector('[contenteditable=true]');e.focus();const r=document.createRange();r.selectNodeContents(e);getSelection().removeAllRanges();getSelection().addRange(r);});await page.command('Input.insertText',{text});}
 try{
  chrome=await isolatedChrome(destination,{mockKeychain:true});
  for(const width of [1440,390,320]){
   const initialMessages=structuredClone(messages);
   if(width===320)initialMessages.find(m=>m.id==='same-task').text='i';
-  fixture.reset({messages:initialMessages,features:{draftUpload:true,taskOverview:false}});
+  fixture.reset({messages:initialMessages,features:{draftUpload:true,taskOverview:false,messageFavorites:true}});
   const page=await chrome.page(fixture.url,width);
   if(width===390)await page.command('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:5});
   const wait=predicate=>page.until('Boolean(('+String(predicate)+')())',10000);
@@ -73,7 +95,7 @@ try{
   try{
    await page.command('Page.addScriptToEvaluateOnNewDocument',{source:`window.__console=[];for(const level of ["warn","error"]){const original=console[level].bind(console);console[level]=(...args)=>{window.__console.push(level);original(...args);};}window.__copies=[];window.__copyMode='hold';Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText(text){window.__copies.push({text,active:navigator.userActivation.isActive});if(window.__copyMode==='hold')return new Promise((resolve,reject)=>window.__clipboard={resolve,reject});if(window.__copyMode==='fail')return Promise.reject(Error('synthetic_clipboard_denied'));return Promise.resolve();}}});`});
    await page.navigate();await wait(()=>!!document.querySelector('#message-quote-assistant [data-slot="message-actions"]')&&!!document.querySelector('[contenteditable=true]'));
-   await check('each text message places Quote before Copy',()=>['quote-user','quote-assistant'].every(id=>JSON.stringify([...document.querySelectorAll('#message-'+id+' [data-slot="message-actions"] button')].map(b=>b.getAttribute('aria-label')))==='["引用","复制"]'));
+   await check('each text message places Quote before More',()=>['quote-user','quote-assistant'].every(id=>JSON.stringify([...document.querySelectorAll('#message-'+id+' [data-slot="message-actions"] button')].map(b=>b.getAttribute('aria-label')))==='["引用","更多"]'));
    await check('no empty message action bar',()=>!document.querySelector('#message-attachment-only [data-slot="message-actions"]'));
    await check('actions keep their mirrored desktop rails and usable touch targets',()=>{
     const touch=matchMedia('(pointer:coarse)').matches;
@@ -93,7 +115,7 @@ try{
    await key(page,'Tab');
    await check('Tab reaches Quote first',()=>document.activeElement===document.querySelector('#message-quote-user [aria-label="引用"]'));
    await key(page,'Tab');
-   await check('the next Tab reaches Copy',()=>document.activeElement===document.querySelector('#message-quote-user [aria-label="复制"]'));
+   await check('the next Tab reaches More',()=>document.activeElement===document.querySelector('#message-quote-user [aria-label="更多"]'));
    await page.evaluate(()=>document.activeElement.blur());
    await check('two empty Worker rows preserve the same-task group and its reply controls',()=>{
     const first=document.querySelector('#message-quote-assistant'),second=document.querySelector('#message-same-task'),other=document.querySelector('#message-other-task');
@@ -115,6 +137,7 @@ try{
    }
    const timeBoxes=await page.evaluate(()=>[...document.querySelectorAll('.message-bubble-row')].map(row=>{
     const bubble=row.firstElementChild,time=bubble.querySelector('time');
+    if(!bubble.querySelector('[data-aui-quote-selectable]'))return null;
     const b=bubble.getBoundingClientRect(),t=time.getBoundingClientRect();
     const text=document.createTreeWalker(bubble.querySelector('[data-aui-quote-selectable]'),NodeFilter.SHOW_TEXT);
     const range=document.createRange(),overlaps=[];
@@ -125,27 +148,89 @@ try{
     const blocks=[...bubble.querySelectorAll('table,pre,img,video,figure')].map(node=>node.getBoundingClientRect());
     if(blocks.some(r=>r.bottom>t.top&&r.top<t.bottom&&r.right>t.left&&r.left<t.right))overlaps.push('rich content block');
     return {id:row.parentElement.id,time:time.textContent,keyboardLabel:time.getAttribute('aria-label'),tabIndex:time.tabIndex,inside:t.right<=b.right&&t.left>=b.left,bottom:b.bottom-t.bottom,overlaps};
-   }));
+   }).filter(Boolean));
    assert.ok(timeBoxes.every(t=>t.keyboardLabel&&t.tabIndex===0&&t.inside&&t.bottom===5&&!t.overlaps.length),JSON.stringify(timeBoxes));
    checks.push({width,label:'bubble time is keyboard-readable and clear of the text'});
    const dims=()=>[...document.querySelectorAll('.message-bubble-row')].map(row=>{
     const b=row.firstElementChild.getBoundingClientRect();return [b.width,b.height];
    });
    const beforeFocus=await page.evaluate(dims);
-   await page.evaluate(()=>document.querySelector('#message-quote-user [aria-label="复制"]').focus());
+   await page.evaluate(()=>document.querySelector('#message-quote-user [aria-label="更多"]').focus());
    await wait(()=>getComputedStyle(document.querySelector('#message-quote-user time')).opacity==='1');
    await check('focus exposes the matching actions and time',()=>getComputedStyle(document.querySelector('#message-quote-user [data-slot="message-actions"]')).opacity==='1');
    assert.deepEqual(await page.evaluate(dims),beforeFocus);
-   await press(page,'#message-quote-assistant [aria-label="复制"]');
-   await check('copy starts under native user activation and locks reentry',()=>window.__copies.length===1&&window.__copies[0].active&&document.querySelector('#message-quote-assistant [aria-label="复制"]').disabled);
-   await page.evaluate(()=>{document.querySelector('#message-quote-assistant [aria-label="复制"]').click();window.__clipboard.reject(Error('synthetic_clipboard_denied'));});
+   await copyFrom(page,'#message-quote-assistant');
+   await check('copy starts under native user activation',()=>window.__copies.length===1&&window.__copies[0].active);
+   await openMore(page,'#message-quote-assistant');
+   await check('copy locks reentry',()=>document.querySelector('[role="menuitem"]').getAttribute('aria-disabled')==='true');
+   await key(page,'Escape');
+   await wait(()=>!document.querySelector('[role="menu"]'));
+   await page.evaluate(()=>window.__clipboard.reject(Error('synthetic_clipboard_denied')));
    await wait(()=>document.querySelector('#message-quote-assistant .message-action-notice')?.textContent.includes('复制失败'));
-   await check('copy failure remains visible and retryable',()=>{const notice=document.querySelector('#message-quote-assistant .message-action-notice');return !notice.classList.contains('sr-only')&&notice.getBoundingClientRect().height>1&&!document.querySelector('#message-quote-assistant [aria-label="复制"]').disabled;});
+   await check('copy failure remains visible and retryable',()=>{const notice=document.querySelector('#message-quote-assistant .message-action-notice');return !notice.classList.contains('sr-only')&&notice.getBoundingClientRect().height>1&&!document.querySelector('#message-quote-assistant [aria-label="更多"]').disabled;});
    await check('pending reentry did not duplicate clipboard writes',()=>window.__copies.length===1);
-   await page.evaluate(()=>window.__copyMode='success');await press(page,'#message-quote-assistant [aria-label="复制"]');
-   await wait(()=>!!document.querySelector('#message-quote-assistant .aui-message-copy.is-copied'));
+   await page.evaluate(()=>window.__copyMode='success');await copyFrom(page,'#message-quote-assistant');
+   await wait(()=>document.querySelector('#message-quote-assistant .message-action-notice')?.textContent==='已复制');
    await check('copy keeps exact Markdown text and announces success',()=>window.__copies.at(-1).text.includes('https://example.com/hidden-target')&&document.querySelector('#message-quote-assistant .message-action-notice')?.textContent==='已复制');
-   await check('copy success uses the official check icon and only a screen-reader announcement',()=>{const notice=document.querySelector('#message-quote-assistant .message-action-notice');return notice?.getAttribute('role')==='status'&&notice.classList.contains('sr-only')&&notice.getBoundingClientRect().height<=1&&!!document.querySelector('#message-quote-assistant .aui-message-copy.is-copied');});
+   await check('copy success announces to assistive technology without adding a row',()=>{const notice=document.querySelector('#message-quote-assistant .message-action-notice');return notice?.getAttribute('role')==='status'&&notice.classList.contains('sr-only')&&notice.getBoundingClientRect().height<=1;});
+   await check('copy temporarily shows a visible Check on More',()=>getComputedStyle(document.querySelector('#message-quote-assistant .message-copy-confirmed')).opacity==='1');
+   const shortRow='#message-quote-user';
+   const shortBox=await page.evaluate(()=>{const row=document.querySelector('#message-quote-user .user-message-bubble');return {height:row.offsetHeight,right:row.querySelector('time').getBoundingClientRect().right};});
+   if(width===390){
+    const point=await page.evaluate(()=>{
+     const trigger=document.querySelector('#message-quote-user [aria-label="更多"]');
+     trigger.scrollIntoView({block:'center'});
+     const r=trigger.getBoundingClientRect();
+     return {x:r.x+r.width/2,y:r.y+r.height/2};
+    });
+    await page.command('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[point]});
+    await page.command('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+   }else await openMore(page,shortRow);
+   await wait(()=>document.querySelectorAll('[role="menuitem"]').length===2&&!document.querySelectorAll('[role="menuitem"]')[1].hasAttribute('aria-disabled'));
+   await check('the menu puts Copy before Favorite',()=>[...document.querySelectorAll('[role="menuitem"]')].map(item=>item.textContent).join('/')==='复制消息/收藏消息');
+   await page.screenshot('more-menu-'+width+'.png');
+   await page.evaluate(()=>document.querySelectorAll('[role="menuitem"]')[1].focus());
+   await key(page,'Enter');
+   await wait(()=>{const time=document.querySelector('#message-quote-user .message-timestamp-favorite');return !!time&&getComputedStyle(time).opacity==='1';});
+   const savedBox=await page.evaluate(()=>{const row=document.querySelector('#message-quote-user .user-message-bubble'),time=row.querySelector('time');return {height:row.offsetHeight,right:time.getBoundingClientRect().right,left:time.getBoundingClientRect().left,markerLeft:time.querySelector('svg').getBoundingClientRect().left,bubbleLeft:row.getBoundingClientRect().left,opacity:getComputedStyle(time).opacity};});
+   assert.equal(savedBox.height,shortBox.height);
+   assert.equal(savedBox.right,shortBox.right);
+   assert.ok(savedBox.left>=savedBox.bubbleLeft&&savedBox.markerLeft>savedBox.left&&savedBox.opacity==='1',JSON.stringify(savedBox));
+   if(width===1440){
+    await press(page,'[aria-label="收藏"]');
+    await wait(()=>!!document.querySelector('#favorite-message-quote-user time.message-timestamp-favorite'));
+    await openMore(page,'#favorite-message-quote-user');
+    await wait(()=>[...document.querySelectorAll('[role="menuitem"]')].some(item=>item.textContent==='取消收藏'));
+    await key(page,'Escape');
+    await wait(()=>document.activeElement===document.querySelector('#favorite-message-quote-user [aria-label="更多"]'));
+    await openMore(page,'#favorite-message-quote-user');
+    await page.evaluate(()=>document.querySelectorAll('[role="menuitem"]')[1].focus());
+    await key(page,'Enter');
+    await wait(()=>!document.querySelector('#favorite-message-quote-user')&&document.activeElement?.classList.contains('favorite-history'));
+    await press(page,'.canvas-tab-close');
+    await wait(()=>!document.querySelector('.favorite-history'));
+    checks.push({width,label:'favorite Preview shares message state, More menu and focus return'});
+   }else{
+    await openMore(page,shortRow);
+    await wait(()=>[...document.querySelectorAll('[role="menuitem"]')].some(item=>item.textContent==='取消收藏'&&!item.hasAttribute('aria-disabled')));
+    await page.evaluate(()=>document.querySelectorAll('[role="menuitem"]')[1].focus());
+    await key(page,'Enter');
+   }
+   await wait(()=>!document.querySelector('#message-quote-user .message-timestamp-favorite'));
+   checks.push({width,label:'favorite round-trip keeps time and marker inside the bubble without adding height'});
+   await openMore(page,'#message-favorite-file');
+   await check('attachment-only favorites offer no copy or quote',()=>[...document.querySelectorAll('[role="menuitem"]')].map(item=>item.textContent).join('/')==='收藏消息');
+   await key(page,'Escape');
+   await wait(()=>document.activeElement===document.querySelector('#message-favorite-file [aria-label="更多"]'));
+   if(width===1440){
+    await page.evaluate(()=>{const bubble=document.querySelector('#message-quote-assistant .assistant-message-bubble');bubble.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:2,clientX:500,clientY:220}));});
+    await wait(()=>!!document.querySelector('[role="menu"]'));
+    await key(page,'Escape');
+    await wait(()=>!document.querySelector('[role="menu"]:not([data-ending-style])'));
+    const preserved=await page.evaluate(()=>{const a=document.querySelector('#message-quote-assistant .markdown a');return a.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:2}));});
+    assert.equal(preserved,true);
+    checks.push({width,label:'right-click opens the message menu and preserves the native link menu'});
+   }
    await input(page,'保留已写说明');
    await press(page,'#message-quote-assistant [aria-label="引用"]');
    await wait(()=>!!document.querySelector('[aria-label="编辑引用 1"]'));
@@ -156,11 +241,10 @@ try{
    await page.command('Page.reload');await wait(()=>document.querySelector('[contenteditable=true]')?.innerText==='保留已写说明'&&!!document.querySelector('[aria-label="编辑引用 1"]'));
    await check('refresh keeps the original quote and draft',()=>JSON.parse(sessionStorage.getItem('homer-draft:composer-review')).quotes[0].messageId==='quote-assistant');
    await page.command('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
-   await check('reduced motion disables copied icon transition',()=>parseFloat(getComputedStyle(document.querySelector('.aui-message-action-icon')).transitionDuration)===0);
    await check('narrow layout has no horizontal page overflow',()=>document.documentElement.scrollWidth<=innerWidth);
    await page.evaluate(()=>{
     document.querySelector('#message-quote-assistant').scrollIntoView({block:'center'});
-    document.querySelector('#message-quote-user [aria-label="复制"]').focus({preventScroll:true});
+    document.querySelector('#message-quote-user [aria-label="更多"]').focus({preventScroll:true});
    });
    const hover=await page.evaluate(()=>{
     const r=document.querySelector('#message-quote-assistant .assistant-message-bubble').getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2};
@@ -179,10 +263,10 @@ try{
    const accepted={...message('accepted-'+sent.requestId,'user',sent.text),requestId:sent.requestId,quotes:sent.quotes};
    const stream=message('stream-copy','assistant','流式合成正文','running');
    fixture.update({messages:[...initialMessages,accepted,stream],isRunning:true,activeMessageId:stream.id});
-   await wait(()=>document.querySelector('#message-stream-copy [aria-label="复制"]')||!document.querySelector('.scroll-latest').disabled);
+   await wait(()=>document.querySelector('#message-stream-copy [aria-label="更多"]')||!document.querySelector('.scroll-latest').disabled);
    if(await page.evaluate(()=>!document.querySelector('.scroll-latest').disabled))await press(page,'.scroll-latest');
-   await wait(()=>!!document.querySelector('#message-stream-copy [aria-label="复制"]'));
-   await page.evaluate(()=>window.__copyMode='success');await press(page,'#message-stream-copy [aria-label="复制"]');
+   await wait(()=>!!document.querySelector('#message-stream-copy [aria-label="更多"]'));
+   await page.evaluate(()=>window.__copyMode='success');await copyFrom(page,'#message-stream-copy');
    await wait(()=>window.__copies.at(-1)?.text==='流式合成正文');checks.push({width,label:'streaming copy remains available'});
    fixture.update({messages:[...initialMessages,accepted,{...stream,text:'x'.repeat(16001)}]});
    await wait(()=>document.querySelector('#message-stream-copy .markdown')?.textContent.length===16001);
@@ -403,7 +487,7 @@ try{
      row.querySelectorAll('.message-attachments .message-attachment').length===1&&row.textContent.includes('套餐名称.csv');
    });
    await page.evaluate(()=>window.__copyMode='success');
-   await press(page,mixedRow+' [aria-label="复制"]');
+   await copyFrom(page,mixedRow);
    await wait(()=>window.__copies.at(-1)?.text==='请修改套餐页。');
    await page.evaluate(()=>document.querySelector('#message-web-mixed .reference-card-compact').scrollIntoView({block:'start'}));
    await page.screenshot('web-annotations-'+width+'-light.png');

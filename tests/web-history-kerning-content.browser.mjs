@@ -4,7 +4,7 @@ import {createHash} from 'node:crypto';
 import {mkdirSync,writeFileSync} from 'node:fs';
 import {resolve,join} from 'node:path';
 import {fixture} from './web-history-followup-fixture.mjs';
-import {isolatedChrome} from './web-history-browser-cdp.mjs';
+import {clickMessageCopy,isolatedChrome} from './web-history-browser-cdp.mjs';
 const destination=resolve(process.env.HOMER_REVIEW_EVIDENCE_ROOT??process.env.HOMER_BROWSER_EVIDENCE??'.codex/scratch/web-history-loading-implementation/kerning-approved');mkdirSync(destination,{recursive:true});
 const sha=value=>createHash('sha256').update(value).digest('hex'),delay=ms=>new Promise(done=>setTimeout(done,ms));
 const rich='# 中英文 AV To\n\n系统字体与完整 Markdown。**Bold** and *italic* remain. AV To WA.\n\n- 完整列表\n- Ordinary streaming\n\n| 中文 | English |\n| --- | --- |\n| 原答复 | AV To |\n\n```javascript\nconst source = "完整正文 AV To";\n```\n\n公式 $E=mc^2$。\n';
@@ -35,7 +35,7 @@ try{for(const width of [1440,390,320]){
   }
   assert.ok(observed.every(value=>value.same&&value.focused&&value.draft===initialDraft));assert.ok(observed.every(value=>value.selection===observed[0].selection));
   const expected=node.final.text;
-  await page.evaluate(()=>document.querySelector('#message-node-39 [aria-label="复制"]').click());await page.until(()=>window.__copied.length===1);const copied=await page.evaluate(()=>window.__copied[0]);assert.equal(copied,expected);
+  await clickMessageCopy(page,'#message-node-39');await page.until(()=>window.__copied.length===1);const copied=await page.evaluate(()=>window.__copied[0]);assert.equal(copied,expected);
   const styles=await page.evaluate(()=>({conversation:getComputedStyle(document.querySelector('#message-node-39 [data-aui-quote-selectable] .markdown')).fontKerning,process:getComputedStyle(document.querySelector('#message-node-39 [data-slot=collapsible-content] .markdown')).fontKerning,composer:getComputedStyle(window.__composer).fontKerning,working:document.querySelector('#message-node-39 [data-slot=collapsible-trigger]').getAttribute('aria-expanded'),math:document.querySelectorAll('#message-node-39 .katex').length,table:document.querySelectorAll('#message-node-39 table').length,code:document.querySelectorAll('#message-node-39 pre code').length,overflow:document.documentElement.scrollWidth>innerWidth,darkPreference:matchMedia('(prefers-color-scheme:dark)').matches}));
   assert.equal(styles.conversation,'none');assert.equal(styles.process,'none');assert.equal(styles.composer,'auto');assert.equal(styles.working,'true');assert.equal(styles.overflow,false);assert.ok(styles.math&&styles.table&&styles.code);
   await page.evaluate(()=>{const view=document.querySelector('.thread-viewport');view.scrollTop=view.scrollHeight;});await delay(100);await page.screenshot('approved-markdown-dark-preference-'+width+'.png');

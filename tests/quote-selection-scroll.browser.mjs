@@ -6,11 +6,12 @@ import {isolatedChrome} from './web-history-browser-cdp.mjs';
 
 const webDir=resolve(process.env.HOMER_COMPONENT_BUILD);
 const destination=resolve(process.env.HOMER_BROWSER_EVIDENCE);
-const fixture=await composerFixture({webDir,beforeDir:webDir,branding:resolve('assets/branding/odysseus-20261030/homer-odysseus-256.png')});
+const fixture=await composerFixture({webDir,beforeDir:webDir,branding:resolve('assets/branding/odysseus-20261030/homer-odysseus-256.png'),
+ favorites:({action,json})=>action==='status'?json({long:true}):json({error:'fixture_route_not_allowed'},404)});
 const paragraphs=['Start **formatted** 🙂 text.',...Array.from({length:45},(_,i)=>'Selected paragraph '+i+'.')];
 const message=(id,text)=>({id,role:'assistant',text,status:'completed',threadId:'composer-review',createdAt:1700000000000});
 const table='| First | Second | Third | Fourth | Fifth |\n| --- | --- | --- | --- | --- |\n| cell start | B | C | D | final cell |\n\nAfter the table.';
-const features={draftUpload:true,previewReferenceCollections:2};
+const features={draftUpload:true,messageFavorites:true,previewReferenceCollections:2};
 let chrome;
 const tool='[data-slot="selection-toolbar-quote"]';
 try{
@@ -23,7 +24,7 @@ try{
   const select=async(kind,backward=false)=>page.evaluate(`(()=>{
    const bubble=document.querySelector('#message-long .assistant-message-bubble'),p=bubble.querySelectorAll('.markdown p'),s=getSelection();
    const start=(${JSON.stringify(kind)}==='short'?p[8]:p[0]).firstChild;
-   const last=p[p.length-1].lastChild,time=bubble.querySelector('time').firstChild;
+   const last=p[p.length-1].lastChild,time=bubble.querySelector('time span').firstChild;
    const end=${JSON.stringify(kind)}==='boundary'||${JSON.stringify(kind)}==='outside'?time:${JSON.stringify(kind)}==='short'?start:last;
    const offset=${JSON.stringify(kind)}==='boundary'?0:${JSON.stringify(kind)}==='outside'?2:end.length;
    if(${backward})s.setBaseAndExtent(end,offset,start,0);else s.setBaseAndExtent(start,0,end,offset);
@@ -34,7 +35,7 @@ try{
   const wheel=async deltaY=>{await page.command('Input.dispatchMouseEvent',{type:'mouseWheel',x:width/2,y:420,deltaX:0,deltaY});await new Promise(done=>setTimeout(done,160));await settle();};
   try{
    await page.navigate();
-   await wait(()=>document.querySelectorAll('#message-long .markdown p').length===46);
+   await wait(()=>document.querySelectorAll('#message-long .markdown p').length===46&&!!document.querySelector('#message-long .message-timestamp-favorite'));
    await center(8);await settle();
    const short=await select('short');await wait(()=>!!document.querySelector('[data-slot="selection-toolbar-quote"]'));
    if(width===1440){

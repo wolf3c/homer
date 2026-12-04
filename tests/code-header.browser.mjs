@@ -50,7 +50,8 @@ try{
    await check('reduced motion disables code-header icon animation',()=>getComputedStyle(document.querySelector('.aui-code-header-root svg')).animationName==='none');
    await check('narrow code headers do not overflow the page',()=>document.documentElement.scrollWidth<=innerWidth&&[...document.querySelectorAll('.aui-code-header-root')].every(e=>e.getBoundingClientRect().right<=innerWidth));
    await page.evaluate(()=>document.querySelector('#message-code-message').scrollIntoView({block:'start'}));await page.screenshot('code-header-'+width+'.png');
-   await press(page,'#message-code-message [data-slot="message-actions"] [aria-label="复制"]');
+   await press(page,'#message-code-message [data-slot="message-actions"] [aria-label="更多"]');
+   await press(page,'[role="menuitem"]');
    assert.equal(await page.evaluate(()=>window.__copies.at(-1).text),markdown);checks.push({width,label:'message-level copy still copies the complete original Markdown'});
    await check('message actions expose only copy without creating a composer quote',()=>document.querySelectorAll('#message-code-message [data-slot="message-actions"] button').length===1&&!document.querySelector('[data-slot="composer-quote"]'));
    fixture.update({messages:[message('```ts\nconst changing = 1;','running')],isRunning:true,activeMessageId:'code-message'});

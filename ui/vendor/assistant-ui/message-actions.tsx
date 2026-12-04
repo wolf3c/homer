@@ -7,8 +7,8 @@ import {CheckIcon,CopyIcon,MessageCirclePlus} from 'lucide-react';
 import './message-actions.css';
 
 export interface MessageActionsProps extends ComponentProps<'div'>{
- copied:boolean;
- copying:boolean;
+ copied?:boolean;
+ copying?:boolean;
  onCopy?:()=>void;
  onQuote?:()=>void;
  quoteDisabled?:boolean;

@@ -37,14 +37,16 @@ try{
    if(taskOnly){await page.screenshot('task-native-focus-'+width+'.png');continue;}
 
    phase='copy-feedback';await page.evaluate(()=>window.__copyMode='hold');
-   await press(page,'#message-fixture-17 [aria-label="复制"]');
+   await press(page,'#message-fixture-17 [aria-label="更多"]');await press(page,'[role="menuitem"]');
    await wait(()=>window.__copies.length===1);
    await check('copy writer runs in a native user gesture',()=>window.__copies[0].active);
-   await check('pending copy disables reentry',()=>document.querySelector('#message-fixture-17 [aria-label="复制"]').disabled);
-   await page.evaluate(()=>{document.querySelector('#message-fixture-17 [aria-label="复制"]').click();window.__clipboard.reject(Error('synthetic_clipboard_denied'));});
+   await press(page,'#message-fixture-17 [aria-label="更多"]');
+   await check('pending copy disables reentry',()=>document.querySelector('[role="menuitem"]').getAttribute('aria-disabled')==='true');
+   await key(page,'Escape');
+   await page.evaluate(()=>{window.__clipboard.reject(Error('synthetic_clipboard_denied'));});
    await wait(()=>document.querySelector('#message-fixture-17 .message-action-notice')?.textContent.includes('复制失败'));
    assert.equal(await page.evaluate(()=>window.__copies.length),1);
-   await page.evaluate(()=>window.__copyMode='success');await press(page,'#message-fixture-17 [aria-label="复制"]');
+   await page.evaluate(()=>window.__copyMode='success');await press(page,'#message-fixture-17 [aria-label="更多"]');await press(page,'[role="menuitem"]');
    await wait(()=>document.querySelector('#message-fixture-17 .message-action-notice')?.textContent==='已复制');
    assert.equal(await page.evaluate(()=>window.__copies.length),2);
    assert.equal(await page.evaluate(()=>window.__copies[1].text),('已整理这份合成材料。先核对目标，再逐项检查细节。\n\n这是隔离浏览器检查使用的示例内容。').repeat(2));

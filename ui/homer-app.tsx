@@ -2163,7 +2163,7 @@ function FavoriteRows({items}:{items:import('../src/web-contract').FavoritePage[
  const messages=useAuiState(state=>state.thread.messages);
  const indices=new Map(messages.map((message,index)=>[message.id,index]));
  return items.map(({messageId,message})=>{
-  if(!message)return <div className="favorite-revoked" key={messageId}>原消息已撤回<FavoriteBookmark messageId={messageId} unavailable/></div>;
+  if(!message)return <div className="favorite-revoked" key={messageId}>原消息已撤回<FavoriteBookmark messageId={messageId}/></div>;
   const index=indices.get(messageId);
   if(index===undefined)return null;
   return <div key={messageId}><ThreadPrimitive.MessageByIndex index={index} components={{UserMessage,AssistantMessage}}/></div>;

@@ -13,14 +13,13 @@ function isBodyEnd(range:Range,body:HTMLElement){
  if(range.endOffset!==0)return false;
  const next=body.nextSibling;
  if(!(next instanceof Element))return false;
- const bookmark=next?.matches('button.message-bookmark')?next:null;
- const time=bookmark?bookmark.nextSibling:next;
  const title=next?.matches('[data-slot="file-list"]')
    ?next.firstElementChild?.querySelector('.file-list-open [data-slot="file-name"]'):null;
  const atStart=(element:Element|null|undefined)=>!!element&&
    (range.endContainer===element||
     (element.firstChild?.nodeType===3&&range.endContainer===element.firstChild));
- return atStart(bookmark)||(time instanceof Element&&time.matches('time.message-timestamp')&&atStart(time))||atStart(title);
+ const clock=next.matches('time.message-timestamp')&&next.firstElementChild?.matches('span')?next.firstElementChild:null;
+ return (next.matches('.message-timestamp')&&(atStart(next)||atStart(clock)))||atStart(title);
 }
 
 export function resolveSourceQuote(selection:Selection|null,onReject?:(message:string)=>void){

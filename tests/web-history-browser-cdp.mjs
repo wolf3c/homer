@@ -51,3 +51,12 @@ export const probeScript=`(()=>{
  try{new PerformanceObserver(list=>{for(const item of list.getEntries())window.__historyProbe.longTasks.push(item.duration);}).observe({entryTypes:['longtask']});}catch{}
  const check=()=>{const p=window.__historyProbe,readable=document.querySelector('[data-conversation-message]'),box=document.querySelector('[contenteditable=true]');if(readable&&!p.readableMs)p.readableMs=performance.now();if(readable&&box&&!p.inputMs)p.inputMs=performance.now();if(!p.inputMs)requestAnimationFrame(check);};requestAnimationFrame(check);
 })()`;
+
+export async function clickMessageCopy(page,row){
+ const trigger=row+' [aria-label="更多"]';
+ await page.evaluate(`document.querySelector(${JSON.stringify(trigger)}).click()`);
+ await page.until(()=>[...document.querySelectorAll('[role="menu"]:not([data-ending-style]) [role="menuitem"]')]
+  .some(item=>item.textContent==='复制消息'&&!item.hasAttribute('aria-disabled')));
+ await page.evaluate(()=>[...document.querySelectorAll('[role="menu"]:not([data-ending-style]) [role="menuitem"]')]
+  .find(item=>item.textContent==='复制消息').click());
+}

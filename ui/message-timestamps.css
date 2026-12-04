@@ -18,3 +18,7 @@
 }
 .message-bubble-row .message-timestamp:focus-visible{outline-width:1px;outline-offset:0}
 .message:focus-visible .message-timestamp{opacity:1}
+
+.message-timestamp.message-timestamp-favorite{display:flex;align-items:center;gap:3px;max-inline-size:calc(100% - 7px);opacity:1}
+.message-timestamp-favorite>span{min-width:0;overflow:hidden}
+.message-timestamp-favorite svg{width:8px;height:8px;flex:none;pointer-events:none}

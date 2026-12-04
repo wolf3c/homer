@@ -86,15 +86,21 @@ export function FavoriteMessageScope({messages,children}:{messages:readonly WebS
  </FavoriteStatusContext.Provider>;
 }
 
-export function FavoriteBookmark({messageId,unavailable=false}:{messageId:string;unavailable?:boolean}){
+export function useMessageFavorite(messageId:string,unavailable=false){
  const favorites=useContext(FavoritesContext),status=useContext(FavoriteStatusContext);
  if(!favorites||!Object.hasOwn(status.values,messageId)&&!unavailable)return null;
  const selected=unavailable||status.values[messageId]===true;
  const disabled=!favorites.connected||!status.verified&&!unavailable||favorites.pending?.has(messageId);
- const label=selected?'取消收藏':'收藏消息';
- return <button type="button" className="message-bookmark" aria-label={label} title={label} aria-pressed={selected}
-   aria-disabled={disabled||undefined} onClick={()=>{if(!disabled)void favorites.set(messageId,!selected);}}>
-   <Bookmark aria-hidden fill={selected?'currentColor':'none'}/>
+ return {selected,disabled,label:selected?'取消收藏':'收藏消息',toggle:()=>{if(!disabled)void favorites.set(messageId,!selected);}};
+}
+
+export function FavoriteBookmark({messageId}:{messageId:string}){
+ const favorite=useMessageFavorite(messageId,true);
+ if(!favorite)return null;
+ const {label,disabled,toggle}=favorite;
+ return <button type="button" className="message-bookmark" aria-label={label} title={label} aria-pressed="true"
+   aria-disabled={disabled||undefined} onClick={toggle}>
+   <Bookmark aria-hidden fill="currentColor"/>
  </button>;
 }
 
