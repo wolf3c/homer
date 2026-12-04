@@ -312,7 +312,7 @@ function QuoteSource({quote,index}:{quote:MessageQuote;index:number}){
   locate(quote);
  }}><span className="annotation-clip" data-slot="quote-block-text">{quote.text}</span></a>;
 }
-function MessageQuotes({quotes,inBubble=false}:{quotes:AnnotatedQuote[];inBubble?:boolean}){
+function MessageQuotes({quotes,inBubble=false,leadingCard}:{quotes:AnnotatedQuote[];inBubble?:boolean;leadingCard?:ReactNode}){
  const locate=useContext(QuoteNavigationContext);
  const blocks:ReactNode[]=[];
  const icon=<MessageCirclePlus size={15} aria-hidden/>;
@@ -320,7 +320,8 @@ function MessageQuotes({quotes,inBubble=false}:{quotes:AnnotatedQuote[];inBubble
   const start=i,quote=quotes[i++];
   if(quote.whole===true){
    while(inBubble&&quotes[i]?.whole===true)i++;
-   const multiple=i>start+1;
+   const firstCard=start===0&&leadingCard;
+   const multiple=!!firstCard||i>start+1;
    const cards=quotes.slice(start,i).map((note,index)=>{
     const key=start+index;
     const card=<ReferenceCard key={key} summary={{icon,title:note.text,subtitle:'消息引用',
@@ -330,7 +331,7 @@ function MessageQuotes({quotes,inBubble=false}:{quotes:AnnotatedQuote[];inBubble
     return multiple?<div key={key} className="message-reference-item">{card}{comment}</div>
      :<Fragment key={key}>{card}{comment}</Fragment>;
    });
-   blocks.push(multiple?<div key={start} className="message-reference-strip" role="region" aria-label="消息引用" tabIndex={0}>{cards}</div>:cards[0]);
+   blocks.push(multiple?<div key={start} className="message-reference-strip" role="region" aria-label={firstCard?'引用':'消息引用'} tabIndex={0}>{firstCard?[firstCard,...cards]:cards}</div>:cards[0]);
    continue;
   }
   while(i<quotes.length&&quotes[i].whole!==true&&quotes[i].messageId===quote.messageId)i++;
@@ -373,12 +374,14 @@ function UserMessage() {
   const quotes = draftQuotes(metadata as { quote?: MessageQuote; quotes?: AnnotatedQuote[] });
   const mainQuestion=original?.interaction?.mainQuestion?original.interaction.title:undefined;
   const interaction=original?.interaction?.mainQuestion?undefined:original?.interaction;
+  const taskCard=original?.taskReference&&<TaskReferenceSource key="task-reference" reference={original.taskReference}/>;
+  const shareReferenceRow=taskCard&&!interaction&&!mainQuestion&&quotes[0]?.whole===true;
   const body=<>
     {channelSource&&<p className="message-source-label">{channelName+'@'+channelSource.entryLabel}</p>}
     {scheduleReference&&<ScheduleChip value={scheduleReference} onOpen={openSchedule&& (trigger=>openSchedule(scheduleReference.scheduleId,trigger))}/>}
-    {original?.taskReference&&<TaskReferenceSource reference={original.taskReference}/>}
+    {!shareReferenceRow&&taskCard}
     {mainQuestion&&<p className="message-source-label">回复 Homer 的问题：{mainQuestion}</p>}
-    <MessageQuotes quotes={quotes} inBubble={!interaction}/>
+    <MessageQuotes quotes={quotes} inBubble={!interaction} leadingCard={shareReferenceRow?taskCard:undefined}/>
     <MediaAttachments media={(metadata.media as MediaView[])??[]} messageId={String(metadata.messageId)} references={referencesOf(metadata as {resourceReference?:ResourceReference;resourceReferences?:ResourceReference[]})} hideScreenshotDetails/>
     {interaction?<CompletedInteractionCard item={interaction}/>:hasText&&<div data-aui-quote-selectable><MessagePrimitive.Parts components={{ Text: Markdown }} /></div>}
     {metadata.inputState==='uncertain'&&<p className="message-state">接收或结束结果待核实，未自动重跑</p>}

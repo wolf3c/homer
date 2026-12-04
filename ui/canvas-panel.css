@@ -204,6 +204,8 @@
 
 /* Whole-message references scroll within the bubble, with their comments. */
 .message-reference-strip{align-items:flex-start;padding-inline:0;scroll-padding-inline:0}
+/* Keep the top row below the bookmark hit area. */
+.message-reference-strip:first-child:has(~.message-bookmark){padding-block-start:10px}
 .message-reference-item{max-width:100%}
 .message-reference-strip .annotation-chip-open{align-self:stretch;border-radius:6px}
 .message-reference-strip .annotation-chip-open:focus-visible{outline-offset:-2px}

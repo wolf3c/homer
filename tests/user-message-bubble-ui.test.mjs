@@ -27,7 +27,7 @@ function render(metadata){
  const calls={};
  const reference=props=>{(calls.references??=[]).push(props.reference);return React.createElement('aside',null,props.reference.source.title);};
  const exports={};
- Function('require','exports','useContext','MessageIdPrefixContext','ScheduleNavigationContext','scheduleMessageBody','useAuiState','draftQuotes','MessagePrimitive','Markdown','MediaAttachments','MessageBubble','MessageDetails','MessageDaySeparator','MessageTimestamp','InactiveInteractionNotes','MessageQuotes','referencesOf','referenceKey','ResourceReferenceBlock','QuestionFlow','ApprovalCard',js)(
+ Function('require','exports','useContext','MessageIdPrefixContext','ScheduleNavigationContext','scheduleMessageBody','useAuiState','draftQuotes','MessagePrimitive','Markdown','MediaAttachments','MessageBubble','MessageDetails','MessageDaySeparator','MessageTimestamp','InactiveInteractionNotes','TaskReferenceSource','MessageQuotes','referencesOf','referenceKey','ResourceReferenceBlock','QuestionFlow','ApprovalCard',js)(
   require,exports,context=>context,'message-',undefined,scheduleMessageBody,
   selector=>selector({message:{metadata:{custom:metadata},content:[{type:'text',text:metadata.original?.text??''}]}}),value=>value.quotes??(value.quote?[value.quote]:[]),
   {Root:props=>React.createElement('article',props),Parts:()=>React.createElement('p',null,metadata.original?.text)},()=>null,
@@ -36,10 +36,12 @@ function render(metadata){
   props=>{calls.details=props;return React.createElement(React.Fragment,null,props.children,props.message.text?React.createElement('button',{'aria-label':'复制'},'复制'):null);},
   props=>{calls.day=props;return null;},props=>{calls.timestamp=props;return null;},
   props=>{calls.inactive=props;return null;},
-  ({quotes})=>quotes.map((quote,index)=>{
+  ({reference})=>React.createElement('button',null,reference.title),
+  ({quotes,leadingCard})=>React.createElement(React.Fragment,null,leadingCard,...quotes.map((quote,index)=>{
    (calls.quotes??=[]).push({quote,index});
+   calls.leadingCard=leadingCard;
    return React.createElement('blockquote',{key:index},quote.text,quote.annotation);
-  }),
+  })),
   referencesOf,referenceKey,reference,QuestionFlow,ApprovalCard
  );
  return{html:renderToStaticMarkup(React.createElement(exports.UserMessage)),calls};
@@ -164,4 +166,19 @@ test('an explicit reply to Homer keeps the user bubble and the recorded question
  assert.match(html,/回复 Homer 的问题：Homer 的问题/);
  assert.match(html,/用户正文/);
  assert.doesNotMatch(html,/question-flow|interaction-message/);
+});
+
+
+test('a task card only leads an adjacent whole quote in a regular bubble',()=>{
+ const original={id:'synthetic-mix',role:'user',text:'正文',taskReference:{taskId:'task',title:'事项卡'}};
+ const whole={whole:true,messageId:'source',text:'整条原文'};
+ const question={id:'asked',kind:'question',title:'问题说明',answers:[{text:'正文'}]};
+ const show=(quote,interaction)=>render({original:{...original,interaction},quotes:[quote]});
+ assert.equal(show(whole).calls.leadingCard.props.reference,original.taskReference);
+ for(const boundary of [show({...whole,whole:false}),show(whole,question),show(whole,{...question,mainQuestion:true})]){
+  assert.equal(boundary.calls.leadingCard,undefined);
+  assert.match(boundary.html,/<button>事项卡<\/button>/);
+ }
+ const response=show(whole,{...question,mainQuestion:true}).html;
+ assert.match(response,/<button>事项卡<\/button><p class="message-source-label">回复 Homer 的问题：问题说明<\/p><blockquote>整条原文<\/blockquote>/);
 });

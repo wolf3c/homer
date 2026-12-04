@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
 import ts from 'typescript';
-import {Fragment} from 'react';
+import {createElement,Fragment} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {previewQuoteText,hasMessageBody,sourceQuote,sourceMessageText} from '../src/message-quote.ts';
 const require=createRequire(import.meta.url);
@@ -89,4 +89,20 @@ test('a message bubble groups only adjacent whole references and keeps their act
  assert.deepEqual(tree.filter(n=>n.type==='button').map(n=>n.props['aria-label']),['查看引用 1 的原消息','查看引用 2 的原消息','查看引用 4 的原消息']);
  assert.ok(!nodes(render({quotes})).some(n=>n.props?.role==='region'));
  assert.ok(!nodes(render({quotes:[whole],inBubble:true})).some(n=>n.props?.role==='region'));
+});
+
+test('a leading task card shares the first whole-reference row and keeps both destinations',()=>{
+ const navigations=[];
+ const render=component('ui/homer-app.tsx','MessageQuotes',{Fragment,useContext:()=>q=>navigations.push(q),QuoteNavigationContext:{},ReferenceCard,QuoteSource:'quote-source',AnnotationCard:'annotation-card',MessageCirclePlus:'svg'});
+ const task=component('ui/homer-app.tsx','TaskReferenceSource',{ReferenceCard,ListTodoIcon:'svg',useContext:()=>id=>navigations.push(id),TaskReferenceNavigationContext:{}});
+ const leadingCard=createElement(task,{key:'task-reference',reference:{taskId:'target-task',title:'合成事项'}});
+ const quote={messageId:'source',text:'整条原文',whole:true,annotation:'原文批注'};
+ const row=nodes(render({quotes:[quote],inBubble:true,leadingCard})).find(n=>n.props?.role==='region');
+ assert.ok(row,'the task and one whole quote form a scrollable row');
+ const buttons=nodes([task(leadingCard.props),row.props.children[1]]).filter(n=>n.type==='button');
+ assert.equal(row.props.children[0],leadingCard);
+ assert.deepEqual(buttons.map(n=>n.props['aria-label']),['查看引用事项：合成事项','查看引用 1 的原消息']);
+ assert.equal(nodes(row.props.children[1]).find(n=>n.type==='p')?.props.children,quote.annotation);
+ buttons.forEach(n=>n.props.onClick());
+ assert.deepEqual(navigations,['target-task',quote]);
 });
