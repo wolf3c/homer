@@ -16,7 +16,7 @@ export function localMoreItems(input:Omit<LocalInput,'action'>,filename:string,p
  if(reveal)items.push({
   label:folderLabel(platform),input:{...input,action:'reveal'},
  });
- if(previewFileCanOpen(filename))items.push({label:'用默认应用打开',input:{...input,action:'open'}});
+ if(previewFileCanOpen(filename,platform))items.push({label:'用默认应用打开',input:{...input,action:'open'}});
  return items;
 }
 export function attachmentMoreItems(input:Omit<AttachmentInput,'action'>):PreviewMoreItem[]{
@@ -26,7 +26,7 @@ export function attachmentMoreItems(input:Omit<AttachmentInput,'action'>):Previe
 export function attachmentResourceItems(input:Omit<AttachmentReveal,'action'>,filename:string,platform?:string):PreviewMoreItem[]{
  const items:PreviewMoreItem[]=[];
  if(previewFileCanReveal(platform))items.push({label:folderLabel(platform),input:{...input,action:'reveal'}});
- if(previewFileCanOpen(filename))items.push({label:'用默认应用打开',input:{...input,action:'open'}});
+ if(previewFileCanOpen(filename,platform))items.push({label:'用默认应用打开',input:{...input,action:'open'}});
  return items;
 }
 

@@ -313,8 +313,9 @@ async function receive(raw: unknown) {
       else if(m.method==='preview.open'&&desktop)value=await bridge.openPreview!(m.input);
       else if(desktop&&['preview.messageFileInfo','preview.revealMessageFile','preview.openMessageFile'].includes(m.method))
         value=await bridge.messageFileInfo!(m.input,m.method==='preview.openMessageFile'?'open':m.method==='preview.revealMessageFile');
-      else if(m.method==='preview.messageFile'&&desktop){
-        const {filename,mime,bytes,sourceLine,sha256}=await bridge.readMessageFile!(m.input);
+      else if(desktop&&(m.method==='preview.messageFile'||m.method==='preview.readPreviewOriginal')){
+        const read=m.method==='preview.messageFile'?bridge.readMessageFile!:bridge.readPreviewOriginal!;
+        const {filename,mime,bytes,sourceLine,sha256}=await read(m.input);
         value={filename,mime,data:bytes.toString('base64'),sourceLine,sha256};
       }
       else if(m.method==='media.transfer')value=await bridge.pairedTransfer!(m.input.owner,m.input.input);

@@ -47,7 +47,7 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
     child.send(message, error => { if (error) void notice("dev_ipc_send_failed；已提交请求执行结果不确定，不自动重放。"); });
     return true;
   };
-  const isWebMutation=item=>item.commit||!item.method.startsWith("history.")&&!["composer.skills","favorites.status","favorites.page","schedules.read","channel-state","taskOverview.progress", "taskOverview.list","taskOverview.detail", "taskOverview.summary", "taskOverview.origin","media.origin","media.read","media.file","media.transfer","media.transferClose","media.preview","preview.messageFile","preview.messageFileInfo"].includes(item.method);
+  const isWebMutation=item=>item.commit||!item.method.startsWith("history.")&&!["composer.skills","favorites.status","favorites.page","schedules.read","channel-state","taskOverview.progress", "taskOverview.list","taskOverview.detail", "taskOverview.summary", "taskOverview.origin","media.origin","media.read","media.file","media.transfer","media.transferClose","media.preview","preview.messageFile","preview.messageFileInfo","preview.readPreviewOriginal"].includes(item.method);
   const hasWebMutation=()=>[...webRequests.values()].some(isWebMutation);
   const expireWebRequest=(id,error)=>{
     const request=webRequests.get(id);
@@ -56,6 +56,10 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
     // The caller deadline does not settle a write in the host.
     if(!isWebMutation(request))webRequests.delete(id);
     prepareWhenDrained();
+  };
+  const readPreviewFile=async(method,input)=>{
+    const {filename,mime,data,sourceLine,sha256,attachment,hasOriginal}=await invokeWeb(method,input);
+    return {filename,mime,bytes:Buffer.from(data,'base64'),sourceLine,sha256,attachment,hasOriginal};
   };
   const prepareWhenDrained=()=>{
     if(drainingReads&&phase==='preparing'&&!webRequests.size){drainingReads=false;send(updateStopWork?{kind:'prepare',stopWork:true}:{kind:'prepare'});}
@@ -175,10 +179,8 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
         favorites:{status:input=>invokeWeb('favorites.status',input),page:input=>invokeWeb('favorites.page',input),set:input=>invokeWeb('favorites.set',input)},...(desktop?{
         openPreview:input=>invokeWeb('preview.open',input),
         messageFileInfo:(source,operation)=>invokeWeb(operation==='open'?'preview.openMessageFile':operation?'preview.revealMessageFile':'preview.messageFileInfo',source),
-        readMessageFile:async input=>{
-          const {filename,mime,data,sourceLine,sha256,attachment,hasOriginal}=await invokeWeb('preview.messageFile',input);
-          return {filename,mime,bytes:Buffer.from(data,'base64'),sourceLine,sha256,attachment,hasOriginal};
-        },
+        readMessageFile:input=>readPreviewFile('preview.messageFile',input),
+        readPreviewOriginal:input=>readPreviewFile('preview.readPreviewOriginal',input),
       }:{}),history:{state:historyState,page:input=>invokeWeb('history.page',input),process:input=>invokeWeb('history.process',input),resolve:input=>invokeWeb('history.resolve',input),queue:(after,readEpoch)=>invokeWeb('history.queue',{after,readEpoch}),dispatchQueue:input=>invokeWeb('history.dispatchQueue',input),interactions:(after,readEpoch,id)=>invokeWeb('history.interactions',{after,readEpoch,id}),receipts:async input=>{
         const value=await invokeWeb('history.receipts',input),transport=journal?.receipts(input.requestIds)??[];
         return {...value,statuses:value.statuses.map(item=>value.acceptedRequestIds.includes(item.requestId)?item:transport.find(row=>row.requestId===item.requestId)??item)};

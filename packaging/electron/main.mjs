@@ -1,7 +1,8 @@
+import {decodePreviewText} from '../homer/dist/preview-text.js';
 import {app,BrowserWindow,Menu,dialog,shell,ipcMain,systemPreferences,globalShortcut,screen,desktopCapturer,powerSaveBlocker,powerMonitor,Notification,nativeTheme} from 'electron';
 import {readFileSync,existsSync,mkdirSync,createReadStream} from 'node:fs';
 import {lstat,writeFile} from 'node:fs/promises';
-import {isAbsolute,join,relative,resolve,sep,win32} from 'node:path';
+import {isAbsolute,join,resolve,win32} from 'node:path';
 import {userInfo} from 'node:os';
 import {execFileSync,execFile,spawn} from 'node:child_process';
 import {fileURLToPath,pathToFileURL} from 'node:url';
@@ -30,11 +31,6 @@ let window,child,origin,acknowledged=false,startupRefused=false,closed=false,exi
 app.on('will-quit',()=>browserPreview?.close());
 let deepseek=false;
 let desktopAccessToken;
-let previewProtectedPaths=[];
-function checkPreviewResourcePath(path){
- if(previewProtectedPaths.some(root=>{const rel=relative(root,path);return !rel||rel!=='..'&&!rel.startsWith('..'+sep)&&!isAbsolute(rel);}))
-  throw Error('artifact_path_denied');
-}
 let power,powerWakeAdapter,powerProfile,powerConfiguration,powerPreferenceError,powerAuthorizationOffering=false,powerExitReady=false,powerExitChecking=false,powerUpdateReady=false,powerUpdatePending;
 const powerRequests=new Map();
 function powerChanged(){
@@ -1233,7 +1229,7 @@ function createWindow(){
  const contents=window.webContents;
  if(!browserPreview)browserPreview=createBrowserPreview({window:()=>window,runtimeDirectory:join(resources,'homer/dist/browser-preview'),preload:join(fileURLToPath(new URL('.',import.meta.url)),'preview-content-preload.cjs'),ipcMain,uiCaller:event=>permissionCaller(event,event.senderFrame),
  permissionFile:join(app.getPath('userData'),'preview-location.json'),
- fileCanOpen:previewFileCanOpen,readLocalFile,readLocalFileResource,resolvePreviewFileLink,checkPreviewResourcePath,
+ fileCanOpen:previewFileCanOpen,readLocalFile,readLocalFileResource,resolvePreviewFileLink,decodePreviewText,
  actOnMessageFile:async(action,input)=>{
   const response=await fetch(origin+'/api/preview/message-file/'+action,{method:'POST',
    headers:{'X-Homer-Desktop-Access':desktopAccessToken,Origin:origin,'Content-Type':'application/json'},body:JSON.stringify(input)});
@@ -1253,7 +1249,7 @@ function createWindow(){
    throw Error(typeof result.error==='string'?result.error:'artifact_source_unavailable');
   return pathToFileURL(result.originalPath).href;
  },
- fetchMessageFile:(threadId,{messageId,destination},resource,path)=>fetch(origin+(path?'/api/preview/agent-file':'/api/preview/message-file'),{method:'POST',headers:{'X-Homer-Desktop-Access':desktopAccessToken,Origin:origin,'Content-Type':'application/json'},body:JSON.stringify(path?{path,resource}:{threadId,messageId,destination,resource})}),fetchAttachment:(source,resource,signal)=>{
+ fetchMessageFile:(threadId,{messageId,destination},resource,path,signal)=>fetch(origin+(path?'/api/preview/agent-file':'/api/preview/message-file'),{method:'POST',signal,headers:{'X-Homer-Desktop-Access':desktopAccessToken,Origin:origin,'Content-Type':'application/json'},body:JSON.stringify(path?{path,resource}:{threadId,messageId,destination,resource})}),fetchAttachment:(source,resource,signal)=>{
   const path='/api/media/'+[source.messageId,source.assetId,source.revision].map(encodeURIComponent).join('/')+(resource?'/resource/'+encodeURIComponent(resource):'');
   return fetch(origin+path,{signal,headers:{'X-Homer-Desktop-Access':desktopAccessToken,Origin:origin}});
  }});
@@ -1340,8 +1336,6 @@ try{
  const userHome=test?join(profile,'host-home'):userInfo().homedir;
  if(!test&&!daily&&!existsSync(join(profile,'desktop-adoption.json')))throw Error('desktop_existing_account_required');
  const paths=prepareDesktopProfile(profile,manifest,{test,initialize:daily});
- const previewAppData=paths.adoption?.appData??profile;
- previewProtectedPaths=[paths.runtime,paths.codexHome,...['runtime-config.json','.runtime-config.json.pending','deepseek.json','.deepseek.json.pending'].map(name=>join(previewAppData,name))];
  if(daily||native){dailyTokenFile=join(paths.adoption?.appData??profile,'runtime-config.json');desktopProfile=profile;modelSource=readDesktopModelSource(profile,daily?'website':'codex');}
  deepseek=daily||modelSource==='website';
  assertDesktopControlPaths({...paths,root:profile});

@@ -8,8 +8,8 @@ import {createHash} from 'node:crypto';
 import {CodexEngine} from '../src/engine.js';
 import {conversationInput} from '../src/web-history.js';
 import {referenceKey,type PreviewSource,type PreviewTextAnnotation} from '../src/preview-reference.js';
-import {chmodSync,unlinkSync,mkdirSync,realpathSync,rmSync,statSync,symlinkSync,truncateSync,writeFileSync} from 'node:fs';
-import {join,resolve} from 'node:path';
+import {chmodSync,unlinkSync,linkSync,mkdirSync,realpathSync,rmSync,statSync,symlinkSync,truncateSync,writeFileSync} from 'node:fs';
+import {dirname,join,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import type {Message} from "../src/service.js";
 import { homerWebBridge } from "../src/web-homer.js";
@@ -100,10 +100,17 @@ test('desktop message-file reads require a visible Markdown link and read its cu
   }
   const managedDestination=privateFile.split('\\').join('/');
   assert.equal(await (await read('protected',managedDestination)).text(),'private');
-  const managedInput={threadId,messageId:'protected',destination:managedDestination};
+  const managedHard=join(dirname(privateFile),'hard.txt'),hardDestination=pathToFileURL(managedHard).href;
+  linkSync(privateFile,managedHard);
+  f.app.history.record('protected-hard',threadId,`[硬链接](${hardDestination})`);
+  const managedInput={threadId,messageId:'protected-hard',destination:hardDestination};
+  const systemActions:unknown[]=[];
+  f.app.bindBrowserPreview(async(_actor,action,input)=>{systemActions.push({action,path:input.path});return {requested:true};});
   const managedOpen=await fetch(desktop.url+'/api/preview/message-file/open',{method:'POST',
    headers:{Origin:desktop.url,'Content-Type':'application/json','X-Homer-Desktop-Access':token},body:JSON.stringify(managedInput)});
-  await expectError(managedOpen,409,'artifact_path_denied');
+  assert.equal(managedOpen.status,200);
+  assert.deepEqual(await managedOpen.json(),{requested:true});
+  assert.deepEqual(systemActions,[{action:'open-file',path:realpathSync.native(managedHard)}]);
   const managedInfo=await f.app.messageFileInfo(managedInput);
   assert.equal(managedInfo.kind,'local');
   assert.throws(()=>f.app.readMessageFile({threadId,messageId:'protected',destination:managedDestination}),{message:'artifact_path_denied'});
@@ -114,7 +121,7 @@ test('desktop message-file reads require a visible Markdown link and read its cu
   if(process.platform!=='win32'){
    const alias=join(folder,'alias.md');symlinkSync(file,alias);
    f.app.history.record('symlink',threadId,`[别名](<${alias}>)`);
-   await expectError(await read('symlink',alias),409,'artifact_path_denied');
+   assert.equal(await (await read('symlink',alias)).text(),await (await read('existing')).text());
   }
   const input={threadId,messageId:'existing',destination:destination+':7'};
   await expectError(await post(input,desktop,null),401,'web_desktop_auth_required');
@@ -127,7 +134,7 @@ test('desktop message-file reads require a visible Markdown link and read its cu
  }finally{await Promise.all([web.close(),desktop.close()]);await f.app.close();}
 });
 
-test('inline Markdown images read current desktop bytes only within the authorized workspace',async()=>{
+test('inline Markdown images read visible current files without a workspace gate',async()=>{
  const f=fixture(),threadId='synthetic-main',messageId='inline-image',token='a'.repeat(64);
  const path=join(f.base,'workspace','inline.png'),destination=pathToFileURL(path).href;
  const outside=join(f.base,'outside.png'),outsideUrl=pathToFileURL(outside).href;
@@ -146,7 +153,7 @@ test('inline Markdown images read current desktop bytes only within the authoriz
   assert.deepEqual(Buffer.from(await first.arrayBuffer()),png);
   assert.equal((await read(destination,false)).status,409);
   assert.equal((await read(destination,true,false)).status,401);
-  assert.equal((await read(outsideUrl)).status,409);
+  const external=await read(outsideUrl);assert.equal(external.status,200);assert.deepEqual(Buffer.from(await external.arrayBuffer()),png);
   const updated=Buffer.concat([png,Buffer.from([0])]);writeFileSync(path,updated);
   assert.deepEqual(Buffer.from(await (await read(destination)).arrayBuffer()),updated);
   writeFileSync(path,'not an image');assert.equal((await read(destination)).status,409);
@@ -761,10 +768,10 @@ test('a saved Preview can reopen its original web link after a cross-page public
   const source={kind:'web' as const,messageId,sourceId:'link-1',url,title:'Original title'};
   await f.app.openBrowserPreview({threadId,source});
   assert.equal(calls.length,1);
-  await assert.rejects(f.app.openBrowserPreview({threadId,source:{...source,title:'Published title'}}),/preview_source_mismatch/);
+  assert.deepEqual(await f.app.openBrowserPreview({threadId,source:{...source,title:'Published title'}}),{requested:true});
   assert.equal(f.app.history.revokeMessage(threadId,messageId),true);
-  await assert.rejects(f.app.openBrowserPreview({threadId,source}),/preview_source_mismatch/);
-  assert.equal(calls.length,1);
+  assert.deepEqual(await f.app.openBrowserPreview({threadId,source}),{requested:true});
+  assert.equal(calls.length,3);
  }finally{await f.app.close();}
 });
 

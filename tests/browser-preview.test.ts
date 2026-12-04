@@ -48,6 +48,26 @@ test('Main preview calls authenticate native identity, bind source and never rep
   assert.equal(req.input.source.requestId,'browser-source');assert.equal(req.input.source.url,'https://example.com/report');
  }finally{await f.close();}
 });
+test('Main opens an ordinary file outside its working directory without a message source',async()=>{
+ const f=fixture(),path=join(dirname(f.app.config.workspace),'ordinary.html'),html='<h1>Outside workspace</h1>';
+ writeFileSync(path,html);
+ let result:any;
+ f.app.bindBrowserPreview(async(_actor,action,input)=>{
+  if(action==='open'){
+   assert.equal(input.localPath,path);
+   assert.equal((await f.app.readPreviewOriginal({path})).bytes.toString(),html);
+  }
+  return {pageId:'synthetic-page',document:1};
+ });
+ try{
+  f.setScript(async main=>{
+   result=await call(main,'preview_open',{path},'outside');
+   return {status:'completed',text:'Checked'};
+  });
+  await f.app.start();await f.app.message('Open the outside file','outside-preview');
+  assert.equal(result?.error,undefined);assert.equal(result?.result?.pageId,'synthetic-page');
+ }finally{await f.close();}
+});
 test('two Worker MCP endpoints can read the same page with their own caller identity',async()=>{
  const f=fixture(),requests:any[]=[];
  f.app.bindBrowserPreview(async(owner,action,input)=>{requests.push({owner,action,input});return{id:'page-'+requests.length,document:1};});
@@ -62,7 +82,7 @@ test('two Worker MCP endpoints can read the same page with their own caller iden
   assert(requests.every(r=>r.input.pageId==='shared-page'&&!Object.hasOwn(r.input,'access')));
  }finally{await f.close();}
 });
-test('UI opens and sent references validate real message/request provenance without replacing original links',async()=>{
+test('ordinary web opens and sent references keep separate source rules',async()=>{
  const pageId='page-00000000-0000-4000-8000-000000000000',claims:unknown[]=[];
  const f=fixture();
  f.app.bindBrowserPreview(async(owner,action,input)=>{
@@ -84,7 +104,7 @@ test('UI opens and sent references validate real message/request provenance with
   const source={kind:'browser' as const,messageId:message.id,url:'https://example.com/',title:'Selected link'};
   assert((await f.app.openBrowserPreview({threadId,source}))as object);
   await assert.rejects(f.app.openBrowserPreview({threadId:'other-thread',source}),/preview_unavailable/);
-  await assert.rejects(f.app.openBrowserPreview({threadId,source:{...source,messageId:'forged-message'}}),/preview_source_mismatch/);
+  assert(await f.app.openBrowserPreview({threadId,source:{...source,messageId:'unknown-message'}}));
   await f.app.submitMessage({requestId:'annotated-source',text:'请按备注修改',resourceReference:{kind:'web',source,annotations:[note],page:{id:pageId,url:'https://example.com/next',title:'Navigated'}}});
   await until(()=>f.inputs.some(text=>text.includes('Navigated')));
   assert(f.inputs.some(text=>text.includes('用户批注：检查提交后的结果')));
@@ -179,7 +199,7 @@ test('Main sends human-help continuation only for a reply that identifies its he
  }finally{await f.close();}
 });
 
-test('a native final can open its visible web link, while process-only and forged links stay out',async()=>{
+test('ordinary web navigation does not require the URL in a message',async()=>{
  const f=fixture(),calls:Record<string,unknown>[]=[];
  f.app.bindBrowserPreview(async(_actor,_action,input)=>{calls.push(input);return {opened:true};});
  try{
@@ -197,12 +217,12 @@ test('a native final can open its visible web link, while process-only and forge
   assert.deepEqual(await f.app.openBrowserPreview({threadId,source,show:false}),{opened:true});
   assert.deepEqual(calls,[{source,user:true},{source,user:true,show:false}]);
   for(const unlisted of [internal,'https://example.com/forged'])
-   await assert.rejects(f.app.openBrowserPreview({threadId,source:{...source,url:unlisted}}),/preview_source_mismatch/);
+   assert.deepEqual(await f.app.openBrowserPreview({threadId,source:{...source,url:unlisted}}),{opened:true});
   f.app.history.record('legacy-web-source',threadId,`[Report](${url})`);
   const legacy={kind:'web',messageId:'legacy-web-source',sourceId:'link-1',url,title:'Report'};
   assert.deepEqual(await f.app.openBrowserPreview({threadId,source:legacy}),{opened:true});
   f.app.history.revokeMessage(threadId,legacy.messageId);
-  await assert.rejects(f.app.openBrowserPreview({threadId,source:legacy}),/preview_source_mismatch/);
+  assert.deepEqual(await f.app.openBrowserPreview({threadId,source:legacy}),{opened:true});
  }finally{await f.close();}
 });
 
@@ -215,7 +235,52 @@ test('executable HTML reads only its own asset directory and preserves canonical
  }finally{f.close();}
 });
 
-test('document links reuse exact message file authority and open HTML without a foreground notification',async()=>{
+test('fixed Markdown keeps its image references and opens explicit ordinary file links through the native reader',async()=>{
+ const f=htmlAttachmentFixture('plan.md',Buffer.from('![Saved image](../saved.png)'));
+ try{
+  const second=join(dirname(f.original),'fixed.html'),ordinary=join(f.dir,'ordinary.js');
+  const pixel=Buffer.from([137,80,78,71,13,10,26,10]);
+  writeFileSync(second,'<!doctype html><h1>Fixed</h1>');
+  writeFileSync(ordinary,'// Ordinary');
+  writeFileSync(join(f.dir,'saved.png'),pixel);
+  writeFileSync(join(f.dir,'current.png'),pixel);
+  const ref=f.send([{path:f.original},{path:second}]),message=f.history.message(ref.messageId)!;
+  const source={kind:'attachment',messageId:ref.messageId,assetId:ref.assetId,revision:ref.revision,title:'plan.md',sha256:ref.sha256};
+  f.app.bindBrowserPreview(async(_actor,_action,input)=>input);
+  const open=(href:string)=>f.app.openBrowserPreview({threadId:f.threadId,source,href});
+  writeFileSync(f.original,'![New image](../current.png)');
+  assert.deepEqual(Buffer.from(f.app.readAttachment({...ref,resource:'../saved.png'}).data,'base64'),pixel);
+  assert.throws(()=>f.app.readAttachment({...ref,resource:'../current.png'}),/artifact_path_denied/);
+  for(const href of ['../ordinary.js',pathToFileURL(ordinary).href])
+   assert.deepEqual(await open(href),{page:{source:{kind:'message-file',messageId:ref.messageId,destination:pathToFileURL(ordinary).href,title:'ordinary.js'},user:true,show:false}});
+  const secondRef=message.attachments![1]!,asset=f.media.asset(secondRef);
+  assert.deepEqual(await open('fixed.html'),{page:{source:{kind:'attachment',messageId:ref.messageId,...secondRef,title:asset.filename,sha256:asset.hash},user:true,show:false}});
+  f.store.db.prepare('UPDATE media_assets SET sourcePath=? WHERE id=?').run(second,secondRef.assetId);
+  writeFileSync(second,'<!doctype html><h1>Changed original</h1>');
+  assert.deepEqual(await open('fixed.html'),{page:{source:{kind:'message-file',messageId:ref.messageId,destination:pathToFileURL(second).href,title:'fixed.html'},user:true,show:false}});
+  f.history.revokeMessage(f.threadId,ref.messageId);
+  await assert.rejects(open('../ordinary.js'),/media_scope_denied/);
+ }finally{f.close();}
+});
+
+test('desktop Markdown loads the images referenced by an ordinary original without message registration',async()=>{
+ const f=fixture();
+ try{
+  await f.app.start();
+  const root=f.app.config.workspace,folder=join(root,'documents');
+  mkdirSync(folder);
+  const markdown=join(folder,'plan.md');
+  const pixel=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC','base64');
+  writeFileSync(markdown,'![图](../pixel.png)');
+  writeFileSync(join(root,'pixel.png'),pixel);
+  writeFileSync(join(root,'unlisted.png'),pixel);
+  const source={threadId:f.app.store.meta('mainThread'),messageId:'no-source-registration',destination:pathToFileURL(markdown).href};
+  assert.deepEqual(f.app.readMessageFile({...source,resource:'../pixel.png'},true).bytes,pixel);
+  assert.throws(()=>f.app.readMessageFile({...source,resource:'../unlisted.png'},true),/artifact_path_denied/);
+ }finally{await f.close();}
+});
+
+test('explicit document links open originals without a source registration',async()=>{
  const f=fixture(),calls:Record<string,unknown>[]=[];
  f.app.bindBrowserPreview(async(_actor,_action,input)=>{calls.push(input);return {id:'opened'};});
  try{
@@ -228,15 +293,16 @@ test('document links reuse exact message file authority and open HTML without a 
   symlinkSync(demo,link);
   const source=(messageId:string)=>({kind:'message-file',messageId,destination:url(plan),title:'plan.md'});
   f.app.history.record('plan-only',threadId,`[方案](${url(plan)})`);
-  await assert.rejects(f.app.openBrowserPreview({threadId,source:source('plan-only'),href:'demo.html'}),/message_file_scope_denied/);
+  assert.deepEqual(await f.app.openBrowserPreview({threadId,source:source('plan-only'),href:'demo.html'}),{page:{id:'opened'}});
   f.app.history.record('plan-and-demo',threadId,`[方案](${url(plan)}) · [Demo](${url(demo)}) · [Link](${url(link)})`);
   const open=(href:string)=>f.app.openBrowserPreview({threadId,source:source('plan-and-demo'),href});
   assert.deepEqual(await open('demo.html'),{page:{id:'opened'}});
-  assert.deepEqual(calls,[{source:{kind:'message-file',messageId:'plan-and-demo',destination:url(demo),title:'demo.html'},user:true,show:false}]);
-  await assert.rejects(open('../demo.html'),/artifact_path_denied/);
-  await assert.rejects(open('linked.html'),/artifact_path_denied/);
+  assert.deepEqual(calls.at(-1),{source:{kind:'message-file',messageId:'plan-and-demo',destination:url(demo),title:'demo.html'},user:true,show:false});
+  assert.deepEqual(await open('../demo.html'),{page:{id:'opened'}});
+  assert.equal((calls.at(-1)?.source as {destination:string}).destination,url(join(dirname(root),'demo.html')));
+  assert.deepEqual(await open('linked.html'),{page:{id:'opened'}});
   f.app.history.revokeMessage(threadId,'plan-and-demo');
-  await assert.rejects(open('demo.html'),/message_file_scope_denied/);
+  assert.deepEqual(await open('demo.html'),{page:{id:'opened'}});
 
   f.setScript(async main=>{
     const final={itemId:'linked-files',phase:'final_answer' as const,text:`[方案](${url(plan)}) · [Demo](${url(demo)})`};
@@ -252,7 +318,7 @@ test('document links reuse exact message file authority and open HTML without a 
  }finally{await f.close();}
 });
 
-test('document links keep the attachment resource rules for each original format',async()=>{
+test('explicit HTML and Markdown inner links use the same local file entry',async()=>{
  const f=fixture();
  f.app.bindBrowserPreview(async(_actor,_action,input)=>input);
  try{
@@ -272,12 +338,32 @@ test('document links keep the attachment resource rules for each original format
     const messageId=f.app.store.db.prepare('SELECT replyId FROM conversation_inputs WHERE requestId=?').get(requestId)?.replyId as string;
     const source={kind:'message-file',messageId,destination:pathToFileURL(path).href,title:filename};
     const request={threadId,source,href:'demo.html'};
-    if(filename.endsWith('.html')){
-      const result=await f.app.openBrowserPreview(request) as {page:{source:{resource:string};show:boolean}};
-      assert.equal(result.page.source.resource,'demo.html');
-      assert.equal(result.page.show,false);
-    }else await assert.rejects(f.app.openBrowserPreview(request),/message_file_scope_denied/);
+    const result=await f.app.openBrowserPreview(request) as {page:{source:{destination:string};show:boolean}};
+    assert.equal(result.page.source.destination,pathToFileURL(join(root,'demo.html')).href);
+    assert.equal(result.page.show,false);
   }
+ }finally{await f.close();}
+});
+
+test('a registered current original resolves its explicit links without a directory or registration gate',async()=>{
+ const f=fixture();
+ f.app.bindBrowserPreview(async(_actor,_action,input)=>input);
+ try{
+  await f.app.start();
+  const threadId=f.app.store.meta('mainThread')!,requestId='registered-link';
+  const folder=join(f.app.config.workspace,'folder');
+  mkdirSync(folder);
+  const parent=join(folder,'source.md'),child=join(f.app.config.workspace,'target.js');
+  writeFileSync(parent,'[Target](../target.js)');writeFileSync(child,'// Target');
+  const [ref]=f.app.selectLocalAttachments({threadId,requestId,paths:[parent]});
+  f.app.submitMessage({requestId,text:'Source',attachments:[ref!]});
+  await f.app.idle();
+  const messageId=f.app.history.inputs(threadId,[requestId]).get(requestId)!.id;
+  const source={kind:'message-file',messageId,destination:`/api/media/${messageId}/${ref!.assetId}/${ref!.revision}`,title:'source.md'};
+  const result=await f.app.openBrowserPreview({threadId,source,href:'../target.js'}) as {page:{source:{destination:string}}};
+  assert.equal(result.page.source.destination,pathToFileURL(child).href);
+  f.app.history.revokeMessage(threadId,messageId);
+  await assert.rejects(f.app.openBrowserPreview({threadId,source,href:'../target.js'}),/scope|revoked/);
  }finally{await f.close();}
 });
 
@@ -441,7 +527,10 @@ test('desktop HTML reads the original and uses its directory for supported resou
     await assert.rejects(readLocalFileResource(initial.path,'../outside.css',()=>{}),/artifact_path_denied/);
     await assert.rejects(readLocalFileResource(initial.path,'base.css',()=>{throw Error('artifact_path_denied');}),/artifact_path_denied/);
     if(process.platform!=='win32'){
+      await symlink(css,join(folder,'inside.css'));
+      assert.equal((await readLocalFileResource(initial.path,'inside.css')).bytes.toString(),'h1 { color: blue }');
       await symlink(outside,join(folder,'alias.css'));
+      assert.equal((await readLocalFile(pathToFileURL(join(folder,'alias.css')).href)).bytes.toString(),'body {}');
       await assert.rejects(readLocalFileResource(initial.path,'alias.css',()=>{}),/artifact_path_denied/);
     }
     const notes=join(folder,'notes.md');
@@ -449,12 +538,13 @@ test('desktop HTML reads the original and uses its directory for supported resou
     const located=await readLocalFile(pathToFileURL(notes).href+':2',()=>{});
     assert.equal(located.sourceLine,'2');
     assert.equal(located.mime,'text/markdown');
-    assert.equal(resolvePreviewFileLink(html,'notes.md',[pathToFileURL(notes).href+':2'],false).destination,pathToFileURL(notes).href+':2');
+    assert.equal(resolvePreviewFileLink(html,'notes.md',[pathToFileURL(notes).href+':2']).destination,pathToFileURL(notes).href+':2');
     assert.equal(resolvePreviewFileLink(html,pathToFileURL(notes).href+':27',
-      [pathToFileURL(notes).href+':8',pathToFileURL(notes).href+':27'],false).destination,pathToFileURL(notes).href+':27');
-    assert.equal(resolvePreviewFileLink(html,'notes.md#heading',[pathToFileURL(notes).href],false).destination,pathToFileURL(notes).href);
-    assert.throws(()=>resolvePreviewFileLink(html,pathToFileURL(outside).href,[],true),/message_file_scope_denied/);
-    assert.deepEqual(resolvePreviewFileLink(html,'base.css',[],true),{resource:'base.css',title:'base.css'});
+      [pathToFileURL(notes).href+':8',pathToFileURL(notes).href+':27']).destination,pathToFileURL(notes).href+':27');
+    assert.equal(resolvePreviewFileLink(html,'notes.md#heading',[pathToFileURL(notes).href]).destination,pathToFileURL(notes).href);
+    assert.equal(resolvePreviewFileLink(html,pathToFileURL(outside).href,[]).destination,pathToFileURL(outside).href);
+    assert.equal(resolvePreviewFileLink(html,'../outside.css',[]).destination,pathToFileURL(join(dirname(dirname(html)),'outside.css')).href);
+    assert.deepEqual(resolvePreviewFileLink(html,'base.css',[]),{destination:pathToFileURL(css).href,title:'base.css'});
     if(process.platform!=='win32'){
       const literal=join(folder,'notes.md:2');
       await writeFile(literal,'Literal');

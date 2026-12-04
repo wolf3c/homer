@@ -9,15 +9,15 @@ import {MEDIA_POLICY,detectMedia} from './media-policy.js';
 import {decodeMessageLink,isMessageFileLink,messageFileLineSuffix} from './message-links.js';
 
 type LocalFileInfo={path:string;dev:number;ino:number;size:number};
-async function readOriginal(path:string,check:(path:string)=>void,signal?:AbortSignal,onInfo?:(info:LocalFileInfo)=>void,infoOnly=false){
+async function readOriginal(path:string,check:(path:string)=>void,signal?:AbortSignal,onInfo?:(info:LocalFileInfo)=>void,infoOnly=false,allowAliases=false){
   try{
     signal?.throwIfAborted();
     const canonical=await realpath(path);
-    if(canonical!==path&&!(process.platform==='darwin'&&/^\/(?:tmp|var|etc)\//.test(path)&&canonical==='/private'+path))
+    if(!allowAliases&&canonical!==path&&!(process.platform==='darwin'&&/^\/(?:tmp|var|etc)\//.test(path)&&canonical==='/private'+path))
       throw Error('artifact_path_denied');
     check(canonical);
     const expected=await lstat(canonical);
-    if(!expected.isFile()||expected.nlink!==1)throw Error('file_type_or_size_denied');
+    if(!expected.isFile()||!allowAliases&&expected.nlink!==1)throw Error('file_type_or_size_denied');
     onInfo?.({path:canonical,dev:expected.dev,ino:expected.ino,size:expected.size});
     if(infoOnly)return {path:canonical,filename:basename(canonical),bytes:Buffer.alloc(0)};
     if(expected.size>MEDIA_POLICY.fileBytes)throw Error('file_type_or_size_denied');
@@ -25,7 +25,7 @@ async function readOriginal(path:string,check:(path:string)=>void,signal?:AbortS
     const file=await open(canonical,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
     try{
       const before=await file.stat();
-      if(!before.isFile()||before.nlink!==1||before.dev!==expected.dev||before.ino!==expected.ino||await realpath(canonical)!==canonical)
+      if(!before.isFile()||!allowAliases&&before.nlink!==1||before.dev!==expected.dev||before.ino!==expected.ino||await realpath(path)!==canonical)
         throw Error('artifact_path_denied');
       if(before.size>MEDIA_POLICY.fileBytes)throw Error('file_type_or_size_denied');
       const bytes=Buffer.allocUnsafe(before.size);
@@ -45,7 +45,7 @@ async function readOriginal(path:string,check:(path:string)=>void,signal?:AbortS
       }
       const after=await file.stat(),current=await lstat(canonical);
       if(after.size!==before.size||after.mtimeMs!==before.mtimeMs||after.ctimeMs!==before.ctimeMs||
-        current.dev!==before.dev||current.ino!==before.ino||current.nlink!==1)throw Error('artifact_changed');
+        current.dev!==before.dev||current.ino!==before.ino||!allowAliases&&current.nlink!==1||await realpath(path)!==canonical)throw Error('artifact_changed');
       signal?.throwIfAborted();
       return {path:canonical,filename:basename(canonical),bytes};
     }finally{await file.close();}
@@ -94,14 +94,14 @@ export function previewFileMime(bytes:Buffer,filename:string,messageLink=true){
   return /\.(txt|csv|json)$/i.test(filename)||messageLink?'text/plain':detected;
 }
 
-export async function readLocalFile(destination:string,check:(path:string)=>void,signal?:AbortSignal,onInfo?:(info:LocalFileInfo)=>void,infoOnly=false){
+export async function readLocalFile(destination:string,check:(path:string)=>void=()=>{},signal?:AbortSignal,onInfo?:(info:LocalFileInfo)=>void,infoOnly=false){
   const target=isMessageFileLink(destination)&&previewLocalTarget(destination);
   if(!target)throw Error('message_file_path_unsupported');
   let file,sourceLine=process.platform==='win32'?previewSourceLine(target.suffix):undefined;
-  try{file=await readOriginal(target.path,check,signal,onInfo,infoOnly);}
+  try{file=await readOriginal(target.path,check,signal,onInfo,infoOnly,true);}
   catch(error){
     if(process.platform==='win32'||!target.withoutLine||!(error instanceof Error)||error.message!=='artifact_missing')throw error;
-    file=await readOriginal(target.withoutLine,check,signal,onInfo,infoOnly);
+    file=await readOriginal(target.withoutLine,check,signal,onInfo,infoOnly,true);
     sourceLine=previewSourceLine(target.suffix);
   }
   let mime=previewFileMime(file.bytes,file.filename);
@@ -115,14 +115,14 @@ export async function readLocalFile(destination:string,check:(path:string)=>void
   return {...file,mime,sourceLine,sha256:!infoOnly&&isPatchFile(file.filename,mime)?createHash('sha256').update(file.bytes).digest('hex'):undefined};
 }
 
-export async function readLocalFileResource(original:string,resource:string,check:(path:string)=>void,signal?:AbortSignal,onInfo?:(info:LocalFileInfo)=>void,infoOnly=false){
+export async function readLocalFileResource(original:string,resource:string,check:(path:string)=>void=()=>{},signal?:AbortSignal,onInfo?:(info:LocalFileInfo)=>void,infoOnly=false){
   if(!resource||/^(?:[a-z][a-z\d+.-]*:|[\\/]|[?#])/i.test(resource))throw Error('artifact_path_denied');
   const root=dirname(original);
   const file=await readOriginal(fileURLToPath(new URL(resource,pathToFileURL(original))),path=>{
     const rel=relative(root,path);
     if(!rel||rel==='..'||rel.startsWith('..'+sep)||isAbsolute(rel))throw Error('artifact_path_denied');
     check(path);
-  },signal,onInfo,infoOnly);
+  },signal,onInfo,infoOnly,true);
   if(infoOnly)return {...file,mime:'application/octet-stream'};
   const detected=detectMedia(file.bytes);
   if(detected.startsWith('image/'))return {...file,mime:detected};
@@ -135,7 +135,7 @@ export async function readLocalFileResource(original:string,resource:string,chec
   throw Error('media_preview_unavailable');
 }
 
-export function resolvePreviewFileLink(base:string,href:string,destinations:readonly string[],allowResource:boolean){
+export function resolvePreviewFileLink(base:string,href:string,destinations:readonly string[]){
   const absolute=isMessageFileLink(href)?previewLocalTarget(href):undefined;
   const exact=absolute&&destinations.find(destination=>decodeMessageLink(destination)===decodeMessageLink(href));
   if(exact)return {destination:exact,title:basename(absolute.withoutLine??absolute.path)};
@@ -153,10 +153,5 @@ export function resolvePreviewFileLink(base:string,href:string,destinations:read
     return linked.path===target||linked.withoutLine===target;
   });
   if(named)return {destination:named,title:basename(target)};
-  if(!absolute&&allowResource){
-    const resource=relative(dirname(base),target);
-    if(resource&&resource!=='..'&&!resource.startsWith('..'+sep)&&!isAbsolute(resource))
-      return {resource:resource.split(sep).map(encodeURIComponent).join('/'),title:basename(target)};
-  }
-  throw Error('message_file_scope_denied');
+  return {destination:absolute?href:pathToFileURL(target).href,title:basename(absolute?.withoutLine??target)};
 }

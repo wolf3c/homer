@@ -27,6 +27,11 @@ test('desktop gateway authenticates Preview and privately supplies a fresh key o
   if(m.kind==='web'){
    let value={...state,credentialPassedToHost};
    if(m.method==='preview.messageFile')value={filename:'预览.md',mime:'text/markdown',data:Buffer.from('# Preview').toString('base64'),sourceLine:'37:5',sha256:'d'.repeat(64)};
+   if(m.method==='preview.readPreviewOriginal'){
+    const {path,resource}=m.input;
+    if(path!=='/outside-workspace/demo.html')return process.send({kind:'web_result',id:m.id,error:'artifact_missing'});
+    value={filename:resource??'demo.html',mime:resource?'text/css':'text/html',data:Buffer.from(resource?'h1{color:red}':'<h1>Agent Preview</h1>').toString('base64')};
+   }
    if(m.method==='preview.messageFileInfo'||m.method==='preview.revealMessageFile')value={method:m.method,source:m.input};
    if(m.method==='preview.open')value={id:'synthetic-page',loading:true};
    if(m.method==='schedules.read')value={input:m.input,credentialPassedToHost};
@@ -71,6 +76,15 @@ test('desktop gateway authenticates Preview and privately supplies a fresh key o
    }
    const page=await post('/api/preview/open');
    assert.equal(page.status,200);assert.deepEqual(await page.json(),{id:'synthetic-page',loading:true});
+   const agentFile=(path,resource,authorized=true)=>fetch(event.url+'/api/preview/agent-file',{method:'POST',headers:{Connection:'close',Origin:event.url,'Content-Type':'application/json',...(authorized?{'X-Homer-Desktop-Access':event.desktopAccessToken}:{})},body:JSON.stringify({path,resource})});
+   const agentPath='/outside-workspace/demo.html';
+   assert.equal((await agentFile(agentPath,undefined,false)).status,401);
+   const html=await agentFile(agentPath);
+   assert.equal(html.status,200);assert.equal(html.headers.get('Content-Type'),'text/html');assert.equal(await html.text(),'<h1>Agent Preview</h1>');
+   const css=await agentFile(agentPath,'style.css');
+   assert.equal(css.status,200);assert.equal(css.headers.get('Content-Type'),'text/css');assert.equal(await css.text(),'h1{color:red}');
+   const missing=await agentFile('/outside-workspace/missing.html');
+   assert.equal(missing.status,409);assert.deepEqual(await missing.json(),{error:'artifact_missing'});
    const schedule={view:'list',readEpoch:'fixture'};
    const readSchedules=key=>fetch(event.url+'/api/schedules/read',{method:'POST',headers:{Origin:event.url,'Content-Type':'application/json',...(key?{'X-Homer-Desktop-Access':key}:{})},body:JSON.stringify(schedule)});
    assert.equal((await readSchedules()).status,401);

@@ -26,8 +26,11 @@ export function previewFileCanReveal(platform?:string){
  return platform==='darwin'||platform==='win32'||platform==='linux';
 }
 
-export function previewFileCanOpen(filename:string){
- return /\.(?:txt|md|markdown|csv|tsv|json|ts|tsx|jsx|css|xml|yaml|yml|toml|ini|log|c|h|cpp|hpp|rs|go|java|patch|diff|zip|7z|rar|tar|gz|bz2|xz|docx|xlsx|pptx|odt|ods|odp|pdf|html?|png|jpe?g|gif|webp|bmp|tiff?|mp3|wav|m4a|ogg|flac|mp4|m4v|mov|webm|mkv|avi)$/i.test(filename);
+export function previewFileCanOpen(filename:string,platform?:string){
+ const name=filename.replace(/[. ]+$/,'');
+ const launcher=/\.(?:app|appimage|application|appref-ms|bat|cmd|com|command|cpl|deb|desktop|exe|flatpak|flatpakref|hta|jar|lnk|msc|msi|msix|msixbundle|msp|pkg|pif|ps1|reg|rpm|scf|scpt|scr|sh|snap|url|vbe|vbs|webloc|workflow|wsc|wsf|wsh)$/i;
+ const windowsScript=/\.(?:js|jse|py[wc]?)$/i;
+ return !launcher.test(name)&&(platform!=='win32'||!windowsScript.test(name))&&(platform!=='darwin'||!/\.tool$/i.test(name));
 }
 export type PreviewFileResult={page:BrowserPage}|{
  info?:{filename:string;size:number;dev:number;ino:number};error?:string;

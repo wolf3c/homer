@@ -91,7 +91,8 @@ export function BrowserPreview({page,annotationDraft,onReference,enabled:referen
    })();
   });return off;
  },[page.id,key,annotationDraft]);
- const fileUnavailable=!!page.directFile&&!!page.fileError;
+ const fileUnavailable=!!page.fileError;
+ const loadNotice=page.error||(fileUnavailable?'文件预览失败（'+page.fileError+'）。':undefined);
  useLayoutEffect(()=>{
   const bridge=window.homerBrowserPreview,node=viewport.current;if(!bridge||!node)return;
   let frame=0,disposed=false;
@@ -241,7 +242,7 @@ export function BrowserPreview({page,annotationDraft,onReference,enabled:referen
    {canManage&&<button type="button" ref={locationHistoryButton} onClick={()=>{locationPanel.current?.focus();updatePanel(shown.session,{history:true});}}>已记住的网站<ChevronRight size={14} aria-hidden/></button>}
   </footer>}
  </section>}
- {(notice||page.error)&&<p role={fileUnavailable?'alert':'status'} className="canvas-note">{notice||page.error}</p>}
+ {(notice||loadNotice)&&<p role={fileUnavailable?'alert':'status'} className="canvas-note">{notice||loadNotice}</p>}
  <div className="browser-preview-viewport" ref={viewport} aria-label="内置网页内容"><span className="sr-only" role="status">{page.locked?(page.error||"AI 正在操作此页"):""}</span>{suspended&&<p>关闭对话框后继续查看网页。</p>}</div></div>;
 }
 export function AttachmentBrowserPreview(props:Omit<Props,'page'>&{threadId:string;source:PreviewSource;onFileError?:(code:string)=>void}){
@@ -250,5 +251,5 @@ export function AttachmentBrowserPreview(props:Omit<Props,'page'>&{threadId:stri
  const actual=pages.find(p=>p.id===page?.id)??page;
  const fileError=error||actual?.fileError;
  useEffect(()=>{if(fileError)props.onFileError?.(fileError);},[fileError,actual?.document]);
- return error?<p role="alert">{error}</p>:actual&&!actual.fileError?<BrowserPreview {...props} page={actual}/>:<p role="status">正在打开 HTML…</p>;
+ return error?<p role="alert">{error}</p>:actual?<BrowserPreview {...props} page={actual}/>:<p role="status">正在打开 HTML…</p>;
 }

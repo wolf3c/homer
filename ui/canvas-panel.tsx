@@ -192,17 +192,17 @@ export function CanvasPanel({tabs,activeId,scheduleContent,favoriteContent,taskC
   const title='预览：'+(webSource?.title??tabs?.find(tab=>tab.id===selected)?.title??artifact?.title??'从对话中选择成果');
   const collapse=<button type="button" ref={collapseButton} className="canvas-collapse" aria-controls="canvas-panel" aria-expanded={true} aria-label="收起预览" title="收起预览" onClick={onClose}><PanelRight size={18} aria-hidden/></button>;
   const browser=tabs?.find(tab=>tab.id===selected&&'kind'in tab&&tab.kind==='browser');
-  const failedPage=browser&&'kind'in browser&&browser.kind==='browser'&&(browser.page.fileReader&&!browser.page.loading||browser.page.fileError&&!browser.page.directFile)?browser.page:undefined;
-  const local=failedPage?.source.kind==='message-file'
-    ?{...failedPage.source,id:failedPage.id,reload:failedPage.document,...(failedPage.fileReader?{nativeSource:{pageId:failedPage.id,document:failedPage.document}}:{provider:true as const})}
+  const fileReader=browser&&'kind'in browser&&browser.kind==='browser'&&browser.page.fileReader&&!browser.page.loading?browser.page:undefined;
+  const nativeSource=fileReader&&{pageId:fileReader.id,document:fileReader.document};
+  const local=fileReader?.source.kind==='message-file'
+    ?{...fileReader.source,id:fileReader.id,reload:fileReader.document,nativeSource}
     :tabs?.find((tab):tab is MessageFileTab=>tab.id===selected&&'kind'in tab&&tab.kind==='message-file');
-  const nativeArtifact=failedPage?.source.kind==='attachment'&&failedPage.fileReader&&artifact
-    ?{...artifact,nativeSource:{pageId:failedPage.id,document:failedPage.document}}:artifact;
+  const nativeArtifact=fileReader?.source.kind==='attachment'&&artifact?{...artifact,nativeSource}:artifact;
   const imageTab=tabs?.find(tab=>tab.id===selected&&'kind'in tab&&(tab.kind==='draft-image'||tab.kind==='linked-image'));
   const reader=imageTab&&'kind'in imageTab&&(imageTab.kind==='draft-image'||imageTab.kind==='linked-image')?
-    <ImageTabReader key={imageTab.id} tab={imageTab} actions={actions} control={imageControl} enabled={!!readerProps.referencesEnabled} onDone={handoff=>onCloseArtifact?.(imageTab.id,handoff)}/>:selected==='schedules'?scheduleContent:selected==='favorites'?favoriteContent:browser&&'kind'in browser&&browser.kind==='browser'&&!failedPage?<BrowserPreview onLocationApproval={readerProps.onLocationApproval} onSourceView={readerProps.onSourceView} page={browser.page} annotationDraft={readerProps.annotationDraft} onReference={readerProps.onReference} enabled={!!readerProps.referencesEnabled} isCurrent={readerProps.isCurrent} focusId={readerProps.annotationFocus?.id} focusKey={readerProps.annotationFocus?.key} focusRequest={readerProps.annotationFocus?.nonce} historyNote={readerProps.annotationFocus?.history?.kind==='web'?readerProps.annotationFocus.history.annotations.find(note=>note.id===readerProps.annotationFocus?.id):undefined}/>:<CanvasReader {...readerProps} artifact={nativeArtifact} local={local} threadId={threadId} key={JSON.stringify([threadId,local?.id??artifact?.id??(webSource?[webSource.messageId,webSource.sourceId,webSource.url]:'empty')])} actions={actions} imageControl={imageControl}/>;
+    <ImageTabReader key={imageTab.id} tab={imageTab} actions={actions} control={imageControl} enabled={!!readerProps.referencesEnabled} onDone={handoff=>onCloseArtifact?.(imageTab.id,handoff)}/>:selected==='schedules'?scheduleContent:selected==='favorites'?favoriteContent:browser&&'kind'in browser&&browser.kind==='browser'&&!fileReader?<BrowserPreview onLocationApproval={readerProps.onLocationApproval} onSourceView={readerProps.onSourceView} page={browser.page} annotationDraft={readerProps.annotationDraft} onReference={readerProps.onReference} enabled={!!readerProps.referencesEnabled} isCurrent={readerProps.isCurrent} focusId={readerProps.annotationFocus?.id} focusKey={readerProps.annotationFocus?.key} focusRequest={readerProps.annotationFocus?.nonce} historyNote={readerProps.annotationFocus?.history?.kind==='web'?readerProps.annotationFocus.history.annotations.find(note=>note.id===readerProps.annotationFocus?.id):undefined}/>:<CanvasReader {...readerProps} artifact={nativeArtifact} local={local} threadId={threadId} key={JSON.stringify([threadId,local?.id??artifact?.id??(webSource?[webSource.messageId,webSource.sourceId,webSource.url]:'empty')])} actions={actions} imageControl={imageControl}/>;
   const activeTitle=webSource?.title??tabs?.find(tab=>tab.id===selected)?.title??artifact?.title??'预览';
-  const nativeBrowser=!!browser&&!failedPage;
+  const nativeBrowser=!!browser&&!fileReader;
   const draftOwner=imageTab&&'kind'in imageTab&&imageTab.kind==='draft-image'?imageTab.returnTo:undefined;
   const statusBar=!nativeBrowser&&<PreviewToolbar title={activeTitle} detail={webSource?new URL(webSource.url).host:undefined}><div ref={setActions} className="canvas-tab-actions"/></PreviewToolbar>;
   return <div ref={host} className="canvas-host" data-narrow-preview={narrow||undefined}><Dialog.Root open modal={narrow} disablePointerDismissal onOpenChange={(open,details)=>{
@@ -294,7 +294,7 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
   const {pairedFile,pairedTransfer,pairedHtmlAvailable,pairedHtmlReadEpoch}=useContext(BrowserPreviewContext);
   const supportsSave=useSyncExternalStore(subscribePairedBridge,mobileFileSaveReady,()=>false);
   const desktopFile=!mobileView&&window.homerBrowserPreview?.file;
-  const directLocal=!!(desktopFile&&local&&!local.inlineImage&&!local.provider&&(isMessageFileLink(local.destination)||messageAttachmentDestination(local.destination)||local.nativeSource));
+  const directLocal=!!(desktopFile&&local&&!local.provider&&(isMessageFileLink(local.destination)||messageAttachmentDestination(local.destination)||local.nativeSource));
   const directAttachment=!!(desktopFile&&artifact?.sha256&&!artifact.resource);
   const desktopMore=!mobileView&&window.homerBrowserPreview?.more;
   const fixedAttachment=desktopMore&&file?.sha256&&artifact&&!artifact.resource;
@@ -413,6 +413,7 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
       if(tabArtifact&&!tabArtifact.resource&&(tabArtifact.imageHistory||identity!=='current')&&sha256!==tabArtifact.sha256)throw new FileReadFailure('此文件的交付版本不可用，请重新打开。',false);
       if(artifact?.resource)sha256=null;
       const blob=await response.blob(),mime=(response.headers.get('Content-Type')??blob.type).split(';')[0]!.trim().toLowerCase();
+      if(local?.inlineImage&&!['image/png','image/jpeg','image/webp','image/gif'].includes(mime))throw readFailure('file_preview_unsupported','图片无法预览。');
       let name=local?.title??artifact!.title;try{const encoded=response.headers.get('Content-Disposition')?.match(/filename\*=UTF-8''([^;]+)/i)?.[1];if(encoded)name=decodeURIComponent(encoded);}catch{}
       const patch=isPatchFile(name,mime);
       const previewBlob=patch&&blob.size>MAX_PATCH_BYTES?blob.slice(0,PATCH_PREFIX_BYTES):blob;

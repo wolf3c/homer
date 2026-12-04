@@ -11,7 +11,7 @@ import {commitSyntheticMessage} from './fixtures/synthetic-message.js';
 
 const digest=(bytes:Buffer)=>createHash('sha256').update(bytes).digest('hex');
 
-test('paired file reads require the visible source, preserve attachment identity, and respect managed paths',async()=>{
+test('paired file reads require the visible source, preserve attachment identity, and read visible ordinary managed paths',async()=>{
  const f=fixture();
  try{
   await f.app.start();
@@ -31,7 +31,7 @@ test('paired file reads require the visible source, preserve attachment identity
   const protectedPath=join(f.app.config.nativeCodexHome,'protected.txt'),protectedLink=pathToFileURL(protectedPath).href;
   writeFileSync(protectedPath,'protected');
   f.app.history.record('protected',threadId,`[Protected](${protectedLink})`);
-  assert.throws(()=>f.app.readPairedFile({threadId,messageId:'protected',destination:protectedLink}),/artifact_path_denied/);
+  assert.equal(Buffer.from(f.app.readPairedFile({threadId,messageId:'protected',destination:protectedLink}).data,'base64').toString(),'protected');
   assert.throws(()=>f.app.readPairedFile({...source,threadId:'foreign'}),/scope/);
   assert.throws(()=>f.app.readPairedFile({...source,desktopFile:true}),/media_request_invalid/);
   const requestId='paired-original';
@@ -60,8 +60,10 @@ test('a published Worker file outside its task directory opens and saves on a pa
   mkdirSync(directory);
   writeFileSync(path,bytes);
   writeFileSync(join(directory,'theme.css'),'body { color: green; }');
-  writeFileSync(join(directory,'report.md'),'![Image](pixel.png)');
-  writeFileSync(join(directory,'pixel.png'),Buffer.from([137,80,78,71,13,10,26,10]));
+  writeFileSync(join(directory,'report.md'),'![Image](pixel.png) ![Parent image](../parent.png)');
+  const png=Buffer.from([137,80,78,71,13,10,26,10]);
+  for(const image of [join(directory,'pixel.png'),join(directory,'unreferenced.png'),join(dirname(directory),'parent.png')])
+   writeFileSync(image,png);
   f.setScript(async(main,input)=>{
    if(input==='Publish the report')await openTaskWorker(main,'Publish the report');
    if(input.includes('"kind":"worker_reply"'))return {status:'completed',text:reply,messages:[{itemId:'published',phase:'final_answer',text:reply}]};
@@ -82,10 +84,16 @@ test('a published Worker file outside its task directory opens and saves on a pa
   assert.deepEqual(Buffer.from(f.app.readPairedFile(source).data,'base64'),bytes);
   const resource=f.app.readPairedFile({...source,readEpoch,resource:'theme.css'});
   assert.equal(Buffer.from(resource.data,'base64').toString(),'body { color: green; }');
-  assert.throws(()=>f.app.readPairedFile({...source,destination:markdown,resource:'pixel.png'}),/artifact_path_denied/);
+  assert.equal(f.app.readPairedFile({...source,destination:markdown,resource:'pixel.png'}).mime,'image/png');
+  assert.equal(f.app.readPairedFile({...source,destination:markdown,resource:'../parent.png'}).mime,'image/png');
+  assert.throws(()=>f.app.readPairedFile({...source,destination:markdown,resource:'unreferenced.png'}),/artifact_path_denied/);
 
   const id=randomUUID();
-  f.app.pairedTransfer(owner,{action:'download',id,source});
+  const hard=join(directory,'report-hard.html');
+  linkSync(path,hard);
+  f.app.history.record('aliased-report',threadId,`[Report](${pathToFileURL(hard).href})`);
+  const hardSource={...source,messageId:'aliased-report',destination:pathToFileURL(hard).href};
+  f.app.pairedTransfer(owner,{action:'download',id,source:hardSource});
   const part=f.app.pairedTransfer(owner,{action:'chunk',id,offset:0});
   assert.deepEqual(Buffer.from((part as {data:string}).data,'base64'),bytes);
   assert.deepEqual(f.app.pairedTransfer(owner,{action:'finish',id}),{sha256:digest(bytes)});
@@ -129,17 +137,20 @@ test('paired HTML resources reuse desktop type and directory checks under mobile
   writeFileSync(join(directory,'large.css'),Buffer.alloc(13*1024*1024,0x61));
   linkSync(join(directory,'script.js'),join(directory,'hard.js'));
   if(process.platform!=='win32'){
+   symlinkSync(join(directory,'theme.css'),join(directory,'inside.css'));
+   assert.equal(Buffer.from(f.app.readPairedFile({...source,resource:'inside.css'}).data,'base64').toString(),'body { color: green; }');
    symlinkSync(join(workspace,'outside.css'),join(directory,'symbolic.css'));
    assert.throws(()=>f.app.readPairedFile({...source,resource:'symbolic.css'}),/artifact_path_denied/);
   }
   f.app.config.nativeCodexHome=join(directory,'protected');
   mkdirSync(f.app.config.nativeCodexHome);
   writeFileSync(join(f.app.config.nativeCodexHome,'protected.css'),'protected');
-  for(const resource of ['../outside.css','%2e%2e/outside.css','protected/protected.css'])
+  for(const resource of ['../outside.css','%2e%2e/outside.css'])
    assert.throws(()=>f.app.readPairedFile({...source,resource}),/artifact_path_denied/);
+  assert.equal(Buffer.from(f.app.readPairedFile({...source,resource:'protected/protected.css'}).data,'base64').toString(),'protected');
   for(const resource of ['/theme.css','https://example.invalid/theme.css'])
    assert.throws(()=>f.app.readPairedFile({...source,resource}),/media_request_invalid/);
-  assert.throws(()=>f.app.readPairedFile({...source,resource:'hard.js'}),/file_type_or_size_denied/);
+  assert.equal(Buffer.from(f.app.readPairedFile({...source,resource:'hard.js'}).data,'base64').toString(),'document.title = "Synthetic";');
   assert.throws(()=>f.app.readPairedFile({...source,resource:'unsupported.json'}),/media_preview_unavailable/);
   assert.throws(()=>f.app.readPairedFile({...source,resource:'large.css'}),/mobile_packet_size_limit/);
 

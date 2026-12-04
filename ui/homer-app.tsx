@@ -200,7 +200,7 @@ const MessageMarkdownImage:NonNullable<Components['img']>=({src,alt,node})=>{
     if(pairedFile||!mobileView&&window.homerBrowserPreview){
       const image=<LazyMarkdownImage src="/api/preview/message-file" alt={alt}
         body={JSON.stringify({threadId:message.threadId,messageId:message.id,destination,inlineImage:true})}/>;
-      return openInlineImage?<button type="button" className="message-image-action" aria-label={alt?'预览 '+alt:'预览图片'}
+      return openInlineImage?<button type="button" className="message-image-action" aria-label={alt?'预览 '+alt:'预览图片'} {...previewTargetProps({kind:'message-file',messageId:message.id,destination,title:alt||'图片'})}
         onClick={event=>openInlineImage(message.id,destination,alt||'图片',event.currentTarget)}>{image}</button>:image;
     }
   }
@@ -3246,7 +3246,7 @@ function HomerApp() {
     openImageTab({kind:'linked-image',id:JSON.stringify(['linked-image',src]),title,src},trigger);
   }
   function openInlineImage(messageId:string,destination:string,title:string,trigger:HTMLElement){
-    openLocalFile(messageId,destination,title,trigger,undefined,undefined,undefined,undefined,undefined,true,true);
+    openLocalFile(messageId,destination,title,trigger,undefined,undefined,undefined,undefined,undefined,undefined,true);
   }
   function openImageAttachment(messageId:string,asset:MediaView,trigger:HTMLElement,imageHistory?:ImagePreviewNotes){
     if(asset.state!=='ready'||asset.kind!=='image'||!asset.sha256){setPageNotice('图片的原件版本不可用。');return;}
@@ -3307,8 +3307,9 @@ function HomerApp() {
     const focus=id===undefined?undefined:{key:referenceKey(reference),id,...(history?{history:reference}:{})};
     if(reference.kind!=='web'&&reference.source.kind==='message-file'){
       const {messageId,destination,title}=reference.source;
+      const activated=trigger?.closest<HTMLElement>('[data-preview-target]')?.dataset.previewTarget===destination;
       openLocalFile(messageId,destination,title,trigger,focus,reference.source.resource,reference.kind==='text'?true:undefined,
-        undefined,undefined,reference.source.inlineImage,reference.source.inlineImage);
+        undefined,undefined,activated?undefined:reference.source.inlineImage,reference.source.inlineImage);
       return;
     }
     if(reference.source.kind==='attachment'){

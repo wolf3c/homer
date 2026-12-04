@@ -6,20 +6,20 @@ import {PAIRED_CHUNK_BYTES} from './paired-transfer-contract.js';
 export {PAIRED_CHUNK_BYTES};
 export type PairedTransferOwner={deviceId:string;connectionId:string};
 
-export function openPairedFile(path:string,expected:Stats,limit:number,sizeError='mobile_packet_size_limit'){
+export function openPairedFile(path:string,expected:Stats,limit:number,sizeError='mobile_packet_size_limit',allowAliases=false){
   if(expected.size>limit)throw Error(sizeError);
   const fd=openSync(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
   try{
     const before=fstatSync(fd);
-    if(!before.isFile()||before.nlink!==1)throw Error('file_type_or_size_denied');
+    if(!before.isFile()||!allowAliases&&before.nlink!==1)throw Error('file_type_or_size_denied');
     if(before.dev!==expected.dev||before.ino!==expected.ino||realpathSync.native(path)!==path)throw Error('artifact_path_denied');
     if(before.size>limit)throw Error(sizeError);
-    return {fd,path,before};
+    return {fd,path,before,allowAliases};
   }catch(error){closeSync(fd);throw error;}
 }
-export function checkPairedFile({fd,path,before}:ReturnType<typeof openPairedFile>,current=lstatSync(path,{throwIfNoEntry:false})){
+export function checkPairedFile({fd,path,before,allowAliases}:ReturnType<typeof openPairedFile>,current=lstatSync(path,{throwIfNoEntry:false})){
   const after=fstatSync(fd);
-  if(!current||current.dev!==before.dev||current.ino!==before.ino||current.nlink!==1||
+  if(!current||current.dev!==before.dev||current.ino!==before.ino||!allowAliases&&current.nlink!==1||
       after.size!==before.size||after.mtimeMs!==before.mtimeMs||after.ctimeMs!==before.ctimeMs)throw Error('artifact_changed');
 }
 export function readPairedChunk(fd:number,offset:number,length:number){
