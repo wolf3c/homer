@@ -18,7 +18,7 @@ const fixture=await composerFixture({
   if(action==='set'){
    if(body.favorite)saved.add(body.messageId);
    else saved.delete(body.messageId);
-   return json({ok:true});
+   return json({favorite:body.favorite});
   }
   if(action==='page')return json({items:messages.filter(message=>saved.has(message.id)).map(message=>({messageId:message.id,message})),artifacts:[],after:null});
   return json({error:'fixture_route_not_allowed'},404);
@@ -175,7 +175,7 @@ try{
    await check('copy success announces to assistive technology without adding a row',()=>{const notice=document.querySelector('#message-quote-assistant .message-action-notice');return notice?.getAttribute('role')==='status'&&notice.classList.contains('sr-only')&&notice.getBoundingClientRect().height<=1;});
    await check('copy temporarily shows a visible Check on More',()=>getComputedStyle(document.querySelector('#message-quote-assistant .message-copy-confirmed')).opacity==='1');
    const shortRow='#message-quote-user';
-   const shortBox=await page.evaluate(()=>{const row=document.querySelector('#message-quote-user .user-message-bubble');return {height:row.offsetHeight,right:row.querySelector('time').getBoundingClientRect().right};});
+   const shortBox=await page.evaluate(()=>{const row=document.querySelector('#message-quote-user .user-message-bubble');const time=row.querySelector('time').getBoundingClientRect();return {height:row.offsetHeight,right:time.right,left:time.left};});
    if(width===390){
     const point=await page.evaluate(()=>{
      const trigger=document.querySelector('#message-quote-user [aria-label="更多"]');
@@ -196,14 +196,22 @@ try{
    await page.screenshot('more-menu-'+width+'.png');
    await page.evaluate(()=>document.querySelectorAll('[role="menuitem"]')[1].focus());
    await key(page,'Enter');
-   await wait(()=>{const time=document.querySelector('#message-quote-user .message-timestamp-favorite');return !!time&&getComputedStyle(time).opacity==='1';});
-   const savedBox=await page.evaluate(()=>{const row=document.querySelector('#message-quote-user .user-message-bubble'),time=row.querySelector('time');return {height:row.offsetHeight,right:time.getBoundingClientRect().right,left:time.getBoundingClientRect().left,markerLeft:time.querySelector('svg').getBoundingClientRect().left,bubbleLeft:row.getBoundingClientRect().left,opacity:getComputedStyle(time).opacity};});
-   assert.equal(savedBox.height,shortBox.height);
-   assert.equal(savedBox.right,shortBox.right);
-   assert.ok(savedBox.left>=savedBox.bubbleLeft&&savedBox.markerLeft>savedBox.left&&savedBox.opacity==='1',JSON.stringify(savedBox));
+   await wait(()=>document.querySelector('#message-quote-user .message-favorite-feedback')?.textContent==='已收藏');
+   await wait(()=>!!document.querySelector('#message-quote-user .message-favorite-status'));
+   const savedBox=await page.evaluate(()=>{
+    const bubble=document.querySelector('#message-quote-user .user-message-bubble'),time=bubble.querySelector('time');
+    const mark=bubble.querySelector('.message-favorite-status'),glyph=mark.firstElementChild.getBoundingClientRect();
+    const text=bubble.querySelector('.markdown').getBoundingClientRect(),bounds=bubble.getBoundingClientRect();
+    return {height:bubble.offsetHeight,right:time.getBoundingClientRect().right,left:time.getBoundingClientRect().left,
+     markFits:glyph.width===8&&glyph.height===8&&glyph.top>bounds.top&&glyph.bottom<=text.top&&glyph.right<bounds.right&&glyph.left>bounds.left,
+     passive:mark.getAttribute('role')==='img'&&mark.getAttribute('aria-label')==='已收藏'&&mark.tabIndex===-1&&getComputedStyle(mark).pointerEvents==='none',
+     timeSeparate:!time.querySelector('svg')};
+   });
+   assert.deepEqual(savedBox,{height:shortBox.height,right:shortBox.right,left:shortBox.left,markFits:true,passive:true,timeSeparate:true});
+   await page.screenshot('favorite-status-'+width+'.png');
    if(width===1440){
     await press(page,'[aria-label="收藏"]');
-    await wait(()=>!!document.querySelector('#favorite-message-quote-user time.message-timestamp-favorite'));
+    await wait(()=>!!document.querySelector('#favorite-message-quote-user .message-favorite-status'));
     await openMore(page,'#favorite-message-quote-user');
     await wait(()=>[...document.querySelectorAll('[role="menuitem"]')].some(item=>item.textContent==='取消收藏'));
     await check('cancel favorite shows the filled bookmark',()=>document.querySelector('[role="menuitem"] svg.lucide-bookmark')?.getAttribute('fill')==='currentColor');
@@ -222,8 +230,9 @@ try{
     await wait(()=>[...document.querySelectorAll('[role="menuitem"]')].some(item=>item.textContent==='取消收藏'&&!item.hasAttribute('aria-disabled')));
     await page.evaluate(()=>document.querySelectorAll('[role="menuitem"]')[1].focus());
     await key(page,'Enter');
+    await wait(()=>document.querySelector('#message-quote-user .message-favorite-feedback')?.textContent==='已取消收藏');
    }
-   await wait(()=>!document.querySelector('#message-quote-user .message-timestamp-favorite'));
+   await wait(()=>!document.querySelector('#message-quote-user .message-favorite-status'));
    checks.push({width,label:'favorite round-trip keeps time and marker inside the bubble without adding height'});
    await openMore(page,'#message-favorite-file');
    await check('attachment-only favorites offer no copy or quote',()=>[...document.querySelectorAll('[role="menuitem"]')].map(item=>item.textContent).join('/')==='收藏消息');

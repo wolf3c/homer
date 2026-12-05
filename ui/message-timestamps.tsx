@@ -1,4 +1,3 @@
-import {Bookmark} from 'lucide-react';
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { conversationTimestamps, type MessageTimestamp as Timestamp } from './chat-date';
 import './message-timestamps.css';
@@ -32,11 +31,9 @@ export function MessageDaySeparator({ messageId }: { messageId: string }) {
   return timestamp?.dayLabel ? <div className="message-day-separator"><time dateTime={timestamp.dayKey}>{timestamp.dayLabel}</time></div> : null;
 }
 
-export function MessageTimestamp({ messageId, favorite }: { messageId: string; favorite?: boolean }) {
+export function MessageTimestamp({ messageId }: { messageId: string }) {
   const timestamp = useContext(TimestampContext).get(messageId);
-  const mark=favorite&&<Bookmark aria-hidden fill="currentColor"/>;
-  const className='message-timestamp'+(favorite?' message-timestamp-favorite':'');
-  if(!timestamp)return favorite?<span className={className} role="img" aria-label="已收藏">{mark}</span>:null;
-  return <time className={className} tabIndex={0} dateTime={timestamp.dateTime} title={timestamp.title}
-    aria-label={'消息时间：'+timestamp.title+(favorite?'，已收藏':'')}>{favorite?<span>{timestamp.time}</span>:timestamp.time}{mark}</time>;
+  if(!timestamp)return null;
+  return <time className="message-timestamp" tabIndex={0} dateTime={timestamp.dateTime} title={timestamp.title}
+    aria-label={'消息时间：'+timestamp.title}>{timestamp.time}</time>;
 }

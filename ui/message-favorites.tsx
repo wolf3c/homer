@@ -42,7 +42,9 @@ export function useFavorites(scope:WebSendScope|undefined,connected:boolean,visi
   inFlight.add(messageId);
   setNotice({key,text:''});
   try{
-   await request('set',{...scope,messageId,favorite});
+   const result=await request<{favorite:boolean}>('set',{...scope,messageId,favorite});
+   if(result.favorite!==favorite)throw Error('favorite_state_unconfirmed');
+   return current.current.key===key&&current.current.connected;
   }catch(error){
    if(current.current.key===key)setNotice({key,text:error instanceof Error&&error.message==='favorite_message_unavailable'
     ?'原消息已无法收藏。':'收藏操作未确认，以重新读取的状态为准。'});
@@ -91,7 +93,7 @@ export function useMessageFavorite(messageId:string,unavailable=false){
  if(!favorites||!Object.hasOwn(status.values,messageId)&&!unavailable)return null;
  const selected=unavailable||status.values[messageId]===true;
  const disabled=!favorites.connected||!status.verified&&!unavailable||favorites.pending?.has(messageId);
- return {selected,disabled,label:selected?'取消收藏':'收藏消息',toggle:()=>{if(!disabled)void favorites.set(messageId,!selected);}};
+ return {selected,disabled,label:selected?'取消收藏':'收藏消息',toggle:()=>disabled?undefined:favorites.set(messageId,!selected)};
 }
 
 export function FavoriteBookmark({messageId}:{messageId:string}){

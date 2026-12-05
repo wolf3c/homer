@@ -13,6 +13,13 @@ const messages=Array.from({length:83},(_,index)=>({
  text:'收藏消息 '+(index+1)+'\n\n'+('合成收藏正文，用于核对滚动位置。'.repeat(8)),
 }));
 const reads=[];
+const cornerProbe={...messages[0],id:'corner-probe',text:
+ '# 用很长的标题检查收藏标记不会挤压气泡里的第一行正文和窄栏布局\n\n'+
+ '长段落应当沿用原正文宽度换行，并保留阅读位置。\n\n'.repeat(45)};
+const shortProbe={...messages[0],id:'short-corner-probe',requestId:'request-short-corner',text:'检查视口边缘的操作反馈。'};
+const shortUserProbe={...shortProbe,id:'short-user-corner-probe',requestId:'request-short-user-corner',role:'user',text:'当前短消息。'};
+const probeIds=new Set([cornerProbe.id,shortProbe.id,shortUserProbe.id]);
+const probeSaved=new Set();
 messages.at(-1).text+='\n\n![延迟收藏图片](/api/media/synthetic/late.svg)';
 messages[42].text+='\n\n![延迟历史图片](/api/media/synthetic/earlier.svg)';
 const mediaResponses=new Map();
@@ -25,7 +32,14 @@ const fixture=await composerFixture({
   });
  },
  favorites({action,body,json}){
-  if(action==='status')return json({});
+  if(action==='status')return json(Object.fromEntries(
+   body.ids.filter(id=>probeIds.has(id)).map(id=>[id,probeSaved.has(id)])));
+  if(action==='set'){
+   assert.ok(probeIds.has(body.messageId));
+   if(body.favorite)probeSaved.add(body.messageId);
+   else probeSaved.delete(body.messageId);
+   return json({favorite:body.favorite});
+  }
   assert.equal(action,'page');
   reads.push(body.before);
   const end=body.before===null?messages.length:body.before?.position-1;
@@ -45,7 +59,8 @@ let chrome;
 try{
  chrome=await isolatedChrome(destination,{mockKeychain:true});
  for(const width of [1440,390,320]){
-  fixture.reset({features:{messageFavorites:1}});
+  probeSaved.clear();
+  fixture.reset({features:{messageFavorites:1},messages:[cornerProbe,{...messages[1],text:'随后一条消息。'}]});
   const page=await chrome.page(fixture.url,width);
   const wait=predicate=>page.until('Boolean(('+String(predicate)+')())',7000);
   const rect=selector=>page.evaluate(`document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect().toJSON()`);
@@ -84,6 +99,120 @@ try{
    const previousEarlier=mediaResponses.get('earlier.svg');
    await page.navigate();
    await page.until(`!!document.querySelector(${JSON.stringify(header)})`,7000);
+   await wait(()=>!!document.querySelector('#message-corner-probe .message-actions [aria-label="更多"]'));
+   const coarse=width!==1440;
+   const more='#message-corner-probe [aria-label="更多"]';
+   const alignActions=async()=>{
+    await page.evaluate(`(() => {
+     const thread=document.querySelector('.thread-viewport'), more=document.querySelector(${JSON.stringify(more)});
+     if(${coarse})thread.scrollTop+=more.getBoundingClientRect().bottom-thread.getBoundingClientRect().bottom;
+     else thread.scrollTop=230;
+    })()`);
+    await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(resolve)));
+   };
+   const tap=async({x,y,width,height})=>{
+    const point={x:x+width/2,y:y+height/2};
+    await page.command('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[point]});
+    await page.command('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+   };
+   const enter=async()=>{
+    await page.command('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',text:'\r',windowsVirtualKeyCode:13});
+    await page.command('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter'});
+   };
+   const toggle=async(trigger=more)=>{
+    if(coarse)await tap(await rect(trigger));
+    else {
+     await page.evaluate(`document.querySelector(${JSON.stringify(trigger)}).focus({preventScroll:true})`);
+     await enter();
+    }
+    await wait(()=>[...document.querySelectorAll('[role="menuitem"]')].some(item=>/收藏/.test(item.textContent)&&!item.hasAttribute('aria-disabled')));
+    const item=await page.evaluate(()=>{
+     const target=[...document.querySelectorAll('[role="menuitem"]')].find(item=>/收藏/.test(item.textContent));
+     target.focus({preventScroll:true});
+     return target.getBoundingClientRect().toJSON();
+    });
+    if(coarse)await tap(item);
+    else await enter();
+   };
+   const feedbackPosition=()=>page.evaluate(()=>{
+    const view=document.querySelector('.thread-viewport');
+    const thread=view.getBoundingClientRect(),row=document.querySelector('#message-corner-probe');
+    const feedback=row.querySelector('.message-favorite-feedback').getBoundingClientRect();
+    const more=row.querySelector('[aria-label="更多"]').getBoundingClientRect();
+    return {top:thread.top,bottom:thread.bottom,feedbackTop:feedback.top,feedbackBottom:feedback.bottom,moreBottom:more.bottom,
+     markBottom:row.querySelector('.message-favorite-status')?.getBoundingClientRect().bottom,
+     scrollTop:view.scrollTop,height:row.offsetHeight};
+   });
+   if(coarse)await page.command('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:5});
+   await alignActions();
+   const beforeToggle=await page.evaluate(()=>({
+    scrollTop:document.querySelector('.thread-viewport').scrollTop,
+    height:document.querySelector('#message-corner-probe').offsetHeight,
+   }));
+   await toggle();
+   await wait(()=>document.querySelector('#message-corner-probe .message-favorite-feedback')?.textContent==='已收藏');
+   await wait(()=>!!document.querySelector('#message-corner-probe .message-favorite-status'));
+   const saved=await feedbackPosition();
+   if(coarse)assert.ok(Math.abs(saved.moreBottom-saved.bottom)<=1,JSON.stringify(saved));
+   assert.ok(saved.markBottom<saved.top&&saved.feedbackTop>=saved.top&&saved.feedbackBottom<=saved.bottom,JSON.stringify(saved));
+   assert.equal(saved.scrollTop,beforeToggle.scrollTop);
+   assert.equal(saved.height,beforeToggle.height);
+   await page.screenshot(coarse?'favorite-feedback-bottom-'+width+'.png':'favorite-feedback-middle.png');
+   await page.evaluate(()=>{document.querySelector('.thread-viewport').scrollTop=0;});
+   assert.ok(await page.evaluate(()=>{
+    const row=document.querySelector('#message-corner-probe'),mark=row.querySelector('.message-favorite-status'),glyph=mark.firstElementChild.getBoundingClientRect();
+    const heading=row.querySelector('.markdown h1').getBoundingClientRect();
+    const bubble=row.querySelector('.assistant-message-bubble').getBoundingClientRect();
+    return glyph.width===8&&glyph.height===8&&glyph.bottom<=heading.top&&glyph.right<bubble.right&&
+      getComputedStyle(mark).pointerEvents==='none'&&!!row.querySelector('[aria-label="引用"]');
+   }),'small passive mark fits above the long heading and preserves Quote');
+   await page.screenshot('favorite-corner-'+width+'.png');
+   await alignActions();
+   await toggle();
+   await wait(()=>document.querySelector('#message-corner-probe .message-favorite-feedback')?.textContent==='已取消收藏');
+   const removed=await feedbackPosition();
+   assert.ok(removed.feedbackTop>=removed.top&&removed.feedbackBottom<=removed.bottom,JSON.stringify(removed));
+   await wait(()=>!document.querySelector('#message-corner-probe .message-favorite-status'));
+   checks.push({width,label:'fixed passive mark and confirmed menu feedback on a long message'});
+   fixture.update({messages:[cornerProbe,shortProbe,shortUserProbe,{...messages[1],text:'后续长段落。\n\n'.repeat(25)}]});
+   for(const probe of [shortProbe,shortUserProbe]){
+    const shortRow='#message-'+probe.id;
+    const shortMore=shortRow+' [aria-label="更多"]';
+    await page.until(`!!document.querySelector(${JSON.stringify(shortMore)})`,7000);
+    for(const edge of ['top','bottom']){
+     await page.evaluate(`(() => {
+      const view=document.querySelector('.thread-viewport');
+      const button=document.querySelector(${JSON.stringify(shortMore)}).getBoundingClientRect();
+      const bounds=view.getBoundingClientRect();
+      view.scrollTop+=${edge==='top'}?button.top-bounds.top-2:button.bottom-bounds.bottom+2;
+     })()`);
+     await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(resolve)));
+     const shortScroll=await page.evaluate(()=>document.querySelector('.thread-viewport').scrollTop);
+     for(const [saved,label] of [[true,'已收藏'],[false,'已取消收藏']]){
+      await toggle(shortMore);
+      await page.until(`document.querySelector(${JSON.stringify(shortRow+' .message-favorite-feedback')})?.textContent===${JSON.stringify(label)}`,7000);
+      await page.until(`!!document.querySelector(${JSON.stringify(shortRow+' .message-favorite-status')})===${saved}`,7000);
+      const position=await page.evaluate(`(() => {
+       const view=document.querySelector('.thread-viewport');
+       const row=document.querySelector(${JSON.stringify(shortRow)});
+       const box=selector=>row.querySelector(selector).getBoundingClientRect().toJSON();
+       return {view:view.getBoundingClientRect().toJSON(),bubble:box('.assistant-message-bubble,.user-message-bubble'),feedback:box('.message-favorite-feedback'),
+        more:box('[aria-label="更多"]'),quote:box('[aria-label="引用"]'),
+        latest:view.querySelector('.scroll-latest:not(:disabled)')?.getBoundingClientRect().toJSON(),scrollTop:view.scrollTop};
+      })()`);
+      const {view,bubble,feedback,more,quote,latest,scrollTop}=position;
+      const separate=other=>feedback.right<=other.left||feedback.left>=other.right||feedback.bottom<=other.top||feedback.top>=other.bottom;
+      assert.ok(Math.abs(more[edge]-view[edge])<=3,JSON.stringify(position));
+      assert.ok(feedback.top>=view.top&&feedback.bottom<=view.bottom&&feedback.left>=view.left&&feedback.right<=view.right&&[bubble,more,quote,latest].filter(Boolean).every(separate),JSON.stringify(position));
+      assert.equal(scrollTop,shortScroll);
+      await page.screenshot('favorite-short-'+probe.role+'-'+edge+'-'+width+'-'+(saved?'saved':'removed')+'.png');
+     }
+     checks.push({width,label:probe.role+' short-message feedback stays visible and clear of content and controls at the '+edge+' edge'});
+    }
+   }
+   if(coarse)await page.command('Emulation.setTouchEmulationEnabled',{enabled:false});
+
+
    await click(header);
    await wait(()=>!!document.querySelector('#favorite-message-saved-39')||!!document.querySelector('#favorite-message-saved-82'));
    assert.deepEqual(reads.slice(before),[null],'one latest-page read on open');

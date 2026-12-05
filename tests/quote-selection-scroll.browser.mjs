@@ -24,7 +24,7 @@ try{
   const select=async(kind,backward=false)=>page.evaluate(`(()=>{
    const bubble=document.querySelector('#message-long .assistant-message-bubble'),p=bubble.querySelectorAll('.markdown p'),s=getSelection();
    const start=(${JSON.stringify(kind)}==='short'?p[8]:p[0]).firstChild;
-   const last=p[p.length-1].lastChild,time=bubble.querySelector('time span').firstChild;
+   const last=p[p.length-1].lastChild,time=bubble.querySelector('time').firstChild;
    const end=${JSON.stringify(kind)}==='boundary'||${JSON.stringify(kind)}==='outside'?time:${JSON.stringify(kind)}==='short'?start:last;
    const offset=${JSON.stringify(kind)}==='boundary'?0:${JSON.stringify(kind)}==='outside'?2:end.length;
    if(${backward})s.setBaseAndExtent(end,offset,start,0);else s.setBaseAndExtent(start,0,end,offset);
@@ -35,7 +35,7 @@ try{
   const wheel=async deltaY=>{await page.command('Input.dispatchMouseEvent',{type:'mouseWheel',x:width/2,y:420,deltaX:0,deltaY});await new Promise(done=>setTimeout(done,160));await settle();};
   try{
    await page.navigate();
-   await wait(()=>document.querySelectorAll('#message-long .markdown p').length===46&&!!document.querySelector('#message-long .message-timestamp-favorite'));
+   await wait(()=>document.querySelectorAll('#message-long .markdown p').length===46&&!!document.querySelector('#message-long .message-favorite-status'));
    await center(8);await settle();
    const short=await select('short');await wait(()=>!!document.querySelector('[data-slot="selection-toolbar-quote"]'));
    if(width===1440){
