@@ -1,7 +1,7 @@
 import {readFileSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 
-import type {NativeModel,NativeModelSettings} from './model-config.js';
+import type {ChatGPTModelConfig,ModelRole,NativeModel,NativeModelSettings} from './model-config.js';
 
 export type RoleSelection = {model:string; effort:string};
 export type MemberSelection = {main:RoleSelection; worker:RoleSelection};
@@ -72,11 +72,12 @@ export function memberRuntimeConfig(selection:MemberSelection, gatewayOrigin:str
 export const sameMemberSelection=(a:RoleSelection|undefined,b:RoleSelection)=>
   a?.model===b.model&&a.effort===b.effort;
 
-export function memberModelSettings(defaults:MemberSelection,overrides:MemberOverrides,unavailable:MemberOverrides={}):NativeModelSettings {
+type MemberModelSettings=NativeModelSettings&{current:Record<ModelRole,ChatGPTModelConfig>;defaults:Record<ModelRole,ChatGPTModelConfig>};
+export function memberModelSettings(defaults:MemberSelection,overrides:MemberOverrides,unavailable:MemberOverrides={}):MemberModelSettings {
   const selection=({model,effort}:RoleSelection)=>({model,effort});
   const standard=(value:RoleSelection)=>({...selection(value),serviceTier:null});
   const current={main:overrides.main??defaults.main,worker:overrides.worker??defaults.worker};
-  const settings:NativeModelSettings={
+  const settings:MemberModelSettings={
     current:{main:standard(current.main),worker:standard(current.worker)},
     defaults:{main:standard(defaults.main),worker:standard(defaults.worker)},
     inherited:{main:!overrides.main,worker:!overrides.worker},

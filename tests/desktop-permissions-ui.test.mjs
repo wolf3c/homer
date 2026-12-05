@@ -548,12 +548,12 @@ test('purchase failure is safe, retains the account and permits a later explicit
 }));
 
 test('native login remains available while the website account is disconnected and follows phase changes',async()=>withDom(async d=>{
- let changed;let current={supported:true,configured:false,source:'website',connection:'disconnected',active:'disconnected',pending:false,needsRestart:false,stale:false,native:{account:'unknown',connected:false,phase:'unconfirmed',pending:false}};
- window.homerDesktopAccount={state:async()=>current,onChange:fn=>{changed=fn;return()=>{};}};
+ const listeners=new Set();let current={supported:true,configured:false,source:'website',connection:'disconnected',active:'disconnected',pending:false,needsRestart:false,stale:false,native:{account:'unknown',connected:false,phase:'unconfirmed',pending:false}};
+ window.homerDesktopAccount={state:async()=>current,onChange:fn=>{listeners.add(fn);return()=>listeners.delete(fn);}};
  await d.render(React.createElement(get().DesktopAccount));await d.click(button(d,'改用 ChatGPT 套餐'));
  assert.match(d.container.textContent,/授权结果待确认/);assert.ok(!button(d,'应用并重启'));
  for(const [phase,label] of [['failed','登录失败'],['timed_out','登录已超时'],['cancel_unconfirmed','取消结果待确认']]){
-  current={...current,native:{account:'none',connected:false,phase,pending:false}};await act(async()=>changed());
+  current={...current,native:{account:'none',connected:false,phase,pending:false}};await act(async()=>{for(const fn of listeners)fn();});
   assert.match(d.container.textContent,new RegExp(label));assert.ok(button(d,'通过 Codex 登录'));assert.ok(!button(d,'应用并重启'));
  }
 }));
@@ -757,10 +757,10 @@ test('quota balance preserves the native currency rather than labeling it as poi
  assert.match(d.container.textContent,/剩余额度：1 CNY/);assert.doesNotMatch(d.container.textContent,/剩余积分：1/);
 }));
 
-const nativeSettings=()=>({current:{main:{model:'gpt-6.1-terra',effort:'high',serviceTier:'priority'},worker:{model:'gpt-6.1-terra',effort:'xhigh',serviceTier:null}},defaults:{main:{model:'gpt-6.1-terra',effort:'high',serviceTier:'priority'},worker:{model:'gpt-6.1-terra',effort:'xhigh',serviceTier:null}},models:[{model:'gpt-6.1-terra',displayName:'GPT-6.1 Terra',defaultReasoningEffort:'high',supportedReasoningEfforts:['low','medium','high','xhigh'].map(reasoningEffort=>({reasoningEffort})),serviceTiers:[{id:'priority',name:'Fast'}]}]});
+const nativeSettings=()=>({revision:3,current:{main:{model:'gpt-6.1-terra',effort:'high',serviceTier:'priority'},worker:{model:'gpt-6.1-terra',effort:'xhigh',serviceTier:null}},defaults:{main:{model:'gpt-6.1-terra',effort:'high',serviceTier:'priority'},worker:{model:'gpt-6.1-terra',effort:'xhigh',serviceTier:null}},models:[{model:'gpt-6.1-terra',displayName:'GPT-6.1 Terra',defaultReasoningEffort:'high',supportedReasoningEfforts:['low','medium','high','xhigh'].map(reasoningEffort=>({reasoningEffort})),serviceTiers:[{id:'priority',name:'Fast'}]}]});
 test('ChatGPT settings show product defaults without writing configuration',async()=>withDom(async d=>{
  const current={supported:true,configured:false,source:'codex',connection:'disconnected',active:'disconnected',pending:false,needsRestart:false,stale:false,native:{account:'chatgpt',connected:true,phase:'idle',pending:false}},calls=[];
- window.homerDesktopAccount={state:async()=>current,onChange:()=>()=>{},nativeModels:async()=>({current:chatgptModelConfig(),defaults:CHATGPT_MODEL_DEFAULTS,models:[...nativeSettings().models,{model:'gpt-6.1-sol',displayName:'GPT-6.1 Sol',defaultReasoningEffort:'medium',supportedReasoningEfforts:['low','medium','high','xhigh'].map(reasoningEffort=>({reasoningEffort})),serviceTiers:[{id:'priority',name:'Fast'}]}]}),applyCodex:async roles=>{calls.push(roles);return current;}};
+ window.homerDesktopAccount={state:async()=>current,onChange:()=>()=>{},nativeModels:async()=>({revision:3,current:chatgptModelConfig(),defaults:CHATGPT_MODEL_DEFAULTS,models:[...nativeSettings().models,{model:'gpt-6.1-sol',displayName:'GPT-6.1 Sol',defaultReasoningEffort:'medium',supportedReasoningEfforts:['low','medium','high','xhigh'].map(reasoningEffort=>({reasoningEffort})),serviceTiers:[{id:'priority',name:'Fast'}]}]}),applyCodex:async roles=>{calls.push(roles);return current;}};
  await d.render(React.createElement(get().DesktopAccount));
  assert.equal(button(d,'Homer 模型').textContent,'GPT-6.1 Terra中');assert.equal(button(d,'Worker 模型').textContent,'GPT-6.1 Sol高');
  assert.ok(button(d,'Homer 速度：标准'));assert.ok(button(d,'Worker 速度：标准'));assert.deepEqual(calls,[]);
@@ -769,7 +769,7 @@ test('same-source ChatGPT selection saves immediately without a restart action',
  const current={supported:true,configured:false,source:'codex',connection:'disconnected',active:'disconnected',pending:false,needsRestart:false,stale:false,native:{account:'chatgpt',connected:true,phase:'idle',pending:false}},calls=[];
  window.homerDesktopAccount={state:async()=>current,onChange:()=>()=>{},nativeModels:async()=>nativeSettings(),applyCodex:async roles=>{calls.push(roles);return current;}};
  await d.render(React.createElement(get().DesktopAccount));await d.click(button(d,'Homer 速度：Fast'));
- assert.deepEqual(calls,[{role:'main',selection:{model:'gpt-6.1-terra',effort:'high',serviceTier:null}}]);
+ assert.deepEqual(calls,[{revision:3,changes:{main:{model:'gpt-6.1-terra',effort:'high',serviceTier:null}}}]);
  assert.ok(!button(d,'应用并重启'));assert.match(d.container.textContent,/下一轮生效/);assert.ok(!button(d,'重试保存'));
 }));
 test('model save failures show a specific safe error and retry instead of a login recheck',async()=>withDom(async d=>{
@@ -789,6 +789,22 @@ for(const refreshFirst of [false,true])test(`background account reads preserve t
  if(!refreshFirst)await act(async()=>refresh.resolve(current));
  assert.match(d.container.textContent,/未能保存.*原设置已保留/);assert.ok(button(d,'重试保存'));assert.ok(!button(d,'重新检查 Codex 登录'));
 }));
+test('a stale ChatGPT save failure cannot overwrite the newly connected account',async()=>withDom(async d=>{
+ const current={...firstAccount,source:'codex',native:{...firstAccount.native,account:'chatgpt',connected:true}},listeners=new Set(),saving=pending();
+ let revision=3;
+ window.homerDesktopAccount={
+  state:async()=>current,onChange:fn=>{listeners.add(fn);return()=>listeners.delete(fn);},
+  nativeModels:async()=>({...nativeSettings(),revision}),applyCodex:()=>saving.promise,
+ };
+ await d.render(React.createElement(get().DesktopAccount));
+ await d.click(button(d,'Homer 速度：Fast'));
+ revision=4;
+ await act(async()=>{for(const fn of listeners)fn('native-account-changed');});
+ await act(async()=>saving.reject(Error('native_account_not_connected')));
+ assert.equal(button(d,'Homer 速度：Fast').getAttribute('disabled'),null);
+ assert.ok(!button(d,'重新检查 Codex 登录'));
+ assert.doesNotMatch(d.container.textContent,/登录状态未确认/);
+}));
 test('inactive ChatGPT settings keep independent drafts until the explicit source switch',async()=>withDom(async d=>{
  const current={supported:true,configured:false,source:'website',connection:'disconnected',active:'disconnected',pending:false,needsRestart:false,stale:false,native:{account:'chatgpt',connected:true,phase:'idle',pending:false}};
  const calls=[];window.homerDesktopAccount={state:async()=>current,onChange:()=>()=>{},nativeModels:async()=>nativeSettings(),applyCodex:async roles=>{calls.push(roles);return current;}};
@@ -796,8 +812,26 @@ test('inactive ChatGPT settings keep independent drafts until the explicit sourc
  assert.ok(button(d,'Homer 速度：Fast'));assert.ok(button(d,'Worker 速度：标准'));assert.equal(button(d,'应用并重启').getAttribute('disabled'),null);
  await d.click(button(d,'Homer 速度：Fast'));assert.equal(button(d,'应用并重启').getAttribute('disabled'),null);assert.ok(button(d,'Worker 速度：标准'));
  await d.click(button(d,'应用并重启'));
- assert.deepEqual(calls,[{main:{model:'gpt-6.1-terra',effort:'high',serviceTier:null},worker:{model:'gpt-6.1-terra',effort:'xhigh',serviceTier:null}}]);
+ assert.deepEqual(calls,[{revision:3,changes:{main:{model:'gpt-6.1-terra',effort:'high',serviceTier:null}}}]);
  await d.click(button(d,'恢复 Homer 默认配置'));assert.ok(button(d,'Homer 速度：Fast'));assert.equal(calls.length,1);
+}));
+test('ChatGPT account changes discard edited rows and late settings responses',async()=>withDom(async d=>{
+ const current={...firstAccount,source:'website',native:{...firstAccount.native,account:'chatgpt',connected:true}},listeners=new Set(),calls=[];
+ const late=pending();let reads=0;
+ const next={...nativeSettings(),revision:4,inherited:{main:true,worker:true}};
+ window.homerDesktopAccount={
+  state:async()=>current,onChange:fn=>{listeners.add(fn);return()=>listeners.delete(fn);},
+  nativeModels:async()=>++reads===1?nativeSettings():reads===2?late.promise:next,
+  applyCodex:async payload=>{calls.push(payload);return current;},
+ };
+ await d.render(React.createElement(get().DesktopAccount));await d.click(button(d,'改用 ChatGPT 套餐'));
+ await d.click(button(d,'Homer 速度：Fast'));
+ await act(async()=>{for(const fn of listeners)fn('native-account-changed');});
+ await act(async()=>{for(const fn of listeners)fn('native-account-changed');});
+ await act(async()=>late.resolve(nativeSettings()));
+ assert.ok(button(d,'Homer 速度：Fast'));
+ await d.click(button(d,'应用并重启'));
+ assert.deepEqual(calls,[{revision:4,changes:{}}]);
 }));
 test('ChatGPT catalog errors preserve unavailable saved model values through retry',async()=>withDom(async d=>{
  const current={supported:true,configured:false,source:'codex',connection:'disconnected',active:'disconnected',pending:false,needsRestart:false,stale:false,native:{account:'chatgpt',connected:true,phase:'idle',pending:false}};
@@ -811,7 +845,9 @@ test('ChatGPT account refresh and catalog retry preserve edited role drafts',asy
  const listeners=new Set();let failed=false;
  window.homerDesktopAccount={state:async()=>current,onChange:fn=>{listeners.add(fn);return()=>listeners.delete(fn);},nativeModels:async()=>({...nativeSettings(),...(failed?{models:undefined,error:'native_models_unconfirmed'}:{})}),applyCodex:async()=>{throw Error('chatgpt_model_save_failed');}};
  await d.render(React.createElement(get().DesktopAccount));await d.click(button(d,'Homer 速度：Fast'));
- failed=true;await act(async()=>{for(const fn of listeners)fn();});
+ await act(async()=>{for(const fn of listeners)fn();});
+ failed=true;
+ await d.click(button(d,'重试保存'));
  assert.ok(button(d,'Homer 速度：标准'));assert.equal(button(d,'重试保存').getAttribute('disabled'),'');assert.ok(button(d,'Worker 速度：标准'));
  failed=false;await d.click(button(d,'重试模型列表'));
  assert.ok(button(d,'Homer 速度：标准'));assert.equal(button(d,'重试保存').getAttribute('disabled'),null);

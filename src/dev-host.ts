@@ -262,7 +262,7 @@ async function receive(raw: unknown) {
         return;
       }
       if(m.method==='usage'){await send({kind:'web_result',id:m.id,value:await app.manageNativeAccount({action:'account_usage'})});return;}
-      if(m.method==='models'){await send({kind:'web_result',id:m.id,value:await app.manageNativeAccount({action:'model_list'})});return;}
+      if(m.method==='models'){await send({kind:'web_result',id:m.id,value:await app.chatgptModels()});return;}
       if(m.method==='member-models'||m.method==='apply-member-model'){
         const {desktopProfile,member}=app.config;
         if(!desktopProfile||!member||m.input?.subject!==member.subject)throw Error('chatgpt_model_source_changed');

@@ -15,7 +15,7 @@ import { EventEmitter, once } from "node:events";
 import { mkdirSync, existsSync, realpathSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve, isAbsolute } from "node:path";
 import type { Config } from "./config.js";
-import { effectiveEffort, effectiveFast, type ModelRole } from "./model-config.js";
+import { effectiveEffort, effectiveFast, type ChatGPTModelConfig,type ModelRole } from "./model-config.js";
 import {usesHomerNativeHome,effectiveModelConfig,configuredWebSearchMode} from "./config.js";
 import {deepseekProfile,materializeDeepSeekCatalog} from './deepseek-model.js';
 import {validateContextTuning} from './model-context.js';
@@ -96,6 +96,7 @@ export type EngineOptions = {
   onInteraction?: (request: NativeRequest) => Promise<InteractionResolution>;
   nativeTools?: "main" | "worker";
   controlOnly?: boolean;
+  chatgptModel?:(allowUnselected?:boolean)=>Promise<{selection?:ChatGPTModelConfig;current:()=>boolean;accountRevision:number}>;
   prepareProjectContext?: (cwd:string,signal:AbortSignal)=>Promise<string[]>;
   nativeThreads?: NativeThreadBindings;
   isCurrent?:()=>boolean;
@@ -114,7 +115,8 @@ export type EngineLike = {
   readonly modelTransport?:'http'|'websocket';
   readonly supportsWebSocket?:boolean;
   readonly canRestart?:boolean;
-  imageCapability?():Promise<boolean>;
+  readonly modelInUse?:string;
+  imageCapability?(model?:string):Promise<boolean>;
   resumable?: boolean;
   pid?: number;
   threadId?: string;
@@ -150,6 +152,9 @@ export function engineError(error: unknown): string {
 // Only pending RPCs rejected by transport shutdown carry this evidence.
 // The request may have executed; pre-send and explicit native errors do not.
 export class EngineRpcUnconfirmed extends Error {}
+export class ChatGPTSelectionUnavailable extends Error {
+  constructor(code:'engine_model_catalog_unconfirmed'|'engine_model_unavailable'|'engine_account_status_unconfirmed'){super(code);}
+}
 export class MemberSelectionUnavailable extends Error {
   constructor(){super('engine_model_unavailable');}
 }
@@ -170,8 +175,8 @@ function rpcError(value: any): Error {
     return new Error("engine_thread_history_unavailable");
   if (/^\s*(?:invalid image\b|unsupported image format\b|image dimensions exceed\b)/i.test(msg))
     return new Error("engine_image_rejected");
-  if (/\b(?:model_not_found|model_not_supported|unsupported_model|invalid_reasoning_effort|unsupported_reasoning_effort)\b/i.test(msg)||
-     /\b(?:model|reasoning (?:effort|level))\b[^\r\n]{0,180}\b(?:not (?:found|supported|enabled)|does not exist)\b|\bunsupported (?:model|reasoning (?:effort|level))\b/i.test(msg))
+  if (/\b(?:model_not_found|model_not_supported|unsupported_model|invalid_reasoning_effort|unsupported_reasoning_effort|unsupported_service_tier|invalid_service_tier)\b/i.test(msg)||
+     /\b(?:model|reasoning (?:effort|level)|service tier)\b[^\r\n]{0,180}\b(?:not (?:found|supported|enabled)|does not exist)\b|\bunsupported (?:model|reasoning (?:effort|level)|service tier)\b/i.test(msg))
     return new Error("engine_model_unavailable");
   return new Error("engine_rpc_failed");
 }
@@ -233,6 +238,8 @@ export function codexProxyEnvironment(
 }
 export class CodexEngine extends EventEmitter implements EngineLike {
   private readonly sourceConfig:Config;
+  private chatgptAccountRevision?:number;
+  private chatgptModelApplied=false;
   private imageSupported?:{model:string;supported:boolean};
   private async modelInfo(name=this.config.model){
     let cursor:string|undefined;const cursors=new Set<string>();
@@ -243,7 +250,15 @@ export class CodexEngine extends EventEmitter implements EngineLike {
       cursor=next??undefined;if(cursor)cursors.add(cursor);
     }while(cursor);
   }
-  async imageCapability(){
+  get modelInUse(){
+    return this.options.chatgptModel&&this.chatgptModelApplied&&(this.active||this.preparation||this.compaction)?this.config.model:undefined;
+  }
+  async imageCapability(model?:string){
+    if(model!==undefined)return this.modelImageCapability(model);
+    if(this.options.chatgptModel){
+      if(!this.chatgptModelApplied)throw Error('engine_model_catalog_unconfirmed');
+      return this.modelImageCapability(this.config.model);
+    }
     const config=this.liveModelSettings&&!this.active&&!this.preparation&&!this.compaction?effectiveModelConfig(this.sourceConfig,this.options.role):this.config;
     if(config.memberModelUnavailable)throw Error('engine_model_unavailable');
     return this.modelImageCapability(config.model);
@@ -375,6 +390,7 @@ export class CodexEngine extends EventEmitter implements EngineLike {
   private windowsLease?:{pid:number;identity:string};
   private unixLease?:{pid:number;identity:string};
   private startupOperation?:object;
+  private emptyReplacement?:string;
   private migrationCommitted=false;
   threadId?: string;
   nativeThreadId?: string;
@@ -395,6 +411,8 @@ export class CodexEngine extends EventEmitter implements EngineLike {
   }
   private async modelError(value:unknown,modelRequest=true):Promise<Error>{
     const error=rpcError(value);
+    if(modelRequest&&error.message==='engine_model_unavailable'&&this.options.chatgptModel)
+      this.emit('chatgptModelUnavailable',this.chatgptAccountRevision);
     if(modelRequest&&error.message==='engine_model_unavailable'&&this.config.desktopModelSource==='website'&&this.config.effort)
       this.emit('memberModelUnavailable',{model:this.config.model,effort:this.config.effort});
     if(error.message!=='engine_authentication_failed'||this.config.desktopModelSource!=='website'||!this.websiteToken||!this.config.baseUrl)return error;
@@ -450,15 +468,34 @@ export class CodexEngine extends EventEmitter implements EngineLike {
         throw new Error("engine_interaction_mcp_boundary_mismatch");
     }
   }
-  async start(): Promise<string> {
+  async start(replaceEmpty?:string): Promise<string> {
     if(this.startupOperation)throw Error('engine_start_busy');
-    const operation={};this.startupOperation=operation;
-    try{return await this.startConfigured(operation);}catch(error){await this.close();throw error;}
-    finally{if(this.startupOperation===operation)this.startupOperation=undefined;}
+    const operation={},preparation=this.preparation;this.startupOperation=operation;
+    try{
+      const thread=await this.startConfigured(operation,replaceEmpty);
+      if(replaceEmpty)this.emptyReplacement=undefined;
+      return thread;
+    }catch(error){
+      if(replaceEmpty&&error instanceof ChatGPTSelectionUnavailable){
+        if(!await this.closeProcess())throw Error('engine_shutdown_unconfirmed');
+        if(preparation&&this.preparation===preparation){
+          this.nativeThreadId=replaceEmpty;
+          this.resetStoppedEmptyProcess();
+        }
+      }else await this.close();
+      throw error;
+    }finally{if(this.startupOperation===operation)this.startupOperation=undefined;}
+  }
+  private resetStoppedEmptyProcess(){
+    // The host uses the last confirmed owner's PID to release that exact lease.
+    this.child=undefined;this.unixLease=undefined;this.windowsLease=undefined;
+    this.exited=false;this.stdoutEnded=false;this.stdinFailed=false;this.closing=false;this.failure=undefined;
+    this.chatgptModelApplied=false;
+    this.nativeRequests=this.requestBridge();
   }
   // Native 0.163.0: priority is Fast; explicit null clears an inherited tier.
   private get serviceTier(){return this.config.serviceTier!==undefined?this.config.serviceTier:effectiveFast(this.config.fast,this.options.role)?"priority":null;}
-  private async startConfigured(operation:object): Promise<string> {
+  private async startConfigured(operation:object,replaceEmpty?:string): Promise<string> {
     this.websocketSupported=false;
     if(this.failureChecks.signal.aborted)this.failureChecks=new AbortController();
     if (!usesHomerNativeHome(this.config)) throw Error("engine_native_tools_home_required");
@@ -466,16 +503,31 @@ export class CodexEngine extends EventEmitter implements EngineLike {
     try{if(!userHome||!isAbsolute(userHome)||!statSync(userHome).isDirectory())throw Error();}
     catch{throw Error('engine_home_unavailable');}
     const preparationSignal=this.failureChecks.signal;
+    const model=this.options.chatgptModel?await this.options.chatgptModel(this.options.role!=='worker'):undefined;
+    if(model){
+      this.chatgptAccountRevision=model.accountRevision;
+      this.chatgptModelApplied=!!model.selection;
+      if(model.selection)Object.assign(this.config,model.selection,{fast:model.selection.serviceTier!==null});
+    }
+    const selectModel=!model||!!model.selection;
     const sourceSnapshot=this.sourceSnapshot(this.config);
     const migration=this.migrationCommitted?undefined:this.options.threadMigration;
-    const resume=!!this.options.threadId&&!migration;
+    const resume=!!this.options.threadId&&!migration&&!replaceEmpty;
     let forking=false;
     const isCurrent=()=>{
-      if(this.startupOperation!==operation||this.closing||this.exited||this.stdoutEnded||this.stdinFailed||preparationSignal.aborted||this.options.isCurrent?.()===false||(forking||migration)&&this.options.canFork?.()===false)return false;
+      if(this.startupOperation!==operation||this.closing||this.exited||this.stdoutEnded||this.stdinFailed||preparationSignal.aborted||this.options.isCurrent?.()===false||model&&!model.current()||(forking||migration)&&this.options.canFork?.()===false)return false;
       try{return this.sourceSnapshot(effectiveModelConfig(this.sourceConfig,this.options.role))===sourceSnapshot;}catch{return false;}
+    };
+    const checkAccount=()=>{
+      if(replaceEmpty&&model&&!model.current())throw new ChatGPTSelectionUnavailable('engine_account_status_unconfirmed');
+    };
+    const checkStartup=()=>{
+      checkAccount();
+      if(!isCurrent())throw Error('native_thread_owner_changed');
     };
     const projectMarkers=this.options.prepareProjectContext?await this.options.prepareProjectContext(this.options.cwd,preparationSignal):undefined;
     if(this.closing||preparationSignal.aborted)throw Error('engine_configuration_cancelled');
+    checkAccount();
     const proxy=codexProxyEnvironment();
     const deepseek=deepseekProfile(this.config);
     const context=this.config.context?validateContextTuning(this.config.context):deepseek;
@@ -501,7 +553,7 @@ export class CodexEngine extends EventEmitter implements EngineLike {
       "shell_environment_policy.set.HOME": userHome,
       "shell_environment_policy.set.CODEX_HOME": this.config.codexHome,
       ...(process.platform==='win32'?{"shell_environment_policy.set.USERPROFILE":userHome}:{}),
-      model: this.config.model,
+      ...(selectModel?{model:this.config.model}:{}),
       model_provider: "openai",
     };
     const deepseekCatalogPath=deepseek?materializeDeepSeekCatalog(this.config.runtime):undefined;
@@ -745,9 +797,8 @@ export class CodexEngine extends EventEmitter implements EngineLike {
       }catch{/* Unconfirmed routing continues on the existing compatibility path. */}
     }
     const params = {
-      model: this.config.model,
+      ...(selectModel?{model:this.config.model,serviceTier:this.serviceTier}:{}),
       modelProvider:this.config.baseUrl?'homer':'openai',
-      serviceTier: this.serviceTier,
       ...resumePermissions,
       ...((desktopAutoReview||this.options.threadId)&&approvalPolicy!==undefined?{approvalPolicy}:{}),
       ...((desktopAutoReview||this.options.threadId)&&approvalsReviewer!==undefined?{approvalsReviewer}:{}),
@@ -765,7 +816,7 @@ export class CodexEngine extends EventEmitter implements EngineLike {
         }:{}),
       },
     };
-    if(this.serviceTier){
+    if(selectModel&&this.serviceTier){
       const model=await this.modelInfo();
       // The native engine omits tiers that a model explicitly does not advertise.
       // Do not let that known downgrade look like a successful Fast request.
@@ -777,7 +828,9 @@ export class CodexEngine extends EventEmitter implements EngineLike {
     let parentProvider=saved?.provider,forked=false;
     if(migration&&(!logical||!bindings||this.options.tools.length!==0))throw Error('engine_thread_migration_invalid');
     if(migration)bindings!.assertMigrationAllowed(logical!);
-    if(logical&&bindings){
+    if(replaceEmpty&&(!saved||saved.nativeId!==replaceEmpty||saved.provider!==params.modelProvider||migration))
+      throw Error('native_thread_owner_changed');
+    if(logical&&bindings&&!replaceEmpty){
       const previous=(await this.nativeRequest('thread/read',{threadId:parentId,includeTurns:false})).thread;
       if(previous?.id!==parentId||!['openai','homer'].includes(previous.modelProvider)||saved&&saved.provider!==previous.modelProvider)throw Error('engine_native_provider_mismatch');
       parentProvider=previous.modelProvider;
@@ -786,12 +839,12 @@ export class CodexEngine extends EventEmitter implements EngineLike {
       forked=!migration&&parentProvider!==params.modelProvider;
       forking=forked;
     }
-    if(!isCurrent())throw Error('native_thread_owner_changed');
+    checkStartup();
     if((forked||migration)&&effective.config?.sqlite_home&&resolve(effective.config.sqlite_home)!==resolve(this.config.codexHome))throw Error('native_memory_home_mismatch');
     const memory=forked||migration?readNativeMemoryMode(this.config.codexHome,parentId!):undefined;
     const sourceGoal=(forked||migration)&&effective.config?.features?.goals===true?(await this.nativeRequest('thread/goal/get',{threadId:parentId})).goal:undefined;
     if(migration&&sourceGoal&&sourceGoal.status!=='paused'&&sourceGoal.status!=='complete')throw Error('native_thread_migration_source_busy');
-    if(!isCurrent())throw Error('native_thread_owner_changed');
+    checkStartup();
     // A provider fork inherits the parent's permissions unless explicitly replaced.
     if(forked&&!desktopAutoReview)Object.assign(params,{approvalsReviewer:effective.config.approvals_reviewer??'user',approvalPolicy:effective.config.approval_policy??'on-request'});
     if(forked)bindings!.beginFork(logical!,parentId!,this.config.baseUrl?'homer':'openai',isCurrent);
@@ -800,9 +853,9 @@ export class CodexEngine extends EventEmitter implements EngineLike {
     if(desktopAutoReview&&(response.approvalsReviewer!==approvalsReviewer||(approvalPolicy!==undefined&&JSON.stringify(response.approvalPolicy)!==JSON.stringify(approvalPolicy))))throw Error('engine_approval_config_mismatch');
     const actual=response.thread?.id;
     if(typeof actual!=='string'||resume&&!forked&&actual!==parentId)throw Error('engine_resume_thread_mismatch');
-    if(migration&&(!actual||actual===parentId||response.thread.forkedFromId!=null||bindings!.segment(actual)))throw Error('engine_thread_migration_invalid');
+    if((migration||replaceEmpty)&&(!actual||actual===parentId||response.thread.forkedFromId!=null||bindings!.segment(actual)))throw Error('engine_thread_migration_invalid');
     if(bindings&&(response.thread.modelProvider!==params.modelProvider||response.modelProvider!==params.modelProvider||forked&&(actual===parentId||response.thread.forkedFromId!==parentId)))throw Error('engine_native_provider_mismatch');
-    if(!isCurrent())throw Error('native_thread_owner_changed');
+    checkStartup();
     this.threadId=logical??actual;this.nativeThreadId=actual;
     if(memory!==undefined){
       await this.nativeRequest('thread/memoryMode/set',{threadId:actual,mode:memory});
@@ -812,12 +865,12 @@ export class CodexEngine extends EventEmitter implements EngineLike {
       const childGoal=(await this.nativeRequest('thread/goal/get',{threadId:actual})).goal;
       if(childGoal&&childGoal.threadId!==actual||JSON.stringify(childGoal?{...childGoal,threadId:parentId}:childGoal)!==JSON.stringify(sourceGoal))throw Error('engine_native_goal_mismatch');
     }
-    if(this.config.desktopModelSource==='codex')
+    if(this.config.desktopModelSource==='codex'&&selectModel)
       await this.request('thread/settings/update',{threadId:this.threadId,model:this.config.model,effort:effectiveEffort(this.config.effort,this.options.role),serviceTier:this.serviceTier});
     // Turn effort:null inherits ambient settings; replace only the membership thread's reasoning state.
     if(this.config.context&&this.config.effort===null)
       await this.request('thread/settings/update',{threadId:this.threadId,collaborationMode:{mode:'default',settings:{model:this.config.model,reasoning_effort:null,developer_instructions:''}},summary:'none'});
-    this.resumable = !!this.options.threadId;
+    this.resumable = !!this.options.threadId&&!replaceEmpty;
     if (this.options.interactionMcp) {
       const inventory = await this.request("mcpServerStatus/list", { threadId: this.threadId, serverName: "homer_interactions", detail: "full", limit: 100 });
       const trusted = inventory.data?.find((entry: any) => entry.name === "homer_interactions");
@@ -831,7 +884,8 @@ export class CodexEngine extends EventEmitter implements EngineLike {
       bindings!.publishMigration(logical!,parentId!,parentProvider!,{nativeId:actual,provider:params.modelProvider as 'openai'|'homer',parentNativeId:parentId!},isCurrent,migration.commit);
       this.migrationCommitted=true;
     }else if(bindings){
-      bindings.publish(this.threadId!,parentId??actual,{nativeId:actual,provider:params.modelProvider as 'openai'|'homer',parentNativeId:forked?parentId!:saved?.parentNativeId??null},isCurrent);
+      if(replaceEmpty)checkStartup();
+      bindings.publish(this.threadId!,parentId??actual,{nativeId:actual,provider:params.modelProvider as 'openai'|'homer',parentNativeId:forked||replaceEmpty?parentId!:saved?.parentNativeId??null},isCurrent);
     }
     this.emit("thread", this.threadId);
     return this.threadId!;
@@ -995,7 +1049,7 @@ export class CodexEngine extends EventEmitter implements EngineLike {
         if(m.error){
           p.checking=true;
           if(this.batchesInput)p.receiptError=rpcError(m.error);
-          error=await this.modelError(m.error,p.method==='turn/start'||p.method==='thread/compact/start');
+          error=await this.modelError(m.error,p.method==='turn/start'||p.method==='thread/compact/start'||!!this.options.chatgptModel&&['thread/start','thread/resume','thread/fork','thread/settings/update'].includes(p.method));
           if(this.pending.get(m.id)!==p)return;
         }else p.onAck?.(m.result);
         this.pending.delete(m.id);
@@ -1300,24 +1354,42 @@ export class CodexEngine extends EventEmitter implements EngineLike {
   }
   private async applyTurnModel(operation:object){
     if(!this.liveModelSettings)return;
+    const model=this.options.chatgptModel?await this.prepared(operation,this.options.chatgptModel()):undefined;
+    const checkModel=()=>{
+      if(model&&(!model.current()||model.accountRevision!==this.chatgptAccountRevision))throw new ChatGPTSelectionUnavailable('engine_account_status_unconfirmed');
+    };
+    checkModel();
     const next=effectiveModelConfig(this.sourceConfig,this.options.role);
+    if(model?.selection)Object.assign(next,model.selection,{fast:model.selection.serviceTier!==null});
     if(next.memberModelUnavailable)throw new MemberSelectionUnavailable();
-    if(next.model!==this.config.model||next.effort!==this.config.effort||next.serviceTier!==this.config.serviceTier){
+    if(model&&!this.chatgptModelApplied||next.model!==this.config.model||next.effort!==this.config.effort||next.serviceTier!==this.config.serviceTier){
       if(next.serviceTier){
         const model=await this.prepared(operation,this.modelInfo(next.model));
-        if(Array.isArray(model?.serviceTiers)&&!model.serviceTiers.some((tier:any)=>tier.id===next.serviceTier))throw Error('engine_fast_unavailable');
+        if(Array.isArray(model?.serviceTiers)&&!model.serviceTiers.some((tier:any)=>tier.id===next.serviceTier)){
+          if(this.options.chatgptModel){
+            this.emit('chatgptModelUnavailable',this.chatgptAccountRevision);
+            throw new ChatGPTSelectionUnavailable('engine_model_unavailable');
+          }
+          throw Error('engine_fast_unavailable');
+        }
       }
+      checkModel();
       try{
         await this.prepared(operation,this.request('thread/settings/update',{
           threadId:this.threadId,model:next.model,effort:effectiveEffort(next.effort,this.options.role),serviceTier:next.serviceTier??null,
         }));
       }catch(error){
-        if(next.member&&next.effort&&engineError(error)==='engine_model_unavailable')
-          this.emit('memberModelUnavailable',{model:next.model,effort:next.effort});
+        if(engineError(error)==='engine_model_unavailable'&&!(error instanceof EngineRpcUnconfirmed)){
+          if(next.member&&next.effort)this.emit('memberModelUnavailable',{model:next.model,effort:next.effort});
+          if(model)throw new ChatGPTSelectionUnavailable('engine_model_unavailable');
+        }
         throw error;
       }
     }
+    checkModel();
     Object.assign(this.config,next);
+    if(model)this.chatgptModelApplied=true;
+    return checkModel;
   }
   async turn(
     text: string,
@@ -1335,7 +1407,6 @@ export class CodexEngine extends EventEmitter implements EngineLike {
     if (!this.threadId) throw new Error("engine_not_started");
     const operation={};this.preparation=operation;
     try{
-    await this.applyTurnModel(operation);
     if(options?.cwd&&resolve(options.cwd)!==resolve(this.options.cwd)){
 
         this.assertInteractionMcpBoundary(await this.prepared(operation,this.request('config/read',{includeLayers:true,cwd:options.cwd})));
@@ -1351,6 +1422,7 @@ export class CodexEngine extends EventEmitter implements EngineLike {
         if(await this.prepared(operation,this.start())!==threadId)throw Error('main_resume_thread_mismatch');
     }
     if(options?.cwd)this.options.cwd=options.cwd;
+    const checkModel=await this.applyTurnModel(operation);
     if(options?.images?.some(image=>'path' in image ? !isAbsolute(image.path)||image.path.includes('\0') : !/^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+=*$/.test(image.url)))throw Error('engine_image_input_denied');
     let resultResolve!: (r: TurnResult) => void,
       resultReject!: (e: Error) => void;
@@ -1372,6 +1444,7 @@ export class CodexEngine extends EventEmitter implements EngineLike {
     try {
       this.assertInteractionMcpBoundary(await this.prepared(operation,this.request('config/read',{includeLayers:true,cwd:this.options.cwd})));
       if(this.active!==active)throw Error('engine_turn_no_longer_active');
+      checkModel?.();
       options?.beforeStart?.();
       const params = {
         cwd:this.options.cwd, runtimeWorkspaceRoots:[this.options.cwd],
@@ -1413,6 +1486,12 @@ export class CodexEngine extends EventEmitter implements EngineLike {
     if(this.closing||this.exited)throw Error('engine_closed');
     const operation={};this.preparation=operation;
     try{
+    if(this.emptyReplacement){
+      const threadId=this.threadId;
+      const resumed=await this.prepared(operation,this.start(this.emptyReplacement));
+      if(resumed!==threadId)throw Error('main_resume_thread_mismatch');
+      return {pending:false};
+    }
     const effective=await this.prepared(operation,this.request('config/read',{includeLayers:true,cwd:this.options.cwd}));
     this.assertInteractionMcpBoundary(effective);
     let version:string|undefined;
@@ -1429,11 +1508,17 @@ export class CodexEngine extends EventEmitter implements EngineLike {
     this.skillCatalog={cwd,data:skills?.data};
     if(this.options.nativeTools&&(force||version!==this.appliedVersion)){
       await this.prepared(operation,this.refreshBackground());
-      if(this.nativeBusy||!this.resumable)return {pending:true};
+      // A fresh Codex thread has no rollout to resume. Reconnect the empty
+      // Main with a fresh native owner while preserving its Homer identity.
+      const replaceEmpty=!this.resumable&&force&&this.options.chatgptModel&&this.options.nativeTools==='main'&&
+        this.options.nativeThreads?this.nativeThreadId:undefined;
+      if(this.nativeBusy||!this.resumable&&!replaceEmpty)return {pending:true};
       const threadId=this.threadId!;
       if(!await this.prepared(operation,this.closeProcess()))throw Error('engine_shutdown_unconfirmed');
-      this.options.threadId=threadId;this.exited=false;this.closing=false;this.failure=undefined;this.nativeRequests=this.requestBridge();
-      const resumed=await this.prepared(operation,this.start());if(resumed!==threadId)throw Error('main_resume_thread_mismatch');
+      this.options.threadId=threadId;
+      if(replaceEmpty){this.emptyReplacement=replaceEmpty;this.resetStoppedEmptyProcess();}
+      else{this.exited=false;this.closing=false;this.failure=undefined;this.nativeRequests=this.requestBridge();}
+      const resumed=await this.prepared(operation,this.start(replaceEmpty));if(resumed!==threadId)throw Error('main_resume_thread_mismatch');
     }
     return {pending:false};
     }finally{if(this.preparation===operation)this.preparation=undefined;this.emitIdle();}
@@ -1452,7 +1537,8 @@ export class CodexEngine extends EventEmitter implements EngineLike {
     const compact = { resolve, reject },operation={};
     this.preparation=operation;
     try {
-      if(this.config.desktopModelSource==='website')await this.applyTurnModel(operation);
+      const checkModel=this.config.desktopModelSource==='website'||this.options.chatgptModel?await this.applyTurnModel(operation):undefined;
+      checkModel?.();
       this.compaction=compact;
       await this.request('thread/compact/start',{threadId:this.threadId});
       await completed;

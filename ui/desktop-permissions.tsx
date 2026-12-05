@@ -16,7 +16,7 @@ import {useMediaQuery} from '@mantine/hooks';
 import {Settings,Bell,ExternalLink,Palette,X,ArrowLeft,ShieldCheck,UserRound,Smartphone,Link2,Scan,RotateCcw,Pause,Play,Info,ChevronRight,Zap,Check,Power} from 'lucide-react';
 import {Menu} from '@base-ui/react/menu';
 import {ModelSelectorRoot,ModelSelectorTrigger,ModelSelectorValue,ModelSelectorContent,ModelSelectorList,ModelSelectorEffort} from './vendor/assistant-ui/model-selector';
-import {CHATGPT_MODEL_ERRORS,chatgptModelError,validateChatGPTModel,validateChatGPTSelection,type ChatGPTModelConfig,type ModelRole,type ModelRowEdit,type NativeModelSettings} from '../src/model-config';
+import {CHATGPT_MODEL_ERRORS,chatgptModelError,supportsChatGPTModel,type ChatGPTModelApplication,type ChatGPTModelConfig,type ModelRole,type ModelRowEdit,type NativeModelSettings} from '../src/model-config';
 
 type Accessibility='granted'|'not-granted'|'unknown';
 type Screen='not-determined'|'denied'|'granted'|'restricted'|'unknown';
@@ -386,12 +386,12 @@ function NativeSpeedControl({name,value,tiers,disabled,onChange}:{name:string;va
   </Menu.Popup></Menu.Positioner></Menu.Portal>
  </Menu.Root>;
 }
-function DesktopModelSettings({member=false,connected,unconfirmed,busy,different,apply}:{member?:boolean;connected:boolean;unconfirmed:boolean;busy:boolean;different:boolean;apply?:(value:Record<ModelRole,ChatGPTModelConfig>|ModelRowEdit)=>Promise<AccountState|undefined>}){
+function DesktopModelSettings({member=false,connected,unconfirmed,busy,different,apply}:{member?:boolean;connected:boolean;unconfirmed:boolean;busy:boolean;different:boolean;apply?:(value:ChatGPTModelApplication)=>Promise<AccountState|undefined>}){
  const bridge=window.homerDesktopAccount!;
- const [settings,setSettings]=useState<NativeModelSettings>(),[draft,setDraft]=useState<Record<ModelRole,ChatGPTModelConfig>>();
+ const [settings,setSettings]=useState<NativeModelSettings>(),[changes,setChanges]=useState<ChatGPTModelApplication['changes']>({});
  const [reading,setReading]=useState(true),[saving,setSaving]=useState(false),[retry,setRetry]=useState(0),[notice,setNotice]=useState('');
  const [pending,setPending]=useState<ModelRowEdit>();
- const rowId=useId(),focus=useRef<{role:ModelRole;restore:boolean}|null>(null),submitting=useRef(false);
+ const rowId=useId(),focus=useRef<{role:ModelRole;restore:boolean}|null>(null),submitting=useRef(false),accountChanges=useRef(0);
  useEffect(()=>{
   if(busy||reading||saving||!focus.current)return;
   const {role,restore}=focus.current;focus.current=null;
@@ -399,25 +399,29 @@ function DesktopModelSettings({member=false,connected,unconfirmed,busy,different
    document.getElementById?.(rowId+'-'+role)?.focus();
  },[busy,reading,saving,rowId]);
  useEffect(()=>{
-  if(!connected)return;
   let live=true,request=0;
   async function read(){
    const id=++request;setReading(true);
    try{
     const next=await (member?bridge.memberModels():bridge.nativeModels());
     if(live&&id===request){
-     setSettings(previous=>({...next,models:next.models??previous?.models}));
-     setDraft(previous=>previous??next.current);
+     setSettings(previous=>member?{...next,models:next.models??previous?.models}:next);
     }
    }catch{if(live&&id===request)setSettings(previous=>previous?{...previous,error:'native_models_unconfirmed'}:undefined);}
    finally{if(live&&id===request)setReading(false);}
   }
-  void read();const dispose=bridge.onChange(reason=>{
-   if(member?reason==='member-models-changed':reason!=='member-models-changed')void read();
+  if(connected)void read();
+  const dispose=bridge.onChange(reason=>{
+   if(member){if(connected&&reason==='member-models-changed')void read();return;}
+   if(reason==='native-account-changed'||reason==='native-account-disconnected'){
+    accountChanges.current++;setSettings(undefined);setChanges({});setPending(undefined);setNotice('');
+    if(connected&&reason==='native-account-changed')void read();
+    else{request++;setReading(false);}
+   }
   });
   return()=>{live=false;request++;dispose();};
  },[bridge,retry,connected,member]);
- if(!connected&&(!unconfirmed||!draft))return null;
+ if(!connected&&(!unconfirmed||!settings))return null;
  const disabled=!connected||busy||saving||reading||!!settings?.error;
  function inherited(role:ModelRole){
   return settings?.inherited?.[role]??sameNativeModels(settings?.current[role],settings?.defaults[role]);
@@ -425,18 +429,17 @@ function DesktopModelSettings({member=false,connected,unconfirmed,busy,different
  function alreadySaved(edit:ModelRowEdit, snapshot:NativeModelSettings){
   return edit.selection===null
    ? snapshot.inherited?.[edit.role]??sameNativeModels(snapshot.current[edit.role],snapshot.defaults[edit.role])
-   : sameNativeModels(edit.selection,snapshot.current[edit.role]);
+   : snapshot.inherited?.[edit.role]!==true&&sameNativeModels(edit.selection,snapshot.current[edit.role]);
  }
  function valid(edit:ModelRowEdit){
   if(disabled||!settings?.models)return false;
-  if(edit.selection===null)return true;
-  try{validateChatGPTModel(edit.role,edit.selection,settings.models);return true;}catch{return false;}
+  return edit.selection===null?!!settings.defaults[edit.role]:supportsChatGPTModel(edit.selection,settings.models);
  }
  async function save(edit:ModelRowEdit,adjusted=false){
   if(!settings||!valid(edit)||submitting.current)return;
   submitting.current=true;setSaving(true);setPending(edit);
   focus.current={role:edit.role,restore:edit.selection===null};
-  const selected=edit.selection??settings.defaults[edit.role];
+  const revision=accountChanges.current;
   const adjustment=adjusted?(member?'已按所选模型调整思考深度。':'已按所选模型调整思考深度或速度。'):'';
   setNotice(adjustment);
   try{
@@ -444,58 +447,66 @@ function DesktopModelSettings({member=false,connected,unconfirmed,busy,different
     if(settings.revision===undefined)throw Error('chatgpt_model_source_changed');
     setSettings(await bridge.applyMemberModel({revision:settings.revision,edit}));
    }else{
-    if(!await apply?.(edit)){setRetry(value=>value+1);return;}
-    setSettings(current=>current?{...current,current:{...current.current,[edit.role]:selected}}:current);
+    if(settings.revision===undefined)throw Error('chatgpt_model_source_changed');
+    const result=await apply?.({revision:settings.revision,changes:{[edit.role]:edit.selection}});
+    if(revision!==accountChanges.current)return;
+    setRetry(value=>value+1);
+    if(!result)return;
+    const selected=edit.selection??settings.defaults[edit.role];
+    setSettings(current=>current?{...current,current:{...current.current,[edit.role]:selected},
+     inherited:{main:current.inherited?.main??false,worker:current.inherited?.worker??false,[edit.role]:edit.selection===null}}:current);
    }
    setPending(undefined);
    setNotice(adjustment+(edit.selection===null?nativeRoleNames[edit.role]+' 已恢复默认。':'')+'已保存，下一轮生效。');
   }catch(error){
+   if(revision!==accountChanges.current)return;
    const code=chatgptModelError(error instanceof Error?error.message:'');
    setNotice(CHATGPT_MODEL_ERRORS[code]);
    setRetry(value=>value+1);
   }finally{submitting.current=false;setSaving(false);}
  }
  function change(role:ModelRole,selection:ChatGPTModelConfig|null,adjusted=false){
-  if(!draft||!settings||disabled)return;
+  if(!settings||disabled)return;
   if(different){
-   setDraft({...draft,[role]:selection??settings.defaults[role]});
+   setChanges({...changes,[role]:selection});
    setNotice(adjusted?'已按所选模型调整思考深度或速度，请核对后应用。':'');
    if(!selection)document.getElementById?.(rowId+'-'+role)?.focus();
   }else void save({role,selection},adjusted);
  }
- if(!draft||!settings)return <div className="desktop-chatgpt-models"><p role="status">{reading?'正在读取模型列表…':'模型列表读取失败。'}</p>{!reading&&<Button onClick={()=>setRetry(value=>value+1)}>重试模型列表</Button>}</div>;
+ if(!settings)return <div className="desktop-chatgpt-models"><p role="status">{reading?'正在读取模型列表…':'模型列表读取失败。'}</p>{!reading&&<Button onClick={()=>setRetry(value=>value+1)}>重试模型列表</Button>}</div>;
  const models=(settings.models??[]).map(model=>({id:model.model,name:model.displayName,efforts:model.supportedReasoningEfforts.map(option=>({id:option.reasoningEffort,name:nativeEffortNames[option.reasoningEffort]??option.reasoningEffort}))}));
  const unsaved=pending&&!alreadySaved(pending,settings)?pending:undefined;
  const shownNotice=pending&&!unsaved&&!reading&&!saving&&!settings.error&&notice===CHATGPT_MODEL_ERRORS.chatgpt_model_apply_unconfirmed
   ?'已保存，下一轮生效。':notice;
- let validDraft=false;
- if(different&&settings.models&&!disabled){try{validateChatGPTSelection(draft,settings.models);validDraft=true;}catch{}}
+ const validDraft=different&&settings.revision!==undefined&&!!settings.models?.length&&!disabled&&
+  (['main','worker'] as const).every(role=>changes[role]===undefined||valid({role,selection:changes[role]}));
  return <div className="desktop-chatgpt-models" aria-busy={reading||saving}>
   {(['main','worker'] as const).map(role=>{
-   const selected=different?draft[role]:unsaved?.role===role?unsaved.selection??settings.defaults[role]:settings.current[role];
-   const model=settings.models?.find(model=>model.model===selected.model);
-   const defaultRow=!member&&(different||unsaved?.role===role)?sameNativeModels(selected,settings.defaults[role]):inherited(role);
+   const edit=different?changes[role]:unsaved?.role===role?unsaved.selection:undefined;
+   const selected=edit===undefined?settings.current[role]:edit??settings.defaults[role];
+   const model=settings.models?.find(model=>model.model===selected?.model);
+   const defaultRow=edit===undefined?inherited(role):edit===null;
    const name=nativeRoleNames[role],restore='恢复 '+name+' 默认配置';
    const unavailable=settings.unavailable?.includes(role)&&sameNativeModels(selected,settings.current[role]);
    function chooseModel(id:string){
     const next=settings?.models?.find(entry=>entry.model===id);if(!next)return;
-    const effort=next.supportedReasoningEfforts.some(option=>option.reasoningEffort===selected.effort)?selected.effort:next.defaultReasoningEffort;
-    const serviceTier=next.serviceTiers.some(tier=>tier.id===selected.serviceTier)?selected.serviceTier:null;
-    change(role,{model:id,effort,serviceTier},effort!==selected.effort||serviceTier!==selected.serviceTier);
+    const effort=selected&&next.supportedReasoningEfforts.some(option=>option.reasoningEffort===selected.effort)?selected.effort:next.defaultReasoningEffort;
+    const serviceTier=selected&&next.serviceTiers.some(tier=>tier.id===selected.serviceTier)?selected.serviceTier:null;
+    change(role,{model:id,effort,serviceTier},!!selected&&(effort!==selected.effort||serviceTier!==selected.serviceTier));
    }
    return <section key={role} aria-labelledby={rowId+'-label-'+role}>
-    <h3 id={rowId+'-label-'+role}>{name}{defaultRow?<span>默认</span>:<Button className="desktop-model-restore" type="button" disabled={disabled} aria-label={restore} title={restore} onClick={()=>change(role,null)}><RotateCcw size={14} aria-hidden="true"/></Button>}</h3>
-    <div className="desktop-model-controls"><ModelSelectorRoot models={models} value={selected.model} effort={selected.effort} onValueChange={chooseModel} onEffortChange={effort=>change(role,{...selected,effort})}>
-     <ModelSelectorTrigger id={rowId+'-'+role} aria-label={name+' 模型'} disabled={disabled}><ModelSelectorValue placeholder={selected.model}/></ModelSelectorTrigger>
+    <h3 id={rowId+'-label-'+role}>{name}{defaultRow?(selected&&<span>默认</span>):<Button className="desktop-model-restore" type="button" disabled={disabled||!settings.defaults[role]} aria-label={restore} title={restore} onClick={()=>change(role,null)}><RotateCcw size={14} aria-hidden="true"/></Button>}</h3>
+    <div className="desktop-model-controls"><ModelSelectorRoot models={models} value={selected?.model??''} effort={selected?.effort} onValueChange={chooseModel} onEffortChange={effort=>{if(selected)change(role,{...selected,effort});}}>
+     <ModelSelectorTrigger id={rowId+'-'+role} aria-label={name+' 模型'} disabled={disabled}><ModelSelectorValue placeholder={selected?.model??'选择模型'}/></ModelSelectorTrigger>
      <ModelSelectorContent searchable={false} className="desktop-model-menu"><ModelSelectorList/><ModelSelectorEffort label="思考深度"/></ModelSelectorContent>
-    </ModelSelectorRoot>{!member&&<NativeSpeedControl name={name} value={selected.serviceTier} tiers={model?.serviceTiers??[]} disabled={disabled||!model} onChange={serviceTier=>change(role,{...selected,serviceTier})}/>}</div>
-    {settings.models&&!settings.error&&!reading&&(unavailable||!model||!(model.supportedReasoningEfforts.length?model.supportedReasoningEfforts.some(option=>option.reasoningEffort===selected.effort):selected.effort===model.defaultReasoningEffort)||selected.serviceTier!==null&&!model.serviceTiers.some(tier=>tier.id===selected.serviceTier))&&<p role="status">{name} 的当前配置不可用，请重新选择。</p>}
+    </ModelSelectorRoot>{!member&&selected&&<NativeSpeedControl name={name} value={selected.serviceTier} tiers={model?.serviceTiers??[]} disabled={disabled||!model} onChange={serviceTier=>change(role,{...selected,serviceTier})}/>}</div>
+    {settings.models&&!settings.error&&!reading&&(unavailable||!selected||!supportsChatGPTModel(selected,settings.models))&&<p role="status">{name} 的当前配置不可用，请重新选择。</p>}
    </section>;
   })}
-  {settings.error&&<p role="status">模型列表读取失败，已保留当前选择。<Button disabled={!connected||busy||saving||reading} onClick={()=>setRetry(value=>value+1)}>重试模型列表</Button></p>}
+  {settings.error&&<p role="status">模型列表暂时无法确认。<Button disabled={!connected||busy||saving||reading} onClick={()=>setRetry(value=>value+1)}>重试模型列表</Button></p>}
   <p className="desktop-model-hint">分别配置，{different?'切换来源后生效':'下一轮生效，不打断当前任务'}。{member?'后续模型请求消耗会员积分。':'闪电调整速度，加速会消耗更多用量。'}</p>
   {(different||unsaved)&&<div className="desktop-permission-actions">
-   {different?<Button type="button" className="primary-button" onClick={()=>{if(validDraft)void apply?.(draft);}} disabled={!validDraft}>应用并重启</Button>:
+   {different?<Button type="button" className="primary-button" onClick={()=>{if(validDraft)void apply?.({revision:settings.revision!,changes});}} disabled={!validDraft}>应用并重启</Button>:
    unsaved&&<Button type="button" className="primary-button" onClick={()=>void save(unsaved)} disabled={!valid(unsaved)}>重试保存</Button>}
   </div>}
   {shownNotice&&<p role="status">{shownNotice}</p>}
@@ -622,12 +633,12 @@ export function ModelFailureNotice({failure,onAccount,onDismiss}:{failure?:NonNu
  },[active,known,low]);
  const current=failure?.messageId===dismissed?undefined:failure;
  const quota=current?.code==='engine_quota_insufficient'||!current&&active&&(low||lowSeen);
- const rate=current?.code==='engine_rate_limited',auth=current?.code==='engine_authentication_failed',unconfirmed=current?.code==='engine_account_status_unconfirmed',unavailable=current?.code==='engine_model_unavailable';
+ const rate=current?.code==='engine_rate_limited',auth=current?.code==='engine_authentication_failed',unconfirmed=current?.code==='engine_account_status_unconfirmed',unavailable=current?.code==='engine_model_unavailable',catalog=current?.code==='engine_model_catalog_unconfirmed';
  const website=quota&&(current?current.source==='website':active);
  const wallet=website?currentWallet:undefined;
  const zero=wallet?.available===0;
- let title=quota?'额度不足':rate?'请求受到限流，本次未能继续':auth?'账号连接未通过验证':unconfirmed?'账号状态未能确认':unavailable?'该轮的模型配置不可用':'本次请求未能完成';
- let description=quota?'当前额度不足以继续本次请求。':rate?'请稍后再发起请求。恢复时间暂未提供，荷马不会自动重试。':auth?'当前模型服务未通过认证，请检查账号连接后重新发送消息。':unconfirmed?'未能核实账号状态，请检查连接与额度后重新发送消息。':unavailable?'请在账号设置中重新选择模型或思考深度，再发送消息。':'原因暂无法确认。请先核对已有结果，再决定下一步。';
+ let title=quota?'额度不足':rate?'请求受到限流，本次未能继续':auth?'账号连接未通过验证':unconfirmed?'账号状态未能确认':unavailable?'该轮的模型配置不可用':catalog?'模型列表暂时无法确认':'本次请求未能完成';
+ let description=quota?'当前额度不足以继续本次请求。':rate?'请稍后再发起请求。恢复时间暂未提供，荷马不会自动重试。':auth?'当前模型服务未通过认证，请检查账号连接后重新发送消息。':unconfirmed?'未能核实账号状态，请检查连接与额度后重新发送消息。':unavailable?'请在账号设置中重新选择模型、思考深度或速度，再发送消息。':catalog?'请在账号设置中重试读取模型列表，再发送消息。':'原因暂无法确认。请先核对已有结果，再决定下一步。';
  if(website){
   title=zero?'积分已用完':current?'额度不足':wallet?'积分余额较低':'积分状态待确认';
   if(expired)description='登录凭据已失效，请查看账号与额度并重新登录。';

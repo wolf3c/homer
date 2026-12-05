@@ -8,12 +8,14 @@ export type ModelRole = "main" | "worker";
 export type ChatGPTModelConfig={model:string;effort:ReasoningEffort;serviceTier:string|null};
 export type ModelRowEdit={role:ModelRole;selection:ChatGPTModelConfig|null};
 export type ChatGPTModelOverrides=Partial<Record<ModelRole,ChatGPTModelConfig>>;
+export type ChatGPTModelApplication={revision:number;changes:Partial<Record<ModelRole,ChatGPTModelConfig|null>>};
+const modelRoles=['main','worker'] as const;
 export const CHATGPT_MODEL_DEFAULTS:Readonly<Record<ModelRole,Readonly<ChatGPTModelConfig>>>=Object.freeze({
   main:Object.freeze({model:'gpt-6.1-terra',effort:'medium',serviceTier:null}),
   worker:Object.freeze({model:'gpt-6.1-sol',effort:'high',serviceTier:null}),
 });
-export type NativeModel={model:string;displayName:string;defaultReasoningEffort:string;supportedReasoningEfforts:{reasoningEffort:string}[];serviceTiers:{id:string;name:string}[]};
-export type NativeModelSettings={current:Record<ModelRole,ChatGPTModelConfig>;defaults:Record<ModelRole,Readonly<ChatGPTModelConfig>>;models?:NativeModel[];inherited?:Record<ModelRole,boolean>;unavailable?:ModelRole[];revision?:number;error?:string};
+export type NativeModel={isDefault?:boolean;model:string;displayName:string;defaultReasoningEffort:string;supportedReasoningEfforts:{reasoningEffort:string}[];serviceTiers:{id:string;name:string}[]};
+export type NativeModelSettings={current:ChatGPTModelOverrides;defaults:ChatGPTModelOverrides;models?:NativeModel[];inherited?:Record<ModelRole,boolean>;unavailable?:ModelRole[];revision?:number;error?:string};
 export const CHATGPT_MODEL_ERRORS:Record<string,string>={
   chatgpt_model_config_invalid:'模型参数无效，请重新选择。',
   chatgpt_model_selection_unavailable:'所选模型、思考深度或速度已不可用，请重新选择。',
@@ -25,10 +27,10 @@ export const CHATGPT_MODEL_ERRORS:Record<string,string>={
 };
 export const chatgptModelError=(message:unknown)=>Object.keys(CHATGPT_MODEL_ERRORS).find(code=>typeof message==='string'&&(message===code||message.endsWith(': '+code)))??'chatgpt_model_apply_unconfirmed';
 
-export function chatgptModelConfig(value:unknown=undefined):Record<ModelRole,ChatGPTModelConfig>{
+function chatgptModelOverrides(value:unknown):ChatGPTModelOverrides{
   if(value!==undefined&&(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).some(key=>key!=='main'&&key!=='worker')))throw Error('chatgpt_model_config_invalid');
-  const result={main:{...CHATGPT_MODEL_DEFAULTS.main},worker:{...CHATGPT_MODEL_DEFAULTS.worker}};
-  for(const role of ['main','worker'] as const){
+  const result:ChatGPTModelOverrides={};
+  for(const role of modelRoles){
     const selected=(value as ChatGPTModelOverrides|undefined)?.[role];
     if(selected===undefined)continue;
     if(!selected||typeof selected!=='object'||Array.isArray(selected)||Object.keys(selected).length!==3||Object.keys(selected).some(key=>!['model','effort','serviceTier'].includes(key))||
@@ -38,27 +40,71 @@ export function chatgptModelConfig(value:unknown=undefined):Record<ModelRole,Cha
   return result;
 }
 
+export function chatgptModelConfig(value:unknown=undefined):Record<ModelRole,ChatGPTModelConfig>{
+  return {main:{...CHATGPT_MODEL_DEFAULTS.main},worker:{...CHATGPT_MODEL_DEFAULTS.worker},...chatgptModelOverrides(value)};
+}
+
 export function modelRowEdit(value:unknown):ModelRowEdit|undefined {
   if(!value||typeof value!=='object'||!('role' in value))return;
   if(Object.keys(value).length!==2||(value.role!=='main'&&value.role!=='worker')||!('selection' in value)||value.selection===undefined)throw Error('chatgpt_model_config_invalid');
   return {role:value.role,selection:value.selection===null?null:chatgptModelConfig({[value.role]:value.selection})[value.role]};
 }
 
-export function validateChatGPTModel(role:ModelRole,selected:ChatGPTModelConfig,models:NativeModel[]) {
-  const model=models.find(model=>model.model===selected.model);
-  if(!model||!(model.supportedReasoningEfforts.length?model.supportedReasoningEfforts.some(option=>option.reasoningEffort===selected.effort):selected.effort===model.defaultReasoningEffort)||
-     selected.serviceTier!==null&&!model.serviceTiers.some(tier=>tier.id===selected.serviceTier))throw Error('chatgpt_model_selection_unavailable');
-  if(JSON.stringify(selected)!==JSON.stringify(CHATGPT_MODEL_DEFAULTS[role]))return selected;
+export function chatgptModelApplication(value:unknown):ChatGPTModelApplication|undefined{
+  if(!value||typeof value!=='object'||!('revision' in value))return;
+  const {revision,changes}=value as ChatGPTModelApplication;
+  if(Object.keys(value).length!==2||!Number.isSafeInteger(revision)||revision<0||!changes||typeof changes!=='object'||Array.isArray(changes))throw Error('chatgpt_model_config_invalid');
+  return {revision,changes:Object.fromEntries(Object.entries(changes).map(([role,selection])=>{
+    const edit=modelRowEdit({role,selection})!;
+    return [edit.role,edit.selection];
+  }))};
 }
 
-export function validateChatGPTSelection(value:unknown,models:NativeModel[]):ChatGPTModelOverrides{
-  const roles=chatgptModelConfig(value),overrides:ChatGPTModelOverrides={};
-  if(!value||Object.keys(value).length!==2||Object.values(value).includes(undefined))throw Error('chatgpt_model_config_invalid');
-  for(const role of ['main','worker'] as const){
-    const selected=validateChatGPTModel(role,roles[role],models);
-    if(selected)overrides[role]=selected;
+function supportsEffort(model:NativeModel,effort:string){
+  return model.supportedReasoningEfforts.length
+    ?model.supportedReasoningEfforts.some(option=>option.reasoningEffort===effort)
+    :model.defaultReasoningEffort===effort;
+}
+export function supportsChatGPTModel(selected:ChatGPTModelConfig,models:NativeModel[]){
+  const model=models.find(entry=>entry.model===selected.model);
+  return !!model&&supportsEffort(model,selected.effort)&&
+    (selected.serviceTier===null||model.serviceTiers.some(tier=>tier.id===selected.serviceTier));
+}
+
+export function resolveChatGPTModels(overrides:ChatGPTModelOverrides|undefined,models:NativeModel[]|undefined):NativeModelSettings{
+  const defaults:ChatGPTModelOverrides={},current=chatgptModelOverrides(overrides),unavailable:ModelRole[]=[];
+  const inherited={main:!overrides?.main,worker:!overrides?.worker};
+  const recommended=models?.find(model=>model.isDefault)??models?.[0];
+  for(const role of modelRoles){
+    const preset=CHATGPT_MODEL_DEFAULTS[role];
+    const model=models?.find(entry=>entry.model===preset.model)??recommended;
+    if(model){
+      const effort=supportsEffort(model,preset.effort)?preset.effort:model.defaultReasoningEffort;
+      if(supportsEffort(model,effort))defaults[role]={model:model.model,effort,serviceTier:null};
+    }
+    const selected=current[role]??defaults[role];
+    if(selected)current[role]=selected;
+    if(models&&(!selected||!supportsChatGPTModel(selected,models)))unavailable.push(role);
   }
-  return overrides;
+  return {current,defaults,models,inherited,unavailable};
+}
+
+export function applyChatGPTModelChanges(overrides:ChatGPTModelOverrides|undefined,changes:ChatGPTModelApplication['changes'],models:NativeModel[]){
+  const next=chatgptModelOverrides(overrides);
+  const {defaults}=resolveChatGPTModels(undefined,models);
+  for(const role of modelRoles){
+    const selection=changes[role];
+    if(selection===undefined)continue;
+    if(selection){
+      if(!supportsChatGPTModel(selection,models))throw Error('chatgpt_model_selection_unavailable');
+      next[role]=selection;
+    }
+    else{
+      if(!defaults[role])throw Error('native_models_unconfirmed');
+      delete next[role];
+    }
+  }
+  return next;
 }
 export const PRODUCT_MODEL_DEFAULTS: Readonly<{
   model: string;

@@ -1,3 +1,4 @@
+import {resolveChatGPTModels} from '../src/model-config.ts';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
@@ -777,7 +778,7 @@ for(const response of [0,1])test(`late update busy preserves ${action} intent ${
  const busy=async()=>{f.event({kind:'update-busy'});await f.tick();};
  f.updater.emit('update-downloaded',{version:'0.2.0'});await updateCall(f,'restart');await f.tick();f.timeout();await f.tick();
  if(order==='before-dialog')await busy();
- if(action==='quit')f.app.quit();else if(action==='switch-source')await accountCall(f,'applyCodex',selectedNativeRoles);else await accountCall(f,action);
+ if(action==='quit')f.app.quit();else if(action==='switch-source')await accountCall(f,'applyCodex',nativeModelApplication);else await accountCall(f,action);
  await f.tick();assert.equal(typeof respond,'function');
  if(order==='pending-dialog')await busy();
  assert.equal(quits,0);assert.deepEqual(effects(),[]);assert.deepEqual(requests(),[original]);
@@ -891,14 +892,14 @@ test('native login uses the private account channel and never exposes its URL or
  assert.equal(f.nativeCalls.some(c=>c[0]==='source'||c[0]==='disconnect'),false);
 });
 test('Codex source is saved only after acknowledged owner stop and successful exit',async()=>{
- const f=await accountFixture({nativeState:{account:'chatgpt',connected:true,phase:'idle'}});
+ const f=await accountFixture({nativeAction:nativeModelAction});
  await accountCall(f,'applyCodex');await f.tick();assert.equal(f.nativeCalls.some(c=>c[0]==='source'),false);
  f.event({kind:'stopped'});await f.tick();assert.equal(f.nativeCalls.some(c=>c[0]==='source'),false);
  f.child.emit('close',0,null);await f.tick();
  assert.deepEqual(f.nativeCalls.filter(c=>['source','relaunch','disconnect'].includes(c[0])),[['source','codex'],['relaunch']]);
 });
 for(const failure of ['cancel','stop','save'])test(`source switch ${failure} retains the previous source`,async()=>{
- const f=await accountFixture({response:failure==='cancel'?0:1,sourceWriteError:failure==='save',nativeState:{account:'chatgpt',connected:true,phase:'idle'}});
+ const f=await accountFixture({response:failure==='cancel'?0:1,sourceWriteError:failure==='save',nativeAction:nativeModelAction});
  await accountCall(f,'applyCodex');await f.tick();
  if(failure==='stop'){f.timeout();await f.tick();f.event({kind:'stopped'});f.child.emit('close',0,null);await f.tick();}
  if(failure==='save'){f.event({kind:'stopped'});f.child.emit('close',0,null);await f.tick();assert.ok(f.messages.some(m=>m.detail?.includes('原设置已保留')));}
@@ -2291,41 +2292,46 @@ for(const modelSource of ['codex','website'])for(const response of [0,1])test(`r
 
 const nativeCatalog=()=>['gpt-6.1-terra','custom-model'].map(model=>({model,displayName:model,defaultReasoningEffort:'high',supportedReasoningEfforts:['low','medium','high','xhigh'].map(reasoningEffort=>({reasoningEffort})),serviceTiers:[{id:'priority',name:'Fast'},{id:'ultrafast',name:'Ultrafast'}]}));
 const selectedNativeRoles={main:{model:'custom-model',effort:'medium',serviceTier:'ultrafast'},worker:{model:'gpt-6.1-terra',effort:'xhigh',serviceTier:null}};
-const nativeModelAction=action=>action==='models'?nativeCatalog():{account:'chatgpt',connected:true,phase:'idle'};
+const nativeModelApplication={revision:1,changes:selectedNativeRoles};
+const nativeModelAction=(action,overrides)=>action==='models'?{
+ ...resolveChatGPTModels(overrides,nativeCatalog()),revision:1,
+}:{account:'chatgpt',connected:true,phase:'idle'};
 test('real preload and host forward live role settings to the running service without stopping or relaunching',async()=>{
  let applied;const f=await accountFixture({modelSource:'codex',nativeAction:(action,input)=>{if(action==='apply-models'){applied=input;return true;}return nativeModelAction(action);}}),exposed={};
  vm.runInNewContext(readFileSync('packaging/electron/preload.cjs','utf8'),{document:{addEventListener(){}},process:{isMainFrame:true},require:()=>({contextBridge:{exposeInMainWorld:(name,value)=>exposed[name]=value},ipcRenderer:{invoke:(channel,...args)=>f.handlers.get(channel)(accountEvent(f),...args),on(){},removeListener(){}}})});
- await exposed.homerDesktopAccount.applyCodex(selectedNativeRoles);await f.tick();
- assert.deepEqual(applied,selectedNativeRoles);assert.equal(f.sent.length,0);assert.equal(f.messages.some(message=>message.message==='重启荷马？'),false);assert.equal(f.nativeCalls.some(call=>['source','relaunch'].includes(call[0])),false);
+ await exposed.homerDesktopAccount.applyCodex(nativeModelApplication);await f.tick();
+ assert.deepEqual(JSON.parse(JSON.stringify(applied)),nativeModelApplication);assert.equal(f.sent.length,0);assert.equal(f.messages.some(message=>message.message==='重启荷马？'),false);assert.equal(f.nativeCalls.some(call=>['source','relaunch'].includes(call[0])),false);
 });
 for(const [error,want]of [['chatgpt_model_save_failed','chatgpt_model_save_failed'],['PRIVATE_DISK_PATH','chatgpt_model_apply_unconfirmed']])test(`live model errors preserve safe classifications through the host: ${error}`,async()=>{
  const f=await accountFixture({modelSource:'codex',nativeAction:action=>{if(action==='apply-models')throw Error(error);return nativeModelAction(action);}});
- await assert.rejects(accountCall(f,'applyCodex',selectedNativeRoles),new RegExp(want));assert.equal(f.nativeCalls.some(call=>call[0]==='source'||call[0]==='relaunch'),false);
+ await assert.rejects(accountCall(f,'applyCodex',nativeModelApplication),new RegExp(want));assert.equal(f.nativeCalls.some(call=>call[0]==='source'||call[0]==='relaunch'),false);
 });
 test('native model settings project saved roles and defaults while failed reads preserve selections',async()=>{
- const f=await accountFixture({nativeAction:nativeModelAction,chatgpt:{main:selectedNativeRoles.main}});
+ const f=await accountFixture({nativeAction:action=>nativeModelAction(action,{main:selectedNativeRoles.main}),chatgpt:{main:selectedNativeRoles.main}});
  assert.equal(typeof f.handlers.get('homer:account:nativeModels'),'function');
- const result=await accountCall(f,'nativeModels');assert.equal(result.current.main.model,'custom-model');assert.equal(result.current.worker.serviceTier,null);assert.deepEqual(result.defaults,{main:{model:'gpt-6.1-terra',effort:'medium',serviceTier:null},worker:{model:'gpt-6.1-sol',effort:'high',serviceTier:null}});assert.equal(result.models.length,2);
+ const result=await accountCall(f,'nativeModels');assert.equal(result.current.main.model,'custom-model');assert.equal(result.current.worker.serviceTier,null);assert.deepEqual(JSON.parse(JSON.stringify(result.defaults)),{main:{model:'gpt-6.1-terra',effort:'medium',serviceTier:null},worker:{model:'gpt-6.1-terra',effort:'high',serviceTier:null}});assert.equal(result.models.length,2);
  const failed=await accountFixture({chatgpt:{main:selectedNativeRoles.main},nativeAction:action=>{if(action==='models')throw Error('PRIVATE_READ');return nativeModelAction(action);}});
  const retained=await accountCall(failed,'nativeModels');assert.equal(retained.current.main.model,'custom-model');assert.equal(retained.models,undefined);assert.equal(retained.error,'native_models_unconfirmed');assert.equal(JSON.stringify(retained).includes('PRIVATE'),false);
 });
 test('ChatGPT model application saves source and normalized roles only after confirmed stop',async()=>{
  const f=await accountFixture({modelSource:'website',nativeAction:nativeModelAction});
- await accountCall(f,'applyCodex',selectedNativeRoles);await f.tick();assert.equal(f.nativeCalls.some(c=>c[0]==='source'),false);
+ await accountCall(f,'applyCodex',nativeModelApplication);await f.tick();assert.equal(f.nativeCalls.some(c=>c[0]==='source'),false);
  f.event({kind:'stopped'});await f.tick();assert.equal(f.nativeCalls.some(c=>c[0]==='source'),false);
  f.child.emit('close',0,null);await f.tick();
  assert.deepEqual(f.nativeCalls.filter(c=>['source','relaunch'].includes(c[0])),[['source','codex',selectedNativeRoles],['relaunch']]);
 });
 for(const failure of ['cancel','stop','save'])test(`ChatGPT role transaction ${failure} never writes a partial selection`,async()=>{
  const f=await accountFixture({modelSource:'website',nativeAction:nativeModelAction,response:failure==='cancel'?0:1,sourceWriteError:failure==='save'});
- await accountCall(f,'applyCodex',selectedNativeRoles);await f.tick();
+ await accountCall(f,'applyCodex',nativeModelApplication);await f.tick();
  if(failure==='stop'){f.timeout();await f.tick();}
  if(failure!=='cancel'){f.event({kind:'stopped'});f.child.emit('close',0,null);await f.tick();}
  assert.equal(f.nativeCalls.some(c=>c[0]==='source'||c[0]==='relaunch'),false);
 });
 test('ChatGPT host rejects malformed and stale role selections without opening restart confirmation',async()=>{
  const f=await accountFixture({modelSource:'website',nativeAction:nativeModelAction});
- for(const roles of [{main:selectedNativeRoles.main},{main:undefined,worker:selectedNativeRoles.worker},{...selectedNativeRoles,extra:{}},{...selectedNativeRoles,main:{...selectedNativeRoles.main,serviceTier:'not-advertised'}},{...selectedNativeRoles,main:{...selectedNativeRoles.main,extra:true}}])await assert.rejects(accountCall(f,'applyCodex',roles));
+ for(const application of [selectedNativeRoles,{...nativeModelApplication,revision:0},...[
+  {main:undefined},{extra:{}},{main:{...selectedNativeRoles.main,serviceTier:'not-advertised'}},{main:{...selectedNativeRoles.main,extra:true}},
+ ].map(changes=>({revision:1,changes}))])await assert.rejects(accountCall(f,'applyCodex',application));
  assert.equal(f.messages.some(m=>m.message==='重启荷马？'),false);assert.equal(f.nativeCalls.some(c=>c[0]==='source'),false);
  await assert.rejects(accountCall(f,'nativeModels',{}),/desktop_account_forbidden/);
 });
@@ -2333,14 +2339,30 @@ test('ChatGPT host rejects malformed and stale role selections without opening r
 test('ChatGPT restart confirmation invalidated by navigation cannot stop or save',async()=>{
  let confirm;const decision=new Promise(resolve=>confirm=resolve);
  const f=await accountFixture({modelSource:'website',nativeAction:nativeModelAction,response:options=>options.message==='重启荷马？'?decision:1});
- await accountCall(f,'applyCodex',selectedNativeRoles);await f.tick();
+ await accountCall(f,'applyCodex',nativeModelApplication);await f.tick();
  await f.windows[0].loadURL('http://127.0.0.1:56789/preview/changed');confirm(1);await f.tick();
  assert.equal(f.sent.some(message=>JSON.parse(message).kind==='quit'),false);assert.equal(f.nativeCalls.some(call=>call[0]==='source'||call[0]==='relaunch'),false);
 });
 test('ChatGPT source transaction invalidated during stop cannot save or relaunch',async()=>{
- const f=await accountFixture({modelSource:'website',nativeAction:nativeModelAction});await accountCall(f,'applyCodex',selectedNativeRoles);await f.tick();
+ const f=await accountFixture({modelSource:'website',nativeAction:nativeModelAction});await accountCall(f,'applyCodex',nativeModelApplication);await f.tick();
  assert.equal(f.sent.some(message=>JSON.parse(message).kind==='quit'),true);
  await f.windows[0].loadURL('http://127.0.0.1:56789/preview/changed');f.event({kind:'stopped'});f.child.emit('close',0,null);await f.tick();
+ assert.equal(f.nativeCalls.some(call=>call[0]==='source'||call[0]==='relaunch'),false);
+});
+
+test('ChatGPT first application keeps untouched roles inherited',async()=>{
+ const f=await accountFixture({modelSource:'website',nativeAction:nativeModelAction});
+ await accountCall(f,'applyCodex',{revision:1,changes:{worker:selectedNativeRoles.worker}});await f.tick();
+ f.event({kind:'stopped'});f.child.emit('close',0,null);await f.tick();
+ assert.deepEqual(f.nativeCalls.filter(call=>call[0]==='source'),[['source','codex',{worker:selectedNativeRoles.worker}]]);
+});
+
+test('ChatGPT account change invalidates a confirmed source switch before profile write',async()=>{
+ const f=await accountFixture({modelSource:'website',nativeAction:nativeModelAction});
+ await accountCall(f,'applyCodex',nativeModelApplication);await f.tick();
+ assert.equal(f.sent.some(message=>JSON.parse(message).kind==='quit'),true);
+ f.event({kind:'native-account-changed'});await f.tick();
+ f.event({kind:'stopped'});f.child.emit('close',0,null);await f.tick();
  assert.equal(f.nativeCalls.some(call=>call[0]==='source'||call[0]==='relaunch'),false);
 });
 

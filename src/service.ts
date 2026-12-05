@@ -29,7 +29,7 @@ import {attachmentRevealTarget,attachmentSourcePath} from './artifact-reveal.js'
 import {archiveSkillName,seedFirstLaunchSkills,shouldSeedFirstLaunchSkills} from './first-launch.js';
 import {NativeAccount,type NativeAccountState,type NativeUsageSnapshot} from './native-account.js';
 import {isMemberRoleSelection,memberModelSettings,sameMemberSelection,type MemberOverrides,type RoleSelection} from './member-models.js';
-import {modelRowEdit,validateChatGPTModel,validateChatGPTSelection,type ChatGPTModelOverrides,type NativeModel} from './model-config.js';
+import {applyChatGPTModelChanges,chatgptModelApplication,modelRowEdit,resolveChatGPTModels,type ChatGPTModelOverrides,type ModelRole,type NativeModel} from './model-config.js';
 import {createMarkup,CREATE_MARKUP_TOOL} from './create-markup.js';
 import {createMembershipTools,isMembershipWebTool} from './membership-web-tools.js';
 import {unconfirmedMembershipVideo,verifiedWorkerVideo} from './membership-video.js';
@@ -53,7 +53,7 @@ import { Store, type Run } from "./store.js";
 import { Files, canonicalDir } from "./files.js";
 import {
   CodexEngine,
-  EngineRpcUnconfirmed,MemberSelectionUnavailable,
+  EngineRpcUnconfirmed,ChatGPTSelectionUnavailable,MemberSelectionUnavailable,
   nativeExecutableRoots,
   engineError,
   type EngineLike,
@@ -433,7 +433,18 @@ export class Homer {
     this.mainPluginTools.set(tool.name,{tool:registered,handle});
   }
 
-  get modelConfig(){return effectiveModelConfig(this.config);}
+  get modelConfig(){
+    const config=effectiveModelConfig(this.config);
+    if(config.desktopModelSource!=='codex')return config;
+    const selected=this.chatgptMainSelection;
+    return selected?{...config,...selected,fast:selected.serviceTier!==null}:config;
+  }
+  private get chatgptMainSelection(){
+    const models=this.accountManager?.cachedModels;
+    if(!models?.length)return;
+    const settings=resolveChatGPTModels(this.config.chatgpt,models);
+    if(!settings.unavailable?.includes('main'))return settings.current.main;
+  }
   readonly receptionTimings=new ReceptionTimings();
   private uploadQueue=new MediaWorkQueue(2,0);
   private uploadAbort=new AbortController();
@@ -454,10 +465,12 @@ export class Homer {
   private webDraftUpload?:boolean;
   registerWebSurface(draftUpload:boolean){this.webDraftUpload=draftUpload;}
   async capabilities(){
-    const catalogImageInput=this.main?.imageCapability?await this.main.imageCapability().catch(()=>null):null;
-    const imageInput=!!this.main&&this.main.available!==false;
+    const main=this.main,chatgpt=this.config.desktopModelSource==='codex';
+    const model=chatgpt?main?.modelInUse??this.chatgptMainSelection?.model??null:this.modelConfig.model;
+    const catalogImageInput=model&&main?.imageCapability?await main.imageCapability(chatgpt?model:undefined).catch(()=>null):null;
+    const imageInput=!!main&&main.available!==false;
     const web=this.webDraftUpload!==undefined, draftUpload=this.webDraftUpload===true;
-    return {runtime:{version:this.runtimeBuild?.slice(0,12)??null,buildHash:this.runtimeBuild},model:this.modelConfig.model,imageInput,catalogImageInput,
+    return {runtime:{version:this.runtimeBuild?.slice(0,12)??null,buildHash:this.runtimeBuild},model,imageInput,catalogImageInput,
       currentInput:{nativeImagesSubmitted:this.mainContext?.nativeImageCount??0,attachments:(this.mainContext?.queuedInput?.input.attachments??[]).map(ref=>this.media.view(ref))},
       surfaces:{web:{receive:web?(draftUpload?'scoped_draft_upload_and_history':'text_and_history'):'unavailable',draftUpload,uploadLimit:draftUpload?'8MiB_per_file_Homer_budget':null,send:web?'message_attachment_download':'unavailable'},cli:{receive:'text_only'}},
       media:{image:{receive:'available',understanding:imageInput?'native_image_input':'unavailable',send:'message_attachment'},
@@ -733,19 +746,49 @@ export class Homer {
   private nativeRevision=0;
   private nativeOperations=0;
   private accountManager?:NativeAccount;
-  private nativeAccount(){return this.accountManager??=new NativeAccount((method,params,signal)=>this.nativeRpc(method,params,signal),{onIdle:()=>this.scheduleMainTransportRecovery()});}
+  private nativeAccount(){
+    return this.accountManager??=new NativeAccount((method,params,signal)=>this.nativeRpc(method,params,signal),{
+      onIdle:()=>this.scheduleMainTransportRecovery(),
+      onModelScopeChanged:()=>this.nativeAccountChanged(),
+    });
+  }
+  private nativeAccountChanged(){
+    if(this.config.desktopModelSource==='codex'){this.nativeReconnect=true;this.nativeRevision++;}
+    this.invalidateState('native-account-changed');
+  }
+  async chatgptModels(overrides=this.config.chatgpt){
+    const account=this.nativeAccount();
+    const snapshot=await account.modelCatalog(true).catch(()=>undefined);
+    const models=snapshot?.revision===account.modelRevision?snapshot.models:undefined;
+    return {...resolveChatGPTModels(overrides,models),revision:account.modelRevision,
+      ...(!models?.length||snapshot?.stale?{error:'native_models_unconfirmed'}:{})};
+  }
+  private async chatgptTurnModel(role:ModelRole,allowUnselected=false){
+    const account=this.nativeAccount();
+    const snapshot=await account.modelCatalog().catch(error=>{
+      if(allowUnselected)return;
+      throw new ChatGPTSelectionUnavailable(error.message==='native_account_not_connected'?'engine_account_status_unconfirmed':'engine_model_catalog_unconfirmed');
+    });
+    const revision=snapshot?.revision??account.modelRevision;
+    const settings=resolveChatGPTModels(this.config.chatgpt,snapshot?.models);
+    const selection=settings.unavailable?.includes(role)?undefined:settings.current[role];
+    const current=()=>revision===account.modelRevision&&!this.closing&&!this.closed;
+    if(!current())throw new ChatGPTSelectionUnavailable('engine_model_catalog_unconfirmed');
+    if(!allowUnselected&&(!snapshot?.models?.length||!selection))
+      throw new ChatGPTSelectionUnavailable(snapshot?.models?.length&&settings.current[role]?'engine_model_unavailable':'engine_model_catalog_unconfirmed');
+    return {selection:snapshot?.models?.length?selection:undefined,current,accountRevision:this.nativeRevision};
+  }
   async applyChatGPTModels(value:unknown,persist:(overrides:ChatGPTModelOverrides)=>void){
     if(this.config.desktopModelSource!=='codex'||!this.config.appData)throw Error('chatgpt_model_source_changed');
-    const edit=modelRowEdit(value);
-    const models=edit?.selection===null?undefined:await this.manageNativeAccount({action:'model_list'});
+    const application=chatgptModelApplication(value);
+    if(!application)throw Error('chatgpt_model_config_invalid');
+    const account=this.nativeAccount(),{revision,changes}=application;
+    if(revision!==account.modelRevision)throw Error('chatgpt_model_source_changed');
+    const snapshot=await account.modelCatalog(true);
     if(this.closing||this.closed)throw Error('service_upgrading');
-    let overrides:ChatGPTModelOverrides;
-    if(edit){
-      overrides={...this.config.chatgpt};
-      const selected=edit.selection&&validateChatGPTModel(edit.role,edit.selection,models!);
-      if(selected)overrides[edit.role]=selected;
-      else delete overrides[edit.role];
-    }else overrides=validateChatGPTSelection(value,models!);
+    if(revision!==account.modelRevision||snapshot.revision!==revision)throw Error('chatgpt_model_source_changed');
+    if(!snapshot.models?.length||snapshot.stale)throw Error('native_models_unconfirmed');
+    const overrides=applyChatGPTModelChanges(this.config.chatgpt,changes,snapshot.models);
     try{persist(overrides);}catch{throw Error('chatgpt_model_save_failed');}
     this.config.chatgpt=overrides;
     this.invalidateState();
@@ -790,17 +833,18 @@ export class Homer {
           this.nativeControl=undefined;this.nativeStarting=undefined;
         };
         control.on('spawn',()=>{lease=this.lease('native-control',control);});
-        control.on('accountLoginCompleted',value=>{this.accountManager?.completed(value);if(value.success){this.nativeReconnect=true;this.nativeRevision++;}});
+        control.on('accountLoginCompleted',value=>{this.accountManager?.completed(value);if(value.success){this.accountManager?.invalidateModels();this.nativeReconnect=true;this.nativeRevision++;}});
         control.on('accountUpdated',()=>{
           if(this.nativeControl!==control)return;
           this.accountManager?.invalidateUsage();
-          this.invalidateState('native-account-changed');
+          this.accountManager?.invalidateModels();
+          this.nativeAccountChanged();
         });
         control.on('exit',()=>{
           if(!initialized||this.nativeControl!==control)return;
           this.accountManager?.disconnected();
           release();
-          this.invalidateState('native-account-disconnected');
+          if(!this.closing)this.invalidateState('native-account-disconnected');
         });
         control.on('oauthCompleted',({success})=>{if(success){this.nativeReconnect=true;this.nativeRevision++;}});
         this.nativeStarting=control.start().then(id=>{initialized=true;return id;}).catch(async error=>{
@@ -1122,6 +1166,8 @@ export class Homer {
       const facts=await this.directoryFacts(false);
       return prepareWorkerProjectRoot(cwd,facts.home,native.config.project_root_markers,current);
     };
+    if(this.config.desktopModelSource==='codex')
+      options.chatgptModel=allowUnselected=>this.chatgptTurnModel(options.role??'main',allowUnselected);
     const handle=(call:ToolCall)=>this.withDesktopPower(()=>handler(call));
     const engine=this.factory?this.factory(options,handle):new CodexEngine(this.config,options,handle);
     const catalog=options.interactionMcp?.catalog;
@@ -1129,6 +1175,9 @@ export class Homer {
       engine.on('hostMcpToolStarted',call=>this.scheduleCalls.observe(engine,catalog,call));
       engine.on('hostMcpToolCompleted',(thread,turn,id)=>this.scheduleCalls.complete(engine,thread,turn,id));
     }
+    engine.on('chatgptModelUnavailable',(revision:number)=>{
+      if(revision===this.nativeRevision)this.accountManager?.invalidateModels(true);
+    });
     engine.on('memberModelUnavailable',(selection:RoleSelection)=>{
       const role=options.role??'main',current=this.config.member?.overrides[role]??this.config.desktopConnection?.[role];
       if(current&&sameMemberSelection(selection,current)){
@@ -1757,7 +1806,7 @@ export class Homer {
       if(code==='channel_input_preparing'&&context.nativeStartAttempted===undefined){
         this.inputs.deferClaim(queued);return;
       }
-      if(!interrupted&&code!=='main_recovery_unconfirmed'&&code!=='channel_binding_denied')this.modelFailure={messageId:replyId,code:code==='engine_quota_insufficient'||code==='engine_rate_limited'||code==='engine_authentication_failed'||code==='engine_account_status_unconfirmed'||code==='engine_model_unavailable'?code:'main_turn_failed',source:this.config.desktopModelSource};
+      if(!interrupted&&code!=='main_recovery_unconfirmed'&&code!=='channel_binding_denied')this.modelFailure={messageId:replyId,code:code==='engine_quota_insufficient'||code==='engine_rate_limited'||code==='engine_authentication_failed'||code==='engine_account_status_unconfirmed'||code==='engine_model_unavailable'||code==='engine_model_catalog_unconfirmed'?code:'main_turn_failed',source:this.config.desktopModelSource};
       const partial=this.history.message(replyId)?.text??'';
       const reasons:Record<string,string>={
         main_recovery_unconfirmed:'旧回执核对未确认，原记录已保留；发送消息可继续核对',
@@ -1765,7 +1814,8 @@ export class Homer {
         engine_rate_limited:'当前模型来源请求受到限流，请稍后手动重试',
         engine_authentication_failed:'当前模型服务未通过认证，请检查账号连接后重新发送消息',
         engine_account_status_unconfirmed:'未能核实账号状态，请检查连接与额度后重新发送消息',
-        engine_model_unavailable:'当前模型或思考深度不可用，请在账号设置中重新选择后发送消息',
+        engine_model_unavailable:'当前模型、思考深度或速度不可用，请在账号设置中重新选择后发送消息',
+        engine_model_catalog_unconfirmed:'模型列表暂时无法确认，请在账号设置中重试后发送消息',
         engine_image_rejected:'Codex 拒绝了图片输入，请检查图片格式和尺寸',
         engine_rpc_failed:'Codex 未能完成本次请求',
         channel_binding_denied:'聊天应用绑定已失效或尚未核实，本次请求未执行',
@@ -2232,7 +2282,7 @@ export class Homer {
       if(!interrupted)this.store.event(null, "main_turn_failed", engineError(e));
       // A failed transport cannot release a started owner. Timeout and the
       // turn's rejection share the same close and lease check.
-      if(e instanceof MemberSelectionUnavailable)context.terminalConfirmed=true;
+      if(e instanceof MemberSelectionUnavailable||!context.nativeStartAttempted&&e instanceof ChatGPTSelectionUnavailable)context.terminalConfirmed=true;
       if(context.pauseRetirement||!context.terminalConfirmed&&(!interrupted||paused)||this.main.available===false){
         const stopped=await this.retireMain();
         context.terminalConfirmed ||= paused ? stopped : !this.mainBroken;
@@ -3890,7 +3940,7 @@ export class Homer {
         }
         const project=this.tasks.workingDirectory(run.id);
         const cuaInstructions=cua?'\n操作 Chrome 时用 browser_open、browser_read、browser_click，默认复用已有标签页。用户要求全新隔离环境才设 isolated:true。操作指定 App 窗口时用 desktop_read、desktop_click、desktop_type。每次动作后重新读取核对。截图附件用读取工具的 save_as 保存原尺寸 PNG，把回执路径交给主 Agent。动作结果未知时先观察。\n':'';
-        const startupRevision=this.nativeRevision;
+        let startupRevision=this.nativeRevision;
         const engine=this.engine({role:"worker",threadId:run.threadId??undefined,nativeThreads:this.nativeThreads,
           threadMigration,
           isCurrent:()=>!this.closing&&!this.closed&&startupRevision===this.nativeRevision&&this.workers.get(run.id)===created&&!created.stopping&&this.tasks.run(run.id).epoch===created.epoch&&!this.tasks.run(run.id).stopRequestedAt&&(!threadMigration||this.workerStarting(run))&&!!created.lease&&this.store.meta('lease:'+run.id)===created.lease,
@@ -3933,7 +3983,7 @@ export class Homer {
         engine.on('interactionDelivered',id=>delivered('native',id));
         engine.on('interactionInvalidated',(id,code)=>{const key=created.requests.get(JSON.stringify(['native',id]));if(key)this.interactions.expire(key,code);this.store.event(created.id,'native_interaction_invalidated',JSON.stringify({role:'worker',epoch:created.epoch,requestId:id,code}));});
         engine.on('exit',()=>this.interactions.cancelRun(run.id,'worker_process_exited'));
-        engine.on('spawn',()=>{created.lease=this.lease(run.id,engine);if(engine.pid)this.store.engine(run.id,{pid:engine.pid});});
+        engine.on('spawn',()=>{startupRevision=this.nativeRevision;created.lease=this.lease(run.id,engine);if(engine.pid)this.store.engine(run.id,{pid:engine.pid});});
         if(!this.workerStarting(run))throw Error('worker_start_not_sent');
         if(JSON.parse(run.checkpointJson??'{}').workerMigration==='claimed')this.tasks.markMigrationStarting(run.id,run.epoch);
         else this.tasks.guardStarting(run.id,run.epoch);

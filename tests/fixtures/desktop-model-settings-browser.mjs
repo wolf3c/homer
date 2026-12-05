@@ -4,7 +4,7 @@ import {mkdirSync,mkdtempSync,rmSync} from 'node:fs';
 import {resolve,join} from 'node:path';
 import {build} from 'esbuild';
 import {memberModelSettings,resolveMemberSelection} from '../../src/member-models.ts';
-import {CHATGPT_MODEL_DEFAULTS,chatgptModelConfig,modelRowEdit,validateChatGPTModel,validateChatGPTSelection} from '../../src/model-config.ts';
+import {applyChatGPTModelChanges,chatgptModelApplication,modelRowEdit,resolveChatGPTModels} from '../../src/model-config.ts';
 
 export async function desktopModelSettingsBrowser(){
  const parent=resolve('.codex/scratch/chatgpt-model-implementation-20261111');mkdirSync(parent,{recursive:true});
@@ -15,7 +15,7 @@ export async function desktopModelSettingsBrowser(){
   {model:'synthetic-standard',displayName:'示例标准模型',defaultReasoningEffort:'medium',supportedReasoningEfforts:['medium','high'].map(reasoningEffort=>({reasoningEffort})),serviceTiers:[]},
   {model:'synthetic-basic',displayName:'示例无思考模型',defaultReasoningEffort:'none',supportedReasoningEfforts:[],serviceTiers:[]},
  ];
- let current=chatgptModelConfig(),calls=0,revoked=false,saveFailed=false;const reads=new Map();
+ let overrides={},calls=0,revoked=false,saveFailed=false;const reads=new Map();
  const memberDefaults=resolveMemberSelection(null);
  const memberOverrides={main:memberDefaults.main,worker:{model:'retired-member-model',effort:'high'}};
  const memberSettings=()=>({...memberModelSettings(memberDefaults,memberOverrides),revision:1});
@@ -54,24 +54,23 @@ export async function desktopModelSettingsBrowser(){
   }
   if(url.pathname==='/fixture/models'){
    const count=(reads.get(scenario)??0)+1;reads.set(scenario,count);
-   const selected=structuredClone(current);if(scenario==='missing')selected.main.model='saved-unavailable';
-   if(scenario==='failure'&&count===1)return json({current:selected,defaults:CHATGPT_MODEL_DEFAULTS,error:'native_models_unconfirmed'});
-   const models=scenario==='stale-apply'&&revoked?catalog.map(model=>({...model,serviceTiers:[]})):scenario==='plus'?catalog.map(model=>({...model,serviceTiers:model.serviceTiers.filter(tier=>tier.id!=='ultrafast')})):catalog;
-   return json({current:selected,defaults:CHATGPT_MODEL_DEFAULTS,models});
+   const current=scenario==='missing'?{...overrides,main:{model:'saved-unavailable',effort:'medium',serviceTier:null}}:overrides;
+   if(scenario==='failure'&&count===1)return json({...resolveChatGPTModels(current,undefined),revision:1,error:'native_models_unconfirmed'});
+   const models=scenario==='stale-apply'&&revoked?catalog.map(model=>({...model,serviceTiers:[]}))
+    :scenario==='plus'?catalog.map(model=>({...model,serviceTiers:model.serviceTiers.filter(tier=>tier.id!=='ultrafast')}))
+    :scenario==='free'?[{model:'gpt-6-luna',displayName:'GPT-6 Luna',isDefault:true,defaultReasoningEffort:'low',supportedReasoningEfforts:[{reasoningEffort:'low'},{reasoningEffort:'medium'}],serviceTiers:[]}]
+    :catalog;
+   return json({...resolveChatGPTModels(current,models),revision:1});
   }
   if(url.pathname==='/fixture/apply'&&req.method==='POST'){
    let body='';for await(const chunk of req){body+=chunk;if(body.length>16384)return json({error:'invalid_synthetic_selection'},400);}
    if(scenario==='stale-apply'){revoked=true;return json({error:'chatgpt_model_selection_unavailable'},400);}
    if(scenario==='save-failure'&&!saveFailed){saveFailed=true;return json({error:'chatgpt_model_save_failed'},400);}
    try{
-    const roles=JSON.parse(body),edit=modelRowEdit(roles);
-    if(edit){
-     const selection=edit.selection?validateChatGPTModel(edit.role,edit.selection,catalog)??CHATGPT_MODEL_DEFAULTS[edit.role]:CHATGPT_MODEL_DEFAULTS[edit.role];
-     current={...current,[edit.role]:selection};
-    }else{
-     validateChatGPTSelection(roles,catalog);
-     if(scenario!=='cancel')current=chatgptModelConfig(roles);
-    }
+    const application=chatgptModelApplication(JSON.parse(body));
+    if(!application||application.revision!==1)throw Error('chatgpt_model_source_changed');
+    const next=applyChatGPTModelChanges(overrides,application.changes,catalog);
+    if(scenario!=='cancel')overrides=next;
     calls++;return json({note:(scenario==='cancel'?'模拟取消，草稿保留':'模拟保存成功')+' · '+calls+' 次'});}catch{return json({error:'chatgpt_model_config_invalid'},400);}
   }
   if(url.pathname==='/app.js'){res.writeHead(200,{'Content-Type':'text/javascript'});return res.end(js);}

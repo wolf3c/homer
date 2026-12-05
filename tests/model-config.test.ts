@@ -6,7 +6,7 @@ import {fork,spawnSync} from 'node:child_process';
 import {createRequire} from 'node:module';
 import {loadConfig,effectiveModelConfig,type Config} from '../src/config.js';
 import {deepseekProfile} from '../src/deepseek-model.js';
-import {CHATGPT_MODEL_DEFAULTS,validateChatGPTSelection} from '../src/model-config.js';
+import {CHATGPT_MODEL_DEFAULTS,chatgptModelApplication,resolveChatGPTModels} from '../src/model-config.js';
 import {CodexEngine,type EngineOptions} from '../src/engine.js';
 import {NativeThreadBindings} from '../src/native-thread-bindings.js';
 import {Store} from '../src/store.js';
@@ -248,8 +248,26 @@ test('ChatGPT overrides reject malformed roles and fields instead of silently us
  assert.equal(effectiveModelConfig(original).model,'original');
 });
 
-test('ChatGPT application requires both complete roles instead of filling an undefined role',()=>{
- for(const value of [{main:CHATGPT_MODEL_DEFAULTS.main},{main:undefined,worker:CHATGPT_MODEL_DEFAULTS.worker},{main:CHATGPT_MODEL_DEFAULTS.main,worker:undefined}])assert.throws(()=>validateChatGPTSelection(value,[]),/chatgpt_model_config_invalid/);
+test('ChatGPT application requires an account revision and accepts only explicit row changes',()=>{
+ const changes={worker:CHATGPT_MODEL_DEFAULTS.worker};
+ assert.equal(chatgptModelApplication(changes),undefined);
+ assert.deepEqual(chatgptModelApplication({revision:2,changes}),{revision:2,changes});
+ assert.deepEqual(chatgptModelApplication({revision:2,changes:{main:null}}),{revision:2,changes:{main:null}});
+ for(const input of [{revision:-1,changes},{revision:2,changes:{main:undefined}},{revision:2,changes:{extra:null}}])
+  assert.throws(()=>chatgptModelApplication(input),/chatgpt_model_config_invalid/);
+});
+
+test('ChatGPT defaults apply only supported reasoning efforts and preserve role independence',()=>{
+ const model=(model:string,isDefault=false)=>({model,isDefault,displayName:model,defaultReasoningEffort:'low',supportedReasoningEfforts:[{reasoningEffort:'low'}],serviceTiers:[]});
+ const terra=model('gpt-6.1-terra'),recommendation=model('gpt-6-luna',true),other=model('alternate');
+ const {defaults,current}=resolveChatGPTModels(undefined,[other,recommendation,terra]);
+ assert.deepEqual(current,defaults);
+ assert.deepEqual(defaults,{
+  main:{model:terra.model,effort:'low',serviceTier:null},
+  worker:{model:recommendation.model,effort:'low',serviceTier:null},
+ });
+ assert.equal(resolveChatGPTModels(undefined,[other]).current.worker?.model,other.model);
+ assert.deepEqual(resolveChatGPTModels(undefined,[{...other,defaultReasoningEffort:'high'}]).unavailable,['main','worker']);
 });
 
 for(const role of ['main','worker'] as const)for(const resume of [false,true])for(const serviceTier of [null,'priority','ultrafast'])test(`ChatGPT ${role}/${resume?'resume':'new'}/${serviceTier??'standard'} replaces inherited thread settings`,async()=>{

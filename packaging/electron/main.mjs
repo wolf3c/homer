@@ -15,7 +15,7 @@ import {prepareDesktopProfile,recoverDesktopOwner,assertDesktopControlPaths,read
 import {DesktopPowerCoordinator,POWER_DEFAULTS,validatePowerPreferences} from '../homer/dist/desktop-power.js';
 import {createMacWakeAdapter} from '../homer/scripts/macos-power.mjs';
 import {createWindowsWakeAdapter} from '../homer/scripts/windows-power.mjs';
-import {CHATGPT_MODEL_DEFAULTS,chatgptModelConfig,chatgptModelError,modelRowEdit,validateChatGPTSelection} from '../homer/dist/model-config.js';
+import {applyChatGPTModelChanges,chatgptModelApplication,chatgptModelError,modelRowEdit,resolveChatGPTModels} from '../homer/dist/model-config.js';
 import {processIdentity,leaseOwnerGone} from '../homer/dist/processes.js';
 import {webMediaRoute} from '../homer/dist/web-contract.js';
 import {previewFileCanOpen} from '../homer/dist/browser-preview.js';
@@ -111,7 +111,7 @@ async function preparePowerUpdate(){
  if(wasAuthorized){const updated={...powerConfiguration,authorizationAsked:false};saveDesktopPowerConfig(powerProfile,updated);powerConfiguration=updated;}
  powerUpdateReady=true;
 }
-let desktopProfile,modelSource='codex',switchSource,nativeStatus,nativeError,nativeSequence=0,nativeRead;
+let desktopProfile,modelSource='codex',switchSource,nativeStatus,nativeError,nativeSequence=0,nativeAccountRevision=0,nativeRead;
 const nativeRequests=new Map();
 function nativeAccount(action,input){
  if(!child||closed||quitPending)return Promise.reject(Error('native_account_unconfirmed'));
@@ -122,12 +122,16 @@ function nativeAccount(action,input){
  });
 }
 async function readNativeAccount(action='state'){
- try{nativeStatus=await nativeAccount(action);nativeError=undefined;}
- catch{nativeStatus=undefined;nativeError='Codex 登录状态未能确认，请重试。';}
+ const revision=nativeAccountRevision;
+ try{const next=await nativeAccount(action);if(revision===nativeAccountRevision){nativeStatus=next;nativeError=undefined;}}
+ catch{if(revision===nativeAccountRevision){nativeStatus=undefined;nativeError='Codex 登录状态未能确认，请重试。';}}
  return accountState();
 }
 function getNativeAccountState(){
- if(!nativeRead)nativeRead=readNativeAccount().finally(()=>{nativeRead=undefined;});
+ if(!nativeRead){
+  const read=readNativeAccount().finally(()=>{if(nativeRead===read)nativeRead=undefined;});
+  nativeRead=read;
+ }
  return nativeRead;
 }
 let dailyTokenFile,accountOrigins,accountSynthetic=false,connection,activeConnection,connectionError,pendingConnection,wallet,walletError,walletUpdatedAt;
@@ -198,27 +202,32 @@ function registerDesktopAccount(){
   nativeReopen:async()=>{if(nativeStatus?.authUrl){try{await shell.openExternal(nativeStatus.authUrl);}catch{nativeError='登录页面未能打开，请重试。';}}return accountState();},
   nativeUsage:()=>nativeAccount('usage'),
   nativeModels:async()=>{
-   const current=chatgptModelConfig(readDesktopChatGPTConfig(desktopProfile));
-   try{return {current,defaults:CHATGPT_MODEL_DEFAULTS,models:await nativeAccount('models')};}
-   catch{return {current,defaults:CHATGPT_MODEL_DEFAULTS,error:'native_models_unconfirmed'};}
+   const revision=nativeAccountRevision;
+   try{
+    const settings=await nativeAccount('models');
+    if(revision===nativeAccountRevision)return settings;
+   }catch{/* Keep the saved preference visible when the host is unavailable. */}
+   return {...resolveChatGPTModels(readDesktopChatGPTConfig(desktopProfile),undefined),error:'native_models_unconfirmed'};
   },
   applyCodex:async(roles,validCaller=()=>true)=>{
-   const edit=modelRowEdit(roles);
-   if(edit){
-    if(modelSource!=='codex'||!validCaller()||quitPending)throw Error('chatgpt_model_source_changed');
-    if(!nativeStatus?.connected)throw Error('native_account_not_connected');
-    await nativeAccount('apply-models',edit);accountChanged();return accountState();
+   const application=chatgptModelApplication(roles);
+   if(roles!==undefined&&!application)throw Error('chatgpt_model_config_invalid');
+   if(application&&modelSource==='codex'){
+    if(!validCaller()||quitPending)throw Error('chatgpt_model_source_changed');
+    await nativeAccount('apply-models',application);accountChanged();return accountState();
    }
-   const selected=roles===undefined?undefined:chatgptModelConfig(roles);
-   if(selected&&(Object.keys(roles).length!==2||Object.values(roles).includes(undefined)))throw Error('chatgpt_model_config_invalid');
-   if(selected&&modelSource==='codex'){
-    if(!validCaller())throw Error('desktop_account_forbidden');
-    await nativeAccount('apply-models',selected);accountChanged();return accountState();
-   }
+   const revision=nativeAccountRevision,source=modelSource;
+   const validSource=()=>validCaller()&&revision===nativeAccountRevision&&source===modelSource;
    await readNativeAccount();
-   const chatgpt=selected?validateChatGPTSelection(selected,await nativeAccount('models')):undefined;
-   if(!validCaller())throw Error('desktop_account_forbidden');
-   if(nativeStatus?.connected&&!quitPending){switchSource={source:'codex',chatgpt,validCaller};quitAction='restart';requestQuit();}return accountState();
+   if(!validSource())throw Error('chatgpt_model_source_changed');
+   if(!nativeStatus?.connected||quitPending)return accountState();
+   const settings=await nativeAccount('models');
+   if(!validSource()||quitPending||application&&settings.revision!==application.revision)throw Error('chatgpt_model_source_changed');
+   if(settings.error||!settings.models?.length)throw Error('native_models_unconfirmed');
+   const chatgpt=application?applyChatGPTModelChanges(readDesktopChatGPTConfig(desktopProfile),application.changes,settings.models)
+    :undefined;
+   switchSource={source:'codex',chatgpt,validCaller:validSource};quitAction='restart';requestQuit();
+   return accountState();
   },
   memberModels:async()=>{
    if(!memberSettingsActive())throw Error('chatgpt_model_source_changed');
@@ -1403,6 +1412,7 @@ try{
      }catch{void showError('电源状态未能确认，当前任务会沿原流程继续。');}
     }
     else if(value.kind==='native-account-changed'||value.kind==='native-account-disconnected'){
+     nativeAccountRevision++;nativeStatus=undefined;nativeRead=undefined;
      accountChanged(value.kind);
     }
     else if(value.kind==='member-models-changed')accountChanged(value.kind);

@@ -122,3 +122,55 @@ test('usage preserves legacy credit strings without windows and ignores invalid 
   }
  }finally{await manager.close();}
 });
+
+for(const scope of ['user','workspace'] as const)test('account state observes a silent '+scope+' switch and discards a late model directory',async()=>{
+ let user='user-a',workspace='workspace-a',release!:()=>void,started!:()=>void;
+ const ready=new Promise<void>(resolve=>{started=resolve;});
+ let hold=false;
+ const manager=new NativeAccount(async(method)=>{
+  if(method==='account/read')return {account:{type:'chatgpt',planType:'free'},userId:user,workspaceRouting:{chatgptAccountId:workspace}};
+  if(method==='configRequirements/read')return {requirements:null};
+  const captured=scope==='user'?user:workspace;
+  if(hold){hold=false;const wait=new Promise<void>(resolve=>{release=resolve;});started();await wait;}
+  return {data:[{model:captured,hidden:false,isDefault:true,defaultReasoningEffort:'low',supportedReasoningEfforts:[]}]};
+ });
+ try{
+  assert.equal((await manager.modelCatalog()).models?.[0]?.model,scope+'-a');
+  hold=true;
+  const first=manager.modelCatalog(true);await ready;
+  if(scope==='user')user='user-b';
+  else workspace='workspace-b';
+  assert.equal((await manager.state()).connected,true);
+  assert.equal(manager.cachedModels,undefined);
+  const second=await manager.modelCatalog();
+  release();
+  await assert.rejects(first,/native_models_unconfirmed/);
+  assert.equal(second.models?.[0]?.model,scope+'-b');
+  assert.equal((await manager.modelCatalog()).models?.[0]?.model,scope+'-b');
+ }finally{await manager.close();}
+});
+
+test('model fallback requires the same account, workspace and speed permissions',async()=>{
+ let account={userId:'fixture-user',workspace:'workspace-a'},fast=true,fail=false;
+ const manager=new NativeAccount(async(method)=>{
+  if(method==='account/read')return {account:{type:'chatgpt',planType:'free'},userId:account.userId,workspaceRouting:{chatgptAccountId:account.workspace}};
+  if(method==='configRequirements/read')return {requirements:{featureRequirements:{fast_mode:fast}}};
+  if(fail)throw Error('synthetic unavailable');
+  return {data:[{model:'fixture-model',hidden:false,isDefault:true,defaultReasoningEffort:'low',supportedReasoningEfforts:[],serviceTiers:[{id:'priority',name:'Fast'}]}]};
+ });
+ try{
+  assert.equal((await manager.modelCatalog()).models?.[0]?.serviceTiers[0]?.id,'priority');
+  fail=true;manager.disconnected();
+  const fallback=await manager.modelCatalog();
+  assert.equal(fallback.stale,true);
+  assert.equal(fallback.models?.[0]?.model,'fixture-model');
+  fast=false;
+  assert.equal((await manager.modelCatalog(true)).models,undefined);
+  fail=false;assert.deepEqual((await manager.modelCatalog(true)).models?.[0]?.serviceTiers,[]);
+  fail=true;account={...account,workspace:'workspace-b'};
+  assert.equal((await manager.modelCatalog(true)).models,undefined);
+  fail=false;await manager.modelCatalog(true);
+  fail=true;account={...account,userId:'other-user'};
+  assert.equal((await manager.modelCatalog(true)).models,undefined);
+ }finally{await manager.close();}
+});

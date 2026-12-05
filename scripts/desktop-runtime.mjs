@@ -93,9 +93,9 @@ try{
   connection=undefined;
  }
  if(modelSource)config={...config,desktopModelSource:modelSource,desktopProfile:profile,pauseOldDesktopWork:true};
- if(modelSource==='codex'){
+ if(modelSource){
    const chatgpt=readDesktopChatGPTConfig(profile);
-   chatgptModelConfig(chatgpt);
+   if(modelSource==='codex')chatgptModelConfig(chatgpt);
    config={...config,chatgpt};
  }
  const database=join(paths.runtime,'homer.sqlite');let thread,legacyBaseline=false;
