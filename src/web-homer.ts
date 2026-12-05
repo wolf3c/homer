@@ -816,7 +816,7 @@ export function homerWebBridge(app: Homer,{draftUpload=true}:{draftUpload?:boole
         }
         return {...current,threadId,messages:recent.messages,queue:queue.items,artifacts,inactiveInteractions,work:[],interactions,elicitationInteractions,elicitationReceipt,conversationView:CONVERSATION_VIEW,acceptedRequestIds:[],processNodes:[],taskOverviewRevision:pageReader().taskOverviewRevision,
         composerSkillContext:createHash('sha256').update(app.store.meta('mainWorkingDirectory')??'').digest('hex'),
-        favoriteVisibilityRevision:pageReader().favoriteVisibilityRevision,queueDispatch:app.inputs.dispatchSummary(),runningTaskIds:app.runningTaskIds?.(),features:{composerSkills:1,messageFavorites:1,pairedFile:1,pairedHtml:1,pairedTransfer:1,draftUpload,taskOverview:true,taskRecentOrder:1,taskConversation:1,taskArchive:2,taskReference:1,scheduleReference:1,workerEventCards:1,queueDispatch:1,queueSources:1,nativeQuestionAnswers:1,previewReferences:1,previewReferenceCollections:2},upgrade:{phase:'running'},
+        favoriteVisibilityRevision:pageReader().favoriteVisibilityRevision,queueDispatch:app.inputs.dispatchSummary(),runningTaskIds:app.runningTaskIds?.(),features:{composerSkills:1,messageFavorites:1,pairedFile:1,pairedHtml:1,pairedOffice:1,pairedTransfer:1,draftUpload,taskOverview:true,taskRecentOrder:1,taskConversation:1,taskArchive:2,taskReference:1,scheduleReference:1,workerEventCards:1,queueDispatch:1,queueSources:1,nativeQuestionAnswers:1,previewReferences:1,previewReferenceCollections:2},upgrade:{phase:'running'},
         history:{protocol:3,readEpoch:app.webReadEpoch,page:pageInfo,moreQueue:queue.after,moreInteractions:pending.after}};
         };
         return app.receptionTimings?app.receptionTimings.measure('state_history',build):build();
@@ -883,16 +883,17 @@ export function homerWebBridge(app: Homer,{draftUpload=true}:{draftUpload?:boole
       if(input.threadId!==app.store.meta('mainThread'))throw Error('queue_thread_conflict');
       return app.composerSkillCandidates(input.id);
     },
-    mainControl:async input=>app.controlMain(input),
-    submit: async (input,scope) => {
-      if(scope){epoch(scope.readEpoch);if(scope.threadId!==app.store.meta('mainThread'))throw Error('queue_thread_conflict');}
-      return app.submitMessage(input);
+    mainControl:async (input,paired)=>app.controlPreviewMain(input,paired),
+    submit: async (input,scope,paired) => {
+      const check=()=>{if(scope){epoch(scope.readEpoch);if(scope.threadId!==app.store.meta('mainThread'))throw Error('queue_thread_conflict');}};
+      check();
+      return app.submitPreviewMessage(input,undefined,check,paired);
     },
-    queue:{edit:async input=>app.editQueued(input),cancel:async input=>app.cancelQueued(input),move:async input=>app.moveQueued(input),interrupt:async(input,target)=>app.submitMessage(input,undefined,target)},
+    queue:{edit:async input=>app.editQueued(input),cancel:async input=>app.cancelQueued(input),move:async input=>app.moveQueued(input),interrupt:async(input,target,paired)=>app.submitPreviewMessage(input,target,undefined,paired)},
     respondElicitation: (id, input) => {
       if(app.interactions.inspect(id).details.historyThreadId!==app.store.meta('mainThread'))throw Error('interaction_scope_denied');
       return app.respondMcpElicitation(id,input);
     },
-    respond: async (id, input) => 'optionId' in input?app.submitBusinessOption(id,input):app.submitMessage({ ...input, interactionId: id }),
+    respond: async (id, input) => 'optionId' in input?app.submitBusinessOption(id,input):app.submitPreviewMessage({ ...input, interactionId: id }),
   };
 }

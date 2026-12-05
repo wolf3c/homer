@@ -4,15 +4,15 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {MobileDevices} from '../src/mobile-devices.js';
 import {MOBILE_PACKET_BYTES,mobileChannel,type MobileChannelPort} from '../src/mobile-channel.js';
-import {openMobileSession} from '../src/mobile-session.js';
+import {openMobileSession,type MobileSessionScope} from '../src/mobile-session.js';
 import {WEB_PROTOCOL} from '../src/web-contract.js';
 import {build} from 'esbuild';
 
-function connection(devices:MobileDevices,calls:string[],handler?:(op:string,input:unknown)=>Promise<unknown>){
+function connection(devices:MobileDevices,calls:string[],handler?:(op:string,input:unknown,scope:MobileSessionScope)=>Promise<unknown>){
  let left!:(value:Uint8Array)=>void,right!:(value:Uint8Array)=>void,closed=false;
  const port:MobileChannelPort={send:value=>queueMicrotask(()=>right(value)),receive:fn=>{left=fn;},closed:()=>closed,buffered:()=>0,close:()=>{closed=true;}};
  const other:MobileChannelPort={...port,send:value=>queueMicrotask(()=>left(value)),receive:fn=>{right=fn;}};
- const host=openMobileSession({devices,port,call:async(op,input)=>{calls.push(op);return handler?handler(op,input):input;}});
+ const host=openMobileSession({devices,port,call:async(op,input,scope)=>{calls.push(op);return handler?handler(op,input,scope):input;}});
  const replies=new Map<string,(value:any)=>void>();let sequence=0;
  const client=mobileChannel(other,(value:any)=>{const reply=replies.get(value.id);replies.delete(value.id);reply?.(value);});
  return {host,client,closed:()=>closed,call:(op:string,input:unknown={})=>new Promise<any>(resolve=>{const id=String(++sequence);replies.set(id,resolve);void client.send({id,op,input});})};
@@ -59,6 +59,29 @@ test('channel uses the existing pending approval and credential before allowing 
   assert.deepEqual(calls,['history.state','media.read']);
  }finally{c.host.close();c.client.close();devices.close();}
 });
+test('RTC revocation aborts the authenticated context of an in-flight chat submission',async()=>{
+ const devices=new MobileDevices(':memory:'),calls:string[]=[];
+ let received!:()=>void,aborted!:()=>void;
+ const started=new Promise<void>(resolve=>{received=resolve;});
+ const stopped=new Promise<void>(resolve=>{aborted=resolve;});
+ const chat=createWebChat({submit:async (_input,_scope,paired)=>{
+  assert.equal(paired?.deviceId,devices.state().devices[0]!.id);
+  received();
+  await new Promise<void>(resolve=>paired!.signal.addEventListener('abort',()=>{aborted();resolve();},{once:true}));
+  paired!.signal.throwIfAborted();
+ }} as WebBridge);
+ const c=connection(devices,calls,chat);
+ try{
+  await bind(devices,c);
+  void c.call('messages.submit',{requestId:'revocation-race',text:'Synthetic input'});
+  await started;
+  devices.update(devices.state().devices[0]!.id,{enabled:false});
+  await stopped;
+  assert.equal(c.closed(),true);
+  assert.deepEqual(calls,['messages.submit']);
+ }finally{c.host.close();c.client.close();devices.close();}
+});
+
 test('schedule detail respects approval and revocation on the paired channel',async()=>{
  const devices=new MobileDevices(':memory:'),calls:string[]=[];
  const input={readEpoch:'epoch',view:'detail',scheduleId:'schedule-00000000-0000-4000-8000-000000000001'} as const;

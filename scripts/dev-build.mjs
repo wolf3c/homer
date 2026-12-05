@@ -94,6 +94,10 @@ export async function buildCandidate(root, configPath, snapshot, baseline, signa
     throw new Error("dev_build_configuration_unsupported");
   await command(process.execPath, [join(baseline?.toolchainRoot??root, "node_modules/typescript/bin/tsc"), "-p", join(directory, "tsconfig.json")], root, signal);
   writeFileSync(join(directory,'dist/media-documents.py'),snapshot.files.get('src/media-documents.py')??'');
+  for(const name of ['preview-office-worker.mjs','preview-office-word.mjs']){
+    const contents=snapshot.files.get('src/'+name);
+    if(contents)writeFileSync(join(directory,'dist',name),contents);
+  }
   await compileUi(baseline?.toolchainRoot??root, snapshot, directory, signal);
   // Seal before importing any newly reviewed host code. The initial invocation
   // is an explicit trusted launcher start; subsequent code requires the gateway receipt.

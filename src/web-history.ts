@@ -39,7 +39,7 @@ export type ConversationMessage = {
   sources?: MessageSource[];
 };
 export type ConversationReceipt = { fresh: boolean; replyId: string };
-export type ConversationAcceptance = { source?: string; optionId?:string; persist: (receipt: ConversationReceipt) => void };
+export type ConversationAcceptance = { pairedOffice?:true; source?: string; optionId?:string; persist: (receipt: ConversationReceipt) => void };
 type AcceptOptions = { source?: string; optionId?:string; validateFresh?: () => void; persist?: ConversationAcceptance["persist"] };
 type AssistantMessage = {
   threadId: string; requestId?: string | null; text: string; attachments?: readonly AttachmentRef[];

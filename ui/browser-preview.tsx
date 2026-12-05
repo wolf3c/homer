@@ -14,7 +14,7 @@ export const BrowserPreviewContext=createContext<{openLink:(url:string,trigger:H
  openLinkedImage?:(src:string,title:string,trigger:HTMLElement)=>void;
  openInlineImage?:(messageId:string,destination:string,title:string,trigger:HTMLElement)=>void;
  openImageAttachment?:(messageId:string,asset:import('../src/media-store.js').MediaView,trigger:HTMLElement,history?:import('./preview-image-editor').ImagePreviewNotes)=>void;
- pairedFile?:boolean;pairedHtmlAvailable?:boolean;pairedHtmlReadEpoch?:string;pairedTransfer?:boolean;openHtmlAttachment?:(messageId:string,asset:import('../src/media-store.js').MediaView,trigger:HTMLElement)=>void}>({openLink:()=>false,openReference:()=>{}});
+ pairedFile?:boolean;pairedHtmlAvailable?:boolean;pairedHtmlReadEpoch?:string;pairedOfficeReadEpoch?:string;pairedTransfer?:boolean;openHtmlAttachment?:(messageId:string,asset:import('../src/media-store.js').MediaView,trigger:HTMLElement)=>void}>({openLink:()=>false,openReference:()=>{}});
 export function previewTargetProps(source:PreviewSource,target?:string){
  const destination=target??(source.kind==='message-file'?source.destination:
   source.kind==='attachment'?'/api/media/'+[source.messageId,source.assetId,source.revision].map(encodeURIComponent).join('/'):source.url);

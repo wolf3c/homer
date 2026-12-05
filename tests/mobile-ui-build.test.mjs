@@ -3,7 +3,10 @@ import assert from 'node:assert/strict';
 import {readFileSync,mkdirSync,rmSync} from 'node:fs';
 import {chromium} from 'playwright-core';
 import {pathToFileURL} from 'node:url';
-import {resolve} from 'node:path';
+import {join,resolve} from 'node:path';
+import {tmpdir} from 'node:os';
+import {createHash} from 'node:crypto';
+import {mkdtemp} from 'node:fs/promises';
 import {buildMobileUi} from '../scripts/build-mobile-ui.mjs';
 
 test('App bundles the original chat as local HTML without external executable or style assets',async()=>{
@@ -96,6 +99,30 @@ test('App bundles the original chat as local HTML without external executable or
    await page.screenshot({path:'.codex/scratch/mobile-webrtc/local-chat.png'});
   }finally{await browser.close();}
  }finally{rmSync(out,{recursive:true,force:true});}
+});
+
+test('Office mobile assets carry the exact iOS script hash and split Android resources',async()=>{
+ const directory=await mkdtemp(join(tmpdir(),'homer-office-assets-'));
+ try{
+  const {buildOfficePreview}=await import('../scripts/build-office-preview.mjs');
+  const split=join(directory,'split'),inline=join(directory,'inline.html');
+  await buildOfficePreview(split,inline);
+  const page=readFileSync(inline,'utf8');
+  const embedded=page.match(/<script type="module">([\s\S]*?)<\/script>/)?.[1];
+  assert.ok(embedded);
+  const hash=createHash('sha256').update(embedded).digest('base64');
+  assert.ok(page.includes(`'sha256-${hash}'`));
+  assert.doesNotMatch(page,/<script[^>]+src=/i);
+  for(const format of ['docx','xlsx','pptx']){
+   assert.equal(readFileSync(join(split,'vendor',format+'_parser_bg.wasm')).subarray(0,4).toString('hex'),'0061736d');
+  }
+  const notices=readFileSync(join(split,'NOTICES.txt'),'utf8');
+  const inlineNotices=page.match(/<script type="application\/json" id="homer-office-notices">([\s\S]*?)<\/script>/)?.[1];
+  assert.ok(inlineNotices);
+  assert.equal(JSON.parse(inlineNotices),notices);
+  assert.match(notices,/Mozilla Public License/);
+  assert.match(notices,/ECMA-376 Part 1/);
+ }finally{rmSync(directory,{recursive:true,force:true});}
 });
 
 test('bundled mobile HTML preview initializes its sandboxed srcdoc shell from the parent',async()=>{

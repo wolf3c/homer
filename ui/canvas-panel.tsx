@@ -1,3 +1,5 @@
+import {officeFormat,officeMime} from '../src/preview-office';
+import {OfficePreview} from './office-preview';
 import {canDecodePreviewText,decodePreviewText,isPatchFile,markdownPreview,MAX_PATCH_BYTES,PATCH_PREFIX_BYTES} from '../src/preview-text';
 import {parsePreviewDiff} from '../src/preview-diff';
 import type {MessageFileInfo,PreviewFileNavigation} from '../src/browser-preview';
@@ -393,7 +395,7 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
   const [file,setFile]=useState<{url:string;mime:string;text:string;decoded?:string;name:string;blob:Blob;htmlConnection?:ReturnType<typeof mobileTransferConnection>;htmlReadEpoch?:string;sha256:string|null;identity?:string;sourceLines?:SourceLines;htmlPageId?:string}|null>(null),[loading,setLoading]=useState(false);
   const [sourceView,setSourceView]=useState<boolean>();
   const artifact=tabArtifact;
-  const {pairedFile,pairedTransfer,pairedHtmlAvailable,pairedHtmlReadEpoch}=useContext(BrowserPreviewContext);
+  const {pairedFile,pairedTransfer,pairedHtmlAvailable,pairedHtmlReadEpoch,pairedOfficeReadEpoch}=useContext(BrowserPreviewContext);
   const supportsSave=useSyncExternalStore(subscribePairedBridge,mobileFileSaveReady,()=>false);
   const desktopFile=!mobileView&&window.homerBrowserPreview?.file;
   const directLocal=!!(desktopFile&&local&&!local.provider&&(isMessageFileLink(local.destination)||messageAttachmentDestination(local.destination)||local.nativeSource));
@@ -461,6 +463,7 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
       return <a {...previewTargetProps(source,raw)} href={isMessageFileLink(raw)?'#':href||'#'} onClick={event=>{event.preventDefault();if(event.isTrusted)openLink.current?.(source,raw);}}>{children}</a>;
     }} : {}),
   }),[attachmentPath,source,canOpenLinks,local,threadId]);
+  const officeRefresh=tabArtifact&&officeFormat(tabArtifact.title)?annotationFocus?.nonce:undefined;
   const imageFile=useMemo(()=>file&&source&&(source.kind==='attachment'||source.kind==='message-file'&&source.sha256)?new File([file.blob],file.name,{type:file.mime}):undefined,[file,source]);
   useLayoutEffect(()=>{
     generation.current++;setFile(null);setSourceView(local?.sourceView??artifact?.sourceView);setLocalInfo(undefined);setReadError(undefined);setMediaError('');actionPending.current=false;setActing(false);setNotice('');setRuntime('');setReady(false);setSelection('idle');
@@ -497,7 +500,7 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
           ...(result.sourceLine?{'X-Homer-Source-Line':result.sourceLine}:{}),
         }});
       }else{
-        response=pairedSelection?await requestPaired(controller.signal,connection,pairedHtmlReadEpoch):local?await requestLocal('',controller.signal):await connectionFetch(attachmentPath+(artifact?.resource?'/resource/'+encodeURIComponent(artifact.resource):''),{signal:controller.signal});
+        response=pairedSelection?await requestPaired(controller.signal,connection,pairedOfficeReadEpoch??pairedHtmlReadEpoch):local?await requestLocal('',controller.signal):await connectionFetch(attachmentPath+(artifact?.resource?'/resource/'+encodeURIComponent(artifact.resource):''),{signal:controller.signal});
       }
       if(!response.ok){
         const error=await fileResponseError(response);
@@ -531,9 +534,9 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
       const coordinate=(':'+response.headers.get('X-Homer-Source-Line')).match(messageFileLineSuffix);
       const start=Number(coordinate?.[1]),end=Number(coordinate?.[3]??coordinate?.[1]);
       const sourceLines=coordinate?.index===0&&start>0&&end>=start&&Number.isSafeInteger(start)&&Number.isSafeInteger(end)?{start,end}:undefined;
-      if(mime==='text/html'&&connection&&!connection.current())
+      if((mime==='text/html'||mime===officeMime(name))&&connection&&!connection.current())
         throw new FileReadFailure('连接已变化，请重新读取 HTML。',true);
-      objectUrl=URL.createObjectURL(blob);setFile({url:objectUrl,mime,text,decoded,name,blob,sha256,identity,sourceLines,htmlPageId,htmlConnection:connection,htmlReadEpoch:pairedHtmlReadEpoch});
+      objectUrl=URL.createObjectURL(blob);setFile({url:objectUrl,mime,text,decoded,name,blob,sha256,identity,sourceLines,htmlPageId,htmlConnection:connection,htmlReadEpoch:pairedOfficeReadEpoch??pairedHtmlReadEpoch});
     }catch(error){if(!controller.signal.aborted&&readerCurrent())setReadError(error instanceof FileReadFailure?error:new FileReadFailure('成果读取失败，请重试。',true));}
     finally{if(!controller.signal.aborted&&readerCurrent())setLoading(false);}})();
     return()=>{
@@ -545,7 +548,7 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
       if(media){media.pause();media.removeAttribute('src');media.load();}
       if(objectUrl)URL.revokeObjectURL(objectUrl);
     };
-  },[tabArtifact?.id,tabArtifact?.sourceView,tabArtifact?.nativeSource?.document,local?.id,local?.reload,webSource?.url,retry,threadId,pairedFile]);
+  },[tabArtifact?.id,tabArtifact?.sourceView,tabArtifact?.nativeSource?.document,local?.id,local?.reload,webSource?.url,retry,threadId,pairedFile,officeRefresh,pairedOfficeReadEpoch]);
   const noteKey=source?referenceKey({kind:'image',source}):'';
   const htmlKey=source?referenceKey({kind:'web',source}):'';
   const textReference=referencesOf(draft).find(r=>r.kind==='text'&&source&&referenceKey(r)===referenceKey({kind:'text',source}));
@@ -658,6 +661,12 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
   const patchRaw=file&&<>{!supportsSave&&!localFile&&!downloadNotice&&!fixedAttachment&&<a href={file.url} download={file.name} onClick={event=>{event.preventDefault();void saveBlob(file.blob,file.name).then(()=>{if(readerCurrent())setNotice('');},()=>{if(readerCurrent())setNotice('下载未完成，请重新连接后重试。');});}}>下载原文件</a>}{file.decoded===undefined?<pre>{file.text}</pre>:<SourceCodePreview name={file.name} code={file.text} size={file.blob.size} representation="patch"/>}</>;
   const mediaKind=file?.mime.startsWith('audio/')?'audio':file?.mime.startsWith('video/')?'video':null;
   const isText=file?.decoded!==undefined;
+  const office=file&&file.mime===officeMime(file.name)?officeFormat(file.name):undefined;
+  const officeConnection=file?.htmlConnection;
+  const officeMobile=office&&pairedOfficeReadEpoch&&file?.htmlReadEpoch===pairedOfficeReadEpoch&&officeConnection?
+    {connection:officeConnection,readEpoch:pairedOfficeReadEpoch}:undefined;
+  const officeAvailable=window.homerBrowserPreview||officeMobile?office:undefined;
+  const officeChanged=historyText?.anchor?.representation==='office'&&!!source&&annotationFocus?.key!==referenceKey({kind:'text',source});
   const htmlKind=htmlPreviewKind(isText?file?.mime:undefined,mobileView&&!!window.ReactNativeWebView,!!pairedSelection);
   const isHtml=htmlKind==='web';
   const pairedHtml=htmlKind==='app'&&!local?.resource&&!artifact?.resource;
@@ -688,7 +697,7 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
   const isImage=!!file&&editableImage(file.mime);
   const nativeHtml=isHtml&&!showSource&&window.homerBrowserPreview&&source;
   const fileFallback=!loading&&!readError&&(!!localInfo&&!file||!!file&&
-    (!!mediaError||!(isPatch||isHtml||isMarkdown||isText||mediaKind||file.mime.startsWith('image/')||file.mime==='application/pdf')));
+    (!!mediaError||!(officeAvailable||isPatch||isHtml||isMarkdown||isText||mediaKind||file.mime.startsWith('image/')||file.mime==='application/pdf')));
   useEffect(()=>{
     if(directLocal||(!fileFallback&&readError?.code!=='artifact_path_denied')||!local||local.inlineImage||artifact||localInfo||!desktopMore)return;
     const controller=new AbortController(),epoch=generation.current;
@@ -888,7 +897,11 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
       </div>
       {fileFallback&&notice&&<p className="canvas-note" role="status">{notice}</p>}
     </div>:file?<>
-      {pairedHtml&&!showSource?<>{pairedSelection&&pairedHtmlSource&&file.htmlConnection&&file.htmlReadEpoch&&file.htmlReadEpoch===pairedHtmlReadEpoch&&pairedHtmlAvailable
+      {officeAvailable&&source?<OfficePreview key={file.url} blob={file.blob} format={officeAvailable} source={source} mobile={officeMobile}
+        enabled={referencesEnabled&&!!file.sha256&&source.messageId!=='local-preview'} notes={textReference?.kind==='text'?textReference.annotations??[]:[]}
+        focus={officeChanged?undefined:focusedText} focusRequest={annotationFocus?.nonce} changed={officeChanged}
+        onSave={async reference=>{(await onReference(reference,undefined,()=>!officeConnection||officeConnection.current()))?.focus();}}
+        onRemove={id=>annotationDraft.remove(referenceKey({kind:'text',source}),id)}/>:pairedHtml&&!showSource?<>{pairedSelection&&pairedHtmlSource&&file.htmlConnection&&file.htmlReadEpoch&&file.htmlReadEpoch===pairedHtmlReadEpoch&&pairedHtmlAvailable
         ?<PairedHtmlPreview source={pairedHtmlSource} title={file.name} blob={file.blob} connection={file.htmlConnection} readEpoch={file.htmlReadEpoch} onReopen={()=>setRetry(value=>value+1)}/>
         :pairedHtmlAvailable&&pairedHtmlReadEpoch&&file.htmlReadEpoch!==pairedHtmlReadEpoch
           ?<button type="button" onClick={()=>setRetry(value=>value+1)}>重新读取 HTML</button>

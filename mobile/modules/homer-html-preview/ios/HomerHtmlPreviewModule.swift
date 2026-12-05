@@ -5,7 +5,10 @@ public final class HomerHtmlPreviewModule: Module {
   public func definition() -> ModuleDefinition {
     Name("HomerHtmlPreview")
     View(HtmlPreviewView.self) {
-      Events("onResource", "onError")
+      Events("onResource", "onError", "onOffice")
+      Prop("office") { (view: HtmlPreviewView, value: String?) in
+        view.office = value
+      }
       AsyncFunction("complete") { (view: HtmlPreviewView, id: Int, mime: String?, data: String?) in
         view.complete(id, mime: mime, encoded: data)
       }
@@ -14,8 +17,11 @@ public final class HomerHtmlPreviewModule: Module {
 }
 
 final class HtmlPreviewView: ExpoView, WKNavigationDelegate, WKUIDelegate {
+  var office: String?
   private let onResource = EventDispatcher()
   private let onError = EventDispatcher()
+  private let onOffice = EventDispatcher()
+  private var officeOriginalPending = false
   private let scheme = "homer-preview"
   private let host = "document"
   private let prefix = "/content/"
@@ -34,24 +40,60 @@ final class HtmlPreviewView: ExpoView, WKNavigationDelegate, WKUIDelegate {
   override func didMoveToWindow() {
     super.didMoveToWindow()
     guard window != nil else {
+      browser?.configuration.userContentController.removeScriptMessageHandler(forName: "office")
       browser?.stopLoading()
       browser?.removeFromSuperview()
       browser = nil
+      officeOriginalPending = false
       reading.removeAll()
       queued.removeAll()
       return
     }
-    guard browser == nil, #available(iOS 27.0, *) else { return }
+    DispatchQueue.main.async { [weak self] in self?.start() }
+  }
+
+  private func start() {
+    guard window != nil, browser == nil else { return }
+    if office == nil {
+      guard #available(iOS 27.0, *) else { return }
+    }
     let config = WKWebViewConfiguration()
     config.websiteDataStore = .nonPersistent()
-    config.setURLSchemeHandler(PreviewSchemeHandler(self), forURLScheme: scheme)
+    if office != nil {
+      config.userContentController.add(OfficeScriptHandler(self), name: "office")
+    } else {
+      config.setURLSchemeHandler(PreviewSchemeHandler(self), forURLScheme: scheme)
+    }
     let view = WKWebView(frame: bounds, configuration: config)
     view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
     view.navigationDelegate = self
     view.uiDelegate = self
     browser = view
     addSubview(view)
-    view.load(URLRequest(url: document))
+    if office != nil {
+      let resource = Bundle(for: Self.self).url(forResource: "HomerOffice", withExtension: "bundle")
+        ?? Bundle.main.url(forResource: "HomerOffice", withExtension: "bundle")
+      guard let resource, let html = try? String(contentsOf: resource.appendingPathComponent("index.html"), encoding: .utf8) else {
+        onError([:])
+        return
+      }
+      view.loadHTMLString(html, baseURL: URL(string: "https://localhost/"))
+    } else {
+      view.load(URLRequest(url: document))
+    }
+  }
+
+  func officeMessage(_ message: WKScriptMessage) {
+    guard office != nil, message.name == "office", message.webView == browser, message.frameInfo.isMainFrame,
+          let body = message.body as? [String: Any], let type = body["office"] as? String else { return }
+    if type == "ready", !officeOriginalPending {
+      officeOriginalPending = true
+      onResource(["id": -1])
+    } else if ["annotate", "focused", "failed"].contains(type),
+              let data = try? JSONSerialization.data(withJSONObject: body), data.count < 24000,
+              let encoded = String(data: data, encoding: .utf8) {
+      onOffice(["message": encoded])
+    }
   }
 
   func webView(_ webView: WKWebView, start task: WKURLSchemeTask) {
@@ -91,6 +133,17 @@ final class HtmlPreviewView: ExpoView, WKNavigationDelegate, WKUIDelegate {
   }
 
   func complete(_ id: Int, mime: String?, encoded: String?) {
+    if id == -1, officeOriginalPending, let office {
+      officeOriginalPending = false
+      guard let encoded else { onError([:]); return }
+      browser?.callAsyncJavaScript(
+        "await window.homerOfficeNative(JSON.parse(config), original);",
+        arguments: ["config": office, "original": encoded], in: nil, in: .page
+      ) { [weak self] result in
+        if case .failure = result { self?.onError([:]) }
+      }
+      return
+    }
     guard let read = reading.removeValue(forKey: id) else { return }
     defer { startReads() }
     guard let mime, let encoded, let bytes = Data(base64Encoded: encoded),
@@ -115,6 +168,12 @@ final class HtmlPreviewView: ExpoView, WKNavigationDelegate, WKUIDelegate {
 
   func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
                decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+    if office != nil {
+      let url = navigationAction.request.url?.absoluteString
+      decisionHandler(navigationAction.targetFrame?.isMainFrame == true &&
+                      (url == "about:blank" || url == "https://localhost/") && navigationAction.navigationType == .other ? .allow : .cancel)
+      return
+    }
     decisionHandler(navigationAction.targetFrame?.isMainFrame == true &&
                     navigationAction.request.url == document &&
                     navigationAction.request.httpMethod == "GET" ? .allow : .cancel)
@@ -160,5 +219,14 @@ private final class PreviewSchemeHandler: NSObject, WKURLSchemeHandler {
 
   func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) {
     owner?.webView(webView, stop: task)
+  }
+}
+
+
+private final class OfficeScriptHandler: NSObject, WKScriptMessageHandler {
+  weak var owner: HtmlPreviewView?
+  init(_ owner: HtmlPreviewView) { self.owner = owner }
+  func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+    owner?.officeMessage(message)
   }
 }

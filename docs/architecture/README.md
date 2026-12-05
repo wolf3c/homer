@@ -1,5 +1,7 @@
 # Homer 核心架构
 
+2026-12-06 [Office 文件预览与批注](preview-architecture.md#office-文件预览与批注)已接入 DOCX、XLSX、PPTX。隔离 Electron 已通过真实 Composer 保存、发送和历史定位，覆盖 Word 段内换行和跨段、Excel 合并格及 PPT 形状和表格。iOS 18.1 模拟器已通过内联阅读资源和许可读回。配对真机、Intel Mac 和 Windows 安装版待验。
+
 2026-12-06 [Preview 弹层与原生网页叠放优化](preview-architecture.md#preview-弹层与原生网页叠放优化)已接入隔离源码候选。局部浮层按实际交叠让位，全窗模态沿用原有遮罩，恢复同一个原生页。macOS Electron 验证了局部浮层过渡和关键帧中间交叠、取消、卸载及静止测量。「更多」复跑通过，完整专项与平台待验范围见正文。
 
 2026-12-04 [Android 聊天软键盘避让](mobile-device-pairing-architecture.md#android-聊天软键盘避让)已按独立方案复审接入源码。复用 AndroidX 缩高聊天 WebView，聚焦时仅在极矮窗口让输入区贴底。独立代码复审、Chrome 富草稿触控与隔离 RN 原生接线验证通过，旧 Android、较新 WebView 和配对真机待验。

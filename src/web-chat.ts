@@ -1,13 +1,14 @@
 import {conversationInput} from './web-history.js';
 import {webUpload} from './web-upload.js';
-import {WEB_CHAT_POST,type WebBridge} from './web-contract.js';
+import {WEB_CHAT_POST,type WebBridge,type WebPairedRequest} from './web-contract.js';
 
 // Shared chat operations. Device access is checked by its transport before entry.
 export function createWebChat(bridge:WebBridge){
  let reading=0,uploading=0;
  const boundedRead=async<T,>(read:()=>Promise<T>)=>{if(reading>=4)throw Error('history_read_busy');reading++;try{return await read();}finally{reading--;}};
  const id=(value:unknown)=>typeof value==='string'&&/^[\w:-]{1,100}$/.test(value);
- return async(op:string,input:any={}):Promise<unknown>=>{
+ return async(op:string,input:any={},paired?:WebPairedRequest):Promise<unknown>=>{
+  paired?.signal.throwIfAborted();
   if(op==='composer.skills'){
    if(!bridge.composerSkills)throw Error('skill_candidates_unavailable');
    if(!id(input?.threadId)||!id(input.readEpoch)||input.id!==undefined&&!/^[a-f0-9]{64}$/.test(input.id)||
@@ -142,24 +143,24 @@ export function createWebChat(bridge:WebBridge){
     if(!id(input?.threadId)||!id(input.readEpoch))throw Error('main_control_invalid');
     const scope={threadId:input.threadId,readEpoch:input.readEpoch};
     if(input.action==='pause'&&id(input.processId)&&(input.turnId===undefined||typeof input.turnId==='string'&&/^[\w:.-]{1,150}$/.test(input.turnId)))
-      return bridge.mainControl({...scope,action:'pause',processId:input.processId,turnId:input.turnId});
+      return bridge.mainControl({...scope,action:'pause',processId:input.processId,turnId:input.turnId},paired);
     if(input.action==='resume'&&id(input.pauseId))
-      return bridge.mainControl({...scope,action:'resume',pauseId:input.pauseId,...(input.input===undefined?{}:{input:conversationInput(input.input)})});
+      return bridge.mainControl({...scope,action:'resume',pauseId:input.pauseId,...(input.input===undefined?{}:{input:conversationInput(input.input)})},paired);
     throw Error('main_control_invalid');
   }
   if(path==='/api/messages'){
-    if(!input||typeof input!=='object'||!Object.hasOwn(input,'scope'))return bridge.submit(conversationInput(input));
+    if(!input||typeof input!=='object'||!Object.hasOwn(input,'scope'))return bridge.submit(conversationInput(input),undefined,paired);
     const scope=input.scope,message=conversationInput(input.input);
     if(!message.taskReference||message.scheduleReference||message.interactionId||!id(scope?.threadId)||!id(scope.readEpoch)||
        Object.keys(scope).some(key=>!['threadId','readEpoch'].includes(key))||
        Object.keys(input).some(key=>!['input','scope'].includes(key)))throw Error('task_reference_scope_denied');
-    return bridge.submit(message,scope);
+    return bridge.submit(message,scope,paired);
   }
   if(path==='/api/messages/interrupt'){
     if(!bridge.queue)throw Error('queue_unavailable');
     const target=input?.target;
     if(typeof target?.messageId!=='string'||typeof target?.generationId!=='string'||! /^[\w:-]{1,100}$/.test(target.messageId)||! /^[\w:-]{1,100}$/.test(target.generationId))throw Error('queue_interrupt_target_invalid');
-    return (await bridge.queue.interrupt(conversationInput(input.input),{messageId:target.messageId,generationId:target.generationId}));
+    return (await bridge.queue.interrupt(conversationInput(input.input),{messageId:target.messageId,generationId:target.generationId},paired));
   }
   if(path==='/api/messages/edit'||path==='/api/messages/cancel'||path==='/api/messages/move'){
     if(!bridge.queue)throw Error('queue_unavailable');

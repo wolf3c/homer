@@ -149,6 +149,7 @@ async function stop(stopWork=false) {
 process.on("SIGINT", () => void stop());
 process.on("SIGTERM", () => void stop());
 process.on("disconnect", () => {
+  for(const controller of pairedWebCalls.values())controller.abort(Error('mobile_device_denied'));
   for (const receipt of receipts.values()) receipt.reject(new Error("cli_output_unconfirmed"));
   if (!stopping) void stop();
 });
@@ -162,9 +163,12 @@ process.on("message", (raw: unknown) => {
     await stop();
   });
 });
+const pairedWebCalls=new Map<string,AbortController>();
 async function receive(raw: unknown) {
-  const m = raw as { desktop?:boolean; stopWork?:boolean; kind: string; config: Config; buildHash?:string; terminalDeltas?:boolean;webUploadProtocol?:number;thread?: string; id: string; text: string; method: string; input: any };
-  if (m.kind === "written") {
+  const m = raw as { desktop?:boolean; stopWork?:boolean; kind: string; pairedDeviceId?:string; config: Config; buildHash?:string; terminalDeltas?:boolean;webUploadProtocol?:number;thread?: string; id: string; text: string; method: string; input: any };
+  if(m.kind==='web_cancel'){
+    pairedWebCalls.get(m.id)?.abort(Error('mobile_device_denied'));
+  } else if (m.kind === "written") {
     const pending=receipts.get(m.id);
     if(pending?.measured)app?.receptionTimings.mark('output_ipc_ack',{outputId:m.id,requestId:pending.requestId});
     pending?.resolve();
@@ -287,6 +291,9 @@ async function receive(raw: unknown) {
       await send({kind:'web_result',id:m.id,value});
     }catch(error){await send({kind:'web_result',id:m.id,error:engineError(error)});}
   } else if (m.kind === "web") {
+    const controller=m.pairedDeviceId!==undefined?new AbortController():undefined;
+    const paired=controller&&m.pairedDeviceId?{deviceId:m.pairedDeviceId,signal:controller.signal}:undefined;
+    if(controller)pairedWebCalls.set(m.id,controller);
     const stateRead=m.method==='history.state';
     const hostReceivedMs=stateRead?monotonicMs():undefined;
     if(stateRead)void send({kind:'history_state_received',id:m.id,hostReceivedMs}).catch(()=>{});
@@ -315,7 +322,7 @@ async function receive(raw: unknown) {
       const bridge = homerWebBridge(app,{draftUpload:webUploadProtocol});
       let value: unknown;
       if(m.method==='history.state')value=await bridge.history!.state();
-      else if(m.method==='main.control')value=await bridge.mainControl!(m.input);
+      else if(m.method==='main.control')value=await bridge.mainControl!(m.input,paired);
       else if(m.method==='favorites.status')value=await bridge.favorites!.status(m.input);
       else if(m.method==='favorites.page')value=await bridge.favorites!.page(m.input);
       else if(m.method==='favorites.set')value=await bridge.favorites!.set(m.input);
@@ -355,10 +362,11 @@ async function receive(raw: unknown) {
       else if(m.method === 'media.preview'){if(!bridge.media?.previewDraft)throw Error('web_upload_unavailable');value=await bridge.media.previewDraft(m.input);}
       else if(m.method === 'media.discard'){if(!bridge.media?.discard)throw Error('web_upload_unavailable');value=await bridge.media.discard(m.input);}
       else if (m.method === "submit") value = await bridge.submit(m.input);
+      else if (m.method === "submit.office") value = await bridge.submit(m.input.input,m.input.scope,paired);
       else if(m.method==='queue.edit')value=await bridge.queue!.edit(m.input);
       else if(m.method==='queue.cancel')value=await bridge.queue!.cancel(m.input);
       else if(m.method==='queue.move')value=await bridge.queue!.move!(m.input);
-      else if(m.method==='queue.interrupt')value=await bridge.queue!.interrupt(m.input.input,m.input.target);
+      else if(m.method==='queue.interrupt')value=await bridge.queue!.interrupt(m.input.input,m.input.target,paired);
       else if (m.method === "respond") value = await bridge.respond(m.input.id, m.input);
       else throw new Error("web_method_denied");
       await reply({value});
@@ -366,11 +374,12 @@ async function receive(raw: unknown) {
       const sqlite=stateRead&&error instanceof Error&&'errcode' in error?Number(error.errcode)&255:0;
       await reply({error:engineError(error),...(sqlite?{stateError:sqlite===5?'sqlite_busy':sqlite===6?'sqlite_locked':'sqlite_error'}:{})});
     }
+    finally{if(controller)pairedWebCalls.delete(m.id);}
   } else if (m.kind === "ingress") {
     try {
       if (!app || frozen || stopping) throw Error("service_upgrading");
       if(desktop&&!chatReady)throw Error("desktop_chat_not_ready");
-      const value = app.submitMessage(m.input);
+      const value = await app.submitPreviewMessage(m.input);
       await send({ kind: "ingress_result", id: m.id, value });
     } catch (error) { await send({ kind: "ingress_result", id: m.id, error: engineError(error) }); }
   } else if(m.kind==='timings'){

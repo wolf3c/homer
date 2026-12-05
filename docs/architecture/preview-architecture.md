@@ -1061,6 +1061,135 @@ Preview 标签栏、网页工具栏与阅读区占位框属于宿主 React 文�
 
 隔离 Electron 45.0.0 以本地 HTTPS 和虚构坐标验证了 `geolocation` 原生回调、拒绝后重新请求、同页并发、记住与撤销、原页提示及导航后拒绝迟到授权。另有 11 项对话与 Preview 定向用例和 12 项移动适配用例通过。近似定位的运行时回调、真实定位、打包后界面和配对真机闭环待验。Preview 内链接打开按其独立范围验收。
 
+## Office 文件预览与批注
+
+**状态（2026-12-05）** DOCX、XLSX、PPTX 源码已接入 Preview，采用锁定的 @silurus/ooxml 0.91.1。桌面在隔离 Electron 中通过真实 Composer 保存、发送和历史定位。iOS 18.1 模拟器以独立 WKWebView 测试壳通过产品内联资源的三格式渲染和许可读回。Android 拆分资源已生成，独立产品装包与配对设备验收见下文。原生 Office 评论导出、正文编辑、协作修订、宏格式及旧版二进制格式另议。
+
+### 高保真备选的产品行为
+
+高保真备选方案为 **Word 和 PowerPoint 由 LibreOffice 排版、PDF.js 系列组件呈现及定位，Excel 用 SheetJS CE 和现成数据网格**。桌面负责从获准来源生成预览，桌面与配对手机使用同一个 Canvas 阅读器。两种表示共用同一组备注、Composer 引用、历史回跳及来源契约。PDF 页内标记和单元格选区由库生成和恢复，Homer 只负责授权、版本绑定、状态衔接及持久化。
+
+| 格式 | 打开与批注 | 版式和能力边界 |
+| --- | --- | --- |
+| DOCX | LibreOffice Writer 导出带文字层的 PDF。选中文字或页面区域，批注显示页号和摘录。支持跨行，跨页选区以阅读组件实际能力为准，首版按页保存。 | 保留转换结果的分页、表格、内嵌图、页眉页脚。字体替换、复杂域、兼容模式、修订可见性可能改变版式，验收比对真实 Office 样稿。扫描或文字层不可用时仍可框选。Word 表格可选文字或框选，定位语义为该版式页内位置。 |
+| XLSX | SheetJS CE 读可见工作表、原始坐标、缓存值和显示文本。网格提供切表、行列头、滚动、单格或连续矩形选区及高亮复原。引用显示如「销售 · B2:D8」。 | 保留可验证的数字格式、表顺序、合并单元格边界和可见性。首版为数据阅读，复杂条件格式、图表、透视交互及精确 Excel 打印版式按样本明确缺口。公式显示保存时的缓存，缺值提示未计算。应用依单元格类型判断是否有缓存，避免把占位值当作公式结果。 |
+| PPTX | LibreOffice Impress 每张可见幻灯片导出一页，组件负责翻页、缩放、文字选择及框选。按可见幻灯片顺序显示，重开跳到原预览页及选区。 | 静态显示，动画、转场、媒体播放及讲者备注不进入首版。隐藏页不显示。若需要显示原始幻灯片编号，由转换时的可见页映射提供，无法验证映射时明确使用「预览第 N 页」。 |
+
+普通本地链接保持打开当前文件，固定附件保持打开交付版本。无消息来源的文件选择器继续能阅读，进入对话批注时须由用户显式建立文件与当前对话的来源关联，复用既有附件导入或文件引用流程。当前代码对 `local-preview` 禁用批注，不能用伪造消息 ID 绕过。用户批准的独立本地查看继续由桌面系统权限约束。配对端沿既有可见来源和在线连接读取。 [Canvas 来源与批注入口](../../ui/canvas-panel.tsx#L370) · [本地消息读取](../../src/service.ts#L2876) · [配对文件通道](#配对文件通道)
+
+### 成熟组件比较
+
+| 方案 | 解析、渲染及定位的可复用能力 | 商用、部署和选型条件 |
+| --- | --- | --- |
+| **LibreOffice＋PDF.js＋React 高亮组件** | Writer／Impress 处理 OOXML 排版。PDF.js 提供分页、Canvas、文字层、查找与页面坐标。MIT 候选 `react-pdf-highlighter-extended` 直接提供 `onSelection`、`ScaledPosition`、`TextHighlight`、`AreaHighlight` 及 `utilsRef.scrollToHighlight`。Plus 分支另有触屏缩放及页跳转，仍须实测区域手势。PDF 锚点只对同一版式成立。 | LibreOffice 官方分发以 MPL-2.0 为主，附带组件逐版核对。PDF.js Apache-2.0，高亮组件 MIT。2026-12-04 查到 extended 8.1.0 和 plus 1.3.1 均声明 React 18.3，依赖 PDF.js 4.x。Homer 用 React 19.3.1，上线前必须确认可受支持的精确组合及安全更新路径。若高亮组件不达标，复用 PDF.js 页视图、文字层、视口转换和已有区域选择，仅实现 Homer 选区适配。 [LibreOffice 许可](https://www.libreoffice.org/licenses/) · [PDF.js](https://mozilla.github.io/pdf.js/getting_started/) · [PDF.js 许可](https://github.com/mozilla/pdf.js/blob/master/LICENSE) · [extended](https://github.com/DanielArnould/react-pdf-highlighter-extended) · [plus](https://github.com/QuocVietHa08/react-pdf-highlighter-plus) |
+| **SheetJS CE＋Glide Data Grid** | SheetJS 负责工作簿解析、A1 编解码、显示格式、工作表状态和合并范围。Glide 接收虚拟化窗口所需数据，`gridSelection`／`onGridSelectionChange` 提供矩形，`scrollTo`／`highlightRegions` 恢复和标记。合并格展示与选择规则需实测，特别是纵向合并。 | SheetJS CE Apache-2.0，从官方发行源锁定版本与哈希，禁止运行时 CDN 加载。Glide MIT，6.0.3 的已发布 peer 不包含 React 19，不能以忽略 peer 错误发版。确认兼容发布或精确版本支持。数据网格备选为商业 AG Grid Enterprise，`getCellRanges`／`addCellRange`／`ensureIndexVisible` 有明确契约，Community 不能替代范围模块。 [SheetJS 许可](https://docs.sheetjs.com/docs/miscellany/license/) · [SheetJS 解析](https://docs.sheetjs.com/docs/api/parse-options/) · [Glide API](https://github.com/glideapps/glide-data-grid/blob/main/packages/core/API.md) · [Glide 发布与兼容问题](https://github.com/glideapps/glide-data-grid/issues/1189) · [AG Grid 选择](https://www.ag-grid.com/react-data-grid/cell-selection-api-reference/) |
+| **Apryse WebViewer** | 最接近可直接采购的统一方案。客户端 WASM 处理三格式的版式、选字、区域标记与阅读器。AnnotationManager 可通过 XFDF 导出和导入标记并按标记回跳。普通 Office 预览标记落在转换页，XLSX 专用编辑模式有无满足只读选区和 A1 持久恢复的公开接口，需供应商用样本证明。 | 商业许可。若采购，核实 Office Conversion、再分发、离线授权、桌面安装及 iOS／Android WebView 使用范围和报价。测 WASM/worker CSP、资源体积与无网打开，明确字体、遥测及密钥配置。文件按端上处理模式验收。可替换 Word/PPT 的转换与标记，XLSX 语义能力未证实时保留网格。 [WebViewer](https://apryse.com/en-gb/products/webviewer) · [AnnotationManager](https://sdk.apryse.com/api/web/Core.AnnotationManager.html) · [Office 转换 Demo](https://showcase.apryse.com/office-to-pdf) |
+| **ONLYOFFICE Docs／Collabora Online** | 两者提供真正三格式编辑器及原生评论。ONLYOFFICE 有 Word `GetRangeBySelect`、`ShowComment`，Excel 活动工作表与范围 API，PPT `GoToSlide`、`ApiSlide.AddComment`，可据此验证插件桥。选择 API 存在不代表只读模式下可生成、跨重启恢复外置锚点。原生评论走文件保存及版本增量。Collabora 的 WOPI 能取得与保存文件，公开页面集成是否提供所需选区及无写回回跳需核实。 | 要维护文档服务、存取授权、回调或 WOPI、升级、缓存和隔离。文件会进入部署的服务，只有部署在用户信任边界内才能符合本地私有文件目标。ONLYOFFICE 社区版 AGPLv3，另有商用授权，发布与集成形态按精确版本复核。Collabora 主要 MPL-2.0，CODE 用于评估，官方不建议生产使用。仅在必须使用原生评论或全功能编辑时采用。 [ONLYOFFICE 插件](https://api.onlyoffice.com/docs/plugins/interacting-with-editors/overview) · [Word API](https://api.onlyoffice.com/docs/office-api/usage-api/document-api/ApiDocument) · [回调](https://api.onlyoffice.com/docs/docs-api/usage-api/callback-handler) · [许可 FAQ](https://helpcenter.onlyoffice.com/docs/installation/community/faq) · [Collabora FAQ](https://www.collaboraonline.com/faqs/) · [Collabora 许可](https://www.collaboraonline.com/terms/collabora-online-mplv2/) |
+| **分别嵌入各格式组件** | Apache-2.0 的 `docx-preview` 可生成可选 HTML，可沿 Homer 文本选择，分页和字段有缺口，最终 DOM 需要来源锚点及独立渲染边界。MIT 的 PPTXjs 能在浏览器渲染，通过幻灯片索引可做页级定位。v2 当前为 alpha，需按精确版本评估。项目未提供和现有批注直接对接的稳定持久形状坐标，需逐模板、缩放与版本试验。系统 Quick Look 适合 macOS 只读预览，公开嵌入视图没有跨平台 Homer 锚点契约。 | DOCX 与 PPTX 分散接线需要维护不同坐标及渲染隔离。需要评估原始 HTML、主动内容、字体和外链。第三方 Office Online 包装有的仍要求公开 URL，私有文件不走这一入口。 [docx-preview](https://github.com/VolodymyrBaydalka/docxjs) · [PPTXjs](https://github.com/meshesha/PPTXjs) · [Apple Quick Look](https://developer.apple.com/documentation/QuickLookUI) · [react-doc-viewer 的 Office 路径](https://github.com/cyntler/react-doc-viewer) |
+
+Python 内容提取器能读三格式，适合辅助检查来源和文本，当前输出会重排 DOCX 的段落与表格，XLSX 展开隐藏表，且 PPTX 不保留完整版式。主入口也依赖私有 venv。它不能直接用作上述阅读器。 [提取器](../../src/media-documents.py) · [运行时入口](../../src/media-documents.ts)
+
+### 高保真备选的接线与权限
+
+1. **按现有来源进读取。** Electron 简化后的本地直读、消息文件宿主、固定附件、配对文件各保留归属和可见性。DOCX 等以 ZIP 封装，当前本地前缀阶段就拒绝。只在普通文件预览分支增加三种候选，随后用成熟 ZIP／XML 库核对包清单、根关系、相应主部件与内容类型，严格匹配声明格式。保持默认 ZIP、二进制和 HTML 相邻资源范围。扩展名和 MIME 仅用于选择候选。检查加密、外部关系及可执行嵌入，限制压缩后输入、解压总量、条目数、单条目、压缩比、路径及重复条目。对超限、加密、损坏、格式不符、无转换器分别复用现有说明与原件操作。 [本地文件读取](../../src/preview-local-html.ts#L23) · [固定附件与配对读取](../../src/service.ts#L2740)
+2. **受限解析与转换。** 计算传给转换器的源字节 SHA-256。用独立任务目录里的受控只读输入，拒绝将用户提供的路径、过滤器或命令串当作转换参数。无外网、无用户配置、无通用文件访问。验证宏不得执行、外链不得更新，`--headless` 与独立 profile 本身不能提供这两项保障。采用经受限测试证明的 profile／CLI，或通过 UNO 本地进程管道以 `MacroExecutionMode=NEVER_EXECUTE`、`UpdateDocMode=NO_UPDATE` 明确加载。限制 PDF 嵌入原件、链接、脚本及自动动作，转换后核对输出类型、文档与页数。SheetJS 禁用 HTML 表达、宏数据及公式执行，只使用可信显示元数据；网格将文本按数据处理。 [LibreOffice CLI](https://help.libreoffice.org/latest/en-US/text/shared/guide/start_parameters.html) · [UNO 加载属性](https://api.libreoffice.org/docs/idl/ref/servicecom_1_1sun_1_1star_1_1document_1_1MediaDescriptor.html) · [宏执行模式](https://api.libreoffice.org/docs/idl/ref/namespacecom_1_1sun_1_1star_1_1document_1_1MacroExecMode.html) · [链接更新模式](https://api.libreoffice.org/docs/idl/ref/namespacecom_1_1sun_1_1star_1_1document_1_1UpdateDocMode.html)
+3. **只增加 Office 阅读适配。** Canvas 接收授权的 PDF 显示结果或工作簿数据。使用本地 worker、字体和静态资源，不复用网页脚本、网页权限或开放域名。入口继续下载或系统打开原件。工作簿数据以可见工作表及有界窗口/范围送 UI，传输时保留原始行列编号并对公开范围裁剪。虚拟网格只节省 UI 资源，不能代替解析预算。PDF.js 按页渲染、释放离屏资源；配对端在整包预算内使用现有认证连接，大 PDF 优先复用分段能力，若首屏分段读取尚未接通，超限显示现有回退。断连、关标签或换源应取消未完成作业或丢弃迟到结果。 [Canvas](../../ui/canvas-panel.tsx#L463) · [配对整包限制](../../src/service.ts#L2740) · [配对传输](../../src/paired-transfer.ts)
+4. **扩展既有文件引用的锚点联合类型。** 保留附件来源的消息 ID、资产 ID、版本、原件摘要。本地链接记录来源消息、路径及批注时原件摘要。PDF 保存派生版式身份、页号、库产出的缩放无关矩形和可选文字；XLSX 保存工作表标识及 A1 范围和有界摘录。显式区分摘录与用户备注的权威。现有 UTF-8 摘录校验不能套用，Office 分支由宿主核对同一来源、显示版本、页和矩形边界或真实工作表、范围和值，拒绝超限、伪造和过期选择。视口像素、同文搜索和单元格显示文本均不能替代锚点。仅在引用消费位置增加渲染与重开适配，复用已有备注表单、草稿/发送、历史引用、能力协商和授权语义。旧端显示兼容摘要，无法理解的新定位不可用。发送前、入队待派发及历史重开各按现有语义检查来源，过期后允许保留已有备注。 [批注契约](../../src/preview-reference.ts#L10) · [当前引用校验和派发](../../src/service.ts#L1520)
+5. **锁定实际版式。** 本地文件同路径换版时读取新版本，历史保留原摘录和备注，旧位置在适用摘要不匹配时停止高亮。固定附件按指定版本回跳，撤回和缺件不能偷偷改读当前路径。PDF 转换可能受引擎、字体和元数据影响，源摘要相同也不能直接重画旧坐标。仅对有持久批注的版式保留确切派生字节，绑定原来源及相同的访问与撤回规则，尽量复用已有媒体字节和生命周期。临时预览产物随释放清理。缓存缺失时可重转，只有确认得到同一版式身份才能回跳，否则显示批注位置不可用。派生文件与摘录同样是私有数据，日志仅记录状态及耗时。 [原件版本语义](#本地文件统一使用当前原件) · [文本批注定位](#文本预览统一批注)
+
+### LibreOffice 无预装交付
+
+**选择随 Homer 桌面安装包提供经过验证的完整官方引擎。** 安装 Homer 后，第一次离线打开 DOCX 或 PPTX 应能转换。Homer 用包内绝对路径启动固定版本的 LibreOffice，用户无需预装、另行下载或配置 Office。Excel 仍独立使用 SheetJS CE 和网格。手机由已配对电脑提供获准派生内容，移动 App 不分发转换引擎。
+
+| 发布目标 | 推荐接线 | 已核对的证据与下一道验收 |
+| --- | --- | --- |
+| macOS arm64 | 从官方 DMG 复制完整签名的 `LibreOffice.app` 到 Homer 的 `Contents/Helpers`。保留整个子应用及 TDF 签名，从 `Contents/MacOS/soffice` 启动。将现有 Forge 的签名忽略规则明确应用于这棵经独立验签的子树，签外层前再核验。 | 26.8.3 的 DMG 实测 300,731,117 字节（约 287 MiB），官方 SHA-256 为 `66524a2350123ab7dfd48c76be86f3e8e371fb2e2acb606cd0e734e9aa455454`，下载字节匹配。复制后的文件系统占用约 808 MiB。使用 `ditto` 单独压缩整个应用得到 312,046,900 字节（约 298 MiB），约为此前 0.2.2 arm64 压缩包的 69%。这是独立归档量级，完整 Homer 候选增量还需实际测量。 |
+| macOS x64 | 使用对应 Intel DMG，采用相同的目录与签名策略，在 Intel 冷机核验实际启动和字体。 | 官方镜像列 309,964,250 字节（约 296 MiB）。未下载、未解包、未测试转换。 |
+| Windows x64 | 在 Windows 构建机验签官方 MSI，通过 `msiexec /a` 取得行政安装源映像，确认包含可独立运行的完整运行目录后，将其作为既有每用户 NSIS 安装包的私有资源，再由明确路径调用 `program\soffice.com`。先验证 Windows 标准账户且无 LibreOffice、Office、额外运行库的干净虚拟机。 | 官方镜像列 376,311,808 字节（约 359 MiB）。MSI 的行政安装只证明可构建源映像，其转换程序能否不经系统注册直接运行，须实际验证。若依赖注册表、VC 运行时或全局安装，须用受支持的合规再分发方式补齐并重新冷机验收，或改用同样能无预装运行的商业本地 SDK。 |
+
+macOS ARM 探针在 macOS 27.2 仅只读挂载 DMG，将完整应用复制到临时 `Probe.app/Contents/Helpers`，从嵌套副本直接调用 `soffice` 26.8.3.1。复制后的子应用通过 `codesign --verify --deep --strict`，签名者为 The Document Foundation（Team ID `7P5S3ZLCN7`）。随后给临时外壳做 ad hoc 签名并深度验签，嵌套引擎 CDHash 保持一致。正式 Homer Developer ID 签名、外层公证及 Gatekeeper 冷机检查仍须验证。
+
+转换探针为每个作业使用新的临时 profile。保留本地 IPC 并禁止对外 IP 连接的规则下，Word 两页、PPT 两张可见幻灯片分别约 6.6、7.9 秒转成带中英文文字层的 PDF，文字、Word 表格内容和页数读回通过，中间的隐藏幻灯片未导出。重复转同一份 DOCX 用时约 8.6 秒，两次提取的文字相同，原件 SHA-256 保持一致，PDF 产生时间和摘要变化，验证批注回跳必须绑定实际派生版式。全禁网络操作的规则下首个任务退出 1，常规 Worker 沙箱中也遇到 AppKit 注册中止。仅记录可用的隔离条件，不能用探针代替生产的最小文件权限验证，也不能承诺宏、外链或整体版式通过。 [ARM 发行文件](https://download.documentfoundation.org/libreoffice/stable/26.8.3/mac/aarch64/LibreOffice_26.8.3_MacOS_aarch64.dmg.mirrorlist) · [Intel 发行文件](https://download.documentfoundation.org/libreoffice/stable/26.8.3/mac/x86_64/LibreOffice_26.8.3_MacOS_x86-64.dmg.mirrorlist) · [Windows 发行文件](https://download.documentfoundation.org/libreoffice/stable/26.8.3/win/x86_64/LibreOffice_26.8.3_Win_x86-64.msi.mirrorlist) · [Apple 签名、公证与分发](https://developer.apple.com/documentation/xcode/packaging-mac-software-for-distribution) · [Windows 行政安装](https://learn.microsoft.com/en-us/windows/win32/msi/administrative-installation) · [当前 Forge 配置](../../packaging/electron/forge.config.mjs#L38) · [0.2.2 产物大小](../releases/desktop-0.2.2.md#L23)
+
+复用现有按架构构建、制品清单与桌面更新。构建时锁定引擎版本、官方 SHA-256 和发布者，发布资产发布前逐平台核对嵌套签名、公证或 Authenticode、实际压缩增量和升级／回滚。进程按需启动，任务有加载与取消反馈。随包保留官方 `LICENSE`、`LICENSE.html`、外部声明及对应版本的源代码获取说明。实际 ARM 包声明 MPL-2.0 并列出第三方及字体条款，包含 Liberation 等 OFL 字体的声明。按精确发行包确认许可履行和内嵌字体范围，独立核对额外补装或嵌入 PDF 的字体。切换引擎版本后任一旧批注继续读原派生文件，仍须所在来源可见。
+
+若整包增幅在发布评审中不可接受，优先比较 **Apryse WebViewer** 与 **ZetaOffice／ZetaJS** 两条真正无需系统办公软件的候选。Apryse 在客户端做三格式转换和页内批注，要确认商用再分发与可离线运行，Excel 仍须单独实证单元格语义。ZetaJS 的 MIT 封装已有本地转 PDF 示例，底层是 LibreOffice WASM，分别审查 WASM、Qt 和字体许可，验证指定版本能从 Homer 自带资源启动、Electron CSP 及 worker 兼容、包体和性能。两者目前只有官方资料，未实测。按需安装的私有引擎可以减轻后续下载，但首开联网取组件无法满足首次离线可用。 [LibreOffice 许可](https://www.libreoffice.org/licenses/) · [Apryse WebViewer](https://apryse.com/en-gb/products/webviewer) · [ZetaJS 与本地转换示例](https://github.com/allotropia/zetajs#examples-and-test-code)
+
+### 轻量 Office 阅读器选型验证
+
+**结论（2026-12-04）** @silurus/ooxml 0.91.1 通过三格式只读预览和 Homer 批注适配的隔离可行性验证，推荐为 DOCX、XLSX、PPTX 同批实现的首选。官方 LibreOffice 已确认可嵌入 macOS ARM 并转换，留作需要更强 Office 版式保真时的备选。当前尚未接入产品源码。
+
+在 1200 CSS px 桌面和新开的 390 CSS px 触屏 Chromium 上验证同一组复杂合成文件，检查文字、实际像素与截图，最终 **19 项探针通过**。包括复现库的边界，以及对薄适配的复验。未与原生 Office 客户端逐像素对照。
+
+| 格式 | 已验证 | 接线与边界 |
+| --- | --- | --- |
+| DOCX | 中英文混排、三页、页眉页脚、合并表格和嵌入图。第二与第三页使用相同句子和上下段，仍准确恢复到第三页。 | 复用库的文本层及段落、文本 run 来源，记录偏移和精确摘录，页号用于展示。首版支持同页跨段。短样本的跨页选择会夹带页脚和页眉，跨页正文暂缓。跨端分页可能随字体和布局变化，恢复以来源和摘录复核为准。 |
+| PPTX | 中文标题、母版布局引用、可见和隐藏页、原生柱图、表格和组内图形。鼠标点中第三张的同名图表，窄屏重开后同一对象显示标记框。组内矩形可按形状 ID 重新取得显示边界。 | 使用幻灯片与作者形状 ID。没有形状 ID 时，仅在原件摘要和渲染器版本相同时，以库的对象索引核对类型和来源再重绘。无法确认对象时，在原件仍有效的前提下打开原幻灯片并保留备注。 |
+| XLSX | 两表同一坐标不同值，第二表纵向合并 B2:B3 可回跳，触屏点按命中值 900。日期、隐藏行列、冻结边界、条件格式、图表和字面 HTML 有样本证据。能区分缓存值 42、真实零和无缓存。 | 使用工作表 ID 和单格或连续 A1 范围。选表菜单、应用跳转和回跳复用库的工作表可见性，隐藏及非常隐藏的表默认不展示。库的 `goToSheet` 可访问这些表，复现值 444、777。现有配对授权覆盖整份原件，隐藏只影响显示。手机多格手势待验。 |
+
+[选择上下文](https://ooxml.silurus.dev/selection-context/) · [DOCX](https://ooxml.silurus.dev/api/docx/) · [PPTX](https://ooxml.silurus.dev/api/pptx/) · [XLSX](https://ooxml.silurus.dev/api/xlsx/)
+
+#### 首选接线与验收
+
+
+1. 先接通现有文件来源和原件摘要，再接入 Office 的结构化批注。发送前由限并发的 Node Worker 校验同一份获准字节。入库前重新解析来源并比对摘要。排队派发和历史回跳重查来源，权限失效时只保留备注，获准原件换版时保留摘录和备注。
+2. 三格式共用一份离线阅读页与批注桥。桌面随包加载拆分资源，iOS 按需加载内联页，Android 使用 HTTPS 请求拦截提供随包的拆分资源。库的解析 Worker 与阅读器一起关闭。复用 Preview 的文件下载、Composer 草稿及历史入口。
+3. 先以复杂合成原件验证同值异位置的回跳，再测换版、撤权、断线、文件限制及首屏和内存。分开记录隔离源码、模拟器、安装包及真机。按真实成品核对随包许可。
+
+- **原件与批注。** 仅给三种后缀接通 Office 候选，按授权读取同一份字节后计算 SHA-256，复用同版 `@silurus/ooxml/node` 核对格式、语义锚点和摘录，沿用文件上限及库的 `resourceLimits`。Node 探针通过三格式六组错配与六组资源限制检查。复用现有来源、备注、草稿、队列、历史引用和配对读取。发送时核对原件，派发和重开重查权限及摘要。可见的本地原件换版后保留旧摘录与备注，停止旧高亮。固定附件继续按消息、资产及版本读取，撤回或失权沿用仅保留用户备注的行为。配对使用完整获准原件，`local-preview` 继续只读，进入对话批注须先建立真实来源。 [本地读取](../../src/preview-local-html.ts#L23) · [引用契约](../../src/preview-reference.ts) · [宿主派发](../../src/service.ts#L1624) · [配对读取](../../src/service.ts#L2801)
+- **阅读器边界。** 库的默认模式也使用模块解析 Worker。桌面复用 `homer-preview` 自定义协议和隔离阅读视图，为 Office 随包资源提供专用分支，按类型供给本地 JS、WASM 和 Worker，按现有来源授权提供字节。阅读页专用 CSP 允许 WASM 与本地 Worker，关闭库内超链接交互，沿用隔离会话的默认拒绝权限。保持主页面 CSP。移动端复用现有原生 HTML Preview 的独立 WebView 生命周期及桥接归属，将完整获准字节交给阅读器。iOS 使用 UTF-8 内联页与固定脚本哈希。Android 复用原生请求拦截，在固定本地 HTTPS 来源按需提供与桌面同构的拆分资源及正确 MIME。`sandbox="allow-scripts"` 的不透明来源已复现 Worker 加载失败。 [上游 Worker 要求](https://github.com/yukiyokotani/office-open-xml-viewer/blob/v0.91.1/README.md) · [现有隔离协议](../../packaging/electron/preview-pages.mjs#L77) · [移动单文件构建](../../scripts/build-mobile-ui.mjs#L7) · [Android 原生请求拦截](../../mobile/modules/homer-html-preview/android/src/main/java/com/homer/htmlpreview/HomerHtmlPreviewModule.kt#L79)
+- **异步语义核对。** 同版 Node API 返回 Promise，现有 `submitMessage` 和队列入库事务同步执行。发送或合并发送先在宿主异步核对获准原件、锚点及摘录，在同步事务中使用该次调用生成的校验结果并复核来源和摘要。结果仅在该次调用中使用。派发及历史重开复用已接受引用的语义数据，重查来源和实际原件摘要。 [现有同步校验](../../src/service.ts#L1055) · [发送入口](../../src/web-homer.ts#L887)
+- **许可与包体。** 0.91.1 官方 npm 包 7,501,024 字节，SHA-512 与发行元数据匹配。独立 Vite 资源 ZIP 约 5.5 MiB，三格式内联页面约 20.7 MiB，规模按实际安装包增量另测。主库 MIT，沿用现有第三方声明载体分发完整 `LICENSE` 和 `THIRD_PARTY_NOTICES.md`。按锁定版补齐实际内置的 WASM crate、Unicode 数据和可选资源所需版权及许可正文。为 MPL-2.0 形状数据保留许可证和固定版本的源码获取说明。已将上游文本形变 XML 与 ECMA-376 Part 1 官方电子附件逐字节核对一致。按 Ecma 政策核对标准实现条款并保留版权、许可和免责声明。三端已从隔离成品读回未经删节的上游声明，完整许可随真实安装包的验收仍待进行。 [上游第三方声明](https://github.com/yukiyokotani/office-open-xml-viewer/blob/v0.91.1/THIRD_PARTY_NOTICES.md) · [MPL 2.0](https://www.mozilla.org/en-US/MPL/2.0/) · [ECMA-376](https://ecma-international.org/publications-and-standards/standards/ecma-376/) · [Ecma 版权政策](https://www.ecma-international.org/wp-content/uploads/Ecma_text_copyright_policy_version_1.pdf)
+- **产品验收。** 三格式一同开放。检查实际 macOS ARM／Intel、Windows 安装候选与配对 iOS／Android 的本地加载、触控、来源换版及撤回、真实批注发送和历史回跳。用复杂样稿和大文件比较保真、首屏耗时、峰值内存与取消后的释放。隔离组件证据、当前协议回归、成品和配对真机分别记录。
+
+#### 源码接线与复验（2026-12-05）
+
+Office 批注沿用 Preview 的文件来源与文本批注草稿。Word 使用正文段落路径及 UTF-16 选区，段内显式换行占一个字符，同页可以跨段。PPT 使用幻灯片位置及阅读器公开的形状 ID。表格等未公开 ID 的对象使用同一版原件、同版阅读器、对象索引、类型及来源，定位失败时仍可查看对应幻灯片。Excel 绑定可见工作表的 OOXML sheetId、名称及连续单元格范围。单击合并格的任一单元格，阅读器先扩展到完整范围，再摘录可见行列。固定交付附件按消息、资产版本及 SHA-256 读取。已获准的本地原件换版时显示当前文件，历史摘录和备注仍可查看，旧位置不再高亮。
+
+发送前将 Office 语义核验交给 Node Worker，一条消息的全部 Office 原件共用 30 秒核验期限。普通发送、发送并继续和中断发送的桌面网关均为 Office 请求保留 35 秒回执窗口。入库前复核来源与摘要，回执丢失时沿原 requestId 核对或重试。配对发送使用配对文件的来源校验，RTC 取消可以结束后台校验，入库事务还在共享数据库复查设备启用状态。已接受的配对批注在派发时沿用配对来源规则。桌面阅读页使用独立协议来源及离线 CSP，手机原生阅读页复用配对授权与原件读取限额。固定版本许可、MPL 源码地址及 Ecma 声明随阅读器发放。
+
+| 验证范围 | 观察结果 |
+| --- | --- |
+| 正常 Composer 路径 | 隔离 Electron 使用合成原件完成三格式打开、选区、保存、发送和历史打开。Word 验证跨段、跨显式换行及仅选择第二行的高亮。Excel 点击第二表的 B2 或 B3 均保存 B2:B3 及主格值 900，回到同一合并区。PPT 恢复第三张幻灯片的形状和表格描边。 |
+| 授权与后台校验 | 定向离线回归核对错误摘要、隐藏工作表、同坐标不同表、预检与入库之间换版、已接受请求重试和撤回。12 万格合成工作簿约 355 KiB，后台核验 784 ms，宿主 10 ms 采样最大间隔 13 ms，进程峰值约 160 MiB。 |
+| 原生载体 | iOS 18.1 测试壳实际读到三格式非空画布及内嵌许可，核对脚本哈希与实际字节一致。Android 原生模块 Kotlin 编译通过，拆分资源包含三格式 WASM 和完整许可。整包构建在 Expo Core 的 CMake/JNA 配置阶段中断。macOS ARM 候选通过源码和资源组装，Forge 下载 Electron 超时。 |
+| 待验 | 真机配对触控、断线与低内存，Intel Mac／Windows 安装版，复杂企业模板与原生 Office 排版对照。 |
+
+#### 隔离运行结果（2026-12-04）
+
+| 环境 | 已观察结果 | 实施依据 |
+| --- | --- | --- |
+| macOS ARM Electron 45.0.0 | 与 `homer-preview` 同名、同权限声明的隔离协议运行三格式。WASM、模块 Worker、非空像素、Excel B2:B3 选区及许可读回通过，监测到零外部请求。 | 首选复用现有隔离协议与独立会话。隔离本地 HTTP 对照另验证 90 页 DOCX、240,000 格 XLSX 和 80 页 PPTX。大样本首屏分别 519、257、212 ms，同一轮渲染进程的累计峰值工作集约 430 MiB。样本压缩后分别约 39、706、598 KiB。单机合成数据用于定基线，安装版、大尺寸二进制媒体和资源释放仍待量测。 |
+| iOS 18.1 模拟器 WKWebView | `loadHTMLString` 以本地 `https://localhost/` 为基准，UTF-8 内联页在固定脚本哈希、WASM 及本地 Worker CSP 下显示三格式，读回 Excel 900 和许可。严格版本页面 21,719,376 字节。 | 可沿用 iOS 内联载体，将阅读器按需加载。页面体积及内存仍须在实际安装包和低内存真机验收。 |
+| Android API 36 模拟器 WebView 133.0.6943.137 | 将约 21.7 MB 整页交给 `loadDataWithBaseURL` 时，WebView 内部 Base64 转换触发 `OutOfMemoryError`。同一 Vite 桌面拆分产物由本地 HTTPS 资源拦截供给，在相同模拟器内成功加载三格式，Excel 900、画布像素和许可读回通过。 | Android 采用随包拆分资源和本地资源流，不走大字符串内联。探针 APK 5,831,882 字节，包含独立测试壳和三个样本。首发包体以真实产品增量验收。 |
+
+隔离源码副本 **44 项通过**，包括现有 Preview 引用、配对文件及 HTML 会话回归，以及三格式走真实宿主配对服务的整包、分段 SHA-256、固定版本、同路径换版和撤回检查。配对服务以合成设备和连接标识调用。另有一项 XLSX 批注候选通过：Electron 的 B2:B3 选区由同版 Node 按确切坐标核对值 900，在隔离源码副本中用临时适配器接入实际提交、队列、派发和历史。历史读回后在 390 CSS px Electron 窗口恢复 B2:B3，换版时停止高亮并保留备注。本候选只覆盖该 Excel 选区和服务边界。真实配对 RTC、产品 Composer、另外两格式的完整收发回跳、触控、外部模板和 Office 客户端对照仍待验收。
+
+### 高保真备选的独立复审核对
+
+- 确认正式桌面包尚未提供 Office 转换引擎。承诺平台需通过全新环境、无 Office／LibreOffice 且断网的首次打开验收，实际读到三种格式并可批注和回跳。隔离 ARM 副本运行已补证，成品、Intel、Windows 和配对真机仍待验。
+- PDF.js 继续作为 Word 和 PPT 阅读器基础。锁定 React 19 兼容组件及同版本本地 worker，生产 CSP 下复核文字、区域批注和重开。XLSX 的 Glide 仍需验证纵向合并。独立备选 Jspreadsheet CE 为 MIT，公开 API 具备只读配置、选区事件、`updateSelectionFromCoords` 和合并设置。按 CE 的确切版本验证纵向合并区域、不可编辑与贴入、选区恢复及公式停用，再决定是否替换 Glide。 [Jspreadsheet CE 许可](https://github.com/jspreadsheet/ce/blob/master/LICENSE) · [CE API](https://jspreadsheet.com/docs/v5/quick-reference) · [CE 合并示例](https://jspreadsheet.com/docs/v5/examples/merged-cells)
+- 摘要来自转换或解析实际使用的获准字节。文件换版后保留备注和摘录，停用旧坐标高亮。配对端沿已有认证连接由电脑提供派生结果，配对接通、打开预览和批注写入按各自实际证据验收。
+
+### 打包与一次性交付顺序
+
+以下打包步骤适用于需要启用 LibreOffice 高保真备选的场景。轻量首选的产品门槛见上一节。
+
+1. **先把三种阅读器路径跑通再选正式依赖。** 用同一组中英文合成和获准复杂样稿，比较精确版本的 LibreOffice 与 Office 客户端参考，验证 PDF 选区回跳和 XLSX 单元格回跳。核对 React 19 及 CSP、包大小、CPU、峰值内存、字体和许可证。没有满足条件的受支持高亮组件时，用 PDF.js 加 Homer 已有选择能力完成薄适配。网格需要稳定的范围选择与恢复接口，组件无法满足时选择已验证的同类库或明确商用成本。三格式合并前完成各自选型验证。
+2. **先通过无预装的桌面候选门槛。** 按[无预装交付](#libreoffice-无预装交付)嵌入官方引擎。分别在 macOS arm64、macOS x64、Windows x64 断网冷机核验实际转换、签名、字体和权限，计算本次成品字节。未达门槛的平台按实际可用性记录，不能改用要求用户自行预装的路线。
+3. **接入同一组引用和配对能力。** 三格式同时开放，桌面先完成来源校验及回跳，配对语义随同一批验收。新旧宿主与移动 UI 的能力组合均须能给出明确回退。用手机真实窄屏测试触控文字选区、拖框与平移缩放的冲突，以及 Excel 范围选择。只有具备触控验证的选择方式才可对该平台承诺；范围手势不可靠时可提供组件支持的单格选择或明确的两个角点操作。批注不能跳到新文件或另一条同值单元格。
+4. **发布前以实际承诺为验收门槛。** 桌面冷机、实际 iOS WKWebView 与 Android WebView 需分别验证。记录可用的系统和安装包、首屏冷/热耗时、滚动及缩放、峰值内存、转换临时额、取消后的清理和配对传输竞争。用常规、企业模板、大文件三档输入，测量前保留现有限额。性能阈值依据实际用户能接受的首屏和聊天流畅度定标，聚焦实际瓶颈。
+
+### 验收清单与证据
+
+- **真实阅读。** DOCX 测中英文混排、多页、页眉脚注、表格、图、修订可见性，核对文字层和版式。XLSX 测多表、同值异格、宽表、稀疏表、合并格、隐藏表及行列、日期货币、错误值和有无缓存的公式。PPTX 测多页、母版、隐藏页、文本、图表、图片、形状、比例及中文字体。逐格式保留参考页和实际像素，不能用打开成功、首个文本出现或传输成功代替。
+- **完整批注。** 用真实入口做选中、保存到草稿、增删、恢复、发送、重开并高亮。Word 同句话在不同页，PPT 同形状在不同页，Excel 两表同一 A1 地址都需命中正确位置；另测缩放、窗口改宽、滚动、触控、键盘、重新启动及不同设备。核对删除、替换、撤回、转码版本变化及配对断连的降级，并比较原件 SHA-256。
+- **边界。** 合成素材覆盖伪后缀、畸形包、超限、密码、外链、宏、越权跨线程、恶意公式与 HTML 字符、工作簿隐藏内容及 PDF 主动动作。用受控网络观测确认浏览或转换未触发文件外送。核对旧版普通文件、PDF、HTML 与图像预览保持原读取和操作行为。
+- **当前证据。** 前一轮 19 项提取与现有批注契约通过。三份小型合成 Office 文件在本地路径均被判 ZIP 并拒绝，原提取器仍能读到数据；另已复现它暴露隐藏表、略过无缓存公式和改变 DOCX 表格顺序。此证据只证明现有路径及提取能力。
+
+- **本轮组件探针。** SheetJS CE 0.20.3 从合成 XLSX 读出 `B2:B4` 的 120、90、30 及合并地址 `A1:B1`。另读出 veryHidden 工作表和隐藏行列标记，确认缺缓存公式为 `t: z, f: 1+1, v: 0`，不能呈现为计算值。禁用富文本 HTML 后，类似 HTML 的单元格内容为普通字符串。PDF.js 4.10.38 用随包字体从一页合成 PDF 取得文字、渲染出正文像素，并验证同一 PDF 点在 1.2 与 0.6 倍视口往返一致。隔离无头 Chromium 在 1000 CSS px 用鼠标实际选取合成 PDF 第 1 页文字及 XLSX 的 A2:B3，保存浏览器会话中的位置。改为 390 CSS px 后重载，`scrollToHighlight` 恢复可见文字高亮，Glide 受控选区恢复同一矩形，进程正常退出。使用 React 19.3.1、extended 8.1.0、Glide 6.0.3，临时安装忽略 peer 声明，仅验证这组行为。这组组件探针使用直接生成的合成 PDF，最新的 LibreOffice 转换结果另记于无预装交付小节。区域拖框、纵向合并格、触控、复杂文件保真、正式依赖锁定、实际安装版和配对真机待验。
+
+
 ## 后续扩展规则
 
 - 新文件格式优先复用文件读取和标签，说明可用的 MIME、呈现方式、预览开销和下载回退。涉及运行内容、访问其他资源或影响外部状态时，由对应宿主确认权限及隔离。

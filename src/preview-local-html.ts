@@ -1,5 +1,6 @@
 import {isUtf8} from 'node:buffer';
 import {createHash} from 'node:crypto';
+import {officeMime} from './preview-office.js';
 import {isPatchFile} from './preview-text.js';
 import {constants} from 'node:fs';
 import {lstat,open,realpath} from 'node:fs/promises';
@@ -35,7 +36,7 @@ async function readOriginal(path:string,check:(path:string)=>void,signal?:AbortS
         if(!bytesRead)throw Error('artifact_changed');
         offset=bytesRead;
         const sample=bytes.subarray(0,offset),mime=detectMedia(sample);
-        if(mime==='application/zip'||mime==='application/octet-stream'&&sample.includes(0)&&!/\.(woff2?|ttf|otf)$/i.test(canonical))throw Error('file_preview_unsupported');
+        if(mime==='application/zip'&&!officeMime(canonical)||mime==='application/octet-stream'&&sample.includes(0)&&!/\.(woff2?|ttf|otf)$/i.test(canonical))throw Error('file_preview_unsupported');
       }
       while(offset<bytes.length){
         signal?.throwIfAborted();
@@ -85,6 +86,7 @@ export function previewLocalTarget(raw:string){
 
 export function previewFileMime(bytes:Buffer,filename:string,messageLink=true){
   const detected=detectMedia(bytes);
+  if(detected==='application/zip')return officeMime(filename)??detected;
   if(detected!=='application/octet-stream')return detected;
   if(!isUtf8(bytes)||messageLink&&!textBytes(bytes))return detected;
   if(/\.html?$/i.test(filename))return htmlMime;
@@ -112,7 +114,7 @@ export async function readLocalFile(destination:string,check:(path:string)=>void
     else if(!markup&&mime.startsWith('text/html'))mime='text/plain';
   }
   if(!infoOnly&&(mime==='application/octet-stream'||mime==='application/zip'))throw Error('file_preview_unsupported');
-  return {...file,mime,sourceLine,sha256:!infoOnly&&isPatchFile(file.filename,mime)?createHash('sha256').update(file.bytes).digest('hex'):undefined};
+  return {...file,mime,sourceLine,sha256:!infoOnly&&(mime===officeMime(file.filename)||isPatchFile(file.filename,mime))?createHash('sha256').update(file.bytes).digest('hex'):undefined};
 }
 
 export async function readLocalFileResource(original:string,resource:string,check:(path:string)=>void=()=>{},signal?:AbortSignal,onInfo?:(info:LocalFileInfo)=>void,infoOnly=false){

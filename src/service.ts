@@ -1,3 +1,5 @@
+import {assertMobileDeviceEnabled} from './mobile-devices.js';
+import type {WebPairedRequest} from './web-contract.js';
 import {ComposerSkills} from './composer-skills.js';
 import {inheritRequestTaskRelations} from './conversation-message-tasks.js';
 import {previewFileMime,previewLocalTarget,previewSourceLine,readLocalFile,readLocalFileResource,resolvePreviewFileLink} from './preview-local-html.js';
@@ -11,7 +13,9 @@ import {conversationUserText,userAuthorityDescription} from './user-intent.js';
 import {decodePreviewText,isPatchFile,markdownPreview,MAX_PATCH_BYTES,PATCH_PREFIX_BYTES} from './preview-text.js';
 import {parsePreviewDiff,previewDiffExcerpt} from './preview-diff.js';
 import {isUtf8} from 'node:buffer';
-import {isDraftImageReference,resourceReferenceText,referencesOf,type ResourceReference} from './preview-reference.js';
+import {officeFormat,officeMime,type PreviewOfficeAnchor} from './preview-office.js';
+import {officeValidationTimeoutMs,validateOfficeNotes} from './preview-office-validation.js';
+import {isDraftImageReference,resourceReferenceText,referencesOf,referenceKey,type ResourceReference,type PreviewTextAnnotation} from './preview-reference.js';
 import {nativeAnswerItems} from './conversation-projection.js';
 import {previewQuoteText} from './message-quote.js';
 import {externalFileMessage,isMessageFileLink,matchesMessageWebLink,messageAttachmentDestination,messageFileDestination,messageFileDestinations,messageFileLineSuffix,messageImageDestinations,messageLinks,notificationPreviewText} from './message-links.js';
@@ -185,6 +189,10 @@ type StateChangeReason='model-turn'|'user-input'|'native-account-changed'|'nativ
 
 class ScheduledSourceDenied extends Error {
   constructor(cause:unknown){super('scheduled_source_denied',{cause});}
+}
+
+function isOfficeReference(reference:ResourceReference):reference is Extract<ResourceReference,{kind:'text'}>&{annotations:(PreviewTextAnnotation&{anchor:PreviewOfficeAnchor})[]}{
+  return reference.kind==='text'&&reference.annotations?.[0]?.anchor?.representation==='office';
 }
 
 export class Homer {
@@ -611,7 +619,7 @@ export class Homer {
       if(messageLink&&prefixSize===prefix.length){
         const mime=detectMedia(sample);
         if(inlineImage&&!inlineImageMimes.has(mime))throw Error('file_preview_unsupported');
-        if(mime==='application/zip'||mime==='application/octet-stream'&&sample.includes(0))throw Error('file_preview_unsupported');
+        if(mime==='application/zip'&&!officeMime(path)||mime==='application/octet-stream'&&sample.includes(0))throw Error('file_preview_unsupported');
       }
       const bytes=Buffer.allocUnsafe(before.size);
       sample.copy(bytes);
@@ -1625,11 +1633,81 @@ export class Homer {
       tasks:this.tasks.tasks(),
     };
   }
+  private officeProof?:{keys:ReadonlySet<string>;paired?:WebPairedRequest};
+  private readOfficeReference(threadId:string,reference:ResourceReference,paired=false){
+    const {source}=reference;
+    if(paired){
+      const selection=source.kind==='message-file'?{threadId,messageId:source.messageId,destination:source.destination}:
+        source.kind==='attachment'?{messageId:source.messageId,assetId:source.assetId,revision:source.revision}:undefined;
+      if(!selection)throw Error('preview_source_mismatch');
+      const file=this.readPairedFile(selection);
+      return {...file,bytes:Buffer.from(file.data,'base64')};
+    }
+    if(source.kind==='message-file'){
+      const file=this.readMessageFile({threadId,...source},true);
+      return {...file,sha256:file.sha256??createHash('sha256').update(file.bytes).digest('hex')};
+    }
+    if(source.kind!=='attachment')throw Error('preview_source_mismatch');
+    const file=this.readAttachment({...source,includeOriginal:true});
+    if(file.filename!==source.title)throw Error('preview_source_mismatch');
+    return {...file,bytes:Buffer.from(file.data,'base64')};
+  }
+  private async prepareOfficeProof(input:ConversationInput,signal:AbortSignal,paired:boolean){
+    const proof=new Set<string>();
+    const threadId=this.store.meta('mainThread')!;
+    // An accepted request can be retried after its source changes. The
+    // existing acceptance transaction still verifies its payload identity.
+    if(this.history.inputs(threadId,[input.requestId]).has(input.requestId))return proof;
+    for(const reference of referencesOf(input)){
+      if(!isOfficeReference(reference))continue;
+      signal.throwIfAborted();
+      const file=this.readOfficeReference(threadId,reference,paired),format=officeFormat(file.filename);
+      if(!format||file.filename!==reference.source.title||file.mime!==officeMime(file.filename)||file.sha256!==('sha256' in reference.source&&reference.source.sha256))
+        throw Error('preview_source_mismatch');
+      await validateOfficeNotes(file.bytes,format,reference.annotations,signal);
+      proof.add(referenceKey(reference));
+    }
+    return proof;
+  }
+  private withOfficeProof<T>(input:ConversationInput,submit:()=>T,paired?:WebPairedRequest):T|Promise<T>{
+    paired?.signal.throwIfAborted();
+    if(!referencesOf(input).some(reference=>isOfficeReference(reference)))return submit();
+    // All Office sources in the message share the same verification deadline.
+    const deadline=new AbortController(),expires=performance.now()+officeValidationTimeoutMs;
+    const timeout=setTimeout(()=>deadline.abort(Error('preview_office_timeout')),officeValidationTimeoutMs);
+    const signal=paired?AbortSignal.any([paired.signal,deadline.signal]):deadline.signal;
+    return this.prepareOfficeProof(input,signal,!!paired).then(keys=>{
+      signal.throwIfAborted();
+      if(performance.now()>=expires)throw Error('preview_office_timeout');
+      this.officeProof={keys,paired};
+      try{return submit();}
+      finally{this.officeProof=undefined;}
+    }).finally(()=>clearTimeout(timeout));
+  }
+  submitPreviewMessage(value:ConversationInput,interrupt?:{generationId:string;messageId:string},check?:()=>void,paired?:WebPairedRequest){
+    const input=conversationInput(value);
+    return this.withOfficeProof(input,()=>{
+      check?.();
+      return this.submitMessage(input,undefined,interrupt);
+    },paired);
+  }
+  controlPreviewMain(request:import('./web-contract.js').MainControlRequest,paired?:WebPairedRequest){
+    paired?.signal.throwIfAborted();
+    return request.action==='resume'&&request.input?
+      this.withOfficeProof(request.input,()=>this.controlMain(request),paired):this.controlMain(request);
+  }
   private validateResourceReference(threadId:string,input:ConversationInput,reference:ResourceReference,dispatch=false){
     if(isDraftImageReference(reference)){
       const {image}=reference;
       if(!input.attachments?.some(ref=>ref.assetId===image.assetId&&ref.revision===image.revision))throw Error('preview_image_missing');
       this.validateAnnotationOriginal(image,this.assertDraftImage(threadId,input.requestId,image),dispatch);
+      return;
+    }
+    if(isOfficeReference(reference)){
+      this.officeProof?.paired?.signal.throwIfAborted();
+      const file=this.readOfficeReference(threadId,reference,!!this.officeProof?.paired);
+      if(file.filename!==reference.source.title||file.mime!==officeMime(file.filename)||file.sha256!==('sha256' in reference.source&&reference.source.sha256)||
+         !dispatch&&!this.officeProof?.keys.has(referenceKey(reference)))throw Error('preview_source_mismatch');
       return;
     }
     if(reference.kind==='web'&&!dispatch)for(const {screenshot} of reference.annotations){
@@ -1671,13 +1749,18 @@ export class Homer {
       this.validateAnnotationOriginal(ref,image,dispatch);
     }else if(!/\.html?$/i.test(file.filename)&&!file.mime.startsWith('text/html'))throw Error('preview_source_mismatch');
   }
-  private previewDispatch(threadId:string,input:ConversationInput){
+  private previewDispatch(threadId:string,input:ConversationInput,pairedOffice=false){
     const omitted=new Set<string>(),retained=new Set<string>();
     const describe=referencesOf(input).map(reference=>{
       const ids=reference.kind==='image'?[reference.image.assetId]:reference.kind==='web'
         ?reference.annotations.flatMap(note=>note.screenshot?[note.screenshot.assetId]:[]):[];
       try{
-        if(reference.source.kind==='message-file'){
+        if(isOfficeReference(reference)){
+          const current=this.readOfficeReference(threadId,reference,pairedOffice);
+          if(current.sha256!==('sha256' in reference.source&&reference.source.sha256))
+            return (label:(image:AttachmentRef)=>string)=>'文件已换版，以下为批注时所见。\n'+resourceReferenceText(reference,label);
+          if(current.filename!==reference.source.title||current.mime!==officeMime(current.filename))throw Error('preview_source_mismatch');
+        }else if(reference.source.kind==='message-file'){
           this.resolveMessageFile({threadId,...reference.source},reference.source.inlineImage===true);
           if(reference.kind==='image')this.validateAnnotationOriginal(reference.image,this.media.asset(reference.image),true);
         }else this.validateResourceReference(threadId,input,reference,true);
@@ -2182,7 +2265,7 @@ export class Homer {
       const groupState=channelRequest?this.channels?.channelInputState(channelRequest):undefined;
       if(groupState==='preparing')throw Error('channel_input_preparing');
       if(groupState&&groupState!=='ready')throw Error('channel_binding_denied');
-      const preview=context.queuedInput&&this.previewDispatch(this.store.meta('mainThread')!,context.queuedInput.input);
+      const preview=context.queuedInput&&this.previewDispatch(this.store.meta('mainThread')!,context.queuedInput.input,context.queuedInput.pairedOffice);
       const images:{path:string}[]=[];
       const imageNumbers=new Map<string,number>();
       const files=[];
@@ -2396,6 +2479,18 @@ export class Homer {
   private acceptMessage(input:ConversationInput,acceptance?:ConversationAcceptance,interrupt?:{generationId:string;messageId:string}){
     // Initialize the history reader outside the input transaction, which may roll back.
     if(referencesOf(input).some(ref=>ref.source.kind==='message-file'))this.webHistoryPages();
+    this.officeProof?.paired?.signal.throwIfAborted();
+    const paired=this.officeProof?.paired;
+    if(paired){
+      const persist=acceptance?.persist;
+      acceptance={...acceptance,pairedOffice:true,persist:receipt=>{
+        // The gateway revokes in this same database. Recheck under the
+        // intake write transaction even if its IPC cancellation is in flight.
+        paired.signal.throwIfAborted();
+        assertMobileDeviceEnabled(this.store.db,paired.deviceId);
+        persist?.(receipt);
+      }};
+    }
     const accepted=this.inputs.accept(input,acceptance,interrupt);
     if(accepted.fresh)this.invalidateState('user-input');
     if(accepted.fresh)this.receptionTimings?.mark('accepted',{requestId:input.requestId,messageId:accepted.queueMessageId,kind:'user'});
@@ -2750,6 +2845,7 @@ export class Homer {
     }
     const {asset,bytes}=this.media.readAttachment(input);
     let mime=asset.mime!;
+    if(officeMime(asset.filename)&&detectMedia(bytes)==='application/zip')mime=officeMime(asset.filename)!;
     if(input.includeOriginal&&mime==='application/octet-stream'){
       try{mime=this.htmlOriginal({filename:asset.filename,mime,bytes}).mime;}catch{/* Download other files in their original format. */}
     }
@@ -2875,7 +2971,9 @@ export class Homer {
     if((source.image&&!inlineImageMimes.has(file.mime))||(source.png&&file.mime!=='image/png'))throw Error('file_preview_unsupported');
     const sha256=createHash('sha256').update(file.bytes).digest('hex');
     if(fixed&&fixed.hash!==sha256)throw Error('media_integrity_failed');
-    return {filename:fixed?.filename??file.filename,mime:fixed?.mime??file.mime,data:file.bytes.toString('base64'),sha256,
+    const filename=fixed?.filename??file.filename;
+    const mime=detectMedia(file.bytes)==='application/zip'?officeMime(filename):undefined;
+    return {filename,mime:mime??fixed?.mime??file.mime,data:file.bytes.toString('base64'),sha256,
       identity:fixed?'fixed':'current',sourceLine:source.sourceLine};
   }
   private pairedTransfers=new PairedTransfers();
@@ -3018,7 +3116,7 @@ export class Homer {
         sourceLine:inlineImage?undefined:previewSourceLine(suffix??(process.platform==='win32'?source.target?.suffix:undefined))};
     });
     if(inlineImage&&(!inlineImageMimes.has(result.mime)||this.nativeGeneratedImagePath(source.path!)&&result.mime!=='image/png'))throw Error('file_preview_unsupported');
-    if(inlineImage||isPatchFile(result.filename,result.mime.split(';')[0]!))
+    if(inlineImage||result.mime===officeMime(result.filename)||isPatchFile(result.filename,result.mime.split(';')[0]!))
       return {...result,sha256:createHash('sha256').update(result.bytes).digest('hex')};
     return result;
   }

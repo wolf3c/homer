@@ -15,7 +15,7 @@ import {pairedDownloads,type SaveResult} from './paired-file';
 import {MOBILE_PACKET_BYTES} from '../src/mobile-channel';
 import {MOBILE_SMALL_FILE_MESSAGE_BYTES,PAIRED_BRIDGE_PREFIX,PAIRED_CHUNK_BYTES} from '../src/paired-transfer-contract';
 import {localNetworkAccess} from './local-network.mjs';
-import {htmlPreviewView,type HtmlViewHandle} from './html-preview';
+import {htmlPreviewView,nativeHtmlSupported,type HtmlViewHandle} from './html-preview';
 
 const storageKey='homer.mobile-pairing';
 const cancelKey='homer.mobile-cancel';
@@ -60,7 +60,7 @@ function Client({initialPreference}:{initialPreference:Preference}){
  const colors=palettes[theme],styles=appearanceStyles[theme];
  const [appearanceApplied,setAppearanceApplied]=useState(false);
  const HtmlView=htmlPreviewView();
- const [html,setHtml]=useState<{session:string;title:string}>();
+ const [html,setHtml]=useState<{session:string;title:string;office?:string}>();
  const [htmlError,setHtmlError]=useState(false);
  const htmlView=useRef<HtmlViewHandle>(null),htmlOwner=useRef<string|undefined>(undefined);
  function closeHtml(){
@@ -110,7 +110,7 @@ function Client({initialPreference}:{initialPreference:Preference}){
    if(active.current)confirmAppearance(current=>({...current,receipt:{...result,failed:true}}));
   }finally{appearanceSaving.current=false;}
  }
- function syncUpdate(){if(loaded.current)web.current?.injectJavaScript('window.__homerMobileNonce='+JSON.stringify(nonce.current)+';window.__homerHtmlPreview='+JSON.stringify(!!HtmlView)+';window.__homerMobileUpdate='+JSON.stringify(snapshot.current)+';window.dispatchEvent(new Event("homer-mobile-update"));true;');}
+ function syncUpdate(){if(loaded.current)web.current?.injectJavaScript('window.__homerMobileNonce='+JSON.stringify(nonce.current)+';window.__homerHtmlPreview='+JSON.stringify(!!HtmlView&&nativeHtmlSupported())+';window.__homerOfficePreview='+JSON.stringify(!!HtmlView)+';window.__homerMobileUpdate='+JSON.stringify(snapshot.current)+';window.dispatchEvent(new Event("homer-mobile-update"));true;');}
  function connect(){if(!loaded.current||!bindingReady.current)return;web.current?.injectJavaScript('window.__homerMobileNonce='+JSON.stringify(nonce.current)+';window.dispatchEvent(new CustomEvent("homer-mobile-connect",{detail:'+JSON.stringify(binding.current?.invitation?{...binding.current,deviceName:Device.deviceName}:binding.current??null)+'}));true;');syncUpdate();}
  async function dismissUpdate(){
   if(!updateVisible||!update)return;const dismissed=update;setUpdate(null);startupUpdate=Promise.resolve(null);
@@ -200,7 +200,12 @@ function Client({initialPreference}:{initialPreference:Preference}){
    if(typeof item.type==='string'&&item.type.startsWith('html-')){
     if(isMainFrame!==true||!loaded.current||!HtmlView||typeof item.session!=='string'||! /^[a-f0-9-]{36}$/.test(item.session))return;
     if(item.type==='html-open'&&status==='active'&&typeof item.title==='string'){
-     closeHtml();htmlOwner.current=item.session;setHtmlError(false);setHtml({session:item.session,title:item.title.slice(0,255)});
+     const office=item.office;
+     if(office===undefined&&!nativeHtmlSupported()||office!==undefined&&(
+      typeof office!=='object'||!['docx','xlsx','pptx'].includes(office.format)||typeof office.annotations!=='boolean'||
+      JSON.stringify(office).length>24000))return;
+     closeHtml();htmlOwner.current=item.session;setHtmlError(false);
+     setHtml({session:item.session,title:item.title.slice(0,255),office:office===undefined?undefined:JSON.stringify(office)});
     }else if(item.session===htmlOwner.current){
      if(item.type==='html-close')closeHtml();
      else if(item.type==='html-result'&&Number.isSafeInteger(item.id))
@@ -380,8 +385,17 @@ function Client({initialPreference}:{initialPreference:Preference}){
   {html&&HtmlView&&<Modal visible onRequestClose={closeHtml}>
    <SafeAreaProvider><SafeAreaView style={styles.page}>
     <View style={styles.toolbar}><Text numberOfLines={1} style={[styles.title,styles.web]}>{html.title}</Text>{button('返回',closeHtml)}</View>
-    {htmlError?<Text accessibilityRole="alert" style={styles.description}>无法打开 HTML 预览，请返回后重试或在电脑端查看。</Text>:
-     <HtmlView key={html.session} ref={htmlView} style={styles.web} onError={()=>{if(htmlOwner.current===html.session)setHtmlError(true);}}
+    {htmlError?<Text accessibilityRole="alert" style={styles.description}>无法打开文件预览，请返回后重试或在电脑端查看。</Text>:
+     <HtmlView key={html.session} ref={htmlView} style={styles.web} office={html.office} onOffice={({nativeEvent})=>{
+       if(!html.office||htmlOwner.current!==html.session||!loaded.current||nativeEvent.message.length>24000)return;
+       try{
+        const message=JSON.parse(nativeEvent.message);
+        if(message.office==='failed'){setHtmlError(true);return;}
+        if(!['annotate','focused'].includes(message.office))return;
+        web.current?.injectJavaScript('window.dispatchEvent(new CustomEvent("homer-office-message",{detail:'+JSON.stringify({...message,session:html.session})+'}));true;');
+        if(message.office==='annotate')closeHtml();
+       }catch{/* Ignore messages outside the Office reader contract. */}
+     }} onError={()=>{if(htmlOwner.current===html.session)setHtmlError(true);}}
        onResource={({nativeEvent})=>{if(htmlOwner.current===html.session&&loaded.current)
         web.current?.injectJavaScript('window.dispatchEvent(new CustomEvent("homer-html-read",{detail:'+JSON.stringify({...nativeEvent,session:html.session})+'}));true;');
        }}/>}

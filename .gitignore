@@ -22,3 +22,6 @@ dist/
 # Local preview tool state
 /.impeccable/
 /ui/.impeccable/
+
+/mobile/modules/homer-html-preview/android/src/main/assets/homer-office/
+/mobile/modules/homer-html-preview/ios/HomerOffice.bundle/

@@ -8,6 +8,7 @@ import {execFileSync,execFile,spawn} from 'node:child_process';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {randomUUID,createHash} from 'node:crypto';
 import {types} from 'node:util';
+import{registerOfficePreview,officePreviewAddress}from'./office-preview.mjs';
 import{registerPreviewScheme,createBrowserPreview}from'./preview-pages.mjs';
 registerPreviewScheme();
 // This entry is copied to Resources/app.asar/main.mjs by Forge.
@@ -1236,6 +1237,7 @@ function createWindow(){
  });
  window.on('close',event=>{if(!allowQuit){event.preventDefault();if(process.platform==='win32'){if(windowsRecovery())void recoverUpdateExit();else app.quit();}else window.hide();}});
  const contents=window.webContents;
+ registerOfficePreview(contents.session,join(resources,'homer/dist/office-preview'));
  if(!browserPreview)browserPreview=createBrowserPreview({window:()=>window,runtimeDirectory:join(resources,'homer/dist/browser-preview'),preload:join(fileURLToPath(new URL('.',import.meta.url)),'preview-content-preload.cjs'),ipcMain,uiCaller:event=>permissionCaller(event,event.senderFrame),
  pickPreviewFile:async event=>{
   const frame=event.senderFrame,navigation=permissionNavigation;
@@ -1290,6 +1292,7 @@ function createWindow(){
  contents.on('will-frame-navigate',event=>{
   const { url } = event;
   if (owned(url) || ['about:blank', 'about:srcdoc'].includes(url)) return;
+  if(url===officePreviewAddress&&!event.isMainFrame&&event.frame?.parent===contents.mainFrame&&owned(contents.mainFrame.url))return;
   const viewerOrigin = 'chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai';
   if (event.isMainFrame === false && url.startsWith(viewerOrigin + '/') &&
       /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(url.slice(viewerOrigin.length + 1))) {

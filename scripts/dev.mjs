@@ -11,6 +11,9 @@ import {verifyBuild} from "./trusted-build.mjs";
 import {StateRefreshTimings} from "./state-refresh-timings.mjs";
 import { IngressJournal } from "./dev-ingress.mjs";
 
+const hasOfficeNotes=input=>(input?.resourceReferences??(input?.resourceReference?[input.resourceReference]:[]))
+  .some(reference=>reference.kind==='text'&&reference.annotations?.some(note=>note.anchor?.representation==='office'));
+
 export async function runDev({ root, configPath, json = false, webPort, mobileSignalOrigin = process.env.HOMER_MOBILE_SIGNAL_ORIGIN, mobileTurnAccount, pollMs = 300, debounceMs = 600, input = process.stdin, output = process.stdout, fixedBuild, desktop }) {
   if(desktop&&!fixedBuild)throw Error("desktop_fixed_build_required");
   const development=desktop?undefined:await import('./dev-build.mjs');
@@ -67,7 +70,9 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
   const prepareWhenDrained=()=>{
     if(drainingReads&&phase==='preparing'&&!webRequests.size){drainingReads=false;send(updateStopWork?{kind:'prepare',stopWork:true}:{kind:'prepare'});}
   };
-  const invokeWeb = async (method, request = {}, pinnedChild, refresh) => {
+  const invokeWeb = async (method, request = {}, pinnedChild, refresh, paired) => {
+    const signal=paired?.signal;
+    signal?.throwIfAborted();
     if(method.startsWith('history.')&&webHistoryProtocol!==3)throw Error('history_protocol_required');
     // Only unsent reads may wait across a handoff. Mutations retain their exact
     // live context and fail visibly instead of running later in a new version.
@@ -84,13 +89,18 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
     // QR poll allows 35s protocol wait plus dedicated Keychain write/read and
     // old-reference cleanup. This is a bounded management call, not main work.
     if(method==='media.upload'&&(!request||typeof request.data!=='string'||request.data.length>Math.ceil(8*1024*1024/3)*4))return reject(new Error('web_upload_size_limit'));
+    const owner=child;
+    const abort=()=>{if(owner.connected)owner.send({kind:'web_cancel',id},()=>{});};
+    const detachAbort=()=>signal?.removeEventListener('abort',abort);
+    const verifiesOffice=method==='submit.office'||(method==='main.control'||method==='queue.interrupt')&&hasOfficeNotes(request.input);
     const timeout = setTimeout(() => expireWebRequest(id,method==='history.state'
       ? child?.connected?'state_refresh_delayed':'service_disconnected'
-      : 'web_receipt_unconfirmed'), method==='media.upload'?180000:5000);
+      : 'web_receipt_unconfirmed'), method==='media.upload'?180000:verifiesOffice||signal?35000:5000);
     if(refresh)refreshTimings.sent(refresh);
-    webRequests.set(id, { accept, reject, timeout, method,refresh,commit:method==='media.transfer'&&request.input?.action==='finish' });
-    if (!send({ kind: "web", id, method, input: request })) {
-      clearTimeout(timeout); webRequests.delete(id); reject(new Error("web_receipt_unconfirmed"));prepareWhenDrained();
+    webRequests.set(id, { accept, reject, timeout, cleanup:detachAbort, method,refresh,commit:method==='media.transfer'&&request.input?.action==='finish' });
+    signal?.addEventListener('abort',abort,{once:true});
+    if (!send({ kind: "web", id, method, input: request,...(paired?{pairedDeviceId:paired.deviceId}:{}) })) {
+      detachAbort();clearTimeout(timeout); webRequests.delete(id); reject(new Error("web_receipt_unconfirmed"));prepareWhenDrained();
     }
     });
   };
@@ -189,7 +199,7 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
         approvedSourceHash=hash;review=undefined;publish();return {approved:true};
       }}}:{}),
       getAssets: version => ({ uiDirectory: version ? uiBuilds.has(version) ? join(uiBuilds.get(version).directory, "dist/web") : undefined : join(uiCurrent.directory, "dist/web"), logoPath: join(current.directory, "assets/branding/odysseus-20261030/homer-odysseus-256.png") }),
-      bridge: {mainControl:input=>invokeWeb('main.control',input),pairedTransfer,closePairedTransfers,readPairedFile:input=>invokeWeb('media.file',input),schedules:input=>invokeWeb('schedules.read',input),composerSkills:input=>invokeWeb('composer.skills',input),
+      bridge: {mainControl:(input,paired)=>invokeWeb('main.control',input,undefined,undefined,paired),pairedTransfer,closePairedTransfers,readPairedFile:input=>invokeWeb('media.file',input),schedules:input=>invokeWeb('schedules.read',input),composerSkills:input=>invokeWeb('composer.skills',input),
         favorites:{status:input=>invokeWeb('favorites.status',input),page:input=>invokeWeb('favorites.page',input),set:input=>invokeWeb('favorites.set',input)},...(desktop?{
         openPreview:input=>invokeWeb('preview.open',input),
         messageFileInfo:(source,operation)=>invokeWeb(operation==='open'?'preview.openMessageFile':operation?'preview.revealMessageFile':'preview.messageFileInfo',source),
@@ -198,16 +208,21 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
       }:{}),history:{state:historyState,page:input=>invokeWeb('history.page',input),process:input=>invokeWeb('history.process',input),resolve:input=>invokeWeb('history.resolve',input),queue:(after,readEpoch)=>invokeWeb('history.queue',{after,readEpoch}),dispatchQueue:input=>invokeWeb('history.dispatchQueue',input),interactions:(after,readEpoch,id)=>invokeWeb('history.interactions',{after,readEpoch,id}),receipts:async input=>{
         const value=await invokeWeb('history.receipts',input),transport=journal?.receipts(input.requestIds)??[];
         return {...value,statuses:value.statuses.map(item=>value.acceptedRequestIds.includes(item.requestId)?item:transport.find(row=>row.requestId===item.requestId)??item)};
-      }},taskOverview:{archiveRequest:input=>invokeWeb("taskOverview.archiveRequest",input),archive:input=>invokeWeb("taskOverview.archive",input),progress:id=>invokeWeb("taskOverview.progress",{id}),summary:id=>invokeWeb("taskOverview.summary",{id}),origin:(id,messageId)=>invokeWeb("taskOverview.origin",{id,messageId}),list:page=>invokeWeb("taskOverview.list",page),detail:(id,query)=>invokeWeb("taskOverview.detail",{id,...query})},media:{read:input=>invokeWeb('media.read',input),origin:input=>invokeWeb('media.origin',input),reveal:input=>invokeWeb('media.reveal',input),upload:input=>invokeWeb('media.upload',input),previewDraft:input=>invokeWeb('media.preview',input),discard:input=>invokeWeb('media.discard',input),...(desktop?{selectLocal:input=>invokeWeb('media.selectLocal',input),useLocalAnnotationImage:input=>invokeWeb('media.useLocalAnnotationImage',input)}:{})}, submit: async (input,scope) => {
+      }},taskOverview:{archiveRequest:input=>invokeWeb("taskOverview.archiveRequest",input),archive:input=>invokeWeb("taskOverview.archive",input),progress:id=>invokeWeb("taskOverview.progress",{id}),summary:id=>invokeWeb("taskOverview.summary",{id}),origin:(id,messageId)=>invokeWeb("taskOverview.origin",{id,messageId}),list:page=>invokeWeb("taskOverview.list",page),detail:(id,query)=>invokeWeb("taskOverview.detail",{id,...query})},media:{read:input=>invokeWeb('media.read',input),origin:input=>invokeWeb('media.origin',input),reveal:input=>invokeWeb('media.reveal',input),upload:input=>invokeWeb('media.upload',input),previewDraft:input=>invokeWeb('media.preview',input),discard:input=>invokeWeb('media.discard',input),...(desktop?{selectLocal:input=>invokeWeb('media.selectLocal',input),useLocalAnnotationImage:input=>invokeWeb('media.useLocalAnnotationImage',input)}:{})}, submit: async (input,scope,paired) => {
+        // Office validation must finish before reporting an accepted receipt.
+        if(hasOfficeNotes(input))
+          return invokeWeb('submit.office',{input,scope},undefined,undefined,paired);
+        paired?.signal.throwIfAborted();
         if(scope){
           if(phase!=='running')throw Error('service_not_ready');
           const owner=child;
           await invokeWeb('history.receipts',{requestIds:[],...scope});
           if(owner!==child||phase!=='running')throw Error('service_generation_changed');
         }
+        paired?.signal.throwIfAborted();
         return acceptInput(input);
       },
-        queue:{edit:input=>invokeWeb('queue.edit',input),cancel:input=>invokeWeb('queue.cancel',input),move:input=>invokeWeb('queue.move',input),interrupt:(input,target)=>invokeWeb('queue.interrupt',{input,target})},
+        queue:{edit:input=>invokeWeb('queue.edit',input),cancel:input=>invokeWeb('queue.cancel',input),move:input=>invokeWeb('queue.move',input),interrupt:(input,target,paired)=>invokeWeb('queue.interrupt',{input,target},undefined,undefined,paired)},
         respond: (id, input) => invokeWeb("respond", { ...input, id }),
       },
     });
@@ -233,7 +248,7 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
     finishing = true;
     clearInterval(timer); clearTimeout(readyTimer);
 
-    for (const request of webRequests.values()) { clearTimeout(request.timeout); request.reject(new Error("web_receipt_unconfirmed")); }
+    for (const request of webRequests.values()) { clearTimeout(request.timeout); request.cleanup?.(); request.reject(new Error("web_receipt_unconfirmed")); }
     webRequests.clear();
     for (const entries of ingressWaiters.values()) for (const waiter of entries) { clearTimeout(waiter.timeout); waiter.reject(Error("web_receipt_unconfirmed")); }
     ingressWaiters.clear();
@@ -331,7 +346,7 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
       else if (m.kind === "web_result") {
         refreshTimings?.received(m.id,m);
         const request = webRequests.get(m.id);
-        if (request) { clearTimeout(request.timeout); webRequests.delete(m.id); m.error ? request.reject(new Error(m.error)) : request.accept(m.value);prepareWhenDrained(); }
+        if (request) { clearTimeout(request.timeout); request.cleanup?.(); webRequests.delete(m.id); m.error ? request.reject(new Error(m.error)) : request.accept(m.value);prepareWhenDrained(); }
       }
       else if (m.kind === 'browser_request') { desktop?.onEvent?.(m); }
       else if (m.kind === "settled") { inFlight.delete(m.id); flush(); }
@@ -376,7 +391,7 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
       } else if (m.kind === "handoff") handoffThread = m.thread;
     }
     async function exited(code, exitSignal) {
-      for (const request of webRequests.values()) { clearTimeout(request.timeout); request.reject(Error(request.method==='history.state'?'service_disconnected':'web_receipt_unconfirmed')); }
+      for (const request of webRequests.values()) { clearTimeout(request.timeout); request.cleanup?.(); request.reject(Error(request.method==='history.state'?'service_disconnected':'web_receipt_unconfirmed')); }
       webRequests.clear();
       ingressSending.clear(); upgradeProbe = false;
       if (stopped || phase === "stopping") return finish();

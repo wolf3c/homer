@@ -1,3 +1,4 @@
+import {officeFormat,officeRange,type PreviewOfficeAnchor} from './preview-office.js';
 import type {DiffPosition} from './preview-diff.js';
 import type {AttachmentRef} from './media-store.js';
 
@@ -19,7 +20,7 @@ export type PreviewAnnotation={id:string;element:string;elementPath:string;comme
 // Offsets count UTF-16 code units in the renderer's versioned logical text flow.
 export type PreviewTextAnchor={format:'preview-text-v1';representation:'plain'|'markdown'|'source'|'patch';start:number;end:number;exact:string;prefix:string;suffix:string};
 type DiffAnchor=DiffPosition&{format:'preview-diff-v1';representation:'diff';oldPath?:string;newPath?:string;oldLine?:number;newLine?:number};
-export type PreviewTextAnnotation={id:string;text:string;comment:string;anchor?:PreviewTextAnchor|DiffAnchor};
+export type PreviewTextAnnotation={id:string;text:string;comment:string;anchor?:PreviewTextAnchor|DiffAnchor|PreviewOfficeAnchor};
 export type PreviewImageAnnotation={id:string;region:PreviewRegion;comment:string};
 export type WindowAXNode={role:string;name?:string;value?:string};
 type PreviewReference =
@@ -41,8 +42,32 @@ const text=(value:unknown,max=16000):string=>typeof value==='string'&&!!value.tr
 const number=(value:unknown):number=>typeof value==='number'&&Number.isFinite(value)&&value>=0?value:invalid();
 function textAnchor(value:unknown):NonNullable<PreviewTextAnnotation['anchor']>{
  const a=object(value);
+ const integer=(v:unknown)=>{const n=number(v);return Number.isSafeInteger(n)?n:invalid();};
+ if(a.format==='preview-office-v1'&&a.representation==='office'){
+  const base={format:a.format,representation:a.representation} as const;
+  if(a.office==='xlsx'){
+   const range=text(a.range,24),sheet=integer(a.sheet),sheetId=integer(a.sheetId),sheetName=text(a.sheetName,128);
+   if(!officeRange(range))return invalid();
+   return {...base,office:a.office,sheet,sheetId,sheetName,range};
+  }
+  if(a.office==='pptx'){
+   const slide=integer(a.slide);
+   if(a.object===undefined)return {...base,office:a.office,slide};
+   const o=object(a.object),id=o.id===undefined?undefined:text(o.id,256);
+   return {...base,office:a.office,slide,object:{...(id===undefined?{}:{id}),index:integer(o.index),origin:text(o.origin,24),type:text(o.type,24),renderer:text(o.renderer,32)}};
+  }
+  if(a.office==='docx'){
+   if(!Array.isArray(a.parts)||!a.parts.length||a.parts.length>64)return invalid();
+   const parts=a.parts.map(value=>{
+    const part=object(value),start=integer(part.start),end=integer(part.end);
+    if(!Array.isArray(part.path)||!part.path.length||part.path.length>16||part.path.length%3!==1||start>=end||end>1000000)return invalid();
+    return {path:part.path.map(integer),start,end};
+   });
+   return {...base,office:a.office,page:integer(a.page),parts};
+  }
+  return invalid();
+ }
  if(a.format==='preview-diff-v1'&&a.representation==='diff'){
-  const integer=(v:unknown)=>{const n=number(v);return Number.isSafeInteger(n)?n:invalid();};
   const old=a.oldLine!==undefined?{oldLine:integer(a.oldLine),oldPath:text(a.oldPath)}:{};
   const newer=a.newLine!==undefined?{newLine:integer(a.newLine),newPath:text(a.newPath)}:{};
   if(!old.oldLine&&!newer.newLine)invalid();
@@ -135,7 +160,12 @@ export function parseResourceReference(value:unknown):ResourceReference{
   if(source.kind!=='attachment'&&source.kind!=='message-file')invalid();
   if(v.annotations!==undefined){
    if(v.text!==undefined)invalid();
-   return {kind:'text',source,annotations:previewTextAnnotations(v.annotations)};
+   const annotations=previewTextAnnotations(v.annotations);
+   if(annotations.some(note=>note.anchor?.representation==='office')){
+    if(!(source.kind==='attachment'||source.kind==='message-file'&&source.sha256&&!source.resource&&!source.inlineImage)||
+       !annotations.every(note=>note.anchor?.representation==='office'&&note.anchor.office===officeFormat(source.title)))return invalid();
+   }
+   return {kind:'text',source,annotations};
   }
   return {kind:'text',source,text:text(v.text)};
  }

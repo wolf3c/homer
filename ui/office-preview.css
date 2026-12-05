@@ -1,0 +1,20 @@
+.office-preview {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 16rem;
+}
+
+.office-preview iframe {
+  flex: 1;
+  min-height: 12rem;
+  width: 100%;
+  border: 0;
+}
+
+.office-preview-notes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem;
+  padding: .35rem;
+}

@@ -7,6 +7,10 @@ const deviceName=(value:unknown)=>typeof value==='string'&&value.trim().length>0
 const expiredRetention=24*60*60*1000,maxExpired=128;
 type Device={id:string;name:string;enabled:number};
 
+export function assertMobileDeviceEnabled(db:DatabaseSync,id:string){
+ if(!db.prepare('SELECT 1 FROM mobile_devices WHERE id=? AND enabled=1').get(id))throw Error('mobile_device_denied');
+}
+
 // The stable gateway owns authorization; the Agent never receives credentials.
 export class MobileDevices {
  private db:DatabaseSync;

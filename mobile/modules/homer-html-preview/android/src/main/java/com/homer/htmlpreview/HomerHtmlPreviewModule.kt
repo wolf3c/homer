@@ -5,6 +5,7 @@ import android.net.Uri
 import android.util.Base64
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.ValueCallback
@@ -30,7 +31,9 @@ class HomerHtmlPreviewModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("HomerHtmlPreview")
     View(HtmlPreviewView::class) {
-      Events("onResource", "onError")
+      Events("onResource", "onError", "onOffice")
+      Prop("office") { view: HtmlPreviewView, value: String? -> view.office = value }
+      OnViewDidUpdateProps { view: HtmlPreviewView -> view.start() }
       AsyncFunction("complete") { view: HtmlPreviewView, id: Int, mime: String?, data: String? ->
         view.complete(id, mime, data)
       }
@@ -42,6 +45,9 @@ class HomerHtmlPreviewModule : Module() {
 class HtmlPreviewView(context: Context, appContext: AppContext) : ExpoView(context, appContext) {
   private val onResource by EventDispatcher<Map<String, Any>>()
   private val onError by EventDispatcher<Unit>()
+  private val onOffice by EventDispatcher<Map<String, String>>()
+  var office: String? = null
+  private var started = false
   private val host = "${UUID.randomUUID()}.homer-preview.invalid"
   private val prefix = "/content/"
   private val document = "https://$host${prefix}index.html"
@@ -74,17 +80,23 @@ class HtmlPreviewView(context: Context, appContext: AppContext) : ExpoView(conte
         return true
       }
 
+      override fun onPageFinished(view: WebView, url: String) {
+        val config = office ?: return
+        if (!closed && url == document) view.evaluateJavascript("window.homerOfficeNative($config)", null)
+      }
+
       override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean = true
 
       override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
         val url = request.url
         if (closed || (url.scheme != "https" && url.scheme != "http")) return denied()
-        if (url.host != host) return if (request.isForMainFrame || url.host?.endsWith(".homer-preview.invalid") == true) denied() else null
+        if (url.host != host) return if (office != null || request.isForMainFrame || url.host?.endsWith(".homer-preview.invalid") == true) denied() else null
         val path = url.encodedPath ?: return denied()
         val main = request.isForMainFrame
         if (request.method != "GET" || url.port != -1 || url.scheme != "https" ||
           !path.startsWith(prefix) || (main && url.toString() != document)) return denied()
         val resource = path.removePrefix(prefix)
+        if (office != null && resource != "original") return officeAsset(resource)
         if (!main && (resource.isEmpty() || resource.length > 16000)) return denied()
         val acquired = try { slots.tryAcquire(25, TimeUnit.SECONDS) } catch (_: InterruptedException) { false }
         if (!acquired) return denied()
@@ -107,8 +119,37 @@ class HtmlPreviewView(context: Context, appContext: AppContext) : ExpoView(conte
       }
     }
     addView(browser, ViewGroup.LayoutParams(-1, -1))
+    post { start() }
+  }
+
+  fun start() {
+    if (started || closed) return
+    started = true
+    if (office != null) browser.addJavascriptInterface(object {
+      @JavascriptInterface fun postMessage(message: String) {
+        if (message.length <= 24000) post { if (!closed) onOffice(mapOf("message" to message)) }
+      }
+    }, "HomerOffice")
     browser.loadUrl(document)
   }
+
+  private fun officeAsset(resource: String): WebResourceResponse {
+    if (!resource.matches(Regex("""(?:index\.html|entry\.js|NOTICES\.txt|vendor/(?:assets/)?[\w.-]+)"""))) return denied()
+    val type = when (resource.substringAfterLast('.')) {
+      "html" -> "text/html"
+      "mjs", "js" -> "text/javascript"
+      "wasm" -> "application/wasm"
+      "txt" -> "text/plain"
+      else -> return denied()
+    }
+    return try {
+      WebResourceResponse(type, if (type == "application/wasm") null else "UTF-8", 200, "OK",
+        mapOf("Content-Security-Policy" to officePolicy, "X-Content-Type-Options" to "nosniff",
+          "Permissions-Policy" to "camera=(), microphone=(), geolocation=()"), context.assets.open("homer-office/$resource"))
+    } catch (_: java.io.IOException) { denied() }
+  }
+
+  private val officePolicy = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self' blob: data:; style-src 'unsafe-inline'; img-src blob: data:; font-src blob: data:; base-uri 'none'; form-action 'none'; frame-src 'none'; object-src 'none'"
 
   fun complete(id: Int, mime: String?, encoded: String?) {
     val reply = pending[id] ?: return
@@ -122,7 +163,7 @@ class HtmlPreviewView(context: Context, appContext: AppContext) : ExpoView(conte
       return
     }
     reply.complete(WebResourceResponse(type, if (type.startsWith("text/")) "UTF-8" else null, 200, "OK", mapOf(
-      "Content-Security-Policy" to "default-src https: http: data: blob:; script-src 'unsafe-inline' 'unsafe-eval' https: http: data: blob:; style-src 'unsafe-inline' https: http:; connect-src http: https: ws: wss:; base-uri 'none'; form-action 'none'; frame-src 'none'; object-src 'none'; worker-src 'none'; sandbox allow-scripts allow-same-origin",
+      "Content-Security-Policy" to (if (office != null) officePolicy else "default-src https: http: data: blob:; script-src 'unsafe-inline' 'unsafe-eval' https: http: data: blob:; style-src 'unsafe-inline' https: http:; connect-src http: https: ws: wss:; base-uri 'none'; form-action 'none'; frame-src 'none'; object-src 'none'; worker-src 'none'; sandbox allow-scripts allow-same-origin"),
       "Permissions-Policy" to "camera=(), microphone=(), geolocation=()",
       "Cache-Control" to "no-store",
       "X-Content-Type-Options" to "nosniff",
@@ -138,6 +179,7 @@ class HtmlPreviewView(context: Context, appContext: AppContext) : ExpoView(conte
     pending.values.forEach { it.complete(null) }
     if (stopLoading) browser.stopLoading()
     removeView(browser)
+    browser.removeJavascriptInterface("HomerOffice")
     browser.destroy()
   }
 }

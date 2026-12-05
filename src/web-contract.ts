@@ -87,7 +87,7 @@ export type WebState = {
   modelFailure?:{messageId:string;code:'engine_quota_insufficient'|'engine_rate_limited'|'engine_authentication_failed'|'engine_account_status_unconfirmed'|'engine_model_unavailable'|'engine_model_catalog_unconfirmed'|'main_turn_failed';source?:'codex'|'website'};
   processNodes?: import('./main-process.js').ProcessNode[];
   composerSkillContext?:string;
-  features?:{composerSkills?:1;messageFavorites?:1;pairedFile?:1;pairedHtml?:1;pairedTransfer?:1;draftUpload?:boolean;taskOverview?:boolean;taskRecentOrder?:1;taskConversation?:1;taskArchive?:1|2;taskReference?:1;scheduleReference?:1;workerExecution?:1;workerEventCards?:1;queueDispatch?:1;queueSources?:1;nativeQuestionAnswers?:1;previewReferences?:1;previewReferenceCollections?:1|2};
+  features?:{composerSkills?:1;messageFavorites?:1;pairedFile?:1;pairedHtml?:1;pairedOffice?:1;pairedTransfer?:1;draftUpload?:boolean;taskOverview?:boolean;taskRecentOrder?:1;taskConversation?:1;taskArchive?:1|2;taskReference?:1;scheduleReference?:1;workerExecution?:1;workerEventCards?:1;queueDispatch?:1;queueSources?:1;nativeQuestionAnswers?:1;previewReferences?:1;previewReferenceCollections?:1|2};
   runningTaskIds?:string[];
   threadId: string; messages: import('./conversation-projection.js').DisplayMessage[]; isRunning: boolean; activeMessageId: string | null;
   queue?: (QueuedInput & Partial<import('./conversation-projection.js').DisplayQueueInput>)[];generation?:MainGeneration|null;
@@ -98,6 +98,7 @@ export type WebState = {
 export type MessageFileBytes={filename:string;mime:string;bytes:Buffer;sourceLine?:string;sha256?:string};
 export type PairedFileBytes=AttachmentBytes&{identity:'fixed'|'current';sourceLine?:string};
 export type AttachmentBytes={filename:string;mime:string;data:string;sha256?:string;hasOriginal?:boolean};
+export type WebPairedRequest={signal:AbortSignal;deviceId:string};
 export type WebBridge = {
   composerSkills?(input:WebSendScope&{id?:string}):Promise<unknown>;
   openPreview?(input:unknown):Promise<unknown>;
@@ -126,13 +127,13 @@ export type WebBridge = {
   onStateChange?(listener:()=>void):()=>void;
   taskOverview?: {archiveRequest?(input:TaskArchiveRequest):Promise<TaskArchiveRequestReceipt>;archive?(input:TaskArchiveRequest):Promise<TaskArchiveResult>;execution?(selector:import('./worker-execution.js').ExecutionSelector,before?:string):Promise<import('./worker-execution.js').WorkerExecutionPage>;call?(selector:import('./worker-execution.js').ExecutionSelector,callKey:string):Promise<import('./worker-execution.js').WorkerCallDetail>;progress?(id:string):Promise<import('./task-status.js').TaskProgress>;list(page?:import('./task-overview.js').OverviewPage):Promise<import('./task-overview.js').TaskOverview>;detail(id:string,query?:import('./task-overview.js').WorkerConversationQuery):Promise<import('./task-overview.js').TaskDetail>;summary?(id:string):Promise<import('./task-overview.js').TaskDetail>;origin?(id:string,messageId:string):Promise<ArtifactOrigin>};
   media?:{read(input:MessageAttachment&{preview?:'voice';resource?:string;includeOriginal?:boolean}):Promise<AttachmentBytes>;origin?(input:MessageAttachment&{includeOriginal?:boolean}):Promise<ArtifactOrigin>;reveal?(input:MessageAttachment):Promise<{target:'source'|'snapshot';device:'homer-host'}>;upload?(input:import('./web-upload.js').WebUpload):Promise<import('./media-store.js').MediaView>;discard?(input:unknown):Promise<unknown>;selectLocal?(input:unknown):Promise<import('./media-store.js').MediaView[]>;useLocalAnnotationImage?(input:unknown):Promise<import('./media-store.js').MediaView>;previewDraft?(input:unknown,desktop?:boolean):Promise<{mime:string;data:string}>;checkDraft?(input:unknown):Promise<{available:boolean}>};
-  mainControl?(input:MainControlRequest):Promise<unknown>;
-  submit(input: ConversationInput,scope?:WebSendScope): Promise<unknown>;
+  mainControl?(input:MainControlRequest,paired?:WebPairedRequest):Promise<unknown>;
+  submit(input: ConversationInput,scope?:WebSendScope,paired?:WebPairedRequest): Promise<unknown>;
   queue?:{
     edit(input:QueueChange&{input:ConversationInput}):Promise<unknown>;
     cancel(input:QueueChange):Promise<unknown>;
     move?(input:QueueMove):Promise<unknown>;
-    interrupt(input:ConversationInput,target:{messageId:string;generationId:string}):Promise<unknown>;
+    interrupt(input:ConversationInput,target:{messageId:string;generationId:string},paired?:WebPairedRequest):Promise<unknown>;
   };
   respondElicitation?(id:string, input:import('./mcp-elicitation.js').McpElicitationInput): unknown;
   respond(id: string, input: Pick<ConversationInput,'requestId'|'text'|'questionAnswers'>|{requestId:string;optionId:string}): Promise<unknown>;

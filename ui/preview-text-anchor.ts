@@ -106,6 +106,7 @@ export function capturePreviewNote(root:HTMLElement,range:Range,files:DiffFiles)
 export function restorePreviewNote(container:Element,note:PreviewTextAnnotation,findUnique:boolean,preparedFlows:Map<Element,ReturnType<typeof previewTextFlow>>){
  const {anchor}=note;
  if(!anchor)return;
+ if(anchor.representation==='office')return;
  if(anchor.representation==='diff'){
   const line=(index:number)=>container.querySelector(`[data-preview-diff-file="${anchor.file}"] [data-preview-diff-row="${anchor.hunk}:${index}"]`);
   const first=line(anchor.firstLine),last=line(anchor.lastLine);

@@ -110,7 +110,8 @@ export function ResourceReferenceBlock({reference,children,hideScreenshotDetails
    {screenshot&&!hideScreenshotDetails&&reference.ax&&<WindowAXExcerpt ax={reference.ax}/>}
   </>;
  }
- const canOpen=source.kind==='attachment'||desktop&&source.kind==='message-file';
+ const office=reference.annotations?.[0]?.anchor?.representation==='office';
+ const canOpen=source.kind==='attachment'||source.kind==='message-file'&&(desktop||office&&!!browser.pairedOfficeReadEpoch);
  return <AnnotationCard title={title||'文件批注'} icon={<FileTextIcon size={15} aria-hidden/>}
   open={canOpen?trigger=>open(trigger):undefined} previewTarget={target}
   top={!canOpen&&source.kind==='message-file'?<div className="annotation-source-hint">原文件可在桌面打开。</div>:undefined}

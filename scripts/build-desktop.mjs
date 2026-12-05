@@ -54,7 +54,7 @@ const run=(bin,args,cwd=stage)=>execFileSync(bin,args,{cwd,stdio:'inherit',env:{
 for(const directory of ['build-home','build-tmp','payload','shell'])mkdirSync(join(scratch,directory),{recursive:true});
 run(process.execPath,[join(modules,'typescript/bin/tsc'),'-p',join(stage,'tsconfig.json')]);
 run(process.execPath,[join(modules,'typescript/bin/tsc'),'--noEmit','-p',join(stage,'ui/tsconfig.json')]);
-cpSync(join(stage,'src/media-documents.py'),join(stage,'dist/media-documents.py'));
+run(process.execPath,[join(stage,'scripts/copy-media-readers.mjs')]);
 run(process.execPath,[join(stage,'scripts/build-preview-annotation.mjs')]);
 const uiHash=digest(sources.filter(x=>x.path.replaceAll('\\','/').startsWith('ui/')||x.path.replaceAll('\\','/').startsWith('assets/branding/')));
 run(process.execPath,[join(modules,'vite/bin/vite.js'),'build','--configLoader','runner','--base',`/ui/${uiHash}/`,'--config',join(stage,'ui/vite.config.ts')],join(stage,'ui'));
@@ -101,6 +101,7 @@ if(dependencies.cua){
 }
 for(const [source,name]of [[join(dependencies.node,'LICENSE'),'Node-LICENSE'],[join(scratch,'codex-LICENSE'),'Codex-LICENSE'],[join(scratch,'codex-NOTICE'),'Codex-NOTICE']])cpSync(source,join(payload,'licenses',name));
 cpSync(join(modules,'electron/LICENSE'),join(payload,'licenses/Electron-LICENSE'));
+cpSync(join(stage,'dist/office-preview/NOTICES.txt'),join(payload,'licenses/Office-Preview-NOTICES.txt'));
 cpSync(join(modules,'electron/dist/LICENSES.chromium.html'),join(payload,'licenses/Chromium-LICENSES.html'));
 if(windows){
  cpSync(join(stage,'packaging/windows/image-decoder.mjs'),join(payload,'homer-image-decoder.mjs'));
@@ -127,7 +128,7 @@ const metadata={account,arch,minimumMacOS,powerWake:1,...(windows?{platform:'win
 cpSync(join(stage,'packaging/electron/main.mjs'),join(shell,'main.mjs'));
 cpSync(join(stage,'packaging/electron/preload.cjs'),join(shell,'preload.cjs'));
 cpSync(join(stage,'packaging/electron/capture-panel-preload.cjs'),join(shell,'capture-panel-preload.cjs'));
-for(const name of ['preview-pages.mjs','preview-automation.mjs','preview-content-preload.cjs'])cpSync(join(stage,'packaging/electron',name),join(shell,name));
+for(const name of ['preview-pages.mjs','office-preview.mjs','preview-automation.mjs','preview-content-preload.cjs'])cpSync(join(stage,'packaging/electron',name),join(shell,name));
 writeFileSync(join(shell,'package.json'),JSON.stringify({dependencies:{'electron-updater':product.devDependencies['electron-updater'],...(windows?{'js-yaml':product.devDependencies['js-yaml']}:{})},name:'homer-desktop',author:'Homer',version:product.version,private:true,type:'module',main:'main.mjs',devDependencies:{electron}})+'\n');
 const {createDesktopIcon}=await import(pathToFileURL(join(stage,'scripts/desktop-icon.mjs')).href);
 const icon=windows?undefined:createDesktopIcon({source:join(stage,'assets/branding/odysseus-20261030/homer-odysseus-1024.png'),directory:join(scratch,'icons'),run});

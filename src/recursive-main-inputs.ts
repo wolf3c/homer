@@ -24,6 +24,7 @@ type InputPayload = {
   source: string;
   inputHash: string;
   inputRevision: number;
+  pairedOffice?:true;
   queueOrder?: number;
   interrupt?: InterruptTarget;
   interruptState?: 'requested' | 'confirmed' | 'failed' | 'uncertain';
@@ -71,6 +72,7 @@ export type QueuedInput = {
   seq: number;
   revision: number;
   inputRevision: number;
+  pairedOffice?:true;
   input: ConversationInput;
   replyId: string;
   state: 'queued' | 'processing' | 'completed' | 'failed' | 'interrupted' | 'cancelled' | 'uncertain';
@@ -163,7 +165,7 @@ export class MainInputs {
     if (!message) throw Error('queue_input_missing');
     const details = JSON.parse(row.detailsJson ?? '{}');
     const input = conversationInput({ requestId: p.requestId, text: message.text,skills:message.skills,taskReference:message.taskReference,scheduleReference:message.scheduleReference,...(message.attachments?{attachments:message.attachments}:{}),...(message.resourceReference?{resourceReference:message.resourceReference}:{}),...(message.resourceReferences?{resourceReferences:message.resourceReferences}:{}), ...(message.quotes ? { quotes: message.quotes } : message.quote ? { quote: message.quote } : {}), ...(details.interactionId ? { interactionId: details.interactionId } : {}) });
-    return { origin:'user',messageId: row.id, seq: row.seq, revision: row.revision, inputRevision: p.inputRevision, input, replyId: row.replyId, source: p.source,editable:this.rowEditable(row),...(row.receiptState==='pending'?{preparation:this.preparation(input,p.source)}:{}), state: p.terminal ?? (row.receiptState === 'pending' ? 'queued' : ['offered', 'received'].includes(row.receiptState) ? 'processing' : row.receiptState === 'uncertain' ? 'uncertain' : 'failed'), ...(row.offeredTurnId ? { generationId: row.offeredTurnId } : {}), ...(p.interruptState ? { interruptState: p.interruptState, interruptTarget: p.interrupt } : {}) };
+    return { origin:'user',messageId: row.id, seq: row.seq, revision: row.revision, inputRevision: p.inputRevision, input, replyId: row.replyId, source: p.source,...(p.pairedOffice?{pairedOffice:true as const}:{}),editable:this.rowEditable(row),...(row.receiptState==='pending'?{preparation:this.preparation(input,p.source)}:{}), state: p.terminal ?? (row.receiptState === 'pending' ? 'queued' : ['offered', 'received'].includes(row.receiptState) ? 'processing' : row.receiptState === 'uncertain' ? 'uncertain' : 'failed'), ...(row.offeredTurnId ? { generationId: row.offeredTurnId } : {}), ...(p.interruptState ? { interruptState: p.interruptState, interruptTarget: p.interrupt } : {}) };
   }
   list(): QueuedInput[] {
     const rows=this.db.prepare(inputRows+" WHERE m.kind='user_input' AND m.recipientAgentId=? ORDER BY m.seq").all(this.agent) as Row[];
@@ -366,7 +368,7 @@ export class MainInputs {
         if (receipt.fresh) {
           this.admit(Buffer.byteLength(input.text));
           const key = 'op-' + randomUUID(), messageId = 'message-' + randomUUID();
-          const payload: InputPayload = { requestId: input.requestId, source: acceptance?.source ?? 'local', inputHash: inputHash(input), inputRevision: 1, ...(interrupt ? { interrupt, interruptState: 'requested' } : {}) };
+          const payload: InputPayload = { requestId: input.requestId, source: acceptance?.source ?? 'local', inputHash: inputHash(input), inputRevision: 1, ...(acceptance?.pairedOffice?{pairedOffice:true as const}:{}), ...(interrupt ? { interrupt, interruptState: 'requested' } : {}) };
           this.db.prepare("INSERT INTO operations(id,actorAgentId,scopeId,operationId,kind,payloadHash,state,detailsJson,responseJson,revision) VALUES(?,?,?,?,?,?,'confirmed',?,?,0)").run(key, 'user:' + this.agent, input.requestId, 'accept', 'user_accept', inputHash(input), JSON.stringify(input.interactionId ? { interactionId: input.interactionId,...(acceptance?.optionId?{optionId:acceptance.optionId}:{}) } : {}), JSON.stringify({ messageId, replyId: receipt.replyId }));
           this.db.prepare("INSERT INTO agent_messages(id,senderAgentId,recipientAgentId,kind,operationKey,payloadJson) VALUES(?,?,?,'user_input',?,?)").run(messageId, 'user:' + this.agent, this.agent, key, JSON.stringify(payload));
           this.db.prepare("INSERT INTO agent_receipts(messageId,recipientAgentId,state) VALUES(?,?,'pending')").run(messageId, this.agent);

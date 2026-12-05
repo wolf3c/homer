@@ -1,3 +1,5 @@
+import {MobileDevices} from '../src/mobile-devices.js';
+import {officeWorkbook} from './fixtures/office-workbook.js';
 import {sourceMessageText} from '../src/message-quote.js';
 import {openTaskWorker} from './fixtures/open-task-worker.js';
 import {readTestConversation} from './fixtures/read-test-conversation.js';
@@ -749,6 +751,86 @@ test('schedule read uses host authority and current epoch without a live model; 
   assert.equal((await query({readEpoch:'stale',view:'list'})).body.error,'history_epoch_changed');
   assert.equal((await query({readEpoch:epoch,view:'list',owner:'other'})).body.error,'schedule_query_invalid');
  }finally{await web?.close();await f.app.close();}
+});
+
+test('Office intake rechecks the original after background verification and retains accepted notes on source change',async()=>{
+ const f=fixture(),threadId='synthetic-main',token='a'.repeat(64);
+ const filename='current.xlsx',path=join(realpathSync.native(f.base),'workspace',filename),destination=pathToFileURL(path).href;
+ const bytes=officeWorkbook(),changed=officeWorkbook(901);
+ const source={kind:'message-file' as const,title:filename,messageId:'office-source',destination,sha256:createHash('sha256').update(bytes).digest('hex')};
+ const note={id:'office-note',text:'B2 = 900',comment:'Review Office values',anchor:{
+  format:'preview-office-v1',representation:'office',office:'xlsx',sheet:1,sheetId:7,sheetName:'Second',range:'B2:B3',
+ }} satisfies PreviewTextAnnotation;
+ const input=conversationInput({requestId:'office-accept',text:'Review this spreadsheet',resourceReferences:[{kind:'text',source,annotations:[note]}]});
+ let server:Awaited<ReturnType<typeof createWebServer>>|undefined,devices:MobileDevices|undefined;
+ try{
+  await f.app.start();
+  writeFileSync(path,bytes);
+  f.app.history.record(source.messageId,threadId,`[Current spreadsheet](${destination})`);
+  const unfinished={...source,messageId:'office-unfinished'};
+  f.app.history.record(unfinished.messageId,threadId,`[Working spreadsheet](${destination})`,'processing');
+  assert.equal(f.app.readMessageFile({threadId,...unfinished}).sha256,source.sha256);
+  const chat=createWebChat(homerWebBridge(f.app));
+  const device=new AbortController();
+  devices=new MobileDevices(join(f.app.config.runtime,'homer.sqlite'));
+  const invite=devices.invite('https://example.test').url.split('#')[1];
+  const {credential}=devices.pair(invite);
+  const deviceId=devices.state().pending!.id;
+  devices.approve(deviceId);
+  assert.equal(devices.authorize(credential),deviceId);
+  const pairedContext={deviceId,signal:device.signal};
+  const unfinishedReference={kind:'text',source:unfinished,annotations:[note]};
+  await assert.rejects(chat('messages.submit',{...input,requestId:'office-unfinished-read',
+    resourceReferences:[unfinishedReference]},pairedContext),/message_file_scope_denied/);
+  const interrupted=chat('messages.submit',{...input,requestId:'office-pair-race'},pairedContext);
+  device.abort(Error('mobile_device_denied'));
+  await assert.rejects(interrupted,/mobile_device_denied/);
+  assert.equal(f.app.history.inputs(threadId,['office-pair-race']).size,0);
+  assert.equal(f.app.inputs.byRequestIds(['office-pair-race']).length,0);
+  const session={deviceId,signal:new AbortController().signal};
+  const revokedDuringParse=chat('messages.submit',{...input,requestId:'office-device-revoked'},session);
+  devices.update(deviceId,{enabled:false});
+  await assert.rejects(revokedDuringParse,/mobile_device_denied/);
+  assert.equal(session.signal.aborted,false);
+  assert.equal(f.app.history.inputs(threadId,['office-device-revoked']).size,0);
+  assert.equal(f.app.inputs.byRequestIds(['office-device-revoked']).length,0);
+  assert.equal(f.inputs.length,0);
+  devices.update(deviceId,{enabled:true});
+  server=await createWebServer({bridge:homerWebBridge(f.app),port:0,desktopAccessToken:token});
+  const read=f.app.readMessageFile({threadId,...source});
+  assert.equal(read.sha256,source.sha256);
+  assert.match(read.mime,/spreadsheetml/);
+  const fixed=(await f.attach('office-fixed',[{filename:'fixed.xlsx',content:bytes}]))[0]!;
+  const paired=f.app.readPairedFile({messageId:fixed.messageId,assetId:fixed.assetId,revision:fixed.revision});
+  assert.equal(paired.mime,read.mime);
+  assert.equal(paired.sha256,fixed.sha256);
+  await assert.rejects(async()=>f.app.submitPreviewMessage({...input,requestId:'office-race'},undefined,
+    ()=>writeFileSync(path,changed)),/preview_source_mismatch/);
+  await assert.rejects(async()=>f.app.submitPreviewMessage({...input,requestId:'office-replaced'}),/preview_source_mismatch/);
+  writeFileSync(path,bytes);
+  const hold=f.app.message('stream','office-hold');
+  const driver=f.engines.find(engine=>!engine.worker)!;
+  await until(()=>!!driver.pending);
+  const accept=()=>fetch(server!.url+'/api/messages',{method:'POST',
+    headers:{origin:server!.url,'X-Homer-Desktop-Access':token,'Content-Type':'application/json'},body:JSON.stringify(input)});
+  const response=await accept();
+  assert.equal(response.status,202);
+  assert.equal((await response.json()).fresh,true);
+  const pairedRequest='office-paired-accepted';
+  await chat('messages.submit',{...input,requestId:pairedRequest},session);
+  assert.equal(f.app.inputs.byRequestIds([pairedRequest])[0]?.pairedOffice,true);
+  writeFileSync(path,changed);
+  assert.equal((await (await accept()).json()).fresh,false);
+  driver.pending!({status:'completed',text:'Released'});
+  await hold;
+  await f.app.idle();
+  assert.match(f.inputs.at(-1)!,/文件已换版/);
+  assert.match(f.inputs.at(-1)!,/B2 = 900/);
+  assert.match(f.inputs.at(-1)!,/Review Office values/);
+  assert.deepEqual(f.app.history.list(threadId).find(message=>message.requestId===input.requestId)?.resourceReferences,input.resourceReferences);
+  f.app.history.revokeMessage(threadId,source.messageId);
+  await assert.rejects(async()=>f.app.submitPreviewMessage({...input,requestId:'office-revoked'}),/message_file_scope_denied/);
+ }finally{devices?.close();await server?.close();await f.app.close();}
 });
 
 test('patch annotations bind the authorized bytes, verify both views, and survive source changes after acceptance',async()=>{

@@ -10,5 +10,6 @@ Pod::Spec.new do |s|
   s.swift_version = '5.9'
   s.static_framework = true
   s.dependency 'ExpoModulesCore'
+  s.resources = 'HomerOffice.bundle'
   s.source_files = '**/*.swift'
 end

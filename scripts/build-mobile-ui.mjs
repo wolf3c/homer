@@ -8,6 +8,11 @@ import {fileURLToPath} from 'node:url';
 export async function buildMobileUi(output='mobile/.generated'){
  await import('./build-preview-annotation.mjs');
  const root=fileURLToPath(new URL('../',import.meta.url)),out=resolve(root,output);
+ if(out===resolve(root,'mobile/.generated')){
+  const {buildOfficePreview}=await import('./build-office-preview.mjs');
+  const modulePath=resolve(root,'mobile/modules/homer-html-preview');
+  await buildOfficePreview(resolve(modulePath,'android/src/main/assets/homer-office'),resolve(modulePath,'ios/HomerOffice.bundle/index.html'));
+ }
  await build({root:resolve(root,'ui'),configFile:resolve(root,'ui/vite.config.ts'),configLoader:'runner',logLevel:'warn',
   plugins:[{name:'mobile-without-live-debugger',transformIndexHtml:{order:'pre',handler:html=>html.replace(/<!-- impeccable-live-start -->[\s\S]*?<!-- impeccable-live-end -->/g,'')}},viteSingleFile()],base:'./',build:{outDir:out,emptyOutDir:true,assetsInlineLimit:Number.MAX_SAFE_INTEGER}});
  let html=readFileSync(resolve(out,'index.html'),'utf8');
