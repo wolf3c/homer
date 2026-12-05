@@ -53,8 +53,9 @@ export type WebSendScope={threadId:string;readEpoch:string};
 export type MainControlRequest=WebSendScope&({action:'pause';processId:string;turnId?:string}|{action:'resume';pauseId:string;input?:ConversationInput});
 export type MainPause={id:string;phase:'stopping'|'paused'|'blocked'};
 export type FavoriteCursor={position:number;role:'user'|'assistant';messageId:string};
+export type FavoritePageQuery={after?:FavoriteCursor;before?:FavoriteCursor|null};
 export type FavoriteStatus=Record<string,boolean>;
-export type FavoritePage={items:{messageId:string;message?:WebState['messages'][number]}[];artifacts:WebArtifact[];after:FavoriteCursor|null};
+export type FavoritePage={items:{messageId:string;message?:WebState['messages'][number]}[];artifacts:WebArtifact[];after:FavoriteCursor|null;before?:FavoriteCursor|null};
 export type ActiveReadVersion={threadId:string;readEpoch:string;revision:number};
 export type ActiveReadResult<T>=ActiveReadVersion&{items:T[];after:number|null};
 type QueueUser=import('./web-history.js').ConversationMessage&{media?:import('./media-store.js').MediaView[]};
@@ -108,7 +109,7 @@ export type WebBridge = {
   messageFileInfo?(input:unknown,operation:import('./browser-preview.js').MessageFileOperation):Promise<unknown>;
   favorites?:{
     status(input:WebSendScope&{ids:string[]}):Promise<FavoriteStatus>;
-    page(input:WebSendScope&{after?:FavoriteCursor}):Promise<FavoritePage>;
+    page(input:WebSendScope&FavoritePageQuery):Promise<FavoritePage>;
     set(input:WebSendScope&{messageId:string;favorite:boolean}):Promise<{favorite:boolean}>;
   };
   schedules?(input:import('./schedule-display.js').ScheduleReadRequest):Promise<import('./schedule-display.js').ScheduleReadResult>;

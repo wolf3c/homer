@@ -22,8 +22,9 @@ export function createWebChat(bridge:WebBridge){
    if(op==='favorites.status'&&Array.isArray(input.ids)&&input.ids.length<=80&&input.ids.every(id))
      return boundedRead(()=>bridge.favorites!.status(input));
    if(op==='favorites.page'){
-     const a=input.after;
-     if(a===undefined||a&&Number.isSafeInteger(a.position)&&a.position>=1&&['user','assistant'].includes(a.role)&&id(a.messageId))
+     const {after,before}=input;
+     const cursor=(value:typeof after)=>value&&Number.isSafeInteger(value.position)&&value.position>=1&&['user','assistant'].includes(value.role)&&id(value.messageId);
+     if(before===undefined?(after===undefined||cursor(after)):(after===undefined&&(before===null||cursor(before))))
        return boundedRead(()=>bridge.favorites!.page(input));
    }
    if(op==='favorites.set'&&id(input.messageId)&&typeof input.favorite==='boolean')return bridge.favorites.set(input);

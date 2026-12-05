@@ -1,6 +1,6 @@
 import {Bookmark} from 'lucide-react';
 import {createContext,useContext,useEffect,useLayoutEffect,useRef,useState,type ReactNode} from 'react';
-import type {FavoriteCursor,FavoritePage,FavoriteStatus,WebSendScope,WebState} from '../src/web-contract';
+import type {FavoritePage,FavoritePageQuery,FavoriteStatus,WebSendScope,WebState} from '../src/web-contract';
 import {connectionFetch,mobileView} from './web-connection-client';
 import {mobileEvents} from './mobile-connection';
 import './message-favorites.css';
@@ -115,17 +115,22 @@ export function useFavoritePage(){
   const owner={key,pending:false};active.current=owner;
   return ()=>{if(active.current===owner)active.current={key:'',pending:false};};
  },[key]);
- async function load(after?:FavoriteCursor){
+ async function load(query:FavoritePageQuery={before:null},beforeCommit?:()=>void){
   const owner=active.current;
   if(!scope||!favorites?.connected||owner.key!==key||owner.pending)return;
   owner.pending=true;
   setBusy(true);
   try{
-   const page=await request<FavoritePage>('page',{...scope,...(after?{after}:{})});
+   const page=await request<FavoritePage>('page',{...scope,...query});
    if(active.current!==owner)return;
-   setState(previous=>({key,page:after&&previous?.key===key&&previous.page
-    ?{...page,items:[...previous.page.items,...page.items],artifacts:[...previous.page.artifacts,...page.artifacts]}
-    :page}));
+   beforeCommit?.();
+   setState(previous=>{
+    const current=previous?.key===key?previous.page:undefined;
+    if(!current||!query.before&&!query.after)return {key,page};
+    return {key,page:{...page,
+     items:query.before?[...page.items,...current.items]:[...current.items,...page.items],
+     artifacts:[...current.artifacts,...page.artifacts]}};
+   });
   }catch{
    if(active.current===owner)setState(previous=>({key,error:true,page:previous?.key===key?previous.page:undefined}));
   }finally{

@@ -681,14 +681,17 @@ export function homerWebBridge(app: Homer,{draftUpload=true}:{draftUpload?:boole
     favorites:{
       status:async input=>favoriteStatus(favoriteScope(input),input.ids),
       page:async input=>{
-        const threadId=favoriteScope(input),rows=pageReader().favoriteCandidates(threadId,{after:input.after});
-        const candidates=rows.slice(0,40),last=candidates.at(-1);
+        const threadId=favoriteScope(input),rows=pageReader().favoriteCandidates(threadId,{after:input.after,before:input.before});
+        const candidates=rows.slice(0,40),edge=candidates.at(-1),backwards=input.before!==undefined;
+        const cursor=rows.length>40&&edge?{position:edge.position,role:edge.role,messageId:edge.messageId}:null;
+        if(backwards)candidates.reverse();
         const visible=favoriteMessages(threadId,candidates),messages=mainMessages(visible.flatMap(row=>row.message?[row.message]:[]),threadId);
         const byId=new Map(messages.map(message=>[message.id,withMedia(message)]));
         return {
           items:visible.map(({messageId})=>({messageId,...(byId.has(messageId)?{message:byId.get(messageId)!}:{})})),
           artifacts:files(messages),
-          after:rows.length>40&&last?{position:last.position,role:last.role,messageId:last.messageId}:null,
+          after:backwards?null:cursor,
+          ...(backwards?{before:cursor}:{}),
         };
       },
       set:async input=>{

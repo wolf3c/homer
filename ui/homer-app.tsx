@@ -2104,9 +2104,58 @@ function useMessageOrigin(view:React.RefObject<HTMLDivElement|null>,original:Tas
  return {status,actions:{open,pendingId:status?.pendingId}};
 }
 
+type FavoriteScrollPosition='bottom'|{row:HTMLElement;offset:number};
+
 function FavoriteReader({original,openFile,openLink}:{original:TaskReaderProps['original'];openFile:TaskReaderProps['openFile'];openLink:TaskReaderProps['openLink']}){
  const {page,error,busy,connected,notice,load}=useFavoritePage();
  const view=useRef<HTMLDivElement>(null),origin=useMessageOrigin(view,original);
+ const pendingScroll=useRef<FavoriteScrollPosition|null>('bottom');
+ const scrollAnchor=useRef<{position:FavoriteScrollPosition;scrollTop:number}|null>(null);
+ const placeScroll=useCallback((viewport:HTMLDivElement,position:FavoriteScrollPosition)=>{
+  if(position==='bottom')viewport.scrollTop=viewport.scrollHeight;
+  else if(viewport.contains(position.row))
+   viewport.scrollTop+=position.row.getBoundingClientRect().top-viewport.getBoundingClientRect().top-position.offset;
+  else{scrollAnchor.current=null;return;}
+  scrollAnchor.current={position,scrollTop:viewport.scrollTop};
+ },[]);
+ const loaded=!!page;
+ useLayoutEffect(()=>{
+  if(!loaded){
+   pendingScroll.current='bottom';
+   scrollAnchor.current=null;
+   return;
+  }
+  const viewport=view.current,content=viewport?.querySelector('.messages');
+  if(!viewport||!content)return;
+  const observer=new ResizeObserver(()=>{
+   const anchor=scrollAnchor.current;
+   if(!anchor)return;
+   // Keep the last placement through late layout changes until the reader scrolls.
+   const previous=Math.min(anchor.scrollTop,viewport.scrollHeight-viewport.clientHeight);
+   if(Math.abs(viewport.scrollTop-previous)>1)scrollAnchor.current=null;
+   else placeScroll(viewport,anchor.position);
+  });
+  observer.observe(content);
+  observer.observe(viewport);
+  return ()=>observer.disconnect();
+ },[loaded,placeScroll]);
+ const restoreScroll=useCallback(()=>{
+  const viewport=view.current,position=pendingScroll.current;
+  if(!viewport||!position)return;
+  pendingScroll.current=null;
+  placeScroll(viewport,position);
+ },[placeScroll]);
+ function loadEarlier(){
+  const before=page?.before;
+  if(!before)return;
+  void load({before},()=>{
+   const viewport=view.current,row=viewport?.querySelector<HTMLElement>('[data-conversation-message],.favorite-revoked');
+   if(!viewport||!row)return;
+   scrollAnchor.current=null;
+   pendingScroll.current={row,offset:row.getBoundingClientRect().top-viewport.getBoundingClientRect().top};
+   if(document.activeElement?.matches('.favorite-more')&&viewport.contains(document.activeElement))viewport.focus({preventScroll:true});
+  });
+ }
  const messages=useMemo(()=>page?.items.flatMap(item=>item.message?[item.message]:[])??[],[page]);
  const messageMap=useMemo(()=>new Map(messages.map(message=>[message.id,message])),[messages]);
  const status=useMemo(()=>Object.fromEntries(messages.map(message=>[message.id,true])),[messages]);
@@ -2125,11 +2174,12 @@ function FavoriteReader({original,openFile,openLink}:{original:TaskReaderProps['
      }}>
      {(origin.status||notice)&&<p className="task-history-notice task-origin-status" role="status">{origin.status?.text??notice}</p>}
      {!connected?<p className="favorite-history-note" role="status">连接后重新核对收藏。</p>:<>
-      {error&&<p className="favorite-history-note" role="status">收藏未能读取。 <button type="button" onClick={()=>void load(page?.after??undefined)}>重试</button></p>}
+      {error&&<p className="favorite-history-note" role="status">收藏未能读取。 <button type="button" onClick={()=>page?.before?loadEarlier():void load(page?.after?{after:page.after}:undefined)}>重试</button></p>}
       {busy&&!page&&<p className="favorite-history-note" role="status">正在读取收藏…</p>}
-      {page&&!page.items.length&&!page.after&&<p className="favorite-history-note">暂无收藏消息。</p>}
-      {page&&<div className="messages"><MessageTimestamps messages={messages}><FavoriteRows items={page.items}/></MessageTimestamps></div>}
-      {page?.after&&!error&&<button type="button" className="favorite-more" disabled={busy} onClick={()=>void load(page.after!)}>加载更多收藏</button>}
+      {page&&!page.items.length&&!page.before&&!page.after&&<p className="favorite-history-note">暂无收藏消息。</p>}
+      {page?.before&&!error&&<button type="button" className="favorite-more" disabled={busy} onClick={loadEarlier}>加载更早的收藏</button>}
+      {page&&<div className="messages"><MessageTimestamps messages={messages}><FavoriteRows items={page.items} onRows={restoreScroll}/></MessageTimestamps></div>}
+      {page?.after&&!error&&<button type="button" className="favorite-more" disabled={busy} onClick={()=>void load({after:page.after!})}>加载更多收藏</button>}
      </>}
     </div>
    </TaskMessageOriginContext.Provider></FavoriteStatusContext.Provider>
@@ -2138,9 +2188,13 @@ function FavoriteReader({original,openFile,openLink}:{original:TaskReaderProps['
  </MessageIdPrefixContext.Provider></AssistantRuntimeProvider>;
 }
 
-function FavoriteRows({items}:{items:import('../src/web-contract').FavoritePage['items']}){
+function FavoriteRows({items,onRows}:{items:import('../src/web-contract').FavoritePage['items'];onRows:()=>void}){
  const messages=useAuiState(state=>state.thread.messages);
  const indices=new Map(messages.map((message,index)=>[message.id,index]));
+ // The assistant runtime publishes new row indices after the page commit.
+ useLayoutEffect(()=>{
+  if(messages.length===items.filter(item=>item.message).length&&items.every(item=>!item.message||indices.has(item.messageId)))onRows();
+ },[items,messages,onRows]);
  return items.map(({messageId,message})=>{
   if(!message)return <div className="favorite-revoked" key={messageId}>原消息已撤回<FavoriteBookmark messageId={messageId}/></div>;
   const index=indices.get(messageId);

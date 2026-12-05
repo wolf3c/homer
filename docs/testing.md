@@ -1672,8 +1672,11 @@ message_run=$(mktemp -d /private/tmp/homer-message-actions-XXXXXX)
 node scripts/build-preview-annotation.mjs
 node node_modules/vite/bin/vite.js build ui --config ui/vite.config.ts --configLoader runner --outDir "$message_run/web"
 HOMER_COMPONENT_BUILD="$message_run/web" HOMER_BROWSER_EVIDENCE="$message_run/evidence" node tests/message-actions.browser.mjs
+HOMER_COMPONENT_BUILD="$message_run/web" HOMER_BROWSER_EVIDENCE="$message_run/favorite-scroll" node tests/favorite-scroll.browser.mjs
 node --import tsx --test tests/chat-timestamps.test.ts
 ```
+
+收藏滚动专项使用 83 条合成收藏，核对 1440、390 和 320 CSS px 下默认置底、收起重开、切回收藏和两次向前补页。延迟图片用例检查默认贴底、补页锚点以及手动上滚后的阅读位置。专项输出滚动位置、截图与 Chrome 退出回执。
 
 覆盖 1440px 桌面、320px 窄屏和 390px 触屏模拟。核对单行气泡行高、按钮尺寸、可用宽度变化时的横竖切换、用户和荷马气泡的滚动停靠、悬停到按钮、键盘操作及时间展示。复制写入由夹具接收。专项须同时通过断言及 Chrome 正常退出检查。
 

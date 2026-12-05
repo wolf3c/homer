@@ -21,7 +21,11 @@ try{
   await page.command('Network.setExtraHTTPHeaders',{headers:{'X-Homer-Desktop-Access':desktopAccessToken}});
   const click=async (selector,touch=false)=>{
    await exists(selector);
-   if(touch)await page.command('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:1});
+   if(touch){
+    await page.command('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:1});
+    // Pointer media queries can reflow the reader and move the target.
+    await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+   }
    const box=await page.evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});if(!e)return; e.scrollIntoView({block:'nearest'});const r=e.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2};})()`);
    assert.ok(box,selector);
    if(touch){

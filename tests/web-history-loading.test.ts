@@ -729,6 +729,19 @@ test('old conversation databases gain an empty favorites table and retain pagina
    const second=await favorites.page({...scope,after:first.after});
    assert.deepEqual(second.items.map(item=>item.messageId),['node-39','user-40','user-41']);
    assert.equal(second.after,null);
+
+   updateSyntheticPublicText(restarted,'node-3','与上一页最后一条用户消息同一位置');
+   await favorites.set({...scope,messageId:'node-3',favorite:true});
+   const chat=createWebChat(bridgeFixture(restarted));
+   const latest=await chat('favorites.page',{...scope,before:null}) as typeof first;
+   assert.deepEqual(latest.items.map(item=>item.messageId),['node-3',...Array.from({length:36},(_,index)=>'user-'+(index+4)),'node-39','user-40','user-41']);
+   assert.equal(latest.after,null);
+   assert.equal(latest.before?.messageId,'node-3');
+   const older=await chat('favorites.page',{...scope,before:latest.before}) as typeof first;
+   assert.deepEqual(older.items.map(item=>item.messageId),['user-0','user-1','user-2','user-3']);
+   assert.equal(older.before,null);
+   await assert.rejects(chat('favorites.page',{...scope,before:latest.before,after:first.after}),/favorite_request_invalid/);
+   await assert.rejects(chat('favorites.page',{...scope,before:{position:0,role:'user',messageId:'user-3'}}),/favorite_request_invalid/);
   }finally{restarted.close();}
  }finally{rmSync(directory,{recursive:true,force:true});}
 });

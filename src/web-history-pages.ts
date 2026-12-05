@@ -4,7 +4,7 @@ import {mainInputProcessingSql,PROCESS_HEADER_BATCH_LIMIT,type MainProcessHistor
 import {INPUT_ID_BATCH_LIMIT,type MainInputs,type QueuedInput} from './recursive-main-inputs.js';
 import {isScheduleId,scheduleTitle} from './schedule-display.js';
 import {projectConversation,isLinkTransferCandidate,remainingMessageLinks,type DisplayMessage,type ConversationBoundary} from './conversation-projection.js';
-import type {FavoriteCursor} from './web-contract.js';
+import type {FavoriteCursor,FavoritePageQuery} from './web-contract.js';
 import type {ChannelPlugin} from './channel-plugin.js';
 export type HistoryPageRequest={limit?:number;before?:string;after?:string;around?:string;taskId?:string;range?:string;favoriteOrigin?:true};
 type Identity={id:string;threadId:string;messageId:string;replyId:string|null;requestId:string|null;sourceKind:string;position:number|null};
@@ -343,16 +343,17 @@ export class WebHistoryPages{
    before:first&&(request.after||more)?this.cursor(threadId,first.id):null,
    after:last&&(request.before||inclusive||request.after&&more)?this.cursor(threadId,last.id):null};
  }
- favoriteCandidates(threadId:string,selector:{ids:readonly string[]}|{after?:FavoriteCursor}){
+ favoriteCandidates(threadId:string,selector:{ids:readonly string[]}|FavoritePageQuery){
   if('ids'in selector)return this.db.prepare(`SELECT m.id messageId,${displayPosition} position, m.role,m.revokedAt,f.messageId IS NOT NULL favorite
     FROM json_each(?) wanted CROSS JOIN conversation_messages m ON m.id=wanted.value
     LEFT JOIN conversation_favorites f ON f.messageId=m.id WHERE m.threadId=?`).all(JSON.stringify(selector.ids),threadId) as FavoriteCandidate[];
-  const after=selector.after;
+  const backwards=selector.before!==undefined,cursor=selector.before??selector.after;
+  const direction=backwards?'DESC':'ASC';
   return this.db.prepare(`WITH favorites AS (
     SELECT m.id messageId,${displayPosition} position,m.role,m.revokedAt,1 favorite
     FROM conversation_favorites f CROSS JOIN conversation_messages m ON m.id=f.messageId WHERE m.threadId=?
-   ) SELECT * FROM favorites ${after?"WHERE (position,role='assistant',messageId)>(?,?,?)":''}
-   ORDER BY position,role='assistant',messageId LIMIT 41`).all(threadId,...(after?[after.position,Number(after.role==='assistant'),after.messageId]:[])) as FavoriteCandidate[];
+   ) SELECT * FROM favorites ${cursor?`WHERE (position,role='assistant',messageId)${backwards?'<':'>'}(?,?,?)`:''}
+   ORDER BY position ${direction},role='assistant' ${direction},messageId ${direction} LIMIT 41`).all(threadId,...(cursor?[cursor.position,Number(cursor.role==='assistant'),cursor.messageId]:[])) as FavoriteCandidate[];
  }
  favoriteProjection(threadId:string,candidates:readonly FavoriteCandidate[]){
   const positions=[...new Set(candidates.map(row=>row.position))];
