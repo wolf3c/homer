@@ -4,14 +4,14 @@
     "stable": {
       "android": {
         "status": "available",
-        "version": "0.1.1",
-        "versionCode": 9,
+        "version": "0.2.2",
+        "versionCode": 13,
         "minApiLevel": 24,
         "supportedAbis": [
           "arm64-v8a"
         ],
-        "downloadUrl": "https://github.com/wolf3c/homer/releases/download/mobile-android-0.1.1-9/Homer-0.1.1-9-android-arm64.apk",
-        "sha256": "e446f88b70ec01f9bd171613eeb5f724b872d3424413006885d6f15f35b32976"
+        "downloadUrl": "https://github.com/wolf3c/homer/releases/download/mobile-android-0.2.2-13/Homer-0.2.2-13-android-arm64.apk",
+        "sha256": "fb14645a80de033048b3aa0c4ef772fb0130d6d3d51af03b34a8d5cacf2420e6"
       }
     }
   }
