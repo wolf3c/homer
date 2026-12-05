@@ -15,11 +15,11 @@ export const DESKTOP_CANDIDATE_PATHS=[
  'src/mobile-turn.ts','src/mobile-gateway.ts','src/mobile-rtc.ts','src/mobile-devices.ts','src/mobile-relay.ts','src/mobile-signaling.ts','ui/mobile-devices.tsx','ui/mobile-connection.ts',
  'scripts/prepare-desktop-dependencies.mjs','scripts/desktop-mobile-rtc.mjs','scripts/build-mobile-rtc-addon.sh','packaging/rtc/libjuice-ice-role.patch','packaging/rtc/check-ice-role.mjs','packaging/macos/WindowCapture.swift','packaging/macos/dependencies-lock.json','packaging/macos/codex-license/LICENSE','packaging/macos/codex-license/NOTICE',
  'package.json','package-lock.json','scripts/build-desktop.mjs','scripts/desktop-source.mjs','scripts/desktop-profile.mjs','src/web-server.ts',
- 'scripts/desktop-runtime.mjs','scripts/dev-build.mjs','scripts/dev.mjs','scripts/dev-ingress.mjs','src/dev-host.ts',
+ 'scripts/desktop-runtime.mjs','scripts/dev-build.mjs','scripts/dev.mjs','scripts/dev-ingress.mjs','scripts/state-refresh-timings.mjs','src/dev-host.ts','src/host-state-timing.ts','src/state-publication.ts',
  'src/member-models.ts','src/model-catalog.ts','assets/membership/models.json','assets/membership/member-model-defaults.json',
  'src/service.ts','src/config.ts','src/engine.ts','src/native-history-bridge.ts','src/recursive-main-inputs.ts',
  'src/schedules.ts','src/host-tool-calls.ts','src/schedule-tools.ts','src/store.ts','src/worker-interaction-mcp.ts','src/recursive-tasks.ts','src/channel-plugin.ts','src/main-process.ts','src/conversation-projection.ts','src/web-history-pages.ts','src/telegram-channel.ts',
- 'ui/homer-app.tsx','ui/homer-message-queue.tsx','ui/vendor/assistant-ui/message-queue.tsx','ui/process-nodes.tsx','ui/chat-date.ts','prompts/main.md','prompts/worker.md',
+ 'ui/homer-app.tsx','ui/web-connection-client.ts','ui/homer-message-queue.tsx','ui/vendor/assistant-ui/message-queue.tsx','ui/process-nodes.tsx','ui/chat-date.ts','prompts/main.md','prompts/worker.md',
 ];
 const retired=['packaging/macos/HomerApplication.swift','packaging/macos/Info.plist','packaging/macos/distribution-policy.json','packaging/macos/node-distribution-entitlements.plist','scripts/build-macos-desktop.mjs','scripts/macos-distribution.mjs','tests/desktop-termination.test.mjs','scripts/desktop-deepseek.mjs','scripts/deepseek-desktop.mjs','tests/desktop-deepseek.test.mjs'];
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');

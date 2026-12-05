@@ -21,6 +21,7 @@ async function fixture({missingThread=false}={}){
   'node:child_process':{fork(){const child=new EventEmitter();child.connected=true;child.send=value=>sent.push(value);children.push(child);return child;}},
   'node:fs':{existsSync:()=>false,readFileSync(){throw Error('unexpected_source_read');},mkdirSync(){},rmSync(){throw Error('unexpected_cleanup');}},
   './dev-ingress.mjs':{IngressJournal:Journal},
+  './state-refresh-timings.mjs':{StateRefreshTimings:class{}},
   './trusted-build.mjs':{verifyBuild(){}},
   './dev-build.mjs':Object.fromEntries(['sourceSnapshot','buildCandidate','buildUiCandidate','backendHash','uiHash','trustedHash','candidateGuard'].map(name=>[name,()=>{throw Error('unexpected_build');}])),
  };

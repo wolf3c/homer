@@ -44,7 +44,7 @@ export class ConnectionEvents extends EventTarget {
     if(['history_protocol_required','mobile_device_denied','route_not_found'].includes(code)){
      this.onerror?.(code);return;
     }
-    this.onerror?.(code==='service_not_ready'?code:'web_state_unavailable');
+    if(code!=='state_refresh_delayed')this.onerror?.(code==='service_not_ready'?code:'web_state_unavailable');
     if(visible()){
      retry=setTimeout(refresh,retryMs);
      retryMs=Math.min(retryMs*2,10000);

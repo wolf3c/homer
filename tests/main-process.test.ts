@@ -402,3 +402,42 @@ for(const mode of ['legacy text without phase evidence','final with revoked user
   }finally{await f.close();}
  });
 }
+
+test('failed Main text transaction keeps both projections at the committed prefix',async()=>{
+ const f=chatFixture();
+ const requestId='batch-failure';
+ try{
+  await f.app.start();
+  let replyId:string|undefined, assertionFailure:unknown;
+  f.setScript(async main=>{
+   try{
+    const fact={threadId:main.threadId,turnId:main.turnId!,itemId:'commentary'};
+    main.emit('agentMessage',{...fact,phase:'commentary',text:'',completed:false});
+
+    const commit=main.onTextBatch!;
+    assert.equal(typeof commit,'function');
+    commit({...fact,deltas:['','Synthetic ','prefix','']});
+    const node=f.app.processes.list(main.threadId)[0]!;
+    const first=node.items.find(item=>'itemId' in item&&item.itemId==='commentary');
+    assert.ok(first?.kind==='commentary');
+    assert.equal(first.text,'Synthetic prefix');
+    assert.equal(first.revision,3);
+    assert.equal(f.app.history.message(replyId!)?.text,'Synthetic prefix');
+
+    f.app.store.db.exec(`CREATE TEMP TRIGGER synthetic_batch_fault BEFORE UPDATE OF text ON conversation_messages
+      WHEN new.text LIKE '%ROLLBACK_MARKER%' BEGIN SELECT RAISE(ABORT,'synthetic second projection failure'); END;`);
+    try{assert.throws(()=>commit({...fact,deltas:['ROLLBACK_MARKER',' second fragment']}),/synthetic second projection failure/);}
+    finally{f.app.store.db.exec('DROP TRIGGER synthetic_batch_fault');}
+    assert.deepEqual(f.app.processes.list(main.threadId)[0],node);
+    assert.equal(f.app.history.message(replyId!)?.text,'Synthetic prefix');
+    assert.ok(!f.events.some(event=>event.type==='delta'&&event.text.includes('ROLLBACK_MARKER')));
+    return {status:'completed',text:'Synthetic final'};
+   }catch(error){assertionFailure=error;throw error;}
+  });
+  replyId=f.app.submitMessage({requestId,text:'Synthetic rollback'}).replyId;
+  await until(()=>f.events.some(event=>event.type==='reply'&&event.requestId===requestId));
+  if(assertionFailure)throw assertionFailure;
+  assert.equal(f.events.find(event=>event.type==='reply'&&event.requestId===requestId)?.text,'Synthetic final');
+  assert.deepEqual(f.events.filter(event=>event.type==='delta').map(event=>event.text),['','Synthetic ','prefix','']);
+ }finally{await f.close();}
+});

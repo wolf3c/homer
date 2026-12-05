@@ -10,6 +10,7 @@ import {
   type ChildProcessWithoutNullStreams,
 } from "node:child_process";
 import { createInterface } from "node:readline";
+import {hostWorkStart, recordHostWork} from './host-state-timing.js';
 import { setImmediate as yieldToHost } from "node:timers/promises";
 import { EventEmitter, once } from "node:events";
 import { mkdirSync, existsSync, realpathSync, readFileSync, statSync } from "node:fs";
@@ -103,6 +104,9 @@ export type EngineOptions = {
   canFork?:()=>boolean;
   threadMigration?:{handoff:string;commit:()=>void};
 };
+type TextDelta = { threadId: string; turnId: string; itemId: string; delta: string };
+export type MainTextBatch = Omit<TextDelta, 'delta'> & { deltas: readonly string[] };
+type CommitMainText = (batch: MainTextBatch) => void;
 export type EngineLike = {
   request?(method:string,params:any):Promise<any>;
   refreshCapabilities?(force?:boolean):Promise<void|{pending:boolean}>;
@@ -134,6 +138,7 @@ export type EngineLike = {
       images?:EngineImage[];
       skills?:{name:string;path:string}[];
       savedImagePathsOnly?:boolean;
+      onTextBatch?: CommitMainText;
     },
   ): Promise<TurnResult>;
   interrupt(waitForTerminal?:boolean): Promise<boolean>;
@@ -305,6 +310,7 @@ export class CodexEngine extends EventEmitter implements EngineLike {
     nativeOutputError?:string;
     nativeOutputPaths?:string[];
     deltaFenced?:boolean;
+    onTextBatch?: CommitMainText;
     reasoningSummary?:{itemId:string;itemIds:Set<string>;summaryIndex:number;text:string;completed?:boolean};
     messageOrder?:string[];
     settling?:boolean;
@@ -961,18 +967,60 @@ export class CodexEngine extends EventEmitter implements EngineLike {
   private async readMain(child: ChildProcessWithoutNullStreams, drain?: { deadlineError?: Error }) {
     const current = () => this.child === child && !this.closing && !this.failure;
     let tail: Buffer | undefined, bytes = 0, frames = 0, started = performance.now();
-    const dispatch = async (line: string) => {
+    let batch: (Omit<MainTextBatch, 'deltas'> & {deltas: string[]; bytes: number}) | undefined;
+    const flushText = () => {
+      if (!batch) return;
+      const {threadId, turnId, itemId, deltas} = batch;
+      batch = undefined;
+      const handling=hostWorkStart();
+      try{
+        this.active!.onTextBatch!({threadId, turnId, itemId, deltas});
+        this.rememberText(itemId, deltas.join(''));
+      }finally{recordHostWork('main_text',handling);}
+    };
+    const nextBatch = async () => {
+      await yieldToHost();
+      frames = 0;
+      started = performance.now();
+    };
+    const budgetSpent = () => frames >= 8 || performance.now() - started >= 4;
+    const dispatch = (line: string): Promise<void> | undefined => {
+      if (!frames) started = performance.now();
+      frames++;
+      const decoding=hostWorkStart();
+      let message;
+      try { message = JSON.parse(line); }
+      catch (error) { flushText(); throw error; }
+      const decoded=hostWorkStart();
+      const value = message?.params;
+      const active = this.active;
+      // Only the accepted user's ordinary text can pass without dispatching
+      // a protocol frame. Flush before running callbacks or yielding control.
+      if(active?.onTextBatch && !active.settling && !active.deltaFenced &&
+        message?.id === undefined && message?.method === 'item/agentMessage/delta' &&
+        this.turnId && value?.turnId === this.turnId && value.threadId === (this.nativeThreadId ?? this.threadId) &&
+        typeof value.itemId === 'string' && typeof value.delta === 'string' &&
+        !active.messages.some(item => item.itemId === value.itemId)) {
+        const size = Buffer.byteLength(line);
+        if(size <= 2 * 1024 * 1024){
+          recordHostWork('main_text',decoding,decoded);
+          if(batch && (batch.itemId !== value.itemId || batch.bytes + size > 128 * 1024)) flushText();
+          batch ??= {threadId: this.threadId!, turnId: this.turnId, itemId: value.itemId, deltas: [], bytes: 0};
+          batch.deltas.push(value.delta);
+          batch.bytes += size;
+          const yieldNow=budgetSpent();
+          if(batch.bytes >= 128 * 1024 || yieldNow) flushText();
+          if(yieldNow || budgetSpent()){flushText();return nextBatch();}
+          return;
+        }
+      }
+      flushText();
       // A rejection from the synchronous prefix must fence the next frame.
       // Pending interactions and diagnostic RPCs continue independently.
-      void this.receive(line).catch(() => {
+      void this.receive(line, {message,decodeMs:decoded-decoding}).catch(() => {
         if(current())this.fail(Error("engine_invalid_message"));
       });
-      await Promise.resolve();
-      if (++frames >= 8 || performance.now() - started >= 4) {
-        await yieldToHost();
-        frames = 0;
-        started = performance.now();
-      }
+      return Promise.resolve().then(() => budgetSpent() ? nextBatch() : undefined);
     };
     try {
       input: for await (const chunk of child.stdout as AsyncIterable<Buffer>) {
@@ -985,7 +1033,7 @@ export class CodexEngine extends EventEmitter implements EngineLike {
           const part = chunk.subarray(offset, delimiter < 0 ? chunk.length : delimiter);
           const size = bytes + part.length;
           const lastByte = part.at(-1) ?? tail?.[bytes-1];
-          if(size > MAX_NATIVE_FRAME_BYTES + (lastByte===13?1:0))throw Error("engine_message_too_large");
+          if(size > MAX_NATIVE_FRAME_BYTES + (lastByte===13?1:0)){flushText();throw Error("engine_message_too_large");}
           let frame = part;
           if(tail || delimiter < 0){
             if(!tail || size > tail.length){
@@ -1001,18 +1049,21 @@ export class CodexEngine extends EventEmitter implements EngineLike {
           }
           bytes = 0;
           offset = delimiter + 1;
-          if(!frames)started=performance.now();
-          await dispatch(frame.toString("utf8",0,frame.at(-1)===13?frame.length-1:frame.length));
+          const dispatched=dispatch(frame.toString("utf8",0,frame.at(-1)===13?frame.length-1:frame.length));
+          if(dispatched)await dispatched;
           if(!current())return;
           const active = this.active;
           if(this.turnId && active?.earlyEvents.length){
-            while(current() && !drain?.deadlineError && this.active===active && active.earlyEvents.length)
-              await dispatch(active.earlyEvents.shift()!);
+            while(current() && !drain?.deadlineError && this.active===active && active.earlyEvents.length){
+              const replayed=dispatch(active.earlyEvents.shift()!);
+              if(replayed)await replayed;
+            }
             active.earlyEvents.length = 0;
             active.earlyBytes = 0;
             if(!current())return;
           }
         }
+        flushText();
       }
     }catch(error){
       if(!drain?.deadlineError||error!==drain.deadlineError){
@@ -1029,10 +1080,29 @@ export class CodexEngine extends EventEmitter implements EngineLike {
     catch{error=Error("engine_invalid_message");}
     if(this.child===child&&!this.closing&&!this.failure)this.fail(error,true);
   }
-  private async receive(line: string) {
-    const bytes=Buffer.byteLength(line);
-    if(bytes>MAX_NATIVE_FRAME_BYTES)throw Error("engine_message_too_large");
-    const m = JSON.parse(line);
+  private rememberText(itemId: string, delta: string) {
+    const active=this.active!, partial=active.partialMessages??=new Map();
+    const prior=partial.get(itemId);
+    partial.set(itemId,{itemId,phase:prior?.phase??null,text:(prior?.text??'')+delta});
+    const order=active.messageOrder??=[];
+    if(!order.includes(itemId))order.push(itemId);
+  }
+  private receive(line: string, parsed?: {message:any;decodeMs:number}): Promise<void> {
+    const start=hostWorkStart();
+    try{
+      const bytes=Buffer.byteLength(line);
+      if(bytes>MAX_NATIVE_FRAME_BYTES)throw Error("engine_message_too_large");
+      const message=parsed ? parsed.message : JSON.parse(line);
+      const decoded=hostWorkStart();
+      const kind=message?.id===undefined?'notification':message.method?'request':'reply';
+      try{return this.receiveMessage(message,line,bytes);}
+      finally{
+        if(this.options.role==='main'||this.options.role==='worker')
+          recordHostWork(`${this.options.role}_native_${kind}`, start-(parsed?.decodeMs??0), decoded);
+      }
+    }catch(error){return Promise.reject(error);}
+  }
+  private async receiveMessage(m: any, line: string, bytes: number) {
     // 0.163 also pushes the complete Apps catalog as a notification (observed
     // 6.7 MB). It has no model payload or business callback; queries stay native.
     if(m.id===undefined&&m.method==='app/list/updated'&&Array.isArray(m.params?.data))return;
@@ -1273,9 +1343,7 @@ export class CodexEngine extends EventEmitter implements EngineLike {
       this.emit('agentMessage', { threadId:p.threadId, turnId:p.turnId, itemId:p.item.id, phase:p.item.phase, text:p.item.text, completed:m.method==='item/completed' });
     }
     if (m.method === "item/agentMessage/delta" && p.threadId === this.threadId && p.turnId === this.turnId && this.active && !this.active.deltaFenced && !this.active.messages.some(item=>item.itemId===p.itemId) && typeof p.delta === "string") {
-      const partial=this.active.partialMessages??=new Map();
-      const prior=partial.get(p.itemId);partial.set(p.itemId,{itemId:p.itemId,phase:prior?.phase??null,text:(prior?.text??'')+p.delta});
-      const order=this.active.messageOrder??=[];if(!order.includes(p.itemId))order.push(p.itemId);
+      this.rememberText(p.itemId, p.delta);
       this.emit('agentMessage', { threadId:p.threadId, turnId:p.turnId, itemId:p.itemId, delta:p.delta, completed:false });
       this.emit("textDelta", { threadId: p.threadId, turnId: p.turnId, itemId: p.itemId, delta: p.delta });
     }
@@ -1400,6 +1468,7 @@ export class CodexEngine extends EventEmitter implements EngineLike {
       images?:EngineImage[];
       skills?:{name:string;path:string}[];
       savedImagePathsOnly?:boolean;
+      onTextBatch?: CommitMainText;
     },
   ): Promise<TurnResult> {
     if (this.active||this.compaction||this.preparation||[...this.pending.values()].some(call=>call.method==='mcpServer/tool/call')) throw new Error("engine_turn_busy");
@@ -1437,7 +1506,7 @@ export class CodexEngine extends EventEmitter implements EngineLike {
     const execution=new TurnExecution({...this.config.executionLimits,maxConsecutiveCompactions:this.config.executionLimits?.maxConsecutiveCompactions??(deepseekProfile(this.config)?3:0)},this.usageBaseline??(!this.resumable?{inputTokens:0,cachedInputTokens:0,outputTokens:0}:undefined));
     const active: NonNullable<CodexEngine['active']> = {
       execution, resolve: resultResolve, reject: resultReject, messages: [], earlyEvents: [], earlyBytes: 0,
-      savedImagePathsOnly:options?.savedImagePathsOnly,
+      savedImagePathsOnly:options?.savedImagePathsOnly, onTextBatch:options?.onTextBatch,
     };
     this.active = active;
     this.publishExecution(active);

@@ -15,6 +15,9 @@ import {wechatChannel} from './wechat-channel.js';
 import {DesktopChannels} from './desktop-channels.js';
 import type {PowerFacts} from './desktop-power.js';
 
+import {hostWorkStart, recordHostWork, startHostStateTiming, takeHostWork} from './host-state-timing.js';
+
+const monotonicMs=()=>Number(process.hrtime.bigint()/1000000n);
 const send = (value: unknown) => new Promise<void>((resolve, reject) => {
   if (!process.send) return reject(new Error("dev_ipc_required"));
   process.send(value, error => error ? reject(error) : resolve());
@@ -150,7 +153,10 @@ process.on("disconnect", () => {
   if (!stopping) void stop();
 });
 process.on("message", (raw: unknown) => {
-  void receive(raw).catch(async error => {
+  const start=hostWorkStart();
+  const received=receive(raw);
+  if((raw as {method?:unknown})?.method!=='history.state')recordHostWork('host_ipc',start);
+  void received.catch(async error => {
     try { await send({ kind: "fatal", code: engineError(error) }); } catch {}
     process.exitCode = 1;
     await stop();
@@ -168,6 +174,7 @@ async function receive(raw: unknown) {
     if(!desktop&&(m.config.pauseOldDesktopWork||m.config.dailyDeepSeek||m.config.desktopConnection||m.config.desktopModelSource||m.config.desktopProfile!==undefined||m.config.desktopAdopted||m.config.chatgpt||m.config.member||m.config.memberModelUnavailable||m.config.serviceTier!==undefined))throw Error('desktop_pause_scope_invalid');
     if(desktop){if(!m.config.desktopResources)throw Error('desktop_resource_identity_required');configureDesktopImageDecoder(m.config.desktopResources);}
     webUploadProtocol=m.webUploadProtocol===1;
+    if(webUploadProtocol)startHostStateTiming();
     // Only an explicit plain-terminal opt-out skips IPC. Legacy/private host
     // callers keep their existing stream until they declare otherwise.
     const terminalDeltas=m.terminalDeltas!==false;
@@ -280,11 +287,29 @@ async function receive(raw: unknown) {
       await send({kind:'web_result',id:m.id,value});
     }catch(error){await send({kind:'web_result',id:m.id,error:engineError(error)});}
   } else if (m.kind === "web") {
+    const stateRead=m.method==='history.state';
+    const hostReceivedMs=stateRead?monotonicMs():undefined;
+    if(stateRead)void send({kind:'history_state_received',id:m.id,hostReceivedMs}).catch(()=>{});
+    const reply=(result:{value?:unknown;error?:string;stateError?:string})=>{
+      const response={kind:'web_result',id:m.id,...result};
+      if(!stateRead)return send(response);
+      const hostFinishedMs=monotonicMs(),hostWork=takeHostWork();
+      return new Promise<void>((resolve,reject)=>{
+        if(!process.send)return reject(Error('dev_ipc_required'));
+        process.send({...response,hostReceivedMs,hostFinishedMs,hostWork,hostSendExpected:true},error=>{
+          const callbackMs=monotonicMs();
+          if(error)return reject(error);
+          void send({kind:'history_state_sent',id:m.id,returnedMs,callbackMs}).catch(()=>{});
+          resolve();
+        });
+        const returnedMs=monotonicMs();
+      });
+    };
     try {
       if (!app || frozen || stopping) throw new Error("service_upgrading");
       if(desktop&&!chatReady){
         if(!desktopManagementAllowed(m.method,m.input))throw Error('desktop_chat_not_ready');
-        await send({kind:'web_result',id:m.id,value:{...app.conversationControlState(),threadId:'',messages:[],queue:[],work:[],interactions:[],upgrade:{phase:'management',accepting:false}}});
+        await reply({value:{...app.conversationControlState(),threadId:'',messages:[],queue:[],work:[],interactions:[],upgrade:{phase:'management',accepting:false}}});
         return;
       }
       const bridge = homerWebBridge(app,{draftUpload:webUploadProtocol});
@@ -336,8 +361,11 @@ async function receive(raw: unknown) {
       else if(m.method==='queue.interrupt')value=await bridge.queue!.interrupt(m.input.input,m.input.target);
       else if (m.method === "respond") value = await bridge.respond(m.input.id, m.input);
       else throw new Error("web_method_denied");
-      await send({ kind: "web_result", id: m.id, value });
-    } catch (error) { await send({ kind: "web_result", id: m.id, error: engineError(error) }); }
+      await reply({value});
+    } catch (error) {
+      const sqlite=stateRead&&error instanceof Error&&'errcode' in error?Number(error.errcode)&255:0;
+      await reply({error:engineError(error),...(sqlite?{stateError:sqlite===5?'sqlite_busy':sqlite===6?'sqlite_locked':'sqlite_error'}:{})});
+    }
   } else if (m.kind === "ingress") {
     try {
       if (!app || frozen || stopping) throw Error("service_upgrading");

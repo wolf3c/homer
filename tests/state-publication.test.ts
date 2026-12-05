@@ -31,3 +31,24 @@ test('publication rejects reads after close, including a build already in flight
  await assert.rejects(pending,/web_server_closed/);
  await assert.rejects(publication.read(),/web_server_closed/);
 });
+
+test('a state read deadline keeps the subscription alive, but a disconnected host is unavailable',async()=>{
+ const states:number[]=[],failures:string[]=[];
+ let read=0;
+ const publication=new StatePublication(async()=>{
+  if(++read===1)throw Error('state_refresh_delayed');
+  if(read===3)throw Error('service_disconnected');
+  return read;
+ },value=>states.push(value),()=>failures.push('unavailable'),()=>true);
+ try{
+  await publication.flush();
+  assert.deepEqual(failures,[]);
+  await publication.flush();
+  assert.deepEqual(states,[2]);
+  publication.invalidate();
+  await publication.flush();
+  assert.deepEqual(failures,['unavailable']);
+  await publication.flush();
+  assert.deepEqual(states,[2,4]);
+ }finally{publication.close();}
+});

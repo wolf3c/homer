@@ -61,6 +61,7 @@ import {
   type ToolCall,
   type Tool,
   type TurnResult,
+  type MainTextBatch,
 } from "./engine.js";
 import type { Config } from "./config.js";
 import {capabilityHome,usesHomerNativeHome,effectiveModelConfig,configuredWebSearchMode} from "./config.js";
@@ -2018,6 +2019,18 @@ export class Homer {
     if(desktopFinal)this.emitDesktopNotification('message',desktopFinal,original);
   }
   // Chain a user's start/deltas/terminal even if a local sink is asynchronous.
+  private commitMainText(context: MainContext, engine: EngineLike, batch: MainTextBatch) {
+    const generation=context.generation;
+    if(this.main!==engine||this.mainContext!==context||!generation||!context.processId||context.explicitSent||
+      batch.threadId!==generation.threadId||batch.turnId!==generation.turnId)return;
+    this.store.transaction(()=>{
+      this.processes.agent(context.processId!,{...batch,completed:false});
+      this.history.append(generation.messageId,batch.deltas.map(delta=>delta.replace(/[\uD800-\uDFFF]/gu,'\uFFFD')).join(''));
+    });
+    this.invalidateState();
+    for(const text of batch.deltas)
+      this.emitMain(context,{type:'delta',text,messageId:context.messageId,requestId:context.requestId});
+  }
   private emitMain(context: MainContext, message: Message, activity?:PublicActivity,call?:{toolName:string}) {
     if (message.type === 'tool_progress') {
       if(context.processId)this.processes.tool(context.processId,{...message.progress,turnId:context.nativeActivity?.turnId,...(activity?{activity}:{}),...call});
@@ -2197,7 +2210,8 @@ export class Homer {
       this.validateWorkDirectory(context.turnCwd);
       const acceptedBy=this.main;
       const savedImagePathsOnly=!!context.queuedInput&&context.queuedInput.source!=='channel_plugin';
-      const work = acceptedBy.turn(text, {cwd:context.turnCwd, savedImagePathsOnly, ...(skills.length?{skills}:{}), ...(images.length?{images}:{}),beforeStart:()=>{
+      const work = acceptedBy.turn(text, {cwd:context.turnCwd, savedImagePathsOnly,
+        ...(!context.event?{onTextBatch:(batch: MainTextBatch)=>this.commitMainText(context,acceptedBy,batch)}:{}), ...(skills.length?{skills}:{}), ...(images.length?{images}:{}),beforeStart:()=>{
         this.checkMainStop(context);
         if(context.workerInput?.kind==='worker_compaction_notice'&&!this.workerCompactionNoticeRun(context.workerInput))
           throw Error('worker_compaction_notice_expired');

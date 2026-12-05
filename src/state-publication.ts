@@ -50,7 +50,10 @@ export class StatePublication<T> {
         // A change during construction/read/delivery always schedules another
         // publication. Even a synchronous listener cannot lose the last fact.
         if(this.completedRevision===this.revision)this.dirty=false;
-      }catch{this.failures++;if(!this.closed)this.unavailable();}
+      }catch(error){
+        this.failures++;
+        if(!this.closed&&!(error instanceof Error&&error.message==='state_refresh_delayed'))this.unavailable();
+      }
     })();
     this.publishing=work;
     try{await work;}finally{this.publishing=undefined;this.schedule(this.failures?Math.min(5000,250*2**Math.min(this.failures,5)):this.windowMs);}

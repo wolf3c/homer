@@ -4,6 +4,7 @@ import { fork } from 'node:child_process';
 import { mkdtempSync,mkdirSync,rmSync } from 'node:fs';
 import { join,resolve } from 'node:path';
 import { once } from 'node:events';
+import { DatabaseSync } from 'node:sqlite';
 const until=async(check:()=>boolean)=>{const end=Date.now()+8000;while(!check()){if(Date.now()>end)throw Error('synthetic_ipc_timeout');await new Promise(r=>setTimeout(r,5));}};
 test('real host IPC: dedicated notifications survive filtered output; GET is pure; payload contains no content',async()=>{
  const parent=resolve('.codex/scratch/main-agent-reception-optimization');mkdirSync(parent,{recursive:true});const base=mkdtempSync(join(parent,'ipc-host-'));mkdirSync(join(base,'runtime'));
@@ -17,6 +18,12 @@ test('real host IPC: dedicated notifications survive filtered output; GET is pur
   const receipt=await rpc('submit',{requestId:'synthetic-ipc-input',text:'Synthetic private input excluded from notifications'});
   let state:any;const end=Date.now()+4000;
   do{state=await rpc('history.state');if(state.messages.some((item:any)=>item.role==='user'&&item.requestId==='synthetic-ipc-input'&&item.inputState==='completed'))break;if(Date.now()>end)throw Error('synthetic_turn_timeout');await new Promise(r=>setTimeout(r,10));}while(true);
+  const checkpoint=messages.findLast(message=>message.kind==='history_state_received');
+  assert.ok(checkpoint);
+  assert.deepEqual(Object.keys(checkpoint).sort(),['hostReceivedMs','id','kind']);
+  const receiptTiming=messages.find(message=>message.kind==='web_result'&&message.id===checkpoint.id);
+  assert.equal(receiptTiming.hostReceivedMs,checkpoint.hostReceivedMs);
+  assert.ok(Number.isSafeInteger(receiptTiming.hostFinishedMs)&&receiptTiming.hostFinishedMs>=checkpoint.hostReceivedMs);
   const invalidations=messages.filter(message=>message.kind==='state_invalidated');assert.ok(invalidations.length>=3);
   for(const message of invalidations)assert.deepEqual(message,{kind:'state_invalidated',protocol:1});
   assert.ok(!messages.some(message=>message.kind==='output'&&['main_start','main_terminal','tool_progress'].includes(message.message.type)));
@@ -122,4 +129,67 @@ test('real host IPC: withheld delta and reply written acknowledgements locate ta
   releasedDelta=releasedReply=true;if(child.connected){if(deltaId)child.send({kind:'written',id:deltaId});if(replyId)child.send({kind:'written',id:replyId});child.send({kind:'stop'});}
   await exited;rmSync(base,{recursive:true,force:true});
  }
+});
+
+test('host crash keeps committed Main text and recovers its original request without replay', {timeout:30000}, async()=>{
+ const parent=resolve('.codex/scratch/main-agent-reception-optimization');
+ mkdirSync(parent,{recursive:true});
+ const base=mkdtempSync(join(parent,'ipc-crash-')),runtime=join(base,'runtime');
+ mkdirSync(runtime);
+ const hostConfig={runtime,workspace:join(base,'workspace'),codexHome:join(base,'empty-home'),
+  nativeCodexHome:join(base,'empty-home'),codexBin:resolve('tests/fixtures/reception-app-server.mjs'),
+  model:'synthetic-only',requiresOpenaiAuth:false,stopGraceMs:500};
+ function launch(){
+  const child=fork(resolve('dist/dev-host.js'),[],{stdio:['ignore','ignore','ignore','ipc']});
+  const exited=once(child,'exit'), messages:any[]=[];
+  let next=0;
+  child.on('message',(message:any)=>{
+   messages.push(message);
+   if(message.kind==='output'&&message.message.type!=='delta')child.send({kind:'written',id:message.id});
+  });
+  child.send({kind:'init',config:hostConfig,terminalDeltas:true,webUploadProtocol:1});
+  const rpc=async(method:string,input:unknown={})=>{
+   const id='crash-'+ ++next;
+   child.send({kind:'web',id,method,input});
+   await until(()=>messages.some(m=>m.kind==='web_result'&&m.id===id));
+   const response=messages.find(m=>m.kind==='web_result'&&m.id===id);
+   if(response.error)throw Error(response.error);
+   return response.value;
+  };
+  const ready=async()=>{
+   await until(()=>messages.some(m=>m.kind==='ready'||m.kind==='fatal'));
+   assert.ok(messages.some(m=>m.kind==='ready'),JSON.stringify(messages.find(m=>m.kind==='fatal')));
+  };
+  return {child,exited,messages,rpc,ready};
+ }
+ let host=launch();
+ const input={requestId:'synthetic-crash',text:'synthetic:hold synthetic:delta-count=20'};
+ const prefix=Array.from({length:20},(_,i)=>`Synthetic-${i};`).join('');
+ try{
+  await host.ready();
+  const {replyId}=await host.rpc('submit',input);
+  await until(()=>host.messages.some(m=>m.kind==='output'&&m.message.type==='delta'));
+  const committed=()=>{
+   const db=new DatabaseSync(join(runtime,'homer.sqlite'),{readOnly:true});
+   try{return db.prepare('SELECT text,status FROM conversation_messages WHERE id=?').get(replyId);}
+   finally{db.close();}
+  };
+  await until(()=>committed()?.text===prefix);
+  assert.equal(host.messages.filter(m=>m.kind==='output'&&m.message.type==='delta').length,1,'written acknowledgment withheld');
+  assert.equal(host.child.kill('SIGKILL'),true);
+  await host.exited;
+
+  host=launch();
+  await host.ready();
+  const state=await host.rpc('history.state');
+  const recovered=state.messages.find((message:any)=>message.process?.replyMessageId===replyId)?.process;
+  assert.equal(recovered.status,'unknown');
+  const detail=await host.rpc('history.process',{id:recovered.id,readEpoch:state.history.readEpoch});
+  assert.ok(detail.items.some((item:any)=>item.phase==='commentary'&&item.text===prefix));
+  assert.deepEqual({...committed()},{text:prefix,status:'interrupted'});
+  const duplicate=await host.rpc('submit',input);
+  assert.equal(duplicate.replyId,replyId);
+  assert.equal(duplicate.fresh,false);
+  assert.ok(!host.messages.some(m=>m.kind==='output'&&m.message.requestId===input.requestId));
+ }finally{if(host.child.connected)host.child.send({kind:'stop'});await host.exited;rmSync(base,{recursive:true,force:true});}
 });

@@ -903,3 +903,32 @@ test('ordered local images reach native input beyond 32 while relative paths are
   await assert.rejects(p.engine.turn('relative',{images:[{path:'relative/file'}]}),/engine_image_input_denied/);
  }finally{await p.engine.close();}
 });
+
+test('Main batches adjacent text before approval, preserves item boundaries and fences failed writes', async()=>{
+  const p=mainPipe(),events:string[]=[];
+  let opened!:()=>void;
+  const approval=new Promise<void>(resolve=>{opened=resolve;});
+  p.engine.options.onInteraction=async()=>{
+    events.push('approval');opened();
+    return {status:'denied',decision:{action:'deny',reason:'synthetic'}};
+  };
+  const turn=observed(p.engine.turn('synthetic',{
+    onTextBatch:({itemId,deltas})=>{
+      if(deltas.includes('uncommitted'))throw Error('synthetic_write_failed');
+      events.push(itemId+':'+deltas.join('|'));
+    },
+  }));
+  try{
+    await flush();
+    p.write(p.delta('early-a'),p.delta('early-b'),p.ack());
+    await flush();
+    p.write(p.delta('a'),p.delta('b'),p.frame('item/agentMessage/delta',{itemId:'second',delta:'c'}),
+      {id:101,...p.frame('item/commandExecution/requestApproval',{itemId:'cmd',command:'synthetic',cwd:'/synthetic'})});
+    await Promise.race([approval,p.drained]);
+    assert.deepEqual(events,['reply:early-a|early-b','reply:a|b','second:c','approval']);
+    p.write(p.delta('uncommitted'),p.delta('same batch'),p.frame('turn/completed',{turn:{id:'turn',status:'completed'}}));
+    await flush();
+    assert.equal(turn.state(),'rejected');
+    assert.deepEqual(events,['reply:early-a|early-b','reply:a|b','second:c','approval']);
+  }finally{await p.close();}
+});

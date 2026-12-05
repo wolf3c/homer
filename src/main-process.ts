@@ -186,7 +186,7 @@ export class MainProcessHistory {
     if(!node||node.state!=='working'||!node.turnIds.includes(turnId)||node.uncertainTurnIds?.includes(turnId))return;
     (node.uncertainTurnIds??=[]).push(turnId);node.revision++;this.save(node);
   }
-  agent(id: string, event: { turnId: string; itemId: string; phase?: string | null; text?: string; delta?: string; completed: boolean; snapshot?:boolean; order?:string[] }) {
+  agent(id: string, event: { turnId: string; itemId: string; phase?: string | null; text?: string; delta?: string; deltas?:readonly string[]; completed: boolean; snapshot?:boolean; order?:string[] }) {
     const node = this.load(id);
     if (!node || node.state !== 'working' || node.sourceKind !== 'user' || !node.turnIds.includes(event.turnId)) return;
     const key = event.turnId + ':' + event.itemId;
@@ -194,26 +194,32 @@ export class MainProcessHistory {
     const prior = node.items.find(item => item.id === key);
     const phase=event.phase!==undefined?event.phase:node.itemPhases[key]??null;
     const fenced=node.uncertainTurnIds?.includes(event.turnId)&&!event.completed&&!event.snapshot;
-    const text=fenced?(prior?.kind==='commentary'?prior.text:''):event.text!==undefined?event.text:(prior?.kind==='commentary'?prior.text:'')+(event.delta??'');
-    let changed=false;
+    const priorText=prior?.kind==='commentary'?prior.text:'';
+    const text=fenced?priorText:event.text!==undefined?event.text:priorText+(event.deltas?.join('')??event.delta??'');
+    // Keep the revisions that would be visible after appending each fragment.
+    const firstFragment=event.deltas?.[0];
+    const additionalRevisions=fenced?0:event.deltas?.slice(1).filter(delta=>delta.length).length??0;
+    let revisions=0;
     node.itemPhases[key]=phase;
     if(prior?.kind==='commentary'){
       if(prior.text!==text||prior.phase!==phase||prior.completed!==event.completed){
-        prior.text=text;prior.phase=phase;prior.completed=event.completed;prior.role='assistant';prior.revision++;changed=true;
+        const increment=Math.max(1,additionalRevisions+Number(!fenced&&(!!firstFragment||prior.phase!==phase||prior.completed!==event.completed)));
+        prior.text=text;prior.phase=phase;prior.completed=event.completed;prior.role='assistant';prior.revision+=increment;revisions+=increment;
       }
     }else{
-      node.items.push({id:key,seq:node.items.length+1,revision:1,kind:'commentary',role:'assistant',text,phase,turnId:event.turnId,itemId:event.itemId,completed:event.completed});changed=true;
+      const increment=1+additionalRevisions;
+      node.items.push({id:key,seq:node.items.length+1,revision:increment,kind:'commentary',role:'assistant',text,phase,turnId:event.turnId,itemId:event.itemId,completed:event.completed});revisions+=increment;
     }
     if(event.completed&&!node.completedItemIds.includes(key))node.completedItemIds.push(key);
     if(event.order){
       const ranks=new Map(event.order.map((itemId,index)=>[itemId,index]));
       const slots=node.items.flatMap((item,index)=>'turnId' in item&&item.turnId===event.turnId&&'itemId' in item&&item.itemId&&ranks.has(item.itemId)?[index]:[]);
       const sorted=slots.map(index=>node.items[index]!).sort((a,b)=>ranks.get(('itemId' in a?a.itemId:undefined)!)!-ranks.get(('itemId' in b?b.itemId:undefined)!)!);
-      slots.forEach((slot,index)=>{const item=sorted[index]!;if(node.items[slot]!==item){item.seq=slot+1;item.revision++;node.items[slot]=item;changed=true;}});
+      slots.forEach((slot,index)=>{const item=sorted[index]!;if(node.items[slot]!==item){item.seq=slot+1;item.revision++;node.items[slot]=item;revisions=Math.max(1,revisions);}});
     }
     const lastFinal=node.items.filter((item):item is Extract<ProcessItem,{kind:'commentary'}>=>item.kind==='commentary'&&item.phase==='final_answer'&&item.completed===true).at(-1);
     if(lastFinal)node.finalCandidate={id:lastFinal.id,text:lastFinal.text};
-    if(changed){node.revision++;this.save(node);}
+    if(revisions){node.revision+=revisions;this.save(node);}
   }
   tool(id: string, activity: { id: string; label: string; phase: 'start' | 'end'; status?: 'completed' | 'failed' | 'blocked'; turnId?:string; activity?:PublicActivity;toolName?:string;content?:ToolContent }) {
     if (!(PROGRESS_LABELS as readonly string[]).includes(activity.label)) return;

@@ -2866,6 +2866,12 @@ function HomerApp() {
     events.addEventListener("unavailable", () => { if(disposed||activeEvents!==events)return; reader.current.connected=false;setConnected(false); setConnectionError("服务暂不可用，正在等待恢复；已有消息和草稿会保留。"); });
     events.onerror = code => {
       if (disposed || activeEvents !== events) return;
+      if(code==='state_refresh_delayed'){
+        if(mobileView)return;
+        events.close();activeEvents=undefined;
+        retryTimer=setTimeout(connect,retryMs);retryMs=Math.min(retryMs*2,10000);
+        return;
+      }
       if(code==='history_protocol_required'||code==='route_not_found'){setUiUpdate(true);setConnectionError('网页读取版本不匹配，请保存草稿后刷新界面。');reader.current.connected=false;setConnected(false);events.close();return;}
       if(code==='mobile_device_denied'){reader.current.connected=false;setConnected(false);setConnectionError('此设备未获授权或已停用。请在主端核对，或在 App 中重新扫码。草稿已保留。');if(!mobileView){events.close();activeEvents=undefined;retryTimer=setTimeout(connect,10000);}return;}
       reader.current.connected=false;setConnected(false); setConnectionError(code==="service_not_ready"?"服务尚未就绪，正在等待主对话。":"暂未连接到荷马，正在自动重连。已有消息和草稿会保留。");

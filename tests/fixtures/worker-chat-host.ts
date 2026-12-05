@@ -20,10 +20,12 @@ export function fixture(adapters?:readonly ChannelAdapter[], beforeEngineStart?:
     async request(method:string){return method==='skills/list'?{data:[{skills:[{name:'homer-archive-review',path:join(root,'empty-home/skills/homer-archive-review/SKILL.md'),enabled:true}]}]}:{};}
     async call(tool:string,args:unknown,callId='call-'+ ++sequence):Promise<any>{const result=await this.handle({threadId:this.threadId,turnId:this.turnId!,callId,tool,arguments:args});this.emit('toolResponse',callId);return result;}
     skills?:{name:string;path:string}[];
+    onTextBatch?:NonNullable<Parameters<EngineLike['turn']>[1]>['onTextBatch'];
     async turn(text:string,options?:Parameters<EngineLike['turn']>[1]){
       options?.beforeStart?.();
       this.turnId='turn-'+ ++sequence;options?.onStarted?.(this.turnId);
       this.skills=options?.skills;
+      this.onTextBatch=options?.onTextBatch;
       if(this.options.role==='worker'){
         this.input=text;
         return new Promise<TurnResult>(resolve=>{this.finish=resolve;});

@@ -86,8 +86,9 @@ const declaration=find(startWeb,n=>ts.isVariableDeclaration(n)&&n.name.getText(a
 const expression=declaration.initializer.getText(ast);
 const recovery=find(ast,n=>ts.isVariableDeclaration(n)&&n.name.getText(ast)==='recoveryRequired').initializer.getText(ast);
 const ready=find(ast,n=>ts.isIfStatement(n)&&n.expression.getText(ast)==='m.kind === "ready"').thenStatement.getText(ast);
-function gateway(){return Function(`let desktop,desktopChatError;let phase='running',child={},cachedHistoryState,recoveryCode,current={version:'synthetic'},uiCurrent={},journal={pending:()=>[],rejected:()=>[]},review,stopped=false;
+function gateway(){return Function(`let desktop,desktopChatError;let phase='running',child={connected:true},cachedHistoryState,recoveryCode,current={version:'synthetic'},uiCurrent={},journal={pending:()=>[],rejected:()=>[]},review,stopped=false;
  let web,readyTimer,webPort,webHistoryProtocol,expectedThread,build={version:'synthetic',config:{}},candidate,initial=true,acceptedSnapshot,rollback=false,m={thread:'synthetic'};const uiBuilds=new Map(),pruneBuilds=()=>{},startWeb=async()=>{},publish=()=>{},notice=async()=>{},flush=()=>{};journal.bindThread=()=>{};
+ const refreshTimings={start:()=>({}),success:()=>{},failure:()=>{}};
  let fail=false;const invokeWeb=async method=>{if(method!=='history.state')throw Error('unexpected_gateway_method');if(fail)throw Error('web_receipt_unconfirmed');return {threadId:'synthetic',mainActivity:{stage:'compacting'}};};
  return {state:${expression},fail:()=>{fail=true;},recover:${recovery},ready:async()=>${ready}};`)();}
 test('gateway read failure propagates unavailable instead of publishing the cached business activity as current',async()=>{
@@ -116,10 +117,13 @@ test('superseded browser stream cannot mark a newer valid state unavailable',()=
   setTimeout:fn=>{timers.push(fn);return timers.length;},clearTimeout:noop,document:new EventTarget(),mobileView:false,reader,history,activePages,
   activeReads:{current:{controllers:new Set(),timers:new Set()}},anchor:{current:null},navigation:{current:0},userScroll:{current:0},
   invalidatePosition:noop,setPageNotice:noop,readingPins:()=>new Set(),observeContent:noop,prepareLatest:noop,
+  latestElicitations:{current:undefined},hostStateFrame:{current:0},
   positionScope:()=>{throw Error('unexpected_empty_page_navigation');},readActivePage:()=>{throw Error('unexpected_active_page_read');}};
  const run=Function(...Object.keys(context),js+';return effect;')(...Object.values(context));
  const close=run(),data=JSON.stringify({...state,conversationView:CONVERSATION_VIEW,history:{protocol:3,readEpoch:'synthetic-epoch',page:{revision:1,units:[],before:null,after:null},moreQueue:null,moreInteractions:null}});const send=stream=>stream.dispatchEvent(new MessageEvent('state',{data}));
  send(streams[0]);assert.equal(connected,true);assert.equal(reader.current.connected,true);streams[0].onerror('synthetic_disconnect');assert.equal(connected,false);timers.shift()();send(streams[1]);assert.equal(connected,true);
  const count=changes;streams[0].dispatchEvent(new MessageEvent('unavailable',{data:'{}'}));assert.equal(connected,true);assert.equal(changes,count);
- streams[1].dispatchEvent(new MessageEvent('unavailable',{data:'{}'}));assert.equal(connected,false);close();
+ streams[1].onerror('state_refresh_delayed');assert.equal(connected,true);assert.equal(changes,count);
+ timers.shift()();send(streams[2]);assert.equal(connected,true);
+ streams[2].dispatchEvent(new MessageEvent('unavailable',{data:'{}'}));assert.equal(connected,false);close();
 });
