@@ -228,7 +228,15 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
  }
  function close(id){const p=pages.get(id);if(!p)return;p.closed=true;p.directFile?.abort?.abort();settle(p,'preview_page_unavailable');if(selected===id)selected=undefined;const w=window();if(w&&!w.isDestroyed())w.contentView.removeChildView(p.view);if(!p.view.webContents.isDestroyed())p.view.webContents.close();pages.delete(id);updateCover();changed();}
  function present(id,bounds){
-  if(!bounds){if(selected===id){page(id).view.setVisible(false);selected=undefined;updateCover();}return;}
+  if(!bounds){
+   if(selected===id){
+    const view=page(id).view,w=window();
+    const hadFocus=view.webContents.isFocused()||cover?.getVisible()&&cover.webContents.isFocused();
+    view.setVisible(false);selected=undefined;updateCover();
+    if(hadFocus&&w?.isFocused())w.webContents.focus();
+   }
+   return;
+  }
   const p=page(id),w=window();if(!w||w.isDestroyed())throw Error('preview_unavailable');
   const area=w.getContentBounds(),scale=w.webContents.getZoomFactor();const x=Math.max(0,Math.round(bounds.x*scale)),y=Math.max(0,Math.round(bounds.y*scale));
   const width=Math.max(0,Math.min(area.width-x,Math.round(bounds.width*scale))),height=Math.max(0,Math.min(area.height-y,Math.round(bounds.height*scale)));

@@ -40,6 +40,15 @@ export function useBrowserPages(threadId:string){
 type LocationPanel={scope:string;session:symbol;grants?:string[];history?:boolean;busy?:boolean;notice?:string};
 const locationLabel=(type:string)=>type==='geolocation-approximate'?'近似位置':'位置';
 type Props={page:BrowserPage;annotationDraft:AnnotationDraft;onReference:import('./preview-reference').SavePreviewReference;enabled:boolean;focusId?:string;focusKey?:string;focusRequest?:string;historyNote?:PreviewAnnotation;suspended?:boolean;isCurrent?:()=>boolean;onLocationApproval?:(id:string)=>void;onSourceView?:(page:BrowserPage)=>void};
+const previewModal='[aria-modal="true"]:not(#canvas-panel),[data-slot="dialog-overlay"],.desktop-settings-backdrop,.desktop-feature-tour-backdrop';
+const previewOverlay=previewModal+', [role="dialog"]:not(#canvas-panel), [role="menu"], .browser-location-panel';
+const overlaps=(a:DOMRect,b:DOMRect)=>Math.min(a.right,b.right)>Math.max(a.left,b.left)&&Math.min(a.bottom,b.bottom)>Math.max(a.top,b.top);
+const positionProperty=/^(transform(?:Origin)?|translate|scale|rotate|top|right|bottom|left|inset.*)$/;
+function changesPosition(effect:KeyframeEffect){
+ const frames=effect.getKeyframes();
+ return frames.some(frame=>Object.keys(frame).some(property=>
+  positionProperty.test(property)&&frames.some(next=>next[property]!==frame[property])));
+}
 let layoutRevision=0;
 export function BrowserPreview({page,annotationDraft,onReference,enabled:referenceEnabled,focusId:requestedFocus,focusKey,focusRequest,historyNote,suspended=false,isCurrent=()=>true,onLocationApproval,onSourceView}:Props){
  const enabled=referenceEnabled&&!page.resource&&!(page.source.kind==='message-file'&&page.source.messageId==='local-preview')&&(page.source.kind!=='browser'||!!(page.source.requestId||page.source.messageId));
@@ -47,7 +56,6 @@ export function BrowserPreview({page,annotationDraft,onReference,enabled:referen
  const locationPanel=useRef<HTMLElement>(null),locationButton=useRef<HTMLButtonElement>(null);
  const locationHistoryButton=useRef<HTMLButtonElement>(null),locationId=useId();
  const [location,setLocation]=useState<LocationPanel>();
- const [morePopup,setMorePopup]=useState<HTMLDivElement|null>(null);
  const [active,setActive]=useState(false),[syncing,setSyncing]=useState(false),[notice,setNotice]=useState('');
  const key=referenceKey({kind:'web',source:page.source,page:{id:page.id,url:page.url,title:page.title}});
  const focusId=focusKey===key?requestedFocus:undefined;
@@ -95,41 +103,97 @@ export function BrowserPreview({page,annotationDraft,onReference,enabled:referen
  const loadNotice=page.error||(fileUnavailable?'文件预览失败（'+page.fileError+'）。':undefined);
  useLayoutEffect(()=>{
   const bridge=window.homerBrowserPreview,node=viewport.current;if(!bridge||!node)return;
-  let frame=0,disposed=false;
+  let frame=0,disposed=false,overlays=new Set<Element>();
+  let last:{key:string;panel:HTMLElement|null}|undefined;
+  const moving=new Set<Animation>();
   const draw=()=>{
    if(disposed)return;
    const r=node.getBoundingClientRect(),panel=locationPanel.current,button=locationButton.current;
    if(panel&&button){
     const parent=panel.parentElement!.getBoundingClientRect();
-    panel.style.marginInlineStart=Math.max(8,Math.min(button.getBoundingClientRect().left-parent.left,parent.width-panel.offsetWidth-8))+'px';
+    const offset=Math.max(8,Math.min(button.getBoundingClientRect().left-parent.left,parent.width-panel.offsetWidth-8))+'px';
+    if(panel.style.marginInlineStart!==offset)panel.style.marginInlineStart=offset;
    }
-   const covered=[...document.querySelectorAll<HTMLElement>('[role="dialog"]:not(#canvas-panel,[data-preview-local-quote]),[role="alertdialog"],[role="menu"]')].some(el=>{
-    if(el===morePopup||!el.getClientRects().length)return false;
-    return el.id!=='task-status-panel'||el.getBoundingClientRect().right>r.left;
-   });
-   const top=Math.max(r.top,Math.ceil(morePopup?.getBoundingClientRect().bottom??r.top));
+   const current=new Set(document.querySelectorAll(previewOverlay));
+   for(const el of overlays)if(!current.has(el))observer.unobserve(el);
+   for(const el of current)if(!overlays.has(el))observer.observe(el);
+   overlays=current;
+   let covered=!!document.querySelector('[data-preview-settings-open]'),top=r.top;
+   for(const el of overlays){
+    if(el===panel)continue;
+    const modal=el.matches(previewModal);
+    if(!el.checkVisibility({visibilityProperty:true,opacityProperty:!modal}))continue;
+    if(modal){covered=true;break;}
+    const box=el.getBoundingClientRect();
+    if(overlaps(r,box)){
+     if(el.getAttribute('data-preview-native-more')===page.id)top=Math.max(top,Math.ceil(box.bottom));
+     else covered=true;
+    }
+   }
    const bounds=suspended||covered||!r.width||r.bottom<=top?null:{x:r.x,y:top,width:r.width,height:r.bottom-top};
+   // Electron clips to the window even when the CSS viewport cannot shrink further.
+   const key=bounds?JSON.stringify([window.innerWidth,window.innerHeight,window.devicePixelRatio,bounds]):'';
+   const waiting=bounds&&panel&&!panel.dataset.ready?panel:null;
+   if(last?.key===key&&(!waiting||last.panel===waiting))return;
+   const layout={key,panel:waiting};
+   last=layout;
    void bridge.present({pageId:page.id,threadId:page.threadId,revision:++layoutRevision,bounds}).then(applied=>{
-    if(applied&&!disposed&&bounds&&panel&&locationPanel.current===panel&&!panel.dataset.ready&&node.getBoundingClientRect().top===r.top){
-     panel.dataset.ready='true';
-     if(document.activeElement===button||document.activeElement===document.body)panel.focus();
+    if(applied&&!disposed&&last===layout&&waiting&&locationPanel.current===waiting&&node.getBoundingClientRect().top===r.top){
+     waiting.dataset.ready='true';
+     if(document.activeElement===button||document.activeElement===document.body)waiting.focus();
     }
    }).catch(()=>{
-    if(disposed)return;
+    if(disposed||last!==layout)return;
+    last=undefined;
     setNotice('网页显示未确认，请重新打开。');
-    if(panel&&locationPanel.current===panel&&!panel.dataset.ready)setLocation(undefined);
+    if(waiting&&locationPanel.current===waiting&&!waiting.dataset.ready)setLocation(undefined);
    });
   };
-  const schedule=()=>{cancelAnimationFrame(frame);frame=requestAnimationFrame(draw);};draw();
+  const schedule=()=>{
+   if(disposed||frame)return;
+   frame=requestAnimationFrame(()=>{
+    frame=0;
+    draw();
+    if(moving.size)schedule();
+   });
+  };
   const observer=new ResizeObserver(schedule);observer.observe(node);
-  if(morePopup)observer.observe(morePopup);
-  const portals=new MutationObserver(schedule);
-  portals.observe(document.body,{childList:true});
-  portals.observe(document.documentElement,{subtree:true,attributes:true,attributeFilter:['data-preview-local-quote']});
-  if(morePopup?.parentElement)portals.observe(morePopup.parentElement,{attributes:true,attributeFilter:['style']});
+  const hasOverlay=(node:Node)=>node instanceof Element&&(node.matches(previewOverlay)||!!node.querySelector(previewOverlay));
+  const affectsOverlay=(target:Element)=>target.matches(previewOverlay)||[...overlays].some(el=>target.contains(el));
+  const portals=new MutationObserver(records=>{
+   if(records.some(record=>record.type==='childList'
+    ?[...record.addedNodes,...record.removedNodes].some(hasOverlay)
+    :record.attributeName==='data-preview-settings-open'||affectsOverlay(record.target as Element)))schedule();
+  });
+  portals.observe(document.body,{subtree:true,childList:true,attributes:true,attributeFilter:[
+   'role','aria-modal','class','style','hidden','data-preview-settings-open','data-anchor-hidden','data-open','data-closed','data-starting-style','data-ending-style',
+  ]});
+  const onMotion=(event:Event)=>{
+   const target=event.target;
+   if(!(target instanceof Element)||!affectsOverlay(target))return;
+   if((event.type==='transitionstart'&&event instanceof TransitionEvent||event.type==='animationstart'&&event instanceof AnimationEvent)&&!event.pseudoElement){
+    for(const animation of target.getAnimations()){
+     const started=event instanceof TransitionEvent
+      ?animation instanceof CSSTransition&&animation.transitionProperty===event.propertyName
+      :animation instanceof CSSAnimation&&animation.animationName===event.animationName;
+     if(!started||moving.has(animation)||!(animation.effect instanceof KeyframeEffect)||!changesPosition(animation.effect))continue;
+     moving.add(animation);
+     const settle=()=>{moving.delete(animation);schedule();};
+     void animation.finished.then(settle,settle);
+    }
+   }
+   schedule();
+  };
+  const motionEvents=['animationstart','animationend','animationcancel','transitionstart','transitionend','transitioncancel'];
+  for(const event of motionEvents)document.addEventListener(event,onMotion);
   window.addEventListener('resize',schedule);window.addEventListener('scroll',schedule,true);
-  return()=>{disposed=true;cancelAnimationFrame(frame);observer.disconnect();portals.disconnect();window.removeEventListener('resize',schedule);window.removeEventListener('scroll',schedule,true);};
- },[page.id,page.threadId,suspended,fileUnavailable,morePopup]);
+  draw();
+  return()=>{
+   disposed=true;cancelAnimationFrame(frame);moving.clear();observer.disconnect();portals.disconnect();
+   for(const event of motionEvents)document.removeEventListener(event,onMotion);
+   window.removeEventListener('resize',schedule);window.removeEventListener('scroll',schedule,true);
+  };
+ },[page.id,page.threadId,suspended,fileUnavailable]);
  useLayoutEffect(()=>()=>{void window.homerBrowserPreview?.present({pageId:page.id,threadId:page.threadId,revision:++layoutRevision,bounds:null}).catch(()=>{});},[page.id,page.threadId]);
  async function control(action:'takeover'|'back'|'forward'|'reload'){
   try{await window.homerBrowserPreview?.control({pageId:page.id,threadId:page.threadId,action});setNotice('');return true;}catch(e){setNotice(e instanceof Error?e.message:'网页操作未确认。');return false;}
@@ -224,7 +288,7 @@ export function BrowserPreview({page,annotationDraft,onReference,enabled:referen
  }}));
  if(canViewSource)moreCommands.unshift({label:'查看源码',changesView:true,run:()=>{if(isCurrent())onSourceView?.(page);}});
  return <div className="browser-preview" data-location-open={shown?'true':undefined}><PreviewToolbar
-  more={<PreviewMoreMenu key={JSON.stringify([page.id,page.document])} nativePageId={page.id} onPopup={setMorePopup} items={moreCommands}/>} title={page.title} detail={page.loading?domain+' · 加载中':domain} identityStart={siteButton} identityEnd={approval&&<button type="button" className="aui-button-icon browser-location-pending" title="查看定位审批" aria-label="查看定位审批" onClick={()=>{dismissLocation();onLocationApproval?.(approval);}}><Clock size={16} aria-hidden/><span>待审批</span></button>} leading={<>{([{action:'back',label:'后退',Icon:ArrowLeft},{action:'forward',label:'前进',Icon:ArrowRight},{action:'reload',label:'重新加载',Icon:RotateCw}]as const).map(({action,label,Icon})=><TooltipIconButton side="top" key={action} disabled={page.locked} aria-label={label} tooltip={label} onClick={()=>void control(action)}><Icon size={16} aria-hidden/></TooltipIconButton>)}</>}>
+  more={<PreviewMoreMenu key={JSON.stringify([page.id,page.document])} nativePageId={page.id} items={moreCommands}/>} title={page.title} detail={page.loading?domain+' · 加载中':domain} identityStart={siteButton} identityEnd={approval&&<button type="button" className="aui-button-icon browser-location-pending" title="查看定位审批" aria-label="查看定位审批" onClick={()=>{dismissLocation();onLocationApproval?.(approval);}}><Clock size={16} aria-hidden/><span>待审批</span></button>} leading={<>{([{action:'back',label:'后退',Icon:ArrowLeft},{action:'forward',label:'前进',Icon:ArrowRight},{action:'reload',label:'重新加载',Icon:RotateCw}]as const).map(({action,label,Icon})=><TooltipIconButton side="top" key={action} disabled={page.locked} aria-label={label} tooltip={label} onClick={()=>void control(action)}><Icon size={16} aria-hidden/></TooltipIconButton>)}</>}>
   <AnnotationButton disabled={!enabled||fileUnavailable||page.loading||syncing||page.locked} aria-busy={syncing} active={active} aria-label="批注" tooltip={active?'退出网页批注':'选择网页元素批注'} onClick={()=>void control('takeover').then(ok=>{if(ok)setActive(value=>!value);})}/>
  </PreviewToolbar>
  {shown&&<section className="browser-location-panel" id={locationId} ref={locationPanel} tabIndex={-1} aria-labelledby={locationId+'-title'}>

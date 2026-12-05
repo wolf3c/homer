@@ -501,7 +501,7 @@ function AssistantMessage() {
     {!hasBubble&&!original?.text&&<MessageTimestamp messageId={String(metadata.messageId)}/>}
   </MessagePrimitive.Root></>;
 }
-function HomerSelectionToolbar({viewport,splitPreview}:{viewport:React.RefObject<HTMLDivElement|null>;splitPreview:boolean}) {
+function HomerSelectionToolbar({viewport}:{viewport:React.RefObject<HTMLDivElement|null>}) {
   const {openQuote,quoteNotice}=useContext(PreviewActionsContext);
   type Candidate=NonNullable<ReturnType<typeof resolveSourceQuote>>;
   const endpoints=(selection:Selection)=>[selection.anchorNode,selection.anchorOffset,selection.focusNode,selection.focusOffset] as const;
@@ -581,7 +581,7 @@ function HomerSelectionToolbar({viewport,splitPreview}:{viewport:React.RefObject
     <Popover.Portal><Popover.Positioner anchor={{contextElement:shown.body,getBoundingClientRect:()=>line}} positionMethod="fixed"
       collisionBoundary={viewport.current??undefined} collisionPadding={8} side="top" sideOffset={8}
       collisionAvoidance={{side:'flip',align:'shift'}} style={{zIndex:50}}>
-      <Popover.Popup initialFocus={false} finalFocus={false} data-slot="selection-toolbar" data-preview-local-quote={splitPreview?'':undefined}
+      <Popover.Popup initialFocus={false} finalFocus={false} data-slot="selection-toolbar"
         className="bg-popover flex items-center gap-1 rounded-lg border px-1 py-1" onMouseDown={event=>event.preventDefault()}>
         <button type="button" data-slot="selection-toolbar-quote" className="text-popover-foreground hover:bg-accent flex items-center gap-1.5 rounded-md px-2.5 py-1 text-sm transition-colors" onClick={()=>{
           const selection=window.getSelection();
@@ -1845,7 +1845,7 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
       dismissQuote();
     }}>
      <Popover.Portal><Popover.Positioner anchor={quoteAnchor} collisionBoundary={quoteBoundary} positionMethod="fixed" side="bottom" sideOffset={8} collisionPadding={8} sticky collisionAvoidance={{side:'flip',align:'shift'}} className="preview-selection-positioner">
-      <Popover.Popup initialFocus={false} finalFocus={false} aria-label="引用评论" data-preview-local-quote={quoteBoundary?'':undefined} className="text-annotation-editor message-quote-editor">
+      <Popover.Popup initialFocus={false} finalFocus={false} aria-label="引用评论" className="text-annotation-editor message-quote-editor">
        {quoteEditor&&<AnnotationCommentForm key={quoteEditor.draftId} ref={focusQuoteTextarea} title={'引用 · '+quoteEditor.quote.messageId} excerpt={quoteEditor.quote.text} value={quoteEditor.annotation} onChange={annotation=>{const next={...quoteEditor,annotation,error:''};quoteEditorRef.current=next;setQuoteEditor(next);}} onSave={saveQuote} onCancel={dismissQuote} onDelete={quoteEditor.existing?()=>{replaceQuotes(quotesRef.current.filter(q=>q.draftId!==quoteEditor.draftId));dismissQuote(true);}:undefined} busy={false} error={quoteEditor.error}/>}
       </Popover.Popup>
      </Popover.Positioner></Popover.Portal>
@@ -2242,7 +2242,7 @@ function TaskReader({page,view,locate,original,task,state,connected,onSend,submi
     boundTask={{taskId:task.id,version:task.headVersion,title:taskName(task).text}} scopeReceipts={scopeReceipts} submitScoped={submitScoped} checkScoped={checkScoped} taskUploads={taskUploads} onTaskStale={refresh}
     composerRuntime={runtime.thread.composer} attachmentOwner={attachmentOwner} annotationDraft={annotationDraft}
     bindAttachments={read=>{context.current=read;}} bindPreview={value=>{composer.current=value;}} bindFeedback={()=>{}} onAnswerTarget={()=>{}} interactionsVerified={false} splitPreview/>
-   <HomerSelectionToolbar viewport={view} splitPreview/>
+   <HomerSelectionToolbar viewport={view}/>
   </PreviewActionsContext.Provider></BrowserPreviewContext.Provider></ArtifactsContext.Provider></ProcessMessagesContext.Provider>
   </QuoteNavigationContext.Provider></MessageIdPrefixContext.Provider></ComposerInputFocusContext.Provider></AssistantRuntimeProvider>;
 }
@@ -3490,7 +3490,7 @@ function HomerApp() {
   useEffect(()=>{if(pairedFile&&state.features?.pairedTransfer===1)probePairedBridge();},[pairedFile,state.features?.pairedTransfer]);
   const pairedTransfer=pairedFile&&nativeFileBridge&&state.features?.pairedTransfer===1;
   return <FavoritesProvider value={favorites}><BrowserPreviewContext.Provider value={{pairedFile,pairedTransfer,pairedHtmlAvailable:pairedFile&&nativeFileBridge&&state.features?.pairedHtml===1,pairedHtmlReadEpoch:pairedFile&&state.features?.pairedHtml===1?state.history?.readEpoch:undefined,openLink:openBrowserLink,openReference:openBrowserReference,openHtmlAttachment,openImageAttachment,openDraftImage:openImageTab,openLinkedImage,openInlineImage}}><QuoteNavigationContext.Provider value={quote=>locateMessage(quote.messageId,quote.whole===true?undefined:quote)}><TaskReferenceNavigationContext.Provider value={taskId=>setTaskLocation({taskId,threadId:state.threadId,readEpoch:state.history?.readEpoch})}><ScheduleNavigationContext.Provider value={connected?openScheduleDetail:undefined}><ArtifactsContext.Provider value={{files:artifacts,selectedId:canvasOpen?canvasArtifact?.id:undefined,open:openArtifact}}><AssistantRuntimeProvider runtime={runtime}><PreviewActionsContext.Provider value={{canQuote:()=>previewComposer.current?.canQuote()??false,openQuote:(snapshot,trigger)=>previewComposer.current?.openQuote(snapshot,trigger)??false,quoteNotice:message=>previewComposer.current?.quoteNotice(message),appendQuote:quote=>previewComposer.current?.appendQuote(quote)}}>
-    <div className={canvasOpen?"app-shell canvas-open":"app-shell"} data-android-chat={mobileView&&/\bAndroid\b/.test(navigator.userAgent)||undefined} data-native-titlebar={nativeTitlebar||undefined} data-narrow-preview={narrowPreview||undefined}>
+    <div className={canvasOpen?"app-shell canvas-open":"app-shell"} data-preview-settings-open={settingsOpen||undefined} data-android-chat={mobileView&&/\bAndroid\b/.test(navigator.userAgent)||undefined} data-native-titlebar={nativeTitlebar||undefined} data-narrow-preview={narrowPreview||undefined}>
       {featureTour && <DesktopFeatureTour bridge={featureTour}
         ready={accountRequired || (connected && !!state.threadId && state.upgrade.phase === 'running')}
         settingsActive={settingsOpen}
@@ -3579,7 +3579,7 @@ function HomerApp() {
             const next=new Map([...old].filter(([id,receipt])=>id===result.input.requestId||receipt.input.taskReference?.taskId!==result.input.taskReference?.taskId));
             next.set(result.input.requestId,result);return next;
            })} key={state.threadId} answerTarget={answerTarget?.historyThreadId===state.threadId?answerTarget:undefined} onAnswerTarget={item=>setAnswerTarget(item?{...item,historyThreadId:state.threadId}:undefined)} interactionsVerified={connected&&!activePages.current.interactions.checking} attachmentOwner={attachmentOwner} composerRuntime={runtime.thread.composer} bindAttachments={read=>{attachmentContext.current=read;}} state={state} connected={connected} onSend={sendInput} editDraft={editDraft} onQueueBusy={setComposerBusy} queueContent={<HomerMessageQueue processing={processing?{docked:indicator.docked,anchor:indicator.setQueueAnchor}:undefined} state={state} connected={connected} operations={queueOperations} editorBusy={composerBusy||(!state.features?.queueDispatch&&activePages.current.queue.checking)}/>}/>}
-          <HomerSelectionToolbar key={'quote-'+state.threadId} viewport={viewport} splitPreview={splitNativePreview} />
+          <HomerSelectionToolbar key={'quote-'+state.threadId} viewport={viewport} />
         </ThreadPrimitive.Root></ComposerInputFocusContext.Provider>
       </main><div className="status-aside-slot" ref={setStatusContainer}/></div></div></Panel>{canvasOpen&&<><Separator className="preview-separator"/><Panel id="preview" className="preview-side-panel" minSize={narrowPreview?'0px':'181px'}><CanvasPanel narrow={narrowPreview} annotationDraft={annotationDraft} key={state.threadId} threadId={state.threadId} tabs={previewTabs.tabs} activeId={previewTabs.activeId} onOpenHome={openPreviewHome} homeActions={{
        schedules:state.history?trigger=>openSchedules(trigger,true):undefined,

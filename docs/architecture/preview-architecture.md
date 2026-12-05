@@ -641,15 +641,15 @@ macOS 和 Windows 用户可以主动点击定位当前原件。宿主在点击�
 
 ## 原生网页与宿主浮层（2026-11-24）
 
-**桌面分栏已接入左栏局部浮层处理。** 消息选区工具条复用分栏引用编辑器的标记，沿对话视口定位。工作状态浮层以对话栏为定位边界，按栏宽扣除两侧各 12 CSS px 后限制最大宽度。可用宽度至少为 215 CSS px 时使用局部浮层标记，空间不足时沿用原有浮层及网页让位。设置等模态沿用现行显隐规则。以下复现数据记录修复前行为，其他方案留作调研参考。
+**2026-11-24 的桌面分栏做法。** 消息选区工具条复用分栏引用编辑器的标记，沿对话视口定位。工作状态浮层以对话栏为定位边界，按栏宽扣除两侧各 12 CSS px 后限制最大宽度。可用宽度至少为 215 CSS px 时使用局部浮层标记，空间不足时沿用原有浮层及网页让位。设置等模态沿用当时的显隐规则。现行规则见[弹层与原生网页叠放优化](#preview-弹层与原生网页叠放优化)。以下保留当时的复现与调研。
 
 隔离 macOS Electron 45 定向对照验证了 HTTP 网页与原生 HTML 的选区、保存和取消、键盘与模拟触屏、设置模态及窄栏回退。约 240 CSS px 的左栏可显示 215 CSS px 卡片，缩至约 210 CSS px 时回退，放宽后恢复同一个原生视图。早期完整专项两次在本地 PNG 草稿附件清理等待超时。基于本地 main `ed94aaac` 的精确提交候选重跑完整专项，两项均通过，本地 PNG 清理断言也通过。安装包、真实触屏与其他平台待验。
 
-### 当前规则
+### 当时的显隐规则
 
 Preview 标签栏、网页工具栏与阅读区占位框属于宿主 React 文档。桌面在线网页和走原生路径的 HTML 内容由 Electron 主进程管理，作为独立的 `WebContentsView` 加入 `window.contentView`。宿主传入占位框矩形，主进程按缩放换算并限制在窗口内容区，只显示选中的视图。宿主 Portal、CSS `z-index` 与裁剪作用于宿主 DOM。原生视图有自己的排序、矩形边界和输入命中。
 
-宿主查找带有布局矩形的 `[role="dialog"]:not(#canvas-panel,[data-preview-local-quote])`、`[role="alertdialog"]` 和 `[role="menu"]`。它未比较交叠、实际绘制顺序或模态范围。任一匹配会触发 `bounds:null`，主进程隐藏整个当前网页视图。预览卸载和空尺寸也会发送空边界。隐藏期间页面实例仍在，显式关闭才移除视图并关闭其 WebContents。恢复计算由页面切换、占位尺寸、窗口 resize、滚动、`body` 直接子节点增删及局部浮层标记变化触发。现有观察器没有逐帧跟踪浮层动画中的位置。
+宿主查找带有布局矩形的 `[role="dialog"]:not(#canvas-panel,[data-preview-local-quote])`、`[role="alertdialog"]` 和 `[role="menu"]`。它未比较交叠、实际绘制顺序或模态范围。任一匹配会触发 `bounds:null`，主进程隐藏整个当前网页视图。预览卸载和空尺寸也会发送空边界。隐藏期间页面实例仍在，显式关闭才移除视图并关闭其 WebContents。恢复计算由页面切换、占位尺寸、窗口 resize、滚动、`body` 直接子节点增删及局部浮层标记变化触发。当时的观察器未逐帧跟踪浮层动画。
 
 [宿主显隐条件](../../ui/browser-preview.tsx) · [原生视图边界及生命周期](../../packaging/electron/preview-pages.mjs) · [Electron 45 嵌入方式](https://github.com/electron/electron/blob/v45.0.0/docs/tutorial/web-embeds.md) · [Electron 45 原生 View API](https://github.com/electron/electron/blob/v45.0.0/docs/api/view.md)
 
@@ -690,6 +690,46 @@ Preview 标签栏、网页工具栏与阅读区占位框属于宿主 React 文�
 - **Wexond** 6.0.0-nightly.2，Electron 13.1.4，历史源码 `d0c46a74`。将菜单等独立 `BrowserView` 加到主窗口，管理复用、位置、标签关联及焦点。它证明了同窗口原生浮层有应用先例，未验证 Electron 45 下的同等行为。Homer 自有截图面板和 Jitsi 历史会议小窗属于独立窗口的先例。[Wexond 菜单](https://github.com/wexond/browser-base/blob/d0c46a74d747ea45b6c701d188db1da0c3e18f40/src/main/dialogs/menu.ts#L5-L24) · [Wexond 弹层管理](https://github.com/wexond/browser-base/blob/d0c46a74d747ea45b6c701d188db1da0c3e18f40/src/main/services/dialogs-service.ts#L209-L275) · [Homer 截图面板](../../packaging/electron/main.mjs) · [Jitsi 历史浮窗](https://github.com/jitsi/jitsi-meet-electron-sdk/blob/ba851e726b62e93bdcd7ec69414a9c90e3412d58/alwaysontop/main.js#L43-L77)
 
 后续若评估改动，先确认设置背后的网页是否需要持续实时绘制、非模态浮层覆盖时是否需要保持其余区域可交互。验收从选区工具条出现开始检查整段时序，覆盖设置和嵌套模态、键盘和输入法、辅助技术、点击命中、焦点返回、切页、拖动分隔条、缩放、跨屏及窄窗。核对实时绘制或静态占位是否符合预期、原页身份和输入保留、截图失败和视图销毁；分别记录实际验证的平台。
+
+## Preview 弹层与原生网页叠放优化
+
+**2026-12-05 方案，经独立复审。2026-12-06 已接入隔离源码候选。** 弹层可以直接盖住实时 Preview，前提是弹层本身也在更高的 Electron 原生层。Homer 的 React 弹层在主窗口文档内，网页在独立的 `WebContentsView` 中。提高 CSS `z-index`、将 Portal 放到 `body` 或使用 HTML 模态顶层，都只会调整主窗口文档内部的绘制顺序。首批以消除误隐藏为验收目标，沿用现有宿主弹层和原生网页，只有实际遮挡或全窗模态才让位。设置若有明确的实时背景需求，再启用单个全窗原生叠层。 [现有渲染路径](../../ui/browser-preview.tsx) · [原生 View 排序](https://github.com/electron/electron/blob/v45.0.0/docs/api/view.md#viewaddchildviewview-index)
+
+### 隔离 Electron 证据
+
+在 macOS ARM、项目锁定的 Electron 45.0.0 上，以临时 profile 启动无账号的合成 `BrowserWindow`。分别用原生窗口 ID 截取整窗并核对 7 个场景的像素，以系统合成鼠标事件记录宿主、网页、覆盖视图各自收到的 `pointerdown`。应用正常退出 0，`watchdog:false`。
+
+| 实验 | 结果 |
+| --- | --- |
+| 宿主 `showModal()` 与最高 CSS 层级 | 在弹窗与网页交叠的位置，系统截图仍显示网页色块，点击也进入网页。该 `BrowserWindow` 的宿主 WebContents 未作为可重排的子项出现在 `contentView.children` 中。 |
+| 局部透明原生覆盖 | 按钮在网页上方并接收点击，矩形外的网页可以继续点击。矩形里的透明像素虽然透出网页画面，点击仍进入覆盖视图，即使该处设置了 CSS `pointer-events:none`。 |
+| 全窗半透明原生覆盖 | 宿主和网页均被同一遮罩压暗，点击都由顶层接收。网页保持可见，合成页的计时器继续运行。两个 `webContents.capturePage()` 各自只读到自己的表面，整窗叠放由系统截图确认。 |
+| 新建视图、缩放与恢复 | 新增网页会盖住既有遮罩。将同一个覆盖视图重新 `addChildView` 后，画面及点击复归顶层。调整窗口宽高、移动网页矩形并把宿主和遮罩同步缩放到 125% 后，像素和按钮命中仍对齐。恢复原 WebContents 后表单值仍在。 |
+
+复核时可用三块纯色区分宿主、网页和按钮，在网页重叠的位置分别采样按钮、透明角和矩形外一点，再切换到全窗 50% 遮罩。先点按钮、再点透明角及矩形外，按三个 WebContents 的事件记录核对归属。直接向某个 WebContents 调用 `sendInputEvent` 会把事件送给指定 renderer，不能证明窗口命中。实验覆盖合成页面和 macOS ARM 的鼠标层级。真实产品的键盘、输入法、读屏、全屏与跨屏、Windows 和安装版待验。 [WebContentsView](https://github.com/electron/electron/blob/v45.0.0/docs/api/web-contents-view.md) · [圆角命中边界](https://github.com/electron/electron/blob/v45.0.0/docs/api/view.md#viewsetborderradiusradius)
+
+### 首批实施
+
+1. **局部浮层按可见矩形让位。** 引用工具条、引用编辑、浮动工作状态和普通菜单与网页占位在横纵两轴均有正面积交叠时，隐藏当前原生视图。贴边、单轴交叠和 CSS 隐藏的浮层保持网页可见。继续使用现有分栏定位。「更多」与视口交叠时只在顶部留出菜单高度。定位权限面板沿用工具栏内的流式占位。
+2. **全窗模态沿用现有遮罩和焦点管理。** 设置到导览复用连续的设置活动状态。设置、导览、确认框、定时任务详情和附件查看使用现有 backdrop，放大图片使用现有模态语义。窄屏只豁免 Preview 自身的 Dialog 和 backdrop，内层弹窗照常参与。遮罩还在时，关闭内层弹窗不会提前恢复网页。隐藏时若键盘焦点仍归原生网页或页内锁罩，Electron 将焦点交回宿主。最终关闭后的焦点由原组件恢复。
+3. **复用布局调度和原生显示回执。** 在现有 rAF 中合并占位和浮层尺寸、浮层开闭与定位节点变动、宿主缩放、滚动和分栏 resize。浮层或定位祖先的 CSS 过渡、关键帧开始后，仅在其位置属性有变化时沿同一调度逐帧读取边界。动画结束、取消或 Preview 卸载后停止。视口和浮层都用宿主 CSS 坐标，主进程继续换算至窗口内容区。页、缩放和有效边界相同的更新去重，定位权限面板首次显示仍要等本次 `present` 确认才尝试聚焦。切页、重挂、恢复和缩放重新提交，卸载时取消旧调度，沿用 IPC revision。显隐沿用同一个 WebContents 和页内锁罩。
+4. **沿用隔离 Electron 专项。** 验证在线网页与本地原生 HTML、局部菜单和引用、全窗与嵌套模态、鼠标滚轮与键盘命中、拖分隔线、宿主缩放、切页及恢复。窗口级输入用于验证遮挡命中。另核对视图身份、输入和锁罩。系统标题栏、多屏 DPI、输入法、辅助技术、安装包和其他桌面平台按实际验收记录。
+
+### 隔离源码验证
+
+在 macOS ARM、Electron 45.0.0 的独立合成环境中，旧源码复现局部菜单贴边时网页被隐藏。候选通过浮层交叠、CSS 隐藏、设置焦点交接、引用与工作状态、分栏拖动、宿主缩放及 699/700 CSS px 的同页恢复。另三项定向通过原生 HTML 批注与极矮窗口裁切、宽窄窗「更多」顶部留位、设置打开和关闭后同一个网页与 AI 锁罩恢复。首轮四项退出 0，`watchdog:false`。独立复审复现了 CSS transform 过渡及关键帧已交叠却要等到结束才让位。修订后验证了超过 20 CSS px 的交叠中间帧、取消、移除浮层、收起和重新打开 Preview，以及静止和仅透明度变化时无逐帧测量。最新版「更多」复跑通过下载和顶部留位。首轮完整专项为 7/8，综合用例在基线与候选均卡于更早的本地图片批注草稿断言，其剩余步骤未完成。修订后的复跑遇到 macOS 锁屏，原生 HTML 的窗口焦点与锁罩整窗截图仍采用首轮证据。安装包、实体键盘、输入法、辅助技术、多屏及其他桌面平台待验。
+
+真实入口的透明度核查覆盖消息菜单、Preview「更多」、选区工具条、引用编辑器和工作状态。前四种在采样中均以不透明状态出现。「更多」实际交叠并照常在顶部留位。工作状态从透明渐入，受对话栏碰撞边界约束。1280 CSS px 拖窄、700 CSS px 和 125% 缩放三组入场帧均未交叠，右边缘最接近网页约 13.8 CSS px。全窗模态按遮罩处理。合成浮层若只从完全透明渐入且起始矩形已交叠，当前调度可在动画结束时才确认让位。本次未发现对应产品入口，沿用现有调度。隔离候选基于 `3567dc65`，并行 Office 预览及批注的组合验收待完成。
+
+### 何时采用直接覆盖
+
+| 方案 | 取舍 |
+| --- | --- |
+| 现有 WebContentsView 和交叠判断 | 首批采用。分栏和不相交区域保有实时网页，真交叠可交给宿主，沿用一条显隐 IPC 及现有页面实例。全窗设置期间网页区域仍会让位。 |
+| 同窗口一个原生覆盖视图 | 适合「设置打开时网页要继续实时绘制」这类全窗模态。复用现有锁罩的 sibling View 模式和设置组件，在可信的本地 renderer 内渲染一个弹层树，内部菜单和确认继续走 DOM。锁罩保有自己的页内控制职责。主进程在建页及换页时维护宿主内容、活动网页、页内锁罩、宿主模态的顺序，只在顺序改变时重排。覆盖矩形使用内容区，跟随 resize 与缩放。开关与焦点交接由现有设置入口驱动，需处理 renderer 就绪、Esc、Tab、读屏、输入法和销毁。原生局部覆盖仅适用于单个边界明确的面板，透明矩形仍会吃掉背景输入，多个原生层还会增加排位和焦点成本。 [现有页内锁罩](../../packaging/electron/preview-pages.mjs) |
+| `iframe` 或 `<webview>` | DOM 中的 iframe 天然与宿主弹层一起合成，适合允许嵌入的页面或受控内容。作为任意公网网页的统一载体会遇到 `frame-ancestors`／`X-Frame-Options`、登录 cookie 上下文以及现有独立 session、后台操作和用户接手契约。产品已有用于受控 HTML 的 iframe 回退路径。Electron 文档建议避免将 `<webview>` 作为默认实现。 [HTML 回退](../../ui/canvas-panel.tsx) · [嵌入策略](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy/frame-ancestors) · [Electron 嵌入方式](https://www.electronjs.org/docs/latest/tutorial/web-embeds) |
+| 原生菜单、对话框或子窗口 | `Menu.popup` 可承载标准菜单，系统对话框可承载简单确认。两者采用系统控件。独立原生子窗可放置复杂 UI，但父窗移动、焦点、全屏和屏幕坐标都需另接，透明窗的鼠标忽略是整窗控制，平台行为也有差异。只有确有系统交互需求的入口才适用。 [Menu API](https://github.com/electron/electron/blob/v45.0.0/docs/api/menu.md#menupopupoptions) · [BrowserWindow 平台差异](https://github.com/electron/electron/blob/v45.0.0/docs/api/browser-window.md#platform-notices) |
+| 单帧占位或离屏合成 | 背景只需保留最后画面时，可单次采集当前网页视口并放入原宿主占位，让现有弹层直接盖住该帧。需要管理首次采集等待、过期帧、页面隐私和失败恢复。持续离屏合成还需要帧传输和输入转发。首批无需采集页面。 [capturePage](https://github.com/electron/electron/blob/v45.0.0/docs/api/web-contents.md#contentscapturepagerect-opts) · [离屏渲染](https://github.com/electron/electron/blob/v45.0.0/docs/tutorial/offscreen-rendering.md) |
 
 ## 网页模态内的元素批注
 

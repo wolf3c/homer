@@ -18,19 +18,21 @@ const require=createRequire(import.meta.url);
 const ui=process.env.HOMER_PREVIEW_UI,runtime=process.env.HOMER_PREVIEW_RUNTIME,evidence=process.env.HOMER_PREVIEW_EVIDENCE;
 if(!ui||!runtime||!evidence)throw Error('preview_electron_requires_explicit_ui_runtime_evidence');
 test('desktop files and web open and refresh without their gateway',{timeout:60000},runLocalOfflinePreview);
-test('desktop Preview opens explicit document links and preserves foreground ownership', {timeout:60000},()=>runPreview(true));
-test('native HTML modal annotation preserves its draft and uses the real Composer', {timeout:60000},()=>runPreview(false,true));
-test('real Preview UI, service provenance, Worker MCP and native page content close the synthetic loop', {timeout:120000},()=>runPreview(false));
-test('desktop Preview locates linked source lines in Markdown and plain text', {timeout:60000},()=>runPreview(false,false,true));
-test('desktop Preview more actions follow the current document and real native viewport', {timeout:120000},()=>runPreview(false,false,false,true));
-test('native Preview AI lock preserves real page input and handoff', {timeout:60000},()=>runPreview(false,false,false,false,true));
+test('desktop Preview opens explicit document links and preserves foreground ownership', {timeout:60000},()=>runPreview('links'));
+test('native HTML modal annotation preserves its draft and uses the real Composer', {timeout:60000},()=>runPreview('modal'));
+test('real Preview UI, service provenance, Worker MCP and native page content close the synthetic loop', {timeout:120000},()=>runPreview());
+test('desktop Preview locates linked source lines in Markdown and plain text', {timeout:60000},()=>runPreview('lines'));
+test('desktop Preview more actions follow the current document and real native viewport', {timeout:120000},()=>runPreview('more'));
+test('native Preview AI lock preserves real page input and handoff', {timeout:60000},()=>runPreview('lock'));
+test('native Preview yields to overlapping popups and full-window modals',{timeout:60000},()=>runPreview('overlays'));
 async function choosePreviewAction(host,name){
  const more=host.locator('#canvas-panel').getByRole('button',{name:'更多',exact:true});
  await more.click();
  await host.getByRole('menuitem',{name,exact:true}).click();
 }
-async function runPreview(linksOnly,modalOnly=false,linesOnly=false,moreOnly=false,lockOnly=false){
- const scratch=await mkdtemp('/private/tmp/homer-preview-product-'),out=resolve(evidence,linksOnly?'links':modalOnly?'modal':linesOnly?'lines':moreOnly?'more':lockOnly?'lock':'.');await mkdir(out,{recursive:true});
+async function runPreview(mode='.'){
+ const linksOnly=mode==='links',modalOnly=mode==='modal',linesOnly=mode==='lines',moreOnly=mode==='more',lockOnly=mode==='lock';
+ const scratch=await mkdtemp('/private/tmp/homer-preview-product-'),out=resolve(evidence,mode);await mkdir(out,{recursive:true});
  const openFilesDirectory=join(scratch,'exports'),oldExport=join(openFilesDirectory,'snapshot-staled');
  if(moreOnly){await mkdir(oldExport,{recursive:true});await writeFile(join(oldExport,'Preview.md'),'external edits');await utimes(oldExport,1,1);}
  const f=fixture();let electron,web,site,electronClosed=false;const checks=[],errors=[];let claimed,claimRelease,watchdog,releaseSlowPage,captureError,webScreenshotRef;
@@ -158,6 +160,185 @@ async function runPreview(linksOnly,modalOnly=false,linesOnly=false,moreOnly=fal
   const waitPage=async target=>{let p;await until(()=>!!(p=electron.context().pages().find(p=>p.url()===target)));return p;};
   async function annotationMode(active){const button=host.getByRole('button',{name:'批注',exact:true});await button.click();await host.waitForFunction(active=>document.querySelector('.preview-annotation-button')?.getAttribute('aria-pressed')===String(active),active);await host.waitForFunction(()=>document.querySelector('.preview-annotation-button')?.getAttribute('aria-busy')==='false');}
   async function hoverMatch(target,selector){await target.locator(selector).hover();await target.waitForFunction(selector=>{const h=document.querySelector('[data-homer-annotation]')?.shadowRoot?.querySelector('.annotation-hover-outline'),e=document.querySelector(selector);if(!h||!e)return false;const a=h.getBoundingClientRect(),b=e.getBoundingClientRect();return Math.abs(a.x-b.x)<1&&Math.abs(a.y-b.y)<1&&Math.abs(a.width-b.width)<1&&Math.abs(a.height-b.height)<1;},selector);}
+  if(mode==='overlays'){
+   f.app.history.record('overlay-fixture',f.app.store.meta('mainThread'),`[打开浮层验收网页](${url}/overlays)`);
+   await host.getByRole('link',{name:'打开浮层验收网页'}).click();
+   const target=await waitPage(url+'/overlays');
+   const native=()=>electron.evaluate((_,url)=>{
+    const view=testWindow.contentView.children.find(view=>view.webContents.getURL()===url);
+    return {id:view.webContents.id,visible:view.getVisible(),bounds:view.getBounds()};
+   },target.url());
+   await until(async()=> (await native()).visible);
+   const before=await native();
+   const input=target.getByRole('textbox',{name:'任务输入'});
+   await input.fill('保留网页输入');
+   const frames=()=>host.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+   await frames();
+   const revision=()=>electron.evaluate(()=>globalThis.previewPresentRevision);
+   const beforeRevision=await revision();
+   const installPopup=()=>host.evaluate(()=>{
+    const rect=document.querySelector('.browser-preview-viewport').getBoundingClientRect();
+    const popup=document.createElement('div');
+    popup.id='overlay-probe';popup.role='menu';popup.textContent='局部菜单';
+    Object.assign(popup.style,{position:'fixed',zIndex:'1000',width:'80px',height:'30px',
+     left:`${rect.left-80}px`,top:`${rect.top+20}px`});
+    document.body.append(popup);
+   });
+   await installPopup();
+   await frames();
+   assert.deepEqual(await native(),before,'edge contact keeps the native view visible');
+   assert.equal(await revision(),beforeRevision,'unchanged bounds send no additional IPC');
+   const popup=host.locator('#overlay-probe');
+   await popup.evaluate(el=>{el.style.left=`${parseFloat(el.style.left)+10}px`;});
+   await until(async()=>!(await native()).visible);
+   await popup.evaluate(el=>{el.style.visibility='hidden';});
+   await until(async()=> (await native()).visible);
+   await popup.evaluate(el=>{
+    el.style.visibility='visible';
+    el.style.top=`${document.querySelector('.browser-preview-viewport').getBoundingClientRect().top-30}px`;
+   });
+   await frames();
+   assert.deepEqual(await native(),before,'horizontal overlap alone keeps the native view visible');
+   await popup.evaluate(el=>{el.style.top=`${parseFloat(el.style.top)+10}px`;});
+   await until(async()=>!(await native()).visible);
+   await popup.evaluate(el=>{
+    const viewport=document.querySelector('.browser-preview-viewport').getBoundingClientRect();
+    el.style.left=`${viewport.left-80}px`;
+    el.style.top=`${viewport.top+20}px`;
+    el.style.transition='transform 900ms linear';
+   });
+   await until(async()=> (await native()).visible);
+   const transition=()=>popup.evaluate(el=>{el.style.transform='translateX(60px)';});
+   const animate=()=>popup.evaluate(el=>{el.style.animation='overlay-probe-move 900ms linear both';});
+   const enterViewport=async start=>{
+    await start();
+    await host.waitForFunction(()=>{
+     const popup=document.querySelector('#overlay-probe'),viewport=document.querySelector('.browser-preview-viewport');
+     return popup.getAnimations().some(animation=>animation.playState==='running')&&
+      popup.getBoundingClientRect().right>viewport.getBoundingClientRect().left+20;
+    });
+    await frames();
+    assert.equal((await native()).visible,false,'the view yields during the position animation');
+   };
+   await enterViewport(transition);
+   await popup.evaluate(el=>{el.style.transition='none';el.style.transform='none';});
+   await until(async()=> (await native()).visible);
+   await popup.evaluate(el=>{el.style.transition='transform 900ms linear';});
+   await frames();
+   await enterViewport(transition);
+   await popup.evaluate(el=>el.remove());
+   await until(async()=> (await native()).visible);
+   const restoredRevision=await revision();
+   await frames();
+   assert.equal(await revision(),restoredRevision,'removing a moving popup leaves no repeated layout submissions');
+   await host.addStyleTag({content:`
+    @keyframes overlay-probe-move { from { transform: translateX(-40px) } to { transform: translateX(60px) } }
+    @keyframes overlay-probe-opacity { from { opacity: .7; transform: translateX(0px) } to { opacity: 1; transform: translateX(0px) } }
+   `});
+   await installPopup();
+   await frames();
+   await enterViewport(animate);
+   await popup.evaluate(el=>{el.style.animation='none';});
+   await until(async()=> (await native()).visible);
+   await popup.evaluate(el=>{
+    const rect=el.getBoundingClientRect.bind(el);
+    el.reads=0;el.getBoundingClientRect=()=>{el.reads++;return rect();};
+   });
+   const assertNoFrameMeasurements=async()=>{
+    await frames();
+    const before=await popup.evaluate(el=>el.reads);
+    await frames();await frames();
+    assert.equal(await popup.evaluate(el=>el.reads),before,'stationary overlays are not measured per frame');
+   };
+   await assertNoFrameMeasurements();
+   await popup.evaluate(el=>{el.style.animation='overlay-probe-opacity 900ms linear both';});
+   await host.waitForFunction(()=>document.querySelector('#overlay-probe').getAnimations().some(animation=>animation.currentTime>100));
+   await assertNoFrameMeasurements();
+   await popup.evaluate(el=>el.remove());
+   assert.deepEqual(await native(),before);
+   const settings=host.getByRole('button',{name:'设置',exact:true});
+   const focusOwner=()=>electron.evaluate(({webContents})=>({
+    window:testWindow.isFocused(),id:webContents.getFocusedWebContents()?.id,
+    host:testWindow.webContents.id,
+   }));
+   await electron.evaluate((_,id)=>testWindow.contentView.children.find(view=>view.webContents.id===id).webContents.focus(),before.id);
+   await input.focus();
+   const viewFocus=await focusOwner();
+   if(viewFocus.window)assert.equal(viewFocus.id,before.id);
+   await settings.evaluate(button=>button.click());
+   await until(async()=>!(await native()).visible);
+   if(viewFocus.window)await until(async()=>{const focus=await focusOwner();return focus.id===focus.host;});
+   await host.getByRole('button',{name:'关闭设置',exact:true}).click();
+   await until(async()=> (await native()).visible);
+   assert.equal(await settings.evaluate(el=>el===document.activeElement),true);
+   assert.equal(await input.inputValue(),'保留网页输入');
+   assert.deepEqual(await native(),before);
+   record('local popup geometry and settings modality preserve native identity and input');
+   await f.app.message('Emit Quote','overlay-quote-fixture');
+   const source=host.getByText(quoteText,{exact:true});
+   await source.scrollIntoViewIfNeeded();
+   await source.evaluate(element=>{
+    const range=document.createRange();
+    range.setStart(element.firstChild,0);range.setEnd(element.firstChild,10);
+    const selection=getSelection();selection.removeAllRanges();selection.addRange(range);
+    document.dispatchEvent(new Event('selectionchange'));
+   });
+   const selection=host.locator('[data-slot=selection-toolbar-quote]');
+   await selection.waitFor();await frames();
+   assert.deepEqual(await native(),before);
+   await selection.click();
+   const quote=host.getByRole('dialog',{name:'引用评论'});
+   await quote.locator('textarea').fill('浮层没有盖住原生网页');
+   await frames();
+   assert.deepEqual(await native(),before);
+   await quote.getByRole('button',{name:'取消',exact:true}).click();
+   await quote.waitFor({state:'hidden'});
+   const divider=await host.locator('.preview-separator').boundingBox();
+   await host.mouse.move(divider.x+divider.width/2,divider.y+divider.height/2);
+   await host.mouse.down();await host.mouse.move(divider.x-250,divider.y+divider.height/2,{steps:5});await host.mouse.up();
+   const status=host.locator('#task-status-trigger');
+   await status.press('Enter');
+   const statusPopup=host.getByRole('dialog',{name:'工作状态卡片'});
+   await statusPopup.waitFor();
+   await statusPopup.getByRole('button',{name:'已归档',exact:true}).click();
+   await frames();
+   assert.equal((await native()).visible,true);
+   await host.keyboard.press('Escape');await statusPopup.waitFor({state:'hidden'});
+   for(const [width,scale] of [[700,1],[699,1],[960,1.25]]){
+    await electron.evaluate((_,{width,scale})=>{
+     testWindow.webContents.setZoomFactor(scale);testWindow.setContentSize(width,900);
+    },{width,scale});
+    await host.waitForFunction(({width,scale})=>Math.abs(innerWidth-width/scale)<1.5,{width,scale});
+    await until(async()=>{
+     const css=await host.locator('.browser-preview-viewport').boundingBox(),view=await native();
+     return view.id===before.id&&view.visible&&Math.abs(view.bounds.x-css.x*scale)<=1&&Math.abs(view.bounds.width-css.width*scale)<=1;
+    });
+   }
+   assert.equal(await input.inputValue(),'保留网页输入');
+   record('selection, conversation quote and floating work status keep the same page across split resizing, zoom and narrow Preview');
+   await installPopup();
+   await frames();
+   await enterViewport(animate);
+   await host.getByRole('button',{name:'收起预览',exact:true}).click();
+   await host.locator('.browser-preview-viewport').waitFor({state:'detached'});
+   await frames();
+   const collapsedRevision=await revision();
+   await popup.evaluate(el=>Promise.all(el.getAnimations().map(animation=>animation.finished)).then(()=>el.remove()));
+   await frames();
+   assert.equal(await revision(),collapsedRevision,'an unmounted Preview submits no stale layout');
+   assert.equal((await native()).visible,false);
+   await host.locator('.conversation-header button[aria-controls="canvas-panel"]').click();
+   await until(async()=> (await native()).visible);
+   assert.equal((await native()).id,before.id);
+   assert.equal(await input.inputValue(),'保留网页输入');
+   record('position transitions and keyframes yield mid-flight, release on cancel, removal and unmount, and leave stationary overlays idle');
+   assert.deepEqual(errors,[]);
+   await electron.close();const exit=await electronExit;
+   clearTimeout(watchdog);electronClosed=true;
+   assert.deepEqual(exit,{code:0,signal:null});
+   await writeFile(join(out,'overlays-report.json'),JSON.stringify({checks,errors,exit,watchdog:false},null,2));
+   return;
+  }
   if(lockOnly){
    await f.app.message('Delegate both pages','preview-lock-fixture');
    await until(()=>f.engines.filter(p=>p.options.role==='worker'&&p.finish).length===2);
@@ -211,6 +392,17 @@ async function runPreview(linksOnly,modalOnly=false,linesOnly=false,moreOnly=fal
     return {visible:page.getVisible()&&cover.getVisible(),sameBounds:JSON.stringify(page.getBounds())===JSON.stringify(cover.getBounds()),above:page!==cover&&cover.webContents.getURL().startsWith('data:text/html')};
    },url+'/lock-target');
    assert.deepEqual(layer,{visible:true,sameBounds:true,above:true});
+   const lockLayers=()=>electron.evaluate((_,url)=>{
+    const [page,cover]=[testWindow.contentView.children.find(view=>view.webContents.getURL()===url),testWindow.contentView.children.at(-1)];
+    return [page,cover].map(view=>({id:view.webContents.id,visible:view.getVisible(),bounds:view.getBounds()}));
+   },target.url());
+   const beforeSettings=await lockLayers();
+   await host.getByRole('button',{name:'设置',exact:true}).click();
+   await until(async()=> (await lockLayers()).every(view=>!view.visible));
+   await host.getByRole('button',{name:'关闭设置',exact:true}).click();
+   await until(async()=> (await lockLayers()).every(view=>view.visible));
+   assert.deepEqual(await lockLayers(),beforeSettings);
+
    const coverAction=code=>electron.evaluate((_,code)=>globalThis.testWindow.contentView.children.at(-1).webContents.executeJavaScript(code),code);
    assert.equal(await coverAction('getComputedStyle(document.body).cursor'),'not-allowed');
    assert.equal(await host.getByRole('button',{name:'批注',exact:true}).isDisabled(),true);
@@ -1793,8 +1985,7 @@ async function runPreview(linksOnly,modalOnly=false,linesOnly=false,moreOnly=fal
     const view=testWindow.contentView.children.find(child=>child.webContents?.getURL()===url);
     return {id:view.webContents.id,visible:view.getVisible(),bounds:view.getBounds()};
    },target.url());
-   const revision=()=>electron.evaluate(()=>globalThis.previewPresentRevision);
-   const before=await currentView(),beforeRevision=await revision();
+   const before=await currentView();
    assert.equal(before.visible,true);
    await statusAside.waitFor({state:'hidden'});
    await statusTrigger.focus();await host.keyboard.press('Enter');
@@ -1804,7 +1995,7 @@ async function runPreview(linksOnly,modalOnly=false,linesOnly=false,moreOnly=fal
    assert.ok(box.x>=left.x&&box.x+box.width<=left.x+left.width);
    await popup.getByRole('button',{name:'已归档',exact:true}).click();
    assert.equal(await popup.getByRole('button',{name:'已归档',exact:true}).getAttribute('aria-expanded'),'true');
-   await until(async()=>await revision()>beforeRevision);
+   await host.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
    assert.deepEqual(await currentView(),before);
    if(screenshot&&process.platform==='darwin'){
     const id=await electron.evaluate(()=>testWindow.getMediaSourceId().split(':')[1]);

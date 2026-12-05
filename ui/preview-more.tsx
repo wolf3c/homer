@@ -70,7 +70,7 @@ function keepNativeSpace(event:KeyboardEvent<HTMLButtonElement>){
  if(event.key===' ')event.stopPropagation();
 }
 
-export function PreviewMoreMenu({items,nativePageId,onPopup}:{items:PreviewMenuCommand[];nativePageId?:string;onPopup?:(element:HTMLDivElement|null)=>void}){
+export function PreviewMoreMenu({items,nativePageId}:{items:PreviewMenuCommand[];nativePageId?:string}){
  const [open,setOpen]=useState(false);
  const trigger=useRef<HTMLButtonElement>(null),skipReturnFocus=useRef(false);
  useEffect(()=>{
@@ -92,7 +92,7 @@ export function PreviewMoreMenu({items,nativePageId,onPopup}:{items:PreviewMenuC
   }}>
   <Menu.Trigger ref={trigger} className="aui-button-icon" aria-label="更多" title="更多"><EllipsisVertical size={16} aria-hidden/></Menu.Trigger>
   <Menu.Portal><Menu.Positioner side="bottom" align="end" sideOffset={4} collisionAvoidance={{side:'none',align:'shift'}} className="preview-more-positioner">
-   <Menu.Popup finalFocus={()=>!skipReturnFocus.current} ref={onPopup} data-preview-native-more={nativePageId} className="preview-more-menu" aria-label="更多操作">
+   <Menu.Popup finalFocus={()=>!skipReturnFocus.current} data-preview-native-more={nativePageId} className="preview-more-menu" aria-label="更多操作">
     {items.map(command=><Menu.Item key={command.label} nativeButton disabled={command.disabled} className="preview-more-item"
      render={<button type="button" {...command.target} onKeyDownCapture={command.target?keepNativeSpace:undefined} onKeyUpCapture={command.target?keepNativeSpace:undefined}/>}
      onKeyDown={event=>{
