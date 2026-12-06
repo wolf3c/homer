@@ -165,7 +165,7 @@ process.on("message", (raw: unknown) => {
 });
 const pairedWebCalls=new Map<string,AbortController>();
 async function receive(raw: unknown) {
-  const m = raw as { desktop?:boolean; stopWork?:boolean; kind: string; pairedDeviceId?:string; config: Config; buildHash?:string; terminalDeltas?:boolean;webUploadProtocol?:number;thread?: string; id: string; text: string; method: string; input: any };
+  const m = raw as { desktop?:boolean; stopWork?:boolean; withoutThread?:boolean; kind: string; pairedDeviceId?:string; config: Config; buildHash?:string; terminalDeltas?:boolean;webUploadProtocol?:number;thread?: string; id: string; text: string; method: string; input: any };
   if(m.kind==='web_cancel'){
     pairedWebCalls.get(m.id)?.abort(Error('mobile_device_denied'));
   } else if (m.kind === "written") {
@@ -396,14 +396,16 @@ async function receive(raw: unknown) {
     await send({kind: "upgrade_probe", id: m.id, safe});
   } else if (m.kind === "prepare") {
     if (!app || frozen) return;
-    frozen = true;
     const stopWork=desktop&&m.stopWork===true;
-    if (!stopWork && !app.upgradeStatus().safe) {
-      frozen = false;
+    const withoutThread=m.withoutThread===true;
+    const thread=app.store.meta("mainThread");
+    if ((!stopWork && !app.upgradeStatus().safe)||
+        (withoutThread&&(!stopWork||thread!==undefined||chatReady||desktopChatStarting||starting))) {
       await send({ kind: "busy" });
       return;
     }
-    const handoff=send({ kind: "handoff", thread: app.store.meta("mainThread") });
+    frozen = true;
+    const handoff=send({ kind: "handoff", thread:withoutThread?null:thread });
     // Begin closing before awaiting IPC so the host also stops taking new work.
     if(stopWork)await Promise.all([handoff,stop(true)]);
     else {await handoff;await stop();}

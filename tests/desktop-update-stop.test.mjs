@@ -9,7 +9,7 @@ import {fileURLToPath} from 'node:url';
 import vm from 'node:vm';
 
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
-async function fixture({missingThread=false}={}){
+async function fixture({missingThread=false,managementCode}={}){
  const events=[],sent=[],pending=[],children=[],locks=[];
  const input=new PassThrough(),output=new Writable({write(_b,_e,done){done();}}),proc=new EventEmitter();
  Object.assign(proc,{env:{},argv:[],execPath:process.execPath});
@@ -36,11 +36,16 @@ async function fixture({missingThread=false}={}){
  },clearTimeout,setInterval,clearInterval,performance});
  const synthetic=async exports=>{const m=new vm.SyntheticModule(Object.keys(exports),function(){for(const [k,v]of Object.entries(exports))this.setExport(k,v);},{context});await m.link(()=>{});await m.evaluate();return m;};
  const entry=new vm.SourceTextModule(readFileSync('scripts/dev.mjs','utf8'),{context,initializeImportMeta:meta=>{meta.url='file:///fixture/scripts/dev.mjs';},importModuleDynamically:name=>{assert.ok(dynamic[name],name);return synthetic(dynamic[name]);}});
- await entry.link(name=>synthetic(modules[name]??createRequire(import.meta.url)(name)));await entry.evaluate();
+ await entry.link(name=>synthetic(modules[name]??createRequire(new URL('../scripts/dev.mjs',import.meta.url))(name)));await entry.evaluate();
  const build={directory:'/fixture',config:{runtime:'/fixture/runtime',appData:'/fixture/profile'},boundary:'fixture',schema:'schema',toolsHash:'tools',thread:missingThread?undefined:'original-thread',hash:'build',version:'0.1.0',uiHash:'ui'};
  const done=entry.namespace.runDev({root:'/fixture',input,output,fixedBuild:build,desktop:{bindAccount:fn=>{account=fn;},bindPower:fn=>{power=fn;},bindUpdateStop:fn=>{stop=fn;},onEvent:event=>events.push(event)}});
  await tick();assert.equal(children.length,1);
- const child=children[0];child.emit('message',{kind:'ready',thread:build.thread});await tick();
+ const child=children[0];
+ if(managementCode){
+  child.emit('message',{kind:'management_ready',stateInvalidationProtocol:1,webHistoryProtocol:3});await tick();
+  child.emit('message',{kind:'chat_unavailable',code:managementCode});
+ }else child.emit('message',{kind:'ready',thread:build.thread});
+ await tick();
  return {done,events,sent,pending,children,locks,stop,account,power,input,child,deadlines,cleanup:async()=>{input.write('/quit\n');child.emit('exit',0,null);await done;input.destroy();}};
 }
 if(!vm.SourceTextModule){
@@ -50,6 +55,17 @@ if(!vm.SourceTextModule){
   assert.match(output,/# tests [1-9]\d*/);
  });
 }else{
+ for(const confirmed of [true,false])test(`ordinary desktop stop only suppresses the account disconnect after confirmation (${confirmed})`,async()=>{
+  const f=await fixture();
+  try{
+   f.input.write('/quit\n');await tick();
+   assert.equal(f.sent.at(-1).kind,'stop');
+   f.child.emit('message',{kind:'desktop_stopped',confirmed});
+   f.child.emit('exit',0,null);
+   assert.equal((await f.done).stoppedConfirmed,confirmed);
+   assert.equal(f.events.some(event=>event.kind==='native-account-disconnected'),!confirmed);
+  }finally{await f.cleanup();}
+ });
  test('desktop forwards channel management to the host and returns its receipt',async()=>{
   const f=await fixture();
   try{
@@ -88,6 +104,49 @@ if(!vm.SourceTextModule){
    f.child.emit('message',{kind:'desktop_stopped',confirmed:true});
    f.child.emit('exit',0,null);
    assert.equal((await f.done).updateStopped,true);
+  }finally{await f.cleanup();}
+ });
+ test('fresh signed-out desktop sends an update receipt only after confirming there is no main thread',async()=>{
+  const f=await fixture({missingThread:true,managementCode:'desktop_account_required'});
+  try{
+   f.stop(true);await tick();
+   assert.deepEqual(JSON.parse(JSON.stringify(f.sent.at(-1))),{kind:'prepare',stopWork:true,withoutThread:true});
+   f.child.emit('message',{kind:'handoff',thread:null});
+   f.child.emit('message',{kind:'desktop_stopped',confirmed:true});await tick();
+   assert.deepEqual(f.locks,[]);
+   f.child.emit('exit',0,null);
+   assert.equal((await f.done).updateStopped,true);
+   assert.deepEqual(f.locks,['journal-closed','gateway-released']);
+  }finally{await f.cleanup();}
+ });
+ for(const [name,thread,confirmed] of [['missing',undefined,true],['new', 'new-thread',true],['unconfirmed',null,false]])test(`fresh desktop update keeps the owner when the handoff is ${name}`,async()=>{
+  const f=await fixture({missingThread:true,managementCode:'desktop_account_required'});
+  try{
+   f.stop(true);await tick();assert.equal(f.sent.at(-1).kind,'prepare');
+   f.child.emit('message',{kind:'handoff',thread});
+   f.child.emit('message',{kind:'desktop_stopped',confirmed});
+   f.child.emit('exit',0,null);await tick();
+   assert.deepEqual(f.locks,[]);
+  }finally{await f.cleanup();}
+ });
+ for(const name of ['saved thread','startup error','pending work'])test(`management update keeps the owner when there is ${name}`,async()=>{
+  const f=await fixture({missingThread:name!=='saved thread',managementCode:name==='startup error'?'desktop_chat_unavailable':'desktop_account_required'});
+  try{
+   if(name==='pending work')f.pending.push({id:'pending'});
+   f.stop(true);await tick();
+   assert.equal(f.events.at(-1).kind,'update-busy');
+   assert.equal(f.sent.some(message=>message.kind==='prepare'),false);
+   assert.deepEqual(f.locks,[]);
+  }finally{await f.cleanup();}
+ });
+ test('management update can retry after the host refuses a handoff',async()=>{
+  const f=await fixture({missingThread:true,managementCode:'desktop_account_required'});
+  try{
+   f.stop(true);await tick();assert.equal(f.sent.at(-1).kind,'prepare');
+   f.child.emit('message',{kind:'busy'});await tick();
+   assert.equal(f.events.at(-1).kind,'update-busy');
+   f.stop(true);await tick();
+   assert.equal(f.sent.filter(message=>message.kind==='prepare'&&message.withoutThread).length,2);
   }finally{await f.cleanup();}
  });
  test('a timed-out write keeps blocking explicit update until the original result arrives',async()=>{
