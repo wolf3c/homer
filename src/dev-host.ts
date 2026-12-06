@@ -69,14 +69,19 @@ async function flushStateInvalidation(){
   catch{stateInvalidationPending=true;stateInvalidationRetry=setTimeout(()=>{stateInvalidationRetry=undefined;void flushStateInvalidation();},500);stateInvalidationRetry.unref();}
   finally{stateInvalidationSending=false;if(stateInvalidationPending&&!stateInvalidationRetry)invalidateState();}
 }
-let desktop=false,chatReady=false,desktopRetryBlocked=false;
+let desktop=false,chatReady=false,desktopRetryBlocked=false,waitingForDesktopAccount=false;
 let desktopChatStarting:Promise<void>|undefined;
 async function announceReady(restoring:boolean){
   if(webUploadProtocol)app!.webHistoryPages();
   await send({kind:'ready',thread:app!.store.meta('mainThread'),restoring,stateInvalidationProtocol:1,webHistoryProtocol:3,model:app!.modelConfig.model,effort:effectiveEffort(app!.modelConfig.effort),engine:codexVersion(app!.config.codexBin)});
 }
-async function startDesktopChat(){
-  if(!desktop||!app||stopping||chatReady||desktopRetryBlocked)return;
+async function startDesktopChat(accountConfirmed=false){
+  if(accountConfirmed){
+    // A second account read can finish while the first attempt is publishing its error.
+    await desktopChatStarting;
+    if(!waitingForDesktopAccount)return;
+  }
+  if(!desktop||!app||frozen||stopping||chatReady||desktopRetryBlocked)return;
   if(desktopChatStarting)return desktopChatStarting;
   desktopChatStarting=(async()=>{
     const config=app!.modelConfig;
@@ -84,12 +89,16 @@ async function startDesktopChat(){
       // BYOK is configured independently of native ChatGPT account/read.
       // Presence permits local startup; only a real response proves validity.
       if(!config.baseUrl||!process.env[config.keyEnv]){await send({kind:'chat_unavailable',code:'desktop_account_required'});invalidateState();return;}
-    }else{
+    }else if(!accountConfirmed){
       const account=await app!.manageNativeAccount({action:'account_state'});
       if(stopping)return;
-      if(!account.connected){await send({kind:'chat_unavailable',code:'desktop_account_required'});invalidateState();return;}
+      if(!account.connected){
+        waitingForDesktopAccount=true;
+        await send({kind:'chat_unavailable',code:'desktop_account_required'});invalidateState();return;
+      }
     }
     if(stopping)return;
+    waitingForDesktopAccount=false;
     const restoring=!!app!.store.meta('mainThread');
     starting=app!.start({keepManagementOnFailure:true});
     try{
@@ -102,7 +111,9 @@ async function startDesktopChat(){
       if(blocked)desktopRetryBlocked=true;
       await send({kind:'chat_unavailable',code});
     }finally{starting=undefined;invalidateState();}
-  })().finally(()=>{desktopChatStarting=undefined;});
+  })().catch(async()=>{
+    if(!stopping)try{await send({kind:'chat_unavailable',code:'desktop_chat_unavailable'});}catch{}
+  }).finally(()=>{desktopChatStarting=undefined;});
   return desktopChatStarting;
 }
 let webUploadProtocol=false;
@@ -233,7 +244,7 @@ async function receive(raw: unknown) {
       frozen=false;
       await send({kind:'management_ready',stateInvalidationProtocol:1,webHistoryProtocol:3});
       if(desktopRetryBlocked){await send({kind:'chat_unavailable',code:'main_tools_migration_required'});return;}
-      void startDesktopChat().catch(async()=>{try{await send({kind:'chat_unavailable',code:'desktop_chat_unavailable'});}catch{}});
+      void startDesktopChat();
       return;
     }
     const restoring = !!app.store.meta("mainThread");
@@ -288,6 +299,7 @@ async function receive(raw: unknown) {
       if(!['state','connect','cancel'].includes(m.method))throw Error('desktop_account_forbidden');
       const state=await app.manageNativeAccount({action:'account_state'});
       const value=m.method==='connect'?await app.manageNativeAccount({action:'account_login',approve:true}):m.method==='cancel'&&state.loginId?await app.manageNativeAccount({action:'account_cancel',approve:true,loginId:state.loginId}):state;
+      if(waitingForDesktopAccount&&value.connected&&app.config.desktopModelSource==='codex')void startDesktopChat(true);
       await send({kind:'web_result',id:m.id,value});
     }catch(error){await send({kind:'web_result',id:m.id,error:engineError(error)});}
   } else if (m.kind === "web") {

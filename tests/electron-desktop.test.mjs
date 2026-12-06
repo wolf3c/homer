@@ -5,6 +5,7 @@ import {join,resolve} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {execFileSync} from 'node:child_process';
 import {_electron} from 'playwright-core';
+import {saveDesktopModelSource} from '../scripts/desktop-profile.mjs';
 
 const bundle=process.env.HOMER_TEST_APP,parent=resolve(process.env.HOMER_TEST_SCRATCH??'.codex/scratch/electron-window-tests');
 function profile(loggedIn){
@@ -91,6 +92,48 @@ test('actual Electron app keeps an unconnected synthetic account read-only',{ski
   const result=await page.evaluate(async()=>({state:await(await fetch('/api/history/state')).json(),capabilities:(await fetch('/api/capabilities')).status,send:(await fetch('/api/messages',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({requestId:'synthetic-blocked',text:'blocked'})})).status}));
   assert.equal(result.state.threadId,'');assert.equal(result.state.upgrade.accepting,false);assert.equal(result.capabilities,404);assert.equal(result.send,409);
  }finally{await quit(instance,root);}
+});
+
+test('actual Electron app restores the same chat when ChatGPT is confirmed after startup',{skip:!bundle,timeout:90000},async()=>{
+ const root=profile(true),control=join(root,'fixture-control.json');
+ const message='synthetic chat before temporary account error';
+ writeFileSync(join(root,'desktop-feature-tour-v1.seen'),'');
+ let app=await launch(root);
+ try{
+  const original=await stateWhen(app.page,state=>state.upgrade.phase==='running');
+  await quit(app.instance,root);app=undefined;
+  const history=new DatabaseSync(join(root,'runtime/homer.sqlite'));
+  try{
+   history.prepare('INSERT INTO conversation_messages(id,threadId,role,text,status,createdAt) VALUES(?,?,?,?,?,?)')
+    .run('synthetic-restored-message',original.threadId,'user',message,'completed',Date.now());
+  }finally{history.close();}
+
+  saveDesktopModelSource(root,'codex');
+  writeFileSync(control,JSON.stringify({loggedIn:true,offline:true}));
+  app=await launch(root,true);
+  const pid=app.instance.process().pid;
+  const welcome=app.page.getByRole('heading',{name:'欢迎使用荷马'});
+  await welcome.waitFor({state:'visible'});
+  await app.page.getByRole('button',{name:'改用 ChatGPT 套餐'}).click();
+  await app.page.getByText('状态未确认',{exact:true}).waitFor({state:'visible'});
+  assert.equal(await app.page.locator('[contenteditable=true]').count(),0);
+
+  writeFileSync(control,JSON.stringify({loggedIn:true}));
+  await app.page.getByRole('button',{name:'重新检查 Codex 登录'}).click();
+  const account=await accountWhen(app.page,state=>state.native?.connected);
+  assert.equal(account.source,'codex');
+  await app.page.locator('[contenteditable=true]').waitFor({state:'visible',timeout:6000});
+  await app.page.getByText(message,{exact:true}).waitFor({state:'visible',timeout:6000});
+  const restored=await stateWhen(app.page,state=>state.upgrade.phase==='running');
+  assert.equal(restored.threadId,original.threadId);
+  assert.equal(restored.upgrade.accepting,true);
+  assert.equal(await welcome.count(),0);
+  assert.equal(app.instance.process().pid,pid);
+  const methods=readFileSync(join(root,'fixture-methods.jsonl'),'utf8').trim().split('\n').map(line=>JSON.parse(line).method);
+  assert.equal(methods.filter(method=>method==='thread/resume').length,1);
+  assert.equal(methods.filter(method=>method==='thread/start').length,1);
+  assert.equal(methods.includes('turn/start'),false);
+ }finally{if(app)await quit(app.instance,root);}
 });
 
 test('actual Electron app recovers its isolated owner and attachment after a complete process crash',{skip:!bundle,timeout:90000},async t=>{
