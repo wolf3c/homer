@@ -5,7 +5,7 @@ import {join,resolve} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {execFileSync} from 'node:child_process';
 import {_electron} from 'playwright-core';
-import {saveDesktopModelSource} from '../scripts/desktop-profile.mjs';
+import {prepareDesktopProfile,saveDesktopModelSource} from '../scripts/desktop-profile.mjs';
 
 const bundle=process.env.HOMER_TEST_APP,parent=resolve(process.env.HOMER_TEST_SCRATCH??'.codex/scratch/electron-window-tests');
 function profile(loggedIn){
@@ -129,6 +129,91 @@ test('actual Electron app restores the original chat on first launch without ope
  }finally{if(app)await quit(app.instance,root);}
 });
 
+test('actual Electron app retains its chat after both source switches with old command records',{skip:!bundle,timeout:90000},async t=>{
+ const {createServer}=await import('node:http');
+ const manifest=JSON.parse(readFileSync(join(bundle,'Contents/Resources/desktop-manifest.json')));
+ const origins=[...new Set(Object.values(manifest.account))].map(value=>new URL(value));
+ for(const origin of origins)assert.equal(origin.hostname,'127.0.0.1');
+ const servers=origins.map(origin=>({origin,server:createServer((req,res)=>{
+  res.setHeader('Content-Type','application/json');
+  const config={main:{model:'gpt-6.1-terra',effort:'high'},worker:{model:'gpt-6.1-terra',effort:'medium'}};
+  if(req.url==='/api/homer/v1/config')res.end(JSON.stringify(config));
+  else if(req.url==='/v1/models')res.end(JSON.stringify({data:[]}));
+  else{res.statusCode=404;res.end('{}');}
+ })}));
+ const root=profile(true),trace=join(root,'fixture-methods.jsonl');
+ prepareDesktopProfile(root,manifest,{test:true,initialize:true});
+ saveDesktopModelSource(root,'codex');
+ writeFileSync(join(root,'fixture-control.json'),JSON.stringify({loggedIn:true,sourceContinuity:true}));
+ writeFileSync(join(root,'desktop-feature-tour-v1.seen'),'');
+ writeFileSync(join(root,'runtime-config.json'),JSON.stringify({subject:'fixture_user_a',token:'synthetic-model-token'}),{mode:0o600});
+ const history=()=>{
+  const db=new DatabaseSync(join(root,'runtime/homer.sqlite'),{readOnly:true});
+  try{return {
+   messages:db.prepare('SELECT * FROM conversation_messages ORDER BY id').all(),
+   nodes:db.prepare("SELECT value FROM meta WHERE key GLOB 'publicMainNode:v1:*' ORDER BY key").all(),
+   head:db.prepare("SELECT binding.value FROM meta head JOIN meta binding ON binding.key='nativeThreadBinding:v1:'||head.value WHERE head.key='nativeThreadHead:v1:synthetic-desktop-main'").get()?.value,
+  };}finally{db.close();}
+ };
+ let app;
+ try{
+  await Promise.all(servers.map(({server,origin})=>new Promise((done,reject)=>{server.once('error',reject);server.listen(Number(origin.port),origin.hostname,done);})));
+  app=await launch(root,true);
+  await app.page.locator('[contenteditable=true]').fill('synthetic message with old commands');
+  await app.page.locator('.send-button').click();
+  const original=await stateWhen(app.page,s=>!s.isRunning&&s.messages.some(m=>m.role==='assistant'&&m.status==='completed'));
+  const before=history(),commandNode=before.nodes.map(({value})=>JSON.parse(value)).find(node=>node.items.some(item=>item.category==='command'));
+  assert.ok(before.messages.some(message=>message.role==='user'&&message.text==='synthetic message with old commands'));
+  assert.ok(before.messages.some(message=>message.role==='assistant'&&message.status==='completed'));
+  assert.deepEqual(commandNode.items.filter(item=>item.category==='command').map(item=>item.status),['unknown','unknown']);
+  let previous=JSON.parse(before.head);
+  assert.equal(previous.provider,'openai');
+
+  for(const [button,source,provider] of [['荷马会员','website','homer'],['改用 ChatGPT 套餐','codex','openai']]){
+   const {instance,page}=app,pid=instance.process().pid;
+   const relaunchFile=join(root,'fixture-relaunch.json');
+   await instance.evaluate(({dialog,app},path)=>{
+    const {writeFileSync}=process.getBuiltinModule('node:fs');
+    const display=dialog.showMessageBox.bind(dialog);
+    dialog.showMessageBox=(first,second)=>(second??first).message==='重启荷马？'?Promise.resolve({response:1}):display(first,second);
+    app.relaunch=options=>writeFileSync(path,JSON.stringify(options));
+   },relaunchFile);
+   await page.getByRole('button',{name:'设置',exact:true}).click();
+   await page.getByRole('button',{name:button,exact:true}).click();
+   await Promise.all([
+    instance.waitForEvent('close',{timeout:20000}),
+    page.getByRole('button',{name:'应用并重启',exact:true}).click({timeout:10000}),
+   ]);app=undefined;
+   for(const name of ['codex/desktop-owner.json','runtime/cli.lock','runtime/gateway/cli.lock'])assert.equal(existsSync(join(root,name)),false);
+   const relaunch=JSON.parse(readFileSync(relaunchFile,'utf8'));unlinkSync(relaunchFile);
+   assert.equal(relaunch.execPath,'/usr/bin/open');
+   assert.ok(relaunch.args.includes(root),'the isolated profile must be passed to the relaunched app');
+   writeFileSync(trace,'');
+   app=await launch(root,true);
+   assert.notEqual(app.instance.process().pid,pid);
+   const restored=await stateWhen(app.page,s=>s.upgrade.phase==='running'||s.upgrade.code==='desktop_chat_unavailable');
+   assert.equal(restored.upgrade.phase,'running',source+' must open the existing chat on its first launch');
+   assert.equal(restored.threadId,original.threadId);
+   assert.equal(restored.upgrade.accepting,true);
+   await app.page.locator('[contenteditable=true]').waitFor({state:'visible'});
+   await app.page.getByText('synthetic message with old commands',{exact:true}).waitFor({state:'visible'});
+   await app.page.getByText('这是隔离测试答复；没有调用真实模型。',{exact:true}).waitFor({state:'visible'});
+   assert.equal((await app.page.evaluate(()=>window.homerDesktopAccount.state())).source,source);
+   const after=history(),head=JSON.parse(after.head);
+   assert.equal(head.logicalId,original.threadId);assert.equal(head.parentNativeId,previous.nativeId);
+   assert.equal(head.provider,provider);assert.notEqual(head.nativeId,previous.nativeId);
+   assert.deepEqual(after.messages,before.messages);assert.deepEqual(after.nodes,before.nodes);
+   previous=head;
+   const methods=readFileSync(trace,'utf8').trim().split('\n').map(JSON.parse).map(item=>item.method);
+   assert.equal(methods.filter(method=>method==='thread/fork').length,1);
+   assert.equal(methods.includes('thread/start'),false);assert.equal(methods.includes('turn/start'),false);
+   t.diagnostic(source+' restored the original conversation and '+before.messages.length+' original message records');
+  }
+ }finally{
+  try{if(app)await quit(app.instance,root);}
+  finally{await Promise.all(servers.map(({server})=>new Promise(done=>{server.closeAllConnections();server.close(done);})));}
+ }
+});
 test('actual Electron app restores the same chat when ChatGPT is confirmed after startup',{skip:!bundle,timeout:90000},async()=>{
  const root=profile(true),control=join(root,'fixture-control.json');
  const message='synthetic chat before temporary account error';

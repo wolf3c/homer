@@ -210,6 +210,8 @@
 
 2026-12-07 [ChatGPT 冷启动恢复](account-and-model-connection.md#chatgpt-登录确认后恢复主会话)已在 Mac ARM 隔离候选验证。暂时读不到账号状态后能够自动恢复原会话和历史。
 
+2026-12-07 [来源切换的旧命令回执核对](account-and-model-connection.md#切换来源时核对旧命令回执)已在 Mac ARM 隔离候选验证。ChatGPT 与荷马会员双向切换后，首次启动均恢复原主会话和历史。待真实账号验收。
+
 2026-12-06 [正常停服后的来源切换](account-and-model-connection.md#正常停服后的来源切换)已修正。macOS 隔离包用合成账号验证保存 ChatGPT 来源、重启和主对话显示。修复待发布。
 
 2026-12-06 [ChatGPT 登录确认后恢复主会话](account-and-model-connection.md#chatgpt-登录确认后恢复主会话)已接入源码。macOS ARM 隔离 Electron 验证首次查询失败、随后确认登录时，原会话和输入框在同一进程恢复。修复待发布。
