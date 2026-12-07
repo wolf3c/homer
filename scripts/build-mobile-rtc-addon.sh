@@ -1,20 +1,23 @@
 #!/bin/bash
-# Rebuilds the native addon for the Apple Silicon desktop or Linux ARM64 review host.
+# Rebuilds the native addon for macOS desktop or a Linux ARM64 review host.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root=$PWD
 if [[ $(node --version) != v22.22.0 || $# -lt 1 || $# -gt 2 ]]; then
-  printf 'Usage with Node 22.22.0: %s /absolute/OpenSSL-3-prefix [/absolute/fresh/output]\n' "$0" >&2
+  printf 'Usage with Node 22.22.0: %s /absolute/OpenSSL-3-prefix-or-- [/absolute/fresh/output]\n' "$0" >&2
   exit 1
 fi
 openssl_root=$1
-[[ "$openssl_root" = /* ]]
-case $(uname -s)/$(uname -m) in
+platform=$(uname -s)/$(uname -m)
+case "$platform" in
   Darwin/arm64)
-    [[ -f "$openssl_root/lib/libssl.a" && -f "$openssl_root/lib/libcrypto.a" ]]
+    [[ "$openssl_root" = /* && -f "$openssl_root/lib/libssl.a" && -f "$openssl_root/lib/libcrypto.a" ]]
     platform_args=(-DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=27.0 -DOPENSSL_USE_STATIC_LIBS=TRUE '-DCMAKE_SHARED_LINKER_FLAGS=-undefined dynamic_lookup');;
+  Darwin/x86_64)
+    [[ "$openssl_root" == - ]]
+    platform_args=(-DCMAKE_OSX_ARCHITECTURES=x86_64 -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 -DOPENSSL_USE_STATIC_LIBS=TRUE '-DCMAKE_SHARED_LINKER_FLAGS=-undefined dynamic_lookup');;
   Linux/aarch64|Linux/arm64)
-    [[ -f "$openssl_root/include/openssl/ssl.h" ]]
+    [[ "$openssl_root" = /* && -f "$openssl_root/include/openssl/ssl.h" ]]
     platform_args=(-DCMAKE_POSITION_INDEPENDENT_CODE=ON);;
   *) printf 'Unsupported RTC build platform\n' >&2; exit 1;;
 esac
@@ -32,6 +35,24 @@ else
   scratch=$(mktemp -d "$root/.codex/scratch/mobile-rtc-addon.XXXXXXXX")
 fi
 printf 'RTC build directory %s\n' "$scratch"
+if [[ "$platform" == Darwin/x86_64 ]]; then
+  openssl_version=3.5.10
+  archive="openssl-${openssl_version}.tar.gz"
+  curl --fail --silent --show-error --location --proto '=https' --max-time 120 \
+    "https://github.com/openssl/openssl/releases/download/openssl-${openssl_version}/$archive" -o "$scratch/$archive"
+  (cd "$scratch" && printf '%s  %s\n' 809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03 "$archive" | shasum -a 256 -c)
+  tar -xzf "$scratch/$archive" -C "$scratch"
+  openssl_root="$scratch/openssl"
+  (
+    cd "$scratch/openssl-$openssl_version"
+    export MACOSX_DEPLOYMENT_TARGET=13.0
+    ./Configure darwin64-x86_64-cc no-shared no-module no-tests --prefix="$openssl_root" --libdir=lib
+    make -j6 build_libs
+    make install_dev
+    cp LICENSE.txt "$scratch/OpenSSL-LICENSE"
+  ) > "$scratch/openssl.log" 2>&1
+  [[ -f "$openssl_root/lib/libssl.a" && -f "$openssl_root/lib/libcrypto.a" ]]
+fi
 source="$scratch/libdatachannel"
 git clone --depth 1 --branch v0.24.6 --recurse-submodules --shallow-submodules https://github.com/paullouisageneau/libdatachannel.git "$source" > "$scratch/source.log" 2>&1
 [[ $(git -C "$source" rev-parse HEAD) == 6b1e2e620f1e37f0eafeee702eaea0043cb305fd ]]
@@ -60,6 +81,16 @@ cmake -S "$addon" -B "$build" \
   -DCMAKE_JS_INC="$node_include" \
   -DOPENSSL_ROOT_DIR="$openssl_root" -DFETCHCONTENT_SOURCE_DIR_LIBDATACHANNEL="$source" > "$scratch/configure.log" 2>&1
 cmake --build "$build" --config Release --target node_datachannel --parallel 6 > "$scratch/build.log" 2>&1
+if [[ "$platform" == Darwin/x86_64 ]]; then
+  binary="$build/node_datachannel.node"
+  [[ "$(lipo -archs "$binary")" == x86_64 ]]
+  [[ "$(xcrun vtool -show-build "$binary" | awk '$1 == "minos" {print $2}')" == 13.0 ]]
+  linked=$(otool -L "$binary")
+  if grep -Eq '/lib(ssl|crypto)(\.|$)' <<< "$linked"; then
+    printf 'Intel RTC must link OpenSSL statically\n' >&2
+    exit 1
+  fi
+fi
 node packaging/rtc/check-ice-role.mjs "$build/node_datachannel.node"
 cp "$build/node_datachannel.node" "$scratch/node_datachannel.node"
 shasum -a 256 "$scratch/node_datachannel.node"

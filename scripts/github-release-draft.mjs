@@ -88,6 +88,10 @@ export async function runReleaseDraft(mode,context,{fetch=globalThis.fetch,token
    const url=downloadBase+name;
    legacyFeed.releases[0].updateTo.url=url;
    const feed={version,files:[{url,sha512:pkg.sha512,size:pkg.bytes}]};
+   if(row.arch==='x64'){
+    feed.minimumSystemVersion={'13.0':'22.0.0','14.0':'23.0.0','15.0':'24.0.0','26.0':'25.0.0'}[receipt.minimumMacOS];
+    if(!feed.minimumSystemVersion)throw Error('release_intel_macos_minimum_unsupported');
+   }
    // JSON is a valid YAML document for the generic electron-updater provider.
    for(const file of [
     bufferAsset(`latest-${row.arch}-mac.yml`,json(feed)),

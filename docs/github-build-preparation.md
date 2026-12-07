@@ -23,6 +23,35 @@
 
 以下为最初准备及 TURN 整合的历史记录，涉及平台、权限、产物保留期和分发顺序的旧描述不再作为当前操作指令。
 
+## Intel macOS Ventura 兼容评估与实施计划（2026-12-07）
+
+状态为静态评估。公开 Latest 为 v0.2.5（build 331、源码 `52aa58658447ff98732691ca5211e5a9d6740824`）。目标是让 2017 款 21.5 英寸 Retina 4K iMac（`iMac18,2`）在官方支持的 Ventura 13.7.8 上运行荷马桌面与既有手机配对。Apple 将 Ventura 列为该机型最高兼容系统。下列方案有可实施路径，实机兼容未确认。 [Apple 机型清单](https://support.apple.com/en-mide/108054) · [正式发布](https://github.com/wolf3c/homer/releases/tag/v0.2.5) · [Intel 发布清单](https://github.com/wolf3c/homer/releases/download/v0.2.5/release-manifest-macos-x64.json)
+
+### 已核实的限制
+
+| 层面 | 固定发布包与源码证据 | 对 Ventura 的影响 |
+| --- | --- | --- |
+| Finder 启动门槛 | Intel 工作流显式传入 `--minimum-macos 14.0`。Forge 把它写进 `Info.plist` 的 `LSMinimumSystemVersion`，发布 ZIP 内实读为 `14.0`。 | 这直接解释反馈截图。Finder 还没有运行 Electron。 |
+| 基础运行时 | Electron 45.0.0 的 Intel 主程序、框架及辅助程序部署目标为 13.0，随包 Node 22.22.0 为 11.0，Codex `0.171.0-alpha.7` 的主程序、代码执行辅助程序及 `rg` 为 10.12，Sharp 和 libvips 为 10.15。 | 目前没有更换 Electron、Node 或 Codex 核心的依据。部署目标仅证明二进制声明，登录、渲染和执行仍需实际运行验证。 [Electron 系统要求](https://www.electronjs.org/docs/latest/breaking-changes/#removed-macos-12-support) · [固定 Node 的平台说明](https://github.com/nodejs/node/blob/v22.22.0/BUILDING.md#platform-list) |
+| Swift 辅助程序与选窗 | 图像解码、电源客户端、电源服务、截图辅助程序当前都按 14.0 编译。四组源码在新 SDK 下以 `x86_64-apple-macos13.0` 做静态类型检查均通过。截图入口在 macOS 13 返回不可用。现有实现使用 macOS 14 的 `SCContentSharingPicker`，还读取 `SCContentFilter.contentRect` 与 `pointPixelScale`。 | 图像解码和电源程序仍须链接和运行验证。Ventura 可使用系统截图后上传；应用内截图见实施步骤。 [构建源码](https://github.com/wolf3c/homer/blob/52aa58658447ff98732691ca5211e5a9d6740824/scripts/build-desktop.mjs#L109) · [截图入口](https://github.com/wolf3c/homer/blob/52aa58658447ff98732691ca5211e5a9d6740824/packaging/macos/WindowCapture.swift#L518) |
+| 手机配对 | 发布 ZIP 内 `@node-datachannel/darwin-x64` 的 `LC_BUILD_VERSION` 为 minOS 26.0、SDK 26.5。`nm -um` 显示它强引用 libc++ 的 `__cxa_init_primary_exception`，`dyld_info -fixups` 显示除 lazy bind 外还有 `__DATA_CONST,__const` 的普通 bind。LLVM 将这个符号对应的可用性设为 macOS 15.0。独立复审用 SDK 预处理确认 macOS 13 和 14 目标会绕开生成这一引用的 libc++ 分支。 | 有具体的静态加载阻断证据。原预编译件会在 Ventura 缺少所需符号，不能靠修改最低版本声明解决。包内首次实际报错仍待目标系统复现。单凭 minOS 26.0 不能推断 26.0 是实际可运行下限。 [符号使用条件](https://github.com/llvm/llvm-project/blob/main/libcxx/include/__exception/exception_ptr.h#L30) · [平台可用性](https://github.com/llvm/llvm-project/blob/main/libcxx/include/__configuration/availability.h#L151) |
+| Codex 语音与荷马音频 | 上游归档里的 `codex-voice-host` 和配套库声明 macOS 14.0。未发现目前荷马有调用该组件的实时语音或麦克风入口，Codex 主程序的动态链接也未依赖这组库。荷马音频附件处理和会员 `/audio/speech` 是各自的现有路径。 | 上游语音随归档完整保留并沿用原校验。实际荷马音频路径纳入回归。 [音频附件处理](https://github.com/wolf3c/homer/blob/52aa58658447ff98732691ca5211e5a9d6740824/src/media-audio.ts#L9) · [会员音频](https://github.com/wolf3c/homer/blob/52aa58658447ff98732691ca5211e5a9d6740824/src/membership-web-tools.ts#L179) |
+| 其他原生组件 | Telegram MTProto 的 Intel `cifrante` 声明 macOS 15.0，跟随已配置账号的 MTProto 上游动态加载。Intel ZIP 无 Homer Cua 桌面控制驱动。 | Telegram MTProto 单独验证，未达到兼容条件时按现有能力状态说明。Intel 桌面控制不在本方案范围。 [Telegram 加载入口](https://github.com/wolf3c/homer/blob/52aa58658447ff98732691ca5211e5a9d6740824/src/telegram-channel.ts#L476) · [Cua 平台选择](https://github.com/wolf3c/homer/blob/52aa58658447ff98732691ca5211e5a9d6740824/scripts/prepare-desktop-dependencies.mjs#L58) |
+
+当前的配对载入链是 Electron 启动随包 Node，`desktop-runtime.mjs` 为读取配置导入 `mobile-gateway.js`，后者静态导入 `mobile-rtc.js`，再由 `node-datachannel` 在模块初始化时加载 Intel `.node`。第一次导入已经发生在 `runDev()` 前，无需用户开启配对。`readMobileConfig()` 在配置文件不存在时仍返回默认信令地址，`runDev()` 会据此再走配对网关。即使移除第一次间接导入，也必须处理第二个入口。导入异常会进入宿主启动失败分支。这是去掉 Finder 门槛后仍会影响基础聊天的路径。 [宿主配置导入](https://github.com/wolf3c/homer/blob/52aa58658447ff98732691ca5211e5a9d6740824/scripts/desktop-runtime.mjs#L142) · [网关导入](https://github.com/wolf3c/homer/blob/52aa58658447ff98732691ca5211e5a9d6740824/src/mobile-gateway.ts#L1) · [Web 启动选择](https://github.com/wolf3c/homer/blob/52aa58658447ff98732691ca5211e5a9d6740824/scripts/dev.mjs#L178)
+
+### 最小实施顺序
+
+1. **先复用现有脚本重编 Intel RTC。** 给 `scripts/build-mobile-rtc-addon.sh` 增加 Darwin x64 分支，沿现有 Intel runner 构建。固定当前 `node-datachannel`、libdatachannel 和 libjuice 版本，沿用现有 ICE 修正和探针。将原生模块及静态 OpenSSL 等参与链接的依赖都按 x86_64、macOS 13.0 构建。显式检查最终链接不引用 Homebrew OpenSSL 动态库，也不包含更高系统目标生成的静态对象。沿用原生模块的现有签名前替换与清单收录流程，将校验入口的包路径按架构选取，并用包内 Node 走正式 ESM 导入核对实际加载模块、ICE 修正标记及摘要。核查最终 Intel 二进制的架构、部署目标和系统符号，确认消除了 `__cxa_init_primary_exception` 的强绑定。预处理检查支持这条路线，完整依赖的编译、链接和 Ventura 加载仍待验证。成功后保留现有配对启动、设备状态、设置入口和协议。 [上游 x64 工作流](https://github.com/murat-dogan/node-datachannel/blob/v0.33.6/.github/workflows/build-mac-x64.yml) · [项目重编脚本](https://github.com/wolf3c/homer/blob/52aa58658447ff98732691ca5211e5a9d6740824/scripts/build-mobile-rtc-addon.sh#L12) · [包内 RTC 验证](https://github.com/wolf3c/homer/blob/52aa58658447ff98732691ca5211e5a9d6740824/scripts/desktop-mobile-rtc.mjs#L9)
+2. **统一降低 Intel 候选的部署和启动门槛。** 复用现有 `--minimum-macos 13.0` 协调主应用 `Info.plist`、发布清单及四个 Swift 辅助程序的编译目标。核对图像解码、电源状态、退出和更新收尾，保留签名、资源摘要、资料身份和现有账号校验。首个目标环境为反馈机器的 13.7.8，若要把完整 Ventura 13.x 写入支持范围，还需覆盖实际声明的最低版本。
+3. **复用现有截图入口。** Ventura 使用已有 Electron 来源选择和裁剪面板，复用专用 IPC 的来源校验、选区限制和上传交接。Mac 14+ 继续使用现有 ScreenCaptureKit 辅助程序。Ventura 需要完整屏幕录制许可时沿用现有权限提示，授权拒绝和取消时不产生附件。用 Retina 和多屏核对坐标、来源及截图选区；窗口 AX 文字只在原生路径实际返回时显示。 [现有截图面板与来源校验](https://github.com/wolf3c/homer/blob/52aa58658447ff98732691ca5211e5a9d6740824/packaging/electron/main.mjs#L488)
+4. **验证更新版本筛选。** 现有 `latest-x64-mac.yml` 没有系统下限。在生成 `latest-x64-mac.yml` 的发行脚本写入 electron-updater 6.8.11 支持的 `minimumSystemVersion`，从受验的最低系统生成 Darwin 内核版本，例如 macOS 13.0 对应 `22.0.0`。发布清单、`Info.plist` 和下载说明仍使用 macOS 产品版本。在隔离更新源验证系统版本低于门槛时不下载、不替换，达到门槛时沿现有流程校验、安装、重启并保留资料。保持包、更新清单和候选签名对应同一构建。 [现有更新清单](https://github.com/wolf3c/homer/releases/download/v0.2.5/latest-x64-mac.yml) · [项目更新流程](desktop-app-update.md)
+5. **在目标系统验收后决定发布。** 先核对准确候选包和 SHA-256。在 Intel Ventura 13.7.8 真机或同架构同系统虚拟机上，以独立账号资料验证冷启动、登录、主对话、Worker、图片及普通附件、音频附件的现有行为、会员语音生成及播放、历史恢复和正常退出。用手机实际完成扫码、传输、重连，并按现有专项覆盖 UDP 受限时的 TLS 中继。对 Intel 14.x 及其他相关平台做受影响路径回归，优先复用已有桌面、配对和更新检查。现有 `macos-26-intel` 可用于构建和静态验收，Rosetta 与新 macOS 的运行结果不能验证 Ventura 系统库或权限。先在隔离候选上验证功能。进入正式分发准备后，再用经签名及公证的准确候选复验 Gatekeeper、安装和原生更新，通过后才公开分发。
+
+只有在重编路线经验证无法在 Ventura 成立时，才评估基础桌面备选。将纯配置读取从 RTC 模块导入链移开，复用现有 `createWebServer` 和未配置设备响应，确保 `runDev()` 也不会因默认信令地址再次载入不兼容模块。以明确的设备不可用状态交付，同时保留桌面访问令牌、对话、附件与退出契约。正常配对的平台继续使用原有网关。
+
+此前通过发布 ZIP 的 HTTP 分段读取核对包内清单、二进制头及 RTC 符号，未复算公开整包 SHA-256。隔离实施候选以 x86_64/macOS 13.0 交叉编译 OpenSSL 3.5.10 并完成 RTC 最终链接。产物无 OpenSSL 动态依赖，无原来阻断加载的两个 C++ 符号。四个 Swift 辅助程序也完成同架构、同目标的链接。9 项定向合成验证通过，较宽离线回归的 5 个失败在干净基线同样复现。本机未安装 Rosetta，不能用 ARM Node 运行 Intel RTC 探针。实际 Ventura 启动、截图、手机配对和原生更新仍待验。未打包完整应用、安装或发布。
+
 ## 历史准备记录
 
 状态：2026-11-03，仅准备，尚未启用或执行本 GitHub 工作流；构建须由用户明确授权。

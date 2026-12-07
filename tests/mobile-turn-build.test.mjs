@@ -35,7 +35,7 @@ test('desktop account grants TURN independently of model source without Codex mo
  }
 });
 
-test('desktop RTC verification resolves the runtime ESM export and requires the packaged addon',async t=>{
+for(const arch of ['arm64','x64'])test(arch+' desktop RTC verification resolves the runtime ESM export and requires the packaged addon',async t=>{
  const {mkdtempSync,mkdirSync,rmSync,writeFileSync}=await import('node:fs');
  const {tmpdir}=await import('node:os');
  const {join}=await import('node:path');
@@ -45,20 +45,20 @@ test('desktop RTC verification resolves the runtime ESM export and requires the 
  const homer=join(resources,'homer'),pkg=join(homer,'node_modules/node-datachannel');
  mkdirSync(pkg,{recursive:true});
  writeFileSync(join(homer,'package.json'),'{}');
- const addon=join(homer,'node_modules',desktopMobileRtcAddon);
+ const addon=join(homer,'node_modules',desktopMobileRtcAddon(arch));
  mkdirSync(join(addon,'..'),{recursive:true});
  writeFileSync(addon,"exports.getLibraryVersion=()=> '0.24.6'\n");
  const index=join(pkg,'index.mjs');
  writeFileSync(join(pkg,'package.json'),JSON.stringify({exports:{import:'./index.mjs',require:'./index.cjs'}}));
  writeFileSync(join(pkg,'index.cjs'),'throw Error("the runtime must not use the CommonJS export")');
  writeFileSync(index,'import {createRequire} from "node:module";const require=createRequire(import.meta.url);require.extensions[".node"]=require.extensions[".js"];export default require('+JSON.stringify(addon)+');\n');
- assert.throws(()=>verifyDesktopMobileRtc(process.execPath,homer),/desktop_mobile_rtc_patch_missing/);
+ assert.throws(()=>verifyDesktopMobileRtc(process.execPath,homer,arch),/desktop_mobile_rtc_patch_missing/);
  writeFileSync(addon,"exports.getLibraryVersion=()=> '0.24.6+homer-ice-role'\n");
- const proof=verifyDesktopMobileRtc(process.execPath,homer);
+ const proof=verifyDesktopMobileRtc(process.execPath,homer,arch);
  assert.equal(proof.version,'0.24.6+homer-ice-role');
  assert.match(proof.sha256,/^[a-f0-9]{64}$/);
  writeFileSync(index,"export default {getLibraryVersion:()=> '0.24.6+homer-ice-role'}\n");
- assert.throws(()=>verifyDesktopMobileRtc(process.execPath,homer),/desktop_mobile_rtc_load_failed/);
+ assert.throws(()=>verifyDesktopMobileRtc(process.execPath,homer,arch),/desktop_mobile_rtc_load_failed/);
 });
 
 test('the native ICE probe reports candidate gathering timeout with no candidate',async t=>{

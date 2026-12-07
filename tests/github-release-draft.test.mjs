@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {createServer} from 'node:http';
+import {createRequire} from 'node:module';
+import os from 'node:os';
 import {join,resolve} from 'node:path';
 import {runReleaseDraft} from '../scripts/github-release-draft.mjs';
 import yaml from 'js-yaml';
@@ -42,7 +44,7 @@ function fixture(t){
   add(`Homer-${windows?'win32':'darwin'}-${arch}-${context.version}.${windows?'exe':'zip'}`,'synthetic sealed package '+target);
   if(windows){const name=`Homer-win32-x64-${context.version}.exe`,body=readFileSync(join(directory,name)),sha512=createHash('sha512').update(body).digest('base64');add('latest.yml',yaml.dump({version:context.version,files:[{url:name,sha512,size:body.length}],path:name,sha512}));}
   if(!windows)add('RELEASES.json',JSON.stringify({currentRelease:context.version,releases:[{version:context.version,updateTo:{version:context.version,pub_date:'2026-11-05T00:00:00Z',url:'https://example.invalid/old-name.zip'}}]}));
-  const value={version:context.version,build:context.build,gitSha:context.sha,arch,...(windows?{platform:'win32'}:{minimumMacOS:arch==='arm64'?'27.0':'14.0'}),preparation:false,publishable:true,appId:'app.homer.desktop',releaseChannel:'stable',signature:windows?'unsigned Windows; native acceptance unverified':'Developer ID; notarized and stapled',bundle:'/private/runner/app',artifacts};
+  const value={version:context.version,build:context.build,gitSha:context.sha,arch,...(windows?{platform:'win32'}:{minimumMacOS:arch==='arm64'?'27.0':'13.0'}),preparation:false,publishable:true,appId:'app.homer.desktop',releaseChannel:'stable',signature:windows?'unsigned Windows; native acceptance unverified':'Developer ID; notarized and stapled',bundle:'/private/runner/app',artifacts};
   const receiptPath=join(directory,'desktop-build-result.json');writeFileSync(receiptPath,JSON.stringify(value));
   return {directory,receiptPath,value};
  }
@@ -103,6 +105,16 @@ test('three targets upload unchanged packages and native feeds, then verify all 
    version:context.version,pub_date:'2026-11-05T00:00:00Z',url:feed.files[0].url,
   }}]);
   assert.equal(feed.version,context.version);
+  assert.equal(feed.minimumSystemVersion,arch==='x64'?'22.0.0':undefined);
+  if(arch==='x64'){
+   const {AppUpdater}=createRequire(import.meta.url)('electron-updater/out/AppUpdater.js');
+   const target=t.mock.method(os,'release',()=> '21.6.0');
+   const updater={_logger:{info(){},warn(){}}};
+   assert.equal(AppUpdater.prototype.checkIfUpdateSupported.call(updater,feed),false);
+   target.mock.mockImplementation(()=> '22.0.0');
+   assert.equal(AppUpdater.prototype.checkIfUpdateSupported.call(updater,feed),true);
+   target.mock.restore();
+  }
   assert.deepEqual(feed.files,[{url:`https://github.com/wolf3c/homer/releases/download/v1.2.3/Homer-mac-${arch}.zip`,size:zip.length,sha512:createHash('sha512').update(zip).digest('base64')}]);
  }
  const windowsFeed=yaml.load(f.files.get('latest.yml').toString()),windowsBody=f.files.get('Homer-windows-x64.exe');
