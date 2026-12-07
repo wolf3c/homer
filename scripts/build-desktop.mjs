@@ -86,7 +86,11 @@ if(mobileRtc){
  nativePackage.contentsHash=dependencyFilesHash(dirname(addon));
 }
 cpSync(join(dependencies.node,windows?'node.exe':'bin/node'),join(payload,windows?'node.exe':'node'));
-if(distribution&&!windows)execFileSync('/usr/bin/codesign',['--force','--sign',distribution.identity,'--timestamp=http://timestamp.apple.com/ts01','--options','runtime','--entitlements',join(stage,'packaging/electron/node-entitlements.plist'),join(payload,'node')],{stdio:'inherit'});
+if(distribution&&!windows){
+ console.log('Signing bundled Node.js');
+ execFileSync('/usr/bin/codesign',['--force','--sign',distribution.identity,'--timestamp=http://timestamp.apple.com/ts01','--options','runtime','--entitlements',join(stage,'packaging/electron/node-entitlements.plist'),join(payload,'node')],{stdio:'inherit',timeout:180000,killSignal:'SIGKILL'});
+ console.log('Bundled Node.js signed');
+}
 mkdirSync(join(payload,'runtime'),{recursive:true});mkdirSync(join(payload,'licenses'),{recursive:true});
 if(buildMobileRtc&&!appleSilicon)cpSync(join(scratch,'mobile-rtc-addon/OpenSSL-LICENSE'),join(payload,'licenses/OpenSSL-LICENSE'));
 cpSync(dependencies.codex,join(payload,'runtime/codex'),{recursive:true});cpSync(dependencies.cli,join(payload,'runtime/codex-cli'),{recursive:true});
