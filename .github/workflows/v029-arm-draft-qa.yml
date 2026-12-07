@@ -1,0 +1,66 @@
+name: Verify signed Homer 0.2.9 ARM draft
+on:
+  push:
+    branches: [codex/qa-v029-arm-draft-47820251988]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  arm-draft:
+    runs-on: xcode-27
+    timeout-minutes: 24
+    env:
+      EXPECTED_RELEASE_ID: '472276918'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .nvmrc
+      - name: Prepare isolated acceptance directory
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          test "$(sw_vers -productVersion | cut -d. -f1)" -ge 27
+          test ! -e "$HOME/Library/Application Support/Homer Desktop"
+          qa="$RUNNER_TEMP/homer-v029-arm-draft"
+          mkdir "$qa"
+          printf 'QA=%s\n' "$qa" >> "$GITHUB_ENV"
+      - name: Validate the exact draft package and system trust
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha=504ec3a0ddd1512956aac1d3cacaa2ca16756cf7
+          run=47820251988
+          test "$GITHUB_REPOSITORY" = wolf3c/homer
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v0.2.9" --jq .object.sha)" = "$sha"
+          gh run view "$run" -R "$GITHUB_REPOSITORY" --json headSha,attempt,status,conclusion,workflowDatabaseId |
+            jq -e --arg sha "$sha" '.headSha==$sha and .attempt==1 and .status=="completed" and .conclusion=="success" and .workflowDatabaseId==406772604'
+          gh api "repos/$GITHUB_REPOSITORY/releases/$EXPECTED_RELEASE_ID" --jq '{id,tag_name,draft,prerelease,assets:[.assets[]|{id,name,size,digest}]}' > "$QA/draft.json"
+          gh release download v0.2.9 -R "$GITHUB_REPOSITORY" -p Homer-mac-arm64.zip -p release-manifest.json -p SHA256SUMS -D "$QA"
+          gh run download "$run" -R "$GITHUB_REPOSITORY" -n "desktop-receipt-macos-arm64-$sha-1" -D "$QA"
+          node tools/check-v029-arm-draft.mjs "$QA"
+      - name: Load desktop acceptance dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Verify isolated launch and conversation recovery
+        shell: bash
+        run: |
+          set -euo pipefail
+          HOMER_TEST_APP="$QA/Homer.app" HOMER_TEST_SCRATCH="$QA/profiles" \
+            node --import ./tests/fixtures/synthetic-home.mjs --test --test-name-pattern='unconnected synthetic account|confirmed after startup' tests/electron-desktop.test.mjs |
+            tee "$QA/desktop-tests.tap"
+          grep -Eq '^# pass 2$' "$QA/desktop-tests.tap"
+      - name: Upload sanitized receipt
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: homer-v0.2.9-arm-draft-verification
+          path: |
+            ${{ env.QA }}/verified-arm.json
+            ${{ env.QA }}/desktop-tests.tap
+          if-no-files-found: ignore
+          retention-days: 7
