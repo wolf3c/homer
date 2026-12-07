@@ -4,7 +4,7 @@ import {validReasoningEffort,type NativeModel} from './model-config.js';
 type NativeRpc = (method: string, params: any, signal?:AbortSignal) => Promise<any>;
 type Phase='idle'|'waiting'|'unconfirmed'|'cancelled'|'failed'|'timed_out'|'cancel_unconfirmed'|'logout_unconfirmed';
 type Completion={loginId?:unknown;success?:unknown;error?:unknown};
-export type NativeAccountState={account:'none'|'chatgpt'|'other'|'unknown';connected:boolean;phase:Phase;loginId?:string;authUrl?:string;expiresAt?:number;planType?:string;chatgptIdentity?:string};
+export type NativeAccountState={account:'none'|'chatgpt'|'other'|'unknown';connected:boolean;phase:Phase;loginId?:string;authUrl?:string;expiresAt?:number;planType?:string;chatgptIdentity?:string;modelRevision?:number};
 type NativeUsageWindow={remainingPercent:number;windowDurationMins:number|null;resetsAt:number|null};
 export type NativeUsageSnapshot={windows:NativeUsageWindow[];credits:{hasCredits:boolean|null;unlimited:boolean|null;balance:string|null}|null};
 type ModelCatalog={revision:number;models?:NativeModel[];stale?:true};
@@ -43,6 +43,10 @@ export class NativeAccount{
    account.workspaceRouting?.backendOrigin??null,account.workspaceRouting?.accountRoutingOverride??null,account.account.planType??null,
   ]):undefined;
  }
+ private identifiedModelScope(account:any){
+  return typeof account.userId==='string'&&!!account.userId&&
+    typeof account.workspaceRouting?.chatgptAccountId==='string'&&!!account.workspaceRouting.chatgptAccountId;
+ }
  private observeModelScope(scope:string|undefined,keepRead=false){
   const changed=this.modelScope!==undefined&&this.modelScope!==scope;
   this.modelScope=scope;
@@ -53,7 +57,7 @@ export class NativeAccount{
   }
  }
  private async read(refreshToken=false):Promise<NativeAccountState>{
-  let account:NativeAccountState['account']='unknown',planType:string|undefined,chatgptIdentity:string|undefined;
+  let account:NativeAccountState['account']='unknown',planType:string|undefined,chatgptIdentity:string|undefined,modelRevision:number|undefined;
   const revision=this.catalogRevision;
   try{
    const r=await this.rpc('account/read',{refreshToken});
@@ -61,6 +65,7 @@ export class NativeAccount{
     account=r?.account===null?'none':r?.account?.type==='chatgpt'?'chatgpt':typeof r?.account?.type==='string'?'other':'unknown';
     if(account!=='unknown')this.observeModelScope(this.modelAccountScope(r));
     if(account==='chatgpt'){
+     if(this.identifiedModelScope(r))modelRevision=this.catalogRevision;
      if(typeof r.account.planType==='string')planType=r.account.planType;
      if(typeof r.userId==='string'&&r.userId)chatgptIdentity=createHash('sha256').update(r.userId).digest('hex');
     }
@@ -71,7 +76,7 @@ export class NativeAccount{
   else if(this.attempt?.completed===false){this.clear();this.phase='failed';}
   else if(this.attempt?.completed===true)this.phase='unconfirmed';
   const a=this.attempt;
-  return {account,connected:account==='chatgpt',phase:this.phase,...(chatgptIdentity?{chatgptIdentity}:{}),...(planType?{planType}:{}),...(a?.id?{loginId:a.id,expiresAt:a.expiresAt,...(this.phase==='waiting'&&a.authUrl?{authUrl:a.authUrl}:{})}:{} )};
+  return {account,connected:account==='chatgpt',phase:this.phase,...(modelRevision===undefined?{}:{modelRevision}),...(chatgptIdentity?{chatgptIdentity}:{}),...(planType?{planType}:{}),...(a?.id?{loginId:a.id,expiresAt:a.expiresAt,...(this.phase==='waiting'&&a.authUrl?{authUrl:a.authUrl}:{})}:{} )};
  }
  state(refreshToken=false){return this.serial(()=>this.read(refreshToken));}
  usage(){
@@ -139,8 +144,7 @@ export class NativeAccount{
    this.observeModelScope(scope,true);
    revision=this.catalogRevision;
    if(scope===undefined)throw Error('native_account_not_connected');
-   const identified=typeof account.userId==='string'&&!!account.userId&&
-     typeof account.workspaceRouting?.chatgptAccountId==='string'&&!!account.workspaceRouting.chatgptAccountId;
+   const identified=this.identifiedModelScope(account);
    const permissions=await this.modelSpeedPermissions(account.account.planType,rpc);
    if(!current())throw Error('native_models_unconfirmed');
    const permissionKey=JSON.stringify(permissions);

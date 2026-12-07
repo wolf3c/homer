@@ -478,8 +478,7 @@ function DesktopModelSettings({member=false,connected,unconfirmed,busy,different
  const unsaved=pending&&!alreadySaved(pending,settings)?pending:undefined;
  const shownNotice=pending&&!unsaved&&!reading&&!saving&&!settings.error&&notice===CHATGPT_MODEL_ERRORS.chatgpt_model_apply_unconfirmed
   ?'已保存，下一轮生效。':notice;
- const validDraft=different&&settings.revision!==undefined&&!!settings.models?.length&&!disabled&&
-  (['main','worker'] as const).every(role=>changes[role]===undefined||valid({role,selection:changes[role]}));
+ const validDraft=different&&settings.revision!==undefined&&!!settings.models?.length&&!disabled;
  return <div className="desktop-chatgpt-models" aria-busy={reading||saving}>
   {(['main','worker'] as const).map(role=>{
    const edit=different?changes[role]:unsaved?.role===role?unsaved.selection:undefined;
@@ -500,7 +499,7 @@ function DesktopModelSettings({member=false,connected,unconfirmed,busy,different
      <ModelSelectorTrigger id={rowId+'-'+role} aria-label={name+' 模型'} disabled={disabled}><ModelSelectorValue placeholder={selected?.model??'选择模型'}/></ModelSelectorTrigger>
      <ModelSelectorContent searchable={false} className="desktop-model-menu"><ModelSelectorList/><ModelSelectorEffort label="思考深度"/></ModelSelectorContent>
     </ModelSelectorRoot>{!member&&selected&&<NativeSpeedControl name={name} value={selected.serviceTier} tiers={model?.serviceTiers??[]} disabled={disabled||!model} onChange={serviceTier=>change(role,{...selected,serviceTier})}/>}</div>
-    {settings.models&&!settings.error&&!reading&&(unavailable||!selected||!supportsChatGPTModel(selected,settings.models))&&<p role="status">{name} 的当前配置不可用，请重新选择。</p>}
+    {!different&&settings.models&&!settings.error&&!reading&&(unavailable||!selected||!supportsChatGPTModel(selected,settings.models))&&<p role="status">{name} 的当前配置不可用，请重新选择。</p>}
    </section>;
   })}
   {settings.error&&<p role="status">模型列表暂时无法确认。<Button disabled={!connected||busy||saving||reading} onClick={()=>setRetry(value=>value+1)}>重试模型列表</Button></p>}

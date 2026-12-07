@@ -89,20 +89,20 @@ export function resolveChatGPTModels(overrides:ChatGPTModelOverrides|undefined,m
   return {current,defaults,models,inherited,unavailable};
 }
 
-export function applyChatGPTModelChanges(overrides:ChatGPTModelOverrides|undefined,changes:ChatGPTModelApplication['changes'],models:NativeModel[]){
+export function applyChatGPTModelChanges(overrides:ChatGPTModelOverrides|undefined,changes:ChatGPTModelApplication['changes'],models:NativeModel[],fallbackToDefault=false){
   const next=chatgptModelOverrides(overrides);
   const {defaults}=resolveChatGPTModels(undefined,models);
   for(const role of modelRoles){
-    const selection=changes[role];
-    if(selection===undefined)continue;
-    if(selection){
-      if(!supportsChatGPTModel(selection,models))throw Error('chatgpt_model_selection_unavailable');
+    const edit=changes[role];
+    if(edit===undefined&&!fallbackToDefault)continue;
+    const selection=edit===undefined?next[role]:edit;
+    if(selection&&supportsChatGPTModel(selection,models)){
       next[role]=selection;
+      continue;
     }
-    else{
-      if(!defaults[role])throw Error('native_models_unconfirmed');
-      delete next[role];
-    }
+    if(selection&&!fallbackToDefault)throw Error('chatgpt_model_selection_unavailable');
+    if(!defaults[role])throw Error('native_models_unconfirmed');
+    delete next[role];
   }
   return next;
 }

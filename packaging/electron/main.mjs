@@ -114,8 +114,8 @@ async function preparePowerUpdate(){
 }
 let desktopProfile,modelSource='codex',switchSource,nativeStatus,nativeError,nativeSequence=0,nativeAccountRevision=0,nativeRead;
 const nativeRequests=new Map();
-function nativeAccount(action,input){
- if(!child||closed||quitPending)return Promise.reject(Error('native_account_unconfirmed'));
+function nativeAccount(action,input,beforeSourceStop=false){
+ if(!child||closed||quitPending&&!(action==='state'&&beforeSourceStop))return Promise.reject(Error('native_account_unconfirmed'));
  return new Promise((resolve,reject)=>{
   const id=++nativeSequence,timer=setTimeout(()=>{nativeRequests.delete(id);reject(Error('native_account_unconfirmed'));},20000);
   nativeRequests.set(id,{resolve,reject,timer,action});
@@ -224,10 +224,19 @@ function registerDesktopAccount(){
    if(!nativeStatus?.connected||quitPending)return accountState();
    const settings=await nativeAccount('models');
    if(!validSource()||quitPending||application&&settings.revision!==application.revision)throw Error('chatgpt_model_source_changed');
-   if(settings.error||!settings.models?.length)throw Error('native_models_unconfirmed');
-   const chatgpt=application?applyChatGPTModelChanges(readDesktopChatGPTConfig(desktopProfile),application.changes,settings.models)
-    :undefined;
-   switchSource={source:'codex',chatgpt,validCaller:validSource};quitAction='restart';requestQuit();
+   if(settings.error||!settings.models?.length||!Number.isSafeInteger(settings.revision))throw Error('native_models_unconfirmed');
+   if(source==='codex'){
+    switchSource={source:'codex',validCaller:validSource};
+   }else{
+    if(nativeStatus?.modelRevision!==settings.revision)throw Error('native_account_not_connected');
+    const previous=readDesktopChatGPTConfig(desktopProfile);
+    const chatgpt=applyChatGPTModelChanges(previous,application?.changes??{},settings.models,true);
+    switchSource={source:'codex',chatgpt,validCaller:validSource,confirmTarget:async()=>{
+     const status=await nativeAccount('state',undefined,true);
+     return status?.connected&&status.modelRevision===settings.revision&&validSource();
+    }};
+   }
+   quitAction='restart';requestQuit();
    return accountState();
   },
   memberModels:async()=>{
@@ -1065,6 +1074,34 @@ function reconcileLateUpdateStop(){
  else if(quitAction!=='update')finishQuit();
  return true;
 }
+function relaunchDesktop(){
+ if(process.platform==='darwin'&&quitAction==='restart')return app.relaunch({execPath:'/usr/bin/open',args:['-n','-a',bundle,'--args',...process.argv.slice(1)]});
+ return app.relaunch();
+}
+async function restartAfterChatGPTSwitch(transaction){
+ quitAuthorized=false;
+ const relaunch=()=>{if(relaunchDesktop()===false)throw Error('desktop_relaunch_failed');};
+ try{
+  if(!transaction.validCaller()){
+   await showError('目标账号或页面已变化。荷马将按已保存的来源重新打开。');
+  }else{
+   try{saveDesktopModelSource(desktopProfile,transaction.source,transaction.chatgpt);}
+   catch{await showError('来源设置未能保存，原设置已保留。荷马将按原来源重新打开。');}
+  }
+  try{relaunch();}
+  catch{
+   let persisted;
+   try{persisted=readDesktopModelSource(desktopProfile,modelSource);}catch{}
+   const saved=persisted==='codex'?'已保存的来源为 ChatGPT 套餐。':persisted==='website'?'已保存的来源为荷马会员。':'当前落盘来源未能确认。';
+   const options={type:'error',title:'荷马',message:'荷马未能重新打开',detail:saved+'后台已停止。',buttons:['保留窗口','重试打开'],defaultId:0,cancelId:0};
+   const {response}=await dialog.showMessageBox(options);
+   if(response!==1)return;
+   try{relaunch();}
+   catch{await showError(saved+'重试打开失败，请退出后重新打开荷马。');return;}
+  }
+  allowQuit=true;app.quit();
+ }finally{quitPending=false;quitAction=undefined;switchSource=undefined;}
+}
 function finishQuit(){
  if(allowQuit||!quitPending||!quitAuthorized)return;
  if(updateStopping?!updateConfirmed():!confirmed()&&!updateConfirmed())return;
@@ -1084,13 +1121,18 @@ function finishQuit(){
  }
  if(quitPending){
   cancelConnection();
+  if(switchSource?.confirmTarget){
+   if(acknowledged&&exitCode===0&&!exitSignal)void restartAfterChatGPTSwitch(switchSource);
+   else{
+    quitPending=false;quitAction=undefined;switchSource=undefined;
+    void showError('后台停止尚未确认。原资料暂不能交接给新进程。');
+   }
+   return;
+  }
   try{
    if(quitAction==='disconnect'){disconnectHomerConnection(dailyTokenFile,accountBoundary());connection=readHomerConnection(dailyTokenFile,accountBoundary());}
    if(switchSource){if(!switchSource.validCaller())throw Error('desktop_account_forbidden');saveDesktopModelSource(desktopProfile,switchSource.source,switchSource.chatgpt);}
-   if(quitAction&&!updateStopping){
-    if(process.platform==='darwin'&&quitAction==='restart')app.relaunch({execPath:'/usr/bin/open',args:['-n','-a',bundle,'--args',...process.argv.slice(1)]});
-    else app.relaunch();
-   }
+   if(quitAction&&!updateStopping)relaunchDesktop();
   }catch(error){if(updateStopping)updateFailed('update_service_stopped');quitPending=false;quitAction=undefined;switchSource=undefined;connectionError=accountCode(error);accountChanged();void showError('本机账号或来源设置未能保存，原设置已保留。请核对后重试。');return;}
   if(windowsUpdater&&updateStopping){
    if(windowsInstall)return;
@@ -1155,9 +1197,13 @@ app.on('before-quit',event=>{
  }
  const disconnecting=quitAction==='disconnect',restarting=quitAction==='restart';
  const options={type:'question',title:'荷马',message:disconnecting?'退出本机登录？':restarting?'重启荷马？':'退出荷马？',detail:(disconnecting?'将先停止当前回复和后台工作，请先保存草稿。退出仅清除本机登录凭据，保留历史对话、任务和文件；不会注销网站账号。':restarting?'将先停止当前回复和后台工作，请先保存草稿。重启后应用已保存的配置，保留历史对话、任务和文件。':'退出会停止当前回复和后台工作。请先核对并保存草稿。'),buttons:['取消，继续使用',disconnecting?'退出登录并重启':restarting?'重启并应用':'退出并停止工作'],defaultId:0,cancelId:0};
- void (window&&!window.isDestroyed()?dialog.showMessageBox(window,options):dialog.showMessageBox(options)).then(({response})=>{
+ void (window&&!window.isDestroyed()?dialog.showMessageBox(window,options):dialog.showMessageBox(options)).then(async({response})=>{
   if(!quitPending)return;
-  if(response!==1||switchSource&&!switchSource.validCaller()){
+  const target=switchSource;
+  const targetValid=response===1&&(!target||target.validCaller()&&(!target.confirmTarget||await target.confirmTarget().catch(()=>false)));
+  if(!quitPending||target!==switchSource)return;
+  if(!targetValid){
+   if(response===1&&target?.confirmTarget)void showError('ChatGPT 目标账号或工作区未能确认，请重新应用。');
    quitPending=false;quitAction=undefined;switchSource=undefined;
    if(updateState)refreshMenu();
    armUpdateCheck();

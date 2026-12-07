@@ -150,6 +150,19 @@ for(const scope of ['user','workspace'] as const)test('account state observes a 
  }finally{await manager.close();}
 });
 
+test('model revision is available only for an identified ChatGPT user and workspace',async()=>{
+ const account={account:{type:'chatgpt'},userId:'user-a',workspaceRouting:{chatgptAccountId:''}};
+ const manager=new NativeAccount(async()=>account);
+ try{
+  assert.equal((await manager.state()).modelRevision,undefined);
+  account.workspaceRouting.chatgptAccountId='workspace-a';
+  const first=await manager.state();assert.equal(first.modelRevision,manager.modelRevision);
+  account.workspaceRouting.chatgptAccountId='workspace-b';
+  assert.notEqual((await manager.state()).modelRevision,first.modelRevision);
+  account.userId='';
+  assert.equal((await manager.state()).modelRevision,undefined);
+ }finally{await manager.close();}
+});
 test('model fallback requires the same account, workspace and speed permissions',async()=>{
  let account={userId:'fixture-user',workspace:'workspace-a'},fast=true,fail=false;
  const manager=new NativeAccount(async(method)=>{

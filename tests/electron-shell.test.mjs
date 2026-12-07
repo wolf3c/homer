@@ -27,8 +27,8 @@ async function fixture(args=['Homer','--test-profile','/synthetic/profile'],open
  let monotonic=0;
  const handlers=new Map(),windows=[],messages=[],sent=[],toasts=[],nativeCalls=[],ownershipCalls=[],launches=[],credentials=[],tokenFiles=[];let spawnCount=0;
  const app=new EventEmitter(),paths=new Map();let ownsLock=false;
- Object.assign(app,{isPackaged:true,whenReady:async()=>{},setAppUserModelId(){},setPath(name,path){paths.set(name,path);ownershipCalls.push(['set-path',name,path]);},getPath:()=>'/synthetic',requestSingleInstanceLock(){const key=paths.get('userData');ownershipCalls.push(['single-instance',key]);if(native.lockAvailable===false||native.locks?.has(key))return false;native.locks?.add(key);ownsLock=true;return true;},hasSingleInstanceLock:()=>ownsLock,getVersion:()=> '0.1.0',relaunch(){nativeCalls.push(['relaunch']);},quit(){const e={preventDefault(){this.prevented=true;}};app.emit('before-quit',e);if(!e.prevented)app.emit('quit');},setAboutPanelOptions(){}});
- const session={webRequest:{onBeforeSendHeaders:(...args)=>handlers.set('desktop-request',args.at(-1))},setPermissionRequestHandler:cb=>handlers.set('permission-request',cb),setPermissionCheckHandler:cb=>handlers.set('permission-check',cb),setDisplayMediaRequestHandler:cb=>handlers.set('display-media-request',cb),on:(name,cb)=>handlers.set(name,cb)};
+ Object.assign(app,{isPackaged:true,whenReady:async()=>{},setAppUserModelId(){},setPath(name,path){paths.set(name,path);ownershipCalls.push(['set-path',name,path]);},getPath:()=>'/synthetic',requestSingleInstanceLock(){const key=paths.get('userData');ownershipCalls.push(['single-instance',key]);if(native.lockAvailable===false||native.locks?.has(key))return false;native.locks?.add(key);ownsLock=true;return true;},hasSingleInstanceLock:()=>ownsLock,getVersion:()=> '0.1.0',relaunch(){nativeCalls.push(['relaunch']);if(native.relaunchFailures>0){native.relaunchFailures--;if(native.relaunchReturnsFalse)return false;throw Error('relaunch_failed');}},quit(){const e={preventDefault(){this.prevented=true;}};app.emit('before-quit',e);if(!e.prevented)app.emit('quit');},setAboutPanelOptions(){}});
+ const session={protocol:{handle(){}},webRequest:{onBeforeSendHeaders:(...args)=>handlers.set('desktop-request',args.at(-1))},setPermissionRequestHandler:cb=>handlers.set('permission-request',cb),setPermissionCheckHandler:cb=>handlers.set('permission-check',cb),setDisplayMediaRequestHandler:cb=>handlers.set('display-media-request',cb),on:(name,cb)=>handlers.set(name,cb)};
  const child=new EventEmitter();child.stdout=new PassThrough();child.stderr=new PassThrough();child.stdin=new PassThrough();child.stdin.on('data',value=>{
   const message=JSON.parse(String(value));
   if(message.kind==='native_account'){
@@ -83,12 +83,14 @@ async function fixture(args=['Homer','--test-profile','/synthetic/profile'],open
  class MacUpdater{
   constructor(options){nativeCalls.push(['feed',options]);return updater;}
  }
- const modules={'../homer/dist/model-config.js':await import('../src/model-config.ts'),'../homer/dist/web-contract.js':await import('../src/web-contract.ts'),'../homer/dist/desktop-channels.js':{DesktopChannels:class {start(...args){nativeCalls.push(['channel-start',...args]);return 'fixture-flow';} snapshot(){return {pending:native.channelPending??[]};} configured(){return [];} cancel(){} apply(){nativeCalls.push(['channel-apply']);return {saved:['Telegram@example_bot'],failed:[]};}}},'electron-updater':{default:{NsisUpdater,MacUpdater}},'js-yaml':{default:{load:JSON.parse}},'../homer/dist/homer-account.js':account,'../homer/dist/processes.js':{processIdentity:()=> 'synthetic-process',leaseOwnerGone:()=>true},'electron':electron,'../homer/dist/web-upload.js':{WEB_UPLOAD_BYTES:8*1024*1024},'../homer/dist/media-policy.js':await import('../src/media-policy.ts'),'node:fs':fs,'node:child_process':cp,'../homer/scripts/desktop-profile.mjs':{prepareDesktopProfile:root=>({root,runtime:native.runtime??join(root,'runtime'),workspace:join(root,'workspace'),codexHome:native.codexHome??join(root,'codex'),...(native.adopted?{adoption:{appData:'/synthetic/original-app'}}:{})}),recoverDesktopOwner:home=>{assert.equal(ownsLock,true);ownershipCalls.push(['recover-owner',home]);if(native.recoveryError)throw Error('desktop_owner_unknown');},assertDesktopControlPaths(){},readDesktopModelSource:(_root,fallback)=>native.modelSource??fallback,readDesktopChatGPTConfig:()=>native.chatgpt,saveDesktopModelSource:(_root,source,chatgpt)=>{if(native.sourceWriteError)throw Error('desktop_source_write_failed');nativeCalls.push(chatgpt===undefined?['source',source]:['source',source,chatgpt]);if(chatgpt!==undefined)native.chatgpt=chatgpt;}}};
+ const modules={'../homer/dist/model-config.js':await import('../src/model-config.ts'),'../homer/dist/web-contract.js':await import('../src/web-contract.ts'),'../homer/dist/desktop-channels.js':{DesktopChannels:class {start(...args){nativeCalls.push(['channel-start',...args]);return 'fixture-flow';} snapshot(){return {pending:native.channelPending??[]};} configured(){return [];} cancel(){} apply(){nativeCalls.push(['channel-apply']);return {saved:['Telegram@example_bot'],failed:[]};}}},'electron-updater':{default:{NsisUpdater,MacUpdater}},'js-yaml':{default:{load:JSON.parse}},'../homer/dist/homer-account.js':account,'../homer/dist/processes.js':{processIdentity:()=> 'synthetic-process',leaseOwnerGone:()=>true},'electron':electron,'../homer/dist/web-upload.js':{WEB_UPLOAD_BYTES:8*1024*1024},'../homer/dist/media-policy.js':await import('../src/media-policy.ts'),'node:fs':fs,'node:child_process':cp,'../homer/scripts/desktop-profile.mjs':{prepareDesktopProfile:root=>({root,runtime:native.runtime??join(root,'runtime'),workspace:join(root,'workspace'),codexHome:native.codexHome??join(root,'codex'),...(native.adopted?{adoption:{appData:'/synthetic/original-app'}}:{})}),recoverDesktopOwner:home=>{assert.equal(ownsLock,true);ownershipCalls.push(['recover-owner',home]);if(native.recoveryError)throw Error('desktop_owner_unknown');},assertDesktopControlPaths(){},readDesktopModelSource:(_root,fallback)=>native.modelSource??fallback,readDesktopChatGPTConfig:()=>native.chatgpt,saveDesktopModelSource:(_root,source,chatgpt)=>{if(native.sourceWriteError)throw Error('desktop_source_write_failed');native.modelSource=source;nativeCalls.push(chatgpt===undefined?['source',source]:['source',source,chatgpt]);if(chatgpt!==undefined)native.chatgpt=chatgpt;}}};
  modules['node:fs/promises']={...filesystem.promises,lstat:async path=>{
   if(platform!=='win32'||!String(path).endsWith('.exe'))return filesystem.promises.lstat(path);
   if(native.fileMissing)throw Object.assign(Error('private_update_missing'),{code:'ENOENT'});
   return {isFile:()=>!native.fileDirectory&&!native.fileSymlink,isSymbolicLink:()=>!!native.fileSymlink,size:(native.fileData??installerBytes).length,dev:1,ino:native.fileRevision??0,mtimeMs:1,ctimeMs:1};
  }};
+ modules['../homer/dist/preview-text.js']=await import('../src/preview-text.ts');
+ modules['./office-preview.mjs']=await import('../packaging/electron/office-preview.mjs');
  modules['../homer/dist/preview-reference.js']=await import('../src/preview-reference.ts');
  modules['../homer/dist/browser-preview.js']=await import('../src/browser-preview.ts');
  modules['../homer/dist/preview-local-html.js']=await import('../src/preview-local-html.ts');
@@ -896,14 +898,15 @@ test('Codex source is saved only after acknowledged owner stop and successful ex
  await accountCall(f,'applyCodex');await f.tick();assert.equal(f.nativeCalls.some(c=>c[0]==='source'),false);
  f.event({kind:'stopped'});await f.tick();assert.equal(f.nativeCalls.some(c=>c[0]==='source'),false);
  f.child.emit('close',0,null);await f.tick();
- assert.deepEqual(f.nativeCalls.filter(c=>['source','relaunch','disconnect'].includes(c[0])),[['source','codex'],['relaunch']]);
+ assert.deepEqual(f.nativeCalls.filter(c=>['source','relaunch','disconnect'].includes(c[0])),[['source','codex',{}],['relaunch']]);
 });
 for(const failure of ['cancel','stop','save'])test(`source switch ${failure} retains the previous source`,async()=>{
  const f=await accountFixture({response:failure==='cancel'?0:1,sourceWriteError:failure==='save',nativeAction:nativeModelAction});
  await accountCall(f,'applyCodex');await f.tick();
  if(failure==='stop'){f.timeout();await f.tick();f.event({kind:'stopped'});f.child.emit('close',0,null);await f.tick();}
  if(failure==='save'){f.event({kind:'stopped'});f.child.emit('close',0,null);await f.tick();assert.ok(f.messages.some(m=>m.detail?.includes('原设置已保留')));}
- assert.equal(f.nativeCalls.some(c=>['source','relaunch','disconnect'].includes(c[0])),false);
+ assert.equal(f.nativeCalls.some(c=>['source','disconnect'].includes(c[0])),false);
+ assert.equal(f.nativeCalls.some(c=>c[0]==='relaunch'),failure==='save');
 });
 test('Codex startup passes the applied Homer account only through the private host pipe',async()=>{
  const f=await accountFixture({modelSource:'codex',nativeState:{account:'chatgpt',connected:true,phase:'idle'}});
@@ -2295,7 +2298,7 @@ const selectedNativeRoles={main:{model:'custom-model',effort:'medium',serviceTie
 const nativeModelApplication={revision:1,changes:selectedNativeRoles};
 const nativeModelAction=(action,overrides)=>action==='models'?{
  ...resolveChatGPTModels(overrides,nativeCatalog()),revision:1,
-}:{account:'chatgpt',connected:true,phase:'idle'};
+}:{account:'chatgpt',connected:true,phase:'idle',modelRevision:1};
 test('real preload and host forward live role settings to the running service without stopping or relaunching',async()=>{
  let applied;const f=await accountFixture({modelSource:'codex',nativeAction:(action,input)=>{if(action==='apply-models'){applied=input;return true;}return nativeModelAction(action);}}),exposed={};
  vm.runInNewContext(readFileSync('packaging/electron/preload.cjs','utf8'),{document:{addEventListener(){}},process:{isMainFrame:true},require:()=>({contextBridge:{exposeInMainWorld:(name,value)=>exposed[name]=value},ipcRenderer:{invoke:(channel,...args)=>f.handlers.get(channel)(accountEvent(f),...args),on(){},removeListener(){}}})});
@@ -2325,12 +2328,13 @@ for(const failure of ['cancel','stop','save'])test(`ChatGPT role transaction ${f
  await accountCall(f,'applyCodex',nativeModelApplication);await f.tick();
  if(failure==='stop'){f.timeout();await f.tick();}
  if(failure!=='cancel'){f.event({kind:'stopped'});f.child.emit('close',0,null);await f.tick();}
- assert.equal(f.nativeCalls.some(c=>c[0]==='source'||c[0]==='relaunch'),false);
+ assert.equal(f.nativeCalls.some(c=>c[0]==='source'),false);
+ assert.equal(f.nativeCalls.some(c=>c[0]==='relaunch'),failure==='save');
 });
 test('ChatGPT host rejects malformed and stale role selections without opening restart confirmation',async()=>{
  const f=await accountFixture({modelSource:'website',nativeAction:nativeModelAction});
  for(const application of [selectedNativeRoles,{...nativeModelApplication,revision:0},...[
-  {main:undefined},{extra:{}},{main:{...selectedNativeRoles.main,serviceTier:'not-advertised'}},{main:{...selectedNativeRoles.main,extra:true}},
+  {main:undefined},{extra:{}},{main:{...selectedNativeRoles.main,extra:true}},
  ].map(changes=>({revision:1,changes}))])await assert.rejects(accountCall(f,'applyCodex',application));
  assert.equal(f.messages.some(m=>m.message==='重启荷马？'),false);assert.equal(f.nativeCalls.some(c=>c[0]==='source'),false);
  await assert.rejects(accountCall(f,'nativeModels',{}),/desktop_account_forbidden/);
@@ -2343,11 +2347,11 @@ test('ChatGPT restart confirmation invalidated by navigation cannot stop or save
  await f.windows[0].loadURL('http://127.0.0.1:56789/preview/changed');confirm(1);await f.tick();
  assert.equal(f.sent.some(message=>JSON.parse(message).kind==='quit'),false);assert.equal(f.nativeCalls.some(call=>call[0]==='source'||call[0]==='relaunch'),false);
 });
-test('ChatGPT source transaction invalidated during stop cannot save or relaunch',async()=>{
+test('ChatGPT source transaction invalidated during stop restarts from the previous source',async()=>{
  const f=await accountFixture({modelSource:'website',nativeAction:nativeModelAction});await accountCall(f,'applyCodex',nativeModelApplication);await f.tick();
  assert.equal(f.sent.some(message=>JSON.parse(message).kind==='quit'),true);
  await f.windows[0].loadURL('http://127.0.0.1:56789/preview/changed');f.event({kind:'stopped'});f.child.emit('close',0,null);await f.tick();
- assert.equal(f.nativeCalls.some(call=>call[0]==='source'||call[0]==='relaunch'),false);
+ assert.deepEqual(f.nativeCalls.filter(call=>['source','relaunch'].includes(call[0])),[['relaunch']]);
 });
 
 test('ChatGPT first application keeps untouched roles inherited',async()=>{
@@ -2357,13 +2361,72 @@ test('ChatGPT first application keeps untouched roles inherited',async()=>{
  assert.deepEqual(f.nativeCalls.filter(call=>call[0]==='source'),[['source','codex',{worker:selectedNativeRoles.worker}]]);
 });
 
+for(const main of [
+ {model:'retired-model',effort:'high',serviceTier:null},
+ {model:'custom-model',effort:'retired-effort',serviceTier:null},
+ {model:'custom-model',effort:'high',serviceTier:'retired-speed'},
+])test('ChatGPT switch restores the default for '+(main.serviceTier??(main.model==='custom-model'?main.effort:main.model)),async()=>{
+ const worker=selectedNativeRoles.worker,original={main,worker};
+ const f=await accountFixture({modelSource:'website',chatgpt:original,nativeAction:(action)=>nativeModelAction(action,original)});
+ await accountCall(f,'applyCodex',{revision:1,changes:{}});await f.tick();
+ assert.equal(f.sent.some(message=>JSON.parse(message).kind==='quit'),true);
+ assert.equal(f.nativeCalls.some(call=>call[0]==='source'),false);
+ f.event({kind:'stopped'});f.child.emit('close',0,null);await f.tick();
+ assert.deepEqual(JSON.parse(JSON.stringify(f.nativeCalls.filter(call=>call[0]==='source'))),[['source','codex',{worker}]]);
+});
+test('ChatGPT rechecks the target after confirmation before stopping',async()=>{
+ let confirm,connected=true;const decision=new Promise(resolve=>confirm=resolve);
+ const f=await accountFixture({modelSource:'website',nativeAction:action=>connected?nativeModelAction(action):{account:'unknown',connected:false},response:options=>options.message==='重启荷马？'?decision:1});
+ await accountCall(f,'applyCodex',nativeModelApplication);await f.tick();
+ connected=false;confirm(1);await f.tick();
+ assert.equal(f.sent.some(message=>JSON.parse(message).kind==='quit'),false);
+ assert.equal(f.nativeCalls.some(call=>call[0]==='source'),false);
+});
+test('same-source ChatGPT restart preserves an unavailable saved override',async()=>{
+ const main={model:'retired-model',effort:'high',serviceTier:null};
+ const f=await accountFixture({modelSource:'codex',chatgpt:{main},nativeAction:action=>nativeModelAction(action,{main})});
+ await accountCall(f,'applyCodex');await f.tick();
+ f.event({kind:'stopped'});f.child.emit('close',0,null);await f.tick();
+ assert.deepEqual(f.nativeCalls.filter(call=>['source','relaunch'].includes(call[0])),[['source','codex'],['relaunch']]);
+ assert.deepEqual(f.options.chatgpt,{main});
+});
+test('ChatGPT cannot switch when a connected account has no confirmed workspace',async()=>{
+ const f=await accountFixture({modelSource:'website',nativeAction:action=>action==='state'?{account:'chatgpt',connected:true,phase:'idle'}:nativeModelAction(action)});
+ await assert.rejects(accountCall(f,'applyCodex',nativeModelApplication),/native_account_not_connected/);
+ assert.equal(f.messages.some(message=>message.message==='重启荷马？'),false);
+ assert.equal(f.sent.some(message=>JSON.parse(message).kind==='quit'),false);
+});
+test('ChatGPT recheck rejects a workspace revision change even when still connected',async()=>{
+ let confirm,modelRevision=1;const decision=new Promise(resolve=>confirm=resolve);
+ const f=await accountFixture({modelSource:'website',nativeAction:action=>action==='state'?{...nativeModelAction(action),modelRevision}:nativeModelAction(action),response:options=>options.message==='重启荷马？'?decision:1});
+ await accountCall(f,'applyCodex',nativeModelApplication);await f.tick();
+ modelRevision++;confirm(1);await f.tick();
+ assert.equal(f.sent.some(message=>JSON.parse(message).kind==='quit'),false);
+ assert.equal(f.nativeCalls.some(call=>call[0]==='source'),false);
+});
+for(const catalog of [undefined,[],[{...nativeCatalog()[0],defaultReasoningEffort:'invalid',supportedReasoningEfforts:[{reasoningEffort:'low'}]}]])test('ChatGPT cannot stop for a catalog with '+(catalog?.length?'no effective default':catalog?'no models':'an unconfirmed read'),async()=>{
+ const f=await accountFixture({modelSource:'website',nativeAction:action=>action==='models'?{models:catalog,revision:1}:nativeModelAction(action)});
+ await assert.rejects(accountCall(f,'applyCodex',{revision:1,changes:{}}),/native_models_unconfirmed/);
+ assert.equal(f.messages.some(message=>message.message==='重启荷马？'),false);
+ assert.equal(f.sent.some(message=>JSON.parse(message).kind==='quit'),false);
+});
+for(const failure of ['throw','false','save-and-false'])test('ChatGPT source relaunch retry follows the saved source after '+failure,async()=>{
+ const sourceWriteError=failure==='save-and-false';
+ const f=await accountFixture({modelSource:'website',sourceWriteError,relaunchFailures:1,relaunchReturnsFalse:failure!=='throw',nativeAction:nativeModelAction});
+ await accountCall(f,'applyCodex',nativeModelApplication);await f.tick();
+ f.event({kind:'stopped'});f.child.emit('close',0,null);await f.tick();
+ assert.ok(f.messages.some(message=>message.message==='荷马未能重新打开'&&message.detail?.includes(sourceWriteError?'荷马会员':'ChatGPT 套餐')));
+ assert.equal(f.nativeCalls.filter(call=>call[0]==='source').length,sourceWriteError?0:1);
+ assert.equal(f.nativeCalls.filter(call=>call[0]==='relaunch').length,2);
+});
+
 test('ChatGPT account change invalidates a confirmed source switch before profile write',async()=>{
  const f=await accountFixture({modelSource:'website',nativeAction:nativeModelAction});
  await accountCall(f,'applyCodex',nativeModelApplication);await f.tick();
  assert.equal(f.sent.some(message=>JSON.parse(message).kind==='quit'),true);
  f.event({kind:'native-account-changed'});await f.tick();
  f.event({kind:'stopped'});f.child.emit('close',0,null);await f.tick();
- assert.equal(f.nativeCalls.some(call=>call[0]==='source'||call[0]==='relaunch'),false);
+ assert.deepEqual(f.nativeCalls.filter(call=>['source','relaunch'].includes(call[0])),[['relaunch']]);
 });
 
 test('native usage is a zero-argument read through the trusted desktop account bridge',async()=>{
