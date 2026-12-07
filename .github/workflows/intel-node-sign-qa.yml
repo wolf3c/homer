@@ -1,0 +1,75 @@
+name: Diagnose timestamped Intel Node signing
+on:
+  push:
+    branches: [codex/qa-v027-intel-node-signing]
+permissions:
+  contents: read
+jobs:
+  intel-node-sign:
+    runs-on: macos-26-intel
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .nvmrc
+      - name: Verify exact Intel Node binary from pinned archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(uname -m)" = x86_64
+          test "$(node -p process.arch)" = x64
+          test "$(git rev-parse HEAD^)" = 55769f24af4d2fadbe41cc133985ea5b37500241
+          qa="$RUNNER_TEMP/intel-node-sign"
+          mkdir "$qa"
+          pin=packaging/macos/dependencies-lock.json
+          version=$(jq -er .nodeDarwinX64.version "$pin")
+          url=$(jq -er .nodeDarwinX64.url "$pin")
+          sha=$(jq -er .nodeDarwinX64.sha256 "$pin")
+          name="node-v$version-darwin-x64.tar.gz"
+          test "$url" = "https://nodejs.org/dist/v$version/$name"
+          curl -fsSL --proto '=https' --max-time 120 "$url" -o "$qa/$name"
+          curl -fsSL --proto '=https' --max-time 60 "https://nodejs.org/dist/v$version/SHASUMS256.txt" -o "$qa/official-sums.txt"
+          test "$(awk -v asset="$name" '$2==asset {print $1}' "$qa/official-sums.txt")" = "$sha"
+          (cd "$qa" && printf '%s  %s\n' "$sha" "$name" | shasum -a 256 -c)
+          tar -xOf "$qa/$name" "node-v$version-darwin-x64/bin/node" > "$qa/node"
+          chmod 755 "$qa/node"
+          test "$(lipo -archs "$qa/node")" = x86_64
+          printf 'QA=%s\n' "$qa" >> "$GITHUB_ENV"
+          sw_vers -productVersion
+      - name: Exercise timestamped Developer ID signing with temporary keychain
+        shell: bash
+        env:
+          CERTIFICATE_BASE64: ${{ secrets.HOMER_MAC_CERTIFICATE_BASE64 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.HOMER_MAC_CERTIFICATE_PASSWORD }}
+          SIGNING_IDENTITY: ${{ secrets.HOMER_MAC_SIGNING_IDENTITY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ -n "$CERTIFICATE_BASE64" && -n "$CERTIFICATE_PASSWORD" && -n "$SIGNING_IDENTITY" ]]
+          keychain="$QA/signing.keychain-db"
+          password=$(openssl rand -hex 32)
+          echo "::add-mask::$password"
+          trap 'security delete-keychain "$keychain" >/dev/null 2>&1 || true; rm -f "$QA/signing.p12" "$QA/node"' EXIT
+          printf '%s' "$CERTIFICATE_BASE64" | base64 --decode > "$QA/signing.p12"
+          security create-keychain -p "$password" "$keychain" >/dev/null
+          security unlock-keychain -p "$password" "$keychain" >/dev/null
+          security import "$QA/signing.p12" -k "$keychain" -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign >/dev/null
+          rm -f "$QA/signing.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain"
+          security default-keychain -d user -s "$keychain"
+          unset CERTIFICATE_BASE64 CERTIFICATE_PASSWORD
+          node tools/intel-node-sign-qa.mjs "$QA/node" "$QA/intel-node-signing.json"
+      - name: Save sanitized timing and status receipt
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: intel-node-signing-sanitized
+          path: ${{ env.QA }}/intel-node-signing.json
+          if-no-files-found: ignore
+          retention-days: 7
