@@ -15,9 +15,9 @@ function profile(loggedIn){
  for(const name of ['host-home','tmp'])mkdirSync(join(root,name));
  return root;
 }
-async function launch(root,daily=false){
+async function launch(root,daily=false,bundlePath=bundle){
  const startedAt=performance.now();
- const instance=await _electron.launch({executablePath:join(resolve(bundle),'Contents/MacOS/Homer'),args:['--test-profile',root,...(daily?['--deepseek-daily']:[])],env:{PATH:'/usr/bin:/bin:/usr/sbin:/sbin',HOME:join(root,'host-home'),TMPDIR:join(root,'tmp'),LANG:'zh_CN.UTF-8'},timeout:30000});
+ const instance=await _electron.launch({executablePath:join(resolve(bundlePath),'Contents/MacOS/Homer'),args:['--test-profile',root,...(daily?['--deepseek-daily']:[])],env:{PATH:'/usr/bin:/bin:/usr/sbin:/sbin',HOME:join(root,'host-home'),TMPDIR:join(root,'tmp'),LANG:'zh_CN.UTF-8'},timeout:30000});
  const page=await instance.firstWindow();await page.waitForURL('http://127.0.0.1:*/**',{timeout:30000});
  return {instance,page,startedAt};
 }
@@ -92,6 +92,41 @@ test('actual Electron app keeps an unconnected synthetic account read-only',{ski
   const result=await page.evaluate(async()=>({state:await(await fetch('/api/history/state')).json(),capabilities:(await fetch('/api/capabilities')).status,send:(await fetch('/api/messages',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({requestId:'synthetic-blocked',text:'blocked'})})).status}));
   assert.equal(result.state.threadId,'');assert.equal(result.state.upgrade.accepting,false);assert.equal(result.capabilities,404);assert.equal(result.send,409);
  }finally{await quit(instance,root);}
+});
+
+test('actual Electron app restores the original chat on first launch without opening settings',{skip:!bundle,timeout:90000},async()=>{
+ const root=profile(true),control=join(root,'fixture-control.json'),trace=join(root,'fixture-methods.jsonl');
+ const message='synthetic history retained across desktop upgrade';
+ writeFileSync(join(root,'desktop-feature-tour-v1.seen'),'');
+ let app=await launch(root,false,process.env.HOMER_TEST_BASE_APP??bundle);
+ try{
+  const original=await stateWhen(app.page,state=>state.upgrade.phase==='running');
+  await quit(app.instance,root);app=undefined;
+  const history=new DatabaseSync(join(root,'runtime/homer.sqlite'));
+  try{
+   history.prepare('INSERT INTO conversation_messages(id,threadId,role,text,status,createdAt) VALUES(?,?,?,?,?,?)')
+    .run('synthetic-cold-restored',original.threadId,'user',message,'completed',Date.now());
+  }finally{history.close();}
+
+  saveDesktopModelSource(root,'codex');
+  writeFileSync(trace,'');
+  // The initial native probes fail while the existing login remains saved.
+  // The fixture's next read succeeds without account or settings interaction.
+  writeFileSync(control,JSON.stringify({loggedIn:true,accountReadFailures:2}));
+  app=await launch(root,true);
+  const {page,instance}=app,pid=instance.process().pid;
+
+  await page.locator('[contenteditable=true]').waitFor({state:'visible',timeout:12000});
+  await page.getByText(message,{exact:true}).waitFor({state:'visible'});
+  const restored=await stateWhen(page,state=>state.upgrade.phase==='running');
+  assert.equal(restored.threadId,original.threadId);
+  assert.equal(restored.upgrade.accepting,true);
+  assert.equal(instance.process().pid,pid);
+  const methods=readFileSync(trace,'utf8').trim().split('\n').map(line=>JSON.parse(line).method);
+  assert.equal(methods.filter(method=>method==='thread/resume').length,1);
+  assert.equal(methods.includes('thread/start'),false);
+  assert.equal(methods.includes('turn/start'),false);
+ }finally{if(app)await quit(app.instance,root);}
 });
 
 test('actual Electron app restores the same chat when ChatGPT is confirmed after startup',{skip:!bundle,timeout:90000},async()=>{

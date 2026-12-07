@@ -71,6 +71,9 @@ async function flushStateInvalidation(){
 }
 let desktop=false,chatReady=false,desktopRetryBlocked=false,waitingForDesktopAccount=false;
 let desktopChatStarting:Promise<void>|undefined;
+const desktopAccountRetryDelays=[500,1500,3000] as const;
+let desktopAccountRetries=0;
+let desktopAccountRetry:ReturnType<typeof setTimeout>|undefined;
 async function announceReady(restoring:boolean){
   if(webUploadProtocol)app!.webHistoryPages();
   await send({kind:'ready',thread:app!.store.meta('mainThread'),restoring,stateInvalidationProtocol:1,webHistoryProtocol:3,model:app!.modelConfig.model,effort:effectiveEffort(app!.modelConfig.effort),engine:codexVersion(app!.config.codexBin)});
@@ -83,6 +86,8 @@ async function startDesktopChat(accountConfirmed=false){
   }
   if(!desktop||!app||frozen||stopping||chatReady||desktopRetryBlocked)return;
   if(desktopChatStarting)return desktopChatStarting;
+  clearTimeout(desktopAccountRetry);
+  desktopAccountRetry=undefined;
   desktopChatStarting=(async()=>{
     const config=app!.modelConfig;
     if(config.keyEnv){
@@ -94,6 +99,14 @@ async function startDesktopChat(accountConfirmed=false){
       if(stopping)return;
       if(!account.connected){
         waitingForDesktopAccount=true;
+        const delay=desktopAccountRetryDelays[desktopAccountRetries];
+        // An existing chat can outlast a transient native account read failure.
+        if(account.account==='unknown'&&app!.config.desktopModelSource==='codex'&&app!.store.meta('mainThread')&&delay!==undefined){
+          desktopAccountRetries++;
+          desktopAccountRetry=setTimeout(()=>{void startDesktopChat();},delay);
+          desktopAccountRetry.unref();
+          return;
+        }
         await send({kind:'chat_unavailable',code:'desktop_account_required'});invalidateState();return;
       }
     }
@@ -139,6 +152,7 @@ async function output(message: Message) {
 async function stop(stopWork=false) {
   if (stopping) return;
   stopping = true;
+  clearTimeout(desktopAccountRetry);
   for(const call of browserRequests.values()){clearTimeout(call.timer);call.reject(Error(call.lostReceipt));}browserRequests.clear();
   clearInterval(powerTimer);powerTimer=undefined;
   for(const finish of powerAcks.values())finish();
@@ -299,7 +313,7 @@ async function receive(raw: unknown) {
       if(!['state','connect','cancel'].includes(m.method))throw Error('desktop_account_forbidden');
       const state=await app.manageNativeAccount({action:'account_state'});
       const value=m.method==='connect'?await app.manageNativeAccount({action:'account_login',approve:true}):m.method==='cancel'&&state.loginId?await app.manageNativeAccount({action:'account_cancel',approve:true,loginId:state.loginId}):state;
-      if(waitingForDesktopAccount&&value.connected&&app.config.desktopModelSource==='codex')void startDesktopChat(true);
+      if(value.connected&&app.config.desktopModelSource==='codex')void startDesktopChat(true);
       await send({kind:'web_result',id:m.id,value});
     }catch(error){await send({kind:'web_result',id:m.id,error:engineError(error)});}
   } else if (m.kind === "web") {

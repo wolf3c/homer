@@ -45,8 +45,10 @@ async function receive(m){
   if(m.method==='initialize')return reply({userAgent:'desktop-synthetic/0.171.0-alpha.7',codexHome:home});
   if(m.method==='config/read')return reply({config:{...Object.fromEntries(['model','model_catalog_json','model_context_window','model_auto_compact_token_limit','model_auto_compact_token_limit_scope','web_search','project_root_markers'].map(name=>[name,settings[name]])),features:{memories:true},memories:{dedicated_tools:true,generate_memories:settings['memories.generate_memories'],extract_model:settings['memories.extract_model'],consolidation_model:settings['memories.consolidation_model']},mcp_servers:mcp?{homer_interactions:mcp}:{}},layers:[{name:{type:'sessionFlags'},config:{mcp_servers:mcp?{homer_interactions:mcp}:{}}},{name:{type:'user',file:join(home,'config.toml')},version:'synthetic-config-1',config:{}}]});
   if(m.method==='account/read'){
-    if(state().offline)return send({id:m.id,error:{code:-32000,message:'synthetic offline'}});
-    return reply({account:state().loggedIn?{type:'chatgpt',email:'synthetic@example.invalid',planType:'synthetic'}:null});
+    const accountState=state();
+    if(accountState.accountReadFailures>0)writeFileSync(statePath,JSON.stringify({...accountState,accountReadFailures:accountState.accountReadFailures-1}));
+    if(accountState.offline||accountState.accountReadFailures>0)return send({id:m.id,error:{code:-32000,message:'synthetic offline'}});
+    return reply({account:accountState.loggedIn?{type:'chatgpt',email:'synthetic@example.invalid',planType:'synthetic'}:null});
   }
   if(m.method==='account/login/start')return reply({type:'chatgpt',loginId:'synthetic-login',authUrl:'https://example.invalid/homer-login'});
   if(m.method==='account/login/cancel')return reply({status:'canceled'});
