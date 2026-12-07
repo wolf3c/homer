@@ -228,8 +228,11 @@ async function slides(bytes:ArrayBuffer):Promise<Reader>{
   const page=document.createElement('span');
   const previous=button('上一张',()=>{void viewer.prevSlide();}),next=button('下一张',()=>{void viewer.nextSlide();});
   toolbar.insertBefore(page,next);
+  let visibleSlide:number|undefined;
   function update(index:number,total:number){
-    outline.hidden=true;page.textContent=(index+1)+' / '+total;
+    if(index!==visibleSlide)outline.hidden=true;
+    visibleSlide=index;
+    page.textContent=(index+1)+' / '+total;
     previous.disabled=index===0;next.disabled=index+1===total;
     send('selection');
   }

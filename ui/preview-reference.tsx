@@ -1,4 +1,4 @@
-import type {BrowserCaptureRegion} from '../src/browser-preview';
+import type {BrowserCaptureRegion,PreviewDocument} from '../src/browser-preview';
 import {ReferenceCard} from './reference-card';
 import {createContext,useContext,type ReactNode} from 'react';
 import {FileTextIcon,ImageIcon,GlobeIcon} from 'lucide-react';
@@ -14,8 +14,8 @@ export type WebPreviewSource=Extract<PreviewSource,{kind:'web'}>;
 export type {PreviewRequest} from '../src/preview-reference';
 export type PreviewImportGuard=()=>boolean;
 export type PreviewSaveHandoff={current:()=>boolean;focus:()=>void};
-export type SavePreviewReference=(reference:PreviewRequest,file?:File,isCurrent?:PreviewImportGuard,htmlNotes?:import('./vendor/agentation-3.1.2/index.mjs').Annotation[],capture?:BrowserCaptureRegion)=>Promise<PreviewSaveHandoff|undefined>;
-export type PreviewComposer={selectTask:(value:import('../src/web-history').TaskReference)=>boolean;selectSchedule:(value:import('./conversation-client').ScheduleContext)=>boolean;insertScheduleExample:(text:string,revealInput?:()=>void)=>string|undefined;add:(reference:PreviewRequest,file?:File,isCurrent?:PreviewImportGuard,htmlNotes?:import('./vendor/agentation-3.1.2/index.mjs').Annotation[],capture?:BrowserCaptureRegion)=>Promise<boolean>;annotationFocusScope:()=>PreviewImportGuard;canQuote:()=>boolean;openQuote:(snapshot:import('./message-source-selection').SourceQuoteSelection,trigger?:HTMLElement)=>boolean;quoteNotice:(message:string)=>void;appendQuote:(quote:import('../src/web-history').MessageQuote)=>void};
+export type SavePreviewReference=(reference:PreviewRequest,file?:File,isCurrent?:PreviewImportGuard,htmlNotes?:import('./vendor/agentation-3.1.2/index.mjs').Annotation[],capture?:BrowserCaptureRegion,preview?:PreviewDocument)=>Promise<PreviewSaveHandoff|undefined>;
+export type PreviewComposer={selectTask:(value:import('../src/web-history').TaskReference)=>boolean;selectSchedule:(value:import('./conversation-client').ScheduleContext)=>boolean;insertScheduleExample:(text:string,revealInput?:()=>void)=>string|undefined;add:(reference:PreviewRequest,file?:File,isCurrent?:PreviewImportGuard,htmlNotes?:import('./vendor/agentation-3.1.2/index.mjs').Annotation[],capture?:BrowserCaptureRegion,preview?:PreviewDocument)=>Promise<boolean>;annotationFocusScope:()=>PreviewImportGuard;canQuote:()=>boolean;openQuote:(snapshot:import('./message-source-selection').SourceQuoteSelection,trigger?:HTMLElement)=>boolean;quoteNotice:(message:string)=>void;appendQuote:(quote:import('../src/web-history').MessageQuote)=>void};
 export const PreviewActionsContext=createContext<Pick<PreviewComposer,'canQuote'|'openQuote'|'appendQuote'|'quoteNotice'>>({canQuote:()=>false,openQuote:()=>false,quoteNotice:()=>{},appendQuote:()=>{}});
 export function AnnotationChips({references,onOpen,onRemove,preparingKeys=[],noteId}:{references:(PreviewRequest|DraftImageReference)[];preparingKeys?:string[];noteId?:string;onOpen:(reference:PreviewRequest|DraftImageReference,id:string)=>void;onRemove:(key:string,id:string)=>void}){
  return <div className="annotation-chips" aria-label="已保存批注">{references.flatMap(reference=>{
@@ -70,7 +70,7 @@ export function AnnotationCard({title,icon,open,previewTarget,top,rows,className
  </ReferenceCard>;
 }
 
-export function ResourceReferenceBlock({reference,children,hideScreenshotDetails,webScreenshots,openWebScreenshot,openImageNote}:{reference:ResourceReference;children?:ReactNode;hideScreenshotDetails?:boolean;webScreenshots?:ReadonlyMap<string,string>;openWebScreenshot?:(id:string,trigger:HTMLElement)=>void;openImageNote?:(id:string,trigger:HTMLElement)=>void}){
+export function ResourceReferenceBlock({reference,children,hideScreenshotDetails,webScreenshots,openWebScreenshot,openImageNote,openWebNote}:{reference:ResourceReference;children?:ReactNode;hideScreenshotDetails?:boolean;webScreenshots?:ReadonlyMap<string,string>;openWebScreenshot?:(id:string,trigger:HTMLElement)=>void;openImageNote?:(id:string,trigger:HTMLElement)=>void;openWebNote?:boolean}){
  const browser=useContext(BrowserPreviewContext);
  const loads=useImageLoads(webScreenshots);
  const source=reference.source,title=source.kind==='draft-image'?'截图':source.title;
@@ -85,7 +85,9 @@ export function ResourceReferenceBlock({reference,children,hideScreenshotDetails
     const path=screenshot&&webScreenshots?.get(screenshot.assetId+'@'+screenshot.revision);
     const frame=screenshot&&{width:screenshot.width,height:screenshot.height,
      content:<ImageReferenceRegions width={screenshot.width} height={screenshot.height} notes={[{id,number:index+1,region:screenshot.region}]}/>};
-    return {key:id+':'+index,excerpt:<span className="annotation-clip">{element}</span>,comment,
+    return {key:id+':'+index,excerpt:openWebNote&&desktop
+     ?<button type="button" className="annotation-excerpt-action annotation-clip" {...target} onClick={event=>open(event.currentTarget,id)}>{element}</button>
+     :<span className="annotation-clip">{element}</span>,comment,
      thumbnail:path&&frame?<LazyMedia className="annotation-web-thumbnail" path={path} loads={loads} fallback={<></>}>
       {url=>{
        const label='第 '+(index+1)+' 条批注截图',picture=<div className="annotation-web-frame">
@@ -106,7 +108,7 @@ export function ResourceReferenceBlock({reference,children,hideScreenshotDetails
   </div></div>;
   return <><AnnotationCard title={screenshot&&reference.ax?'截图':'图片批注'} icon={<ImageIcon size={15} aria-hidden/>} className="image-reference"
    top={top} rows={notes.map((note,i)=>({key:note.id,comment:note.comment,
-    action:openImageNote?<Button type="button" className="annotation-source-action" onClick={event=>openImageNote(note.id,event.currentTarget)}>打开批注 {i+1}</Button>:undefined}))}/>
+    action:openImageNote?<Button type="button" className="annotation-source-action" {...target} onClick={event=>openImageNote(note.id,event.currentTarget)}>打开批注 {i+1}</Button>:undefined}))}/>
    {screenshot&&!hideScreenshotDetails&&reference.ax&&<WindowAXExcerpt ax={reference.ax}/>}
   </>;
  }

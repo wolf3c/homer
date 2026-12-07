@@ -353,6 +353,7 @@ async function receive(raw: unknown) {
       else if(m.method==='media.transfer')value=await bridge.pairedTransfer!(m.input.owner,m.input.input);
       else if(m.method==='media.transferClose')await bridge.closePairedTransfers!(m.input);
       else if(m.method==='media.file')value=await bridge.readPairedFile!(m.input);
+      else if(desktop&&m.method==='media.checkDraft')value=await bridge.media!.checkDraft!(m.input);
       else if(desktop&&m.method==='media.selectLocal')value=await bridge.media!.selectLocal!(m.input);
       else if(desktop&&m.method==='media.useLocalAnnotationImage')value=await bridge.media!.useLocalAnnotationImage!(m.input);
       else if(m.method === 'media.read')value=await bridge.media!.read(m.input);

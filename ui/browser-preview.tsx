@@ -39,7 +39,7 @@ export function useBrowserPages(threadId:string){
 }
 type LocationPanel={scope:string;session:symbol;grants?:string[];history?:boolean;busy?:boolean;notice?:string};
 const locationLabel=(type:string)=>type==='geolocation-approximate'?'近似位置':'位置';
-type Props={page:BrowserPage;annotationDraft:AnnotationDraft;onReference:import('./preview-reference').SavePreviewReference;enabled:boolean;focusId?:string;focusKey?:string;focusRequest?:string;historyNote?:PreviewAnnotation;suspended?:boolean;isCurrent?:()=>boolean;onLocationApproval?:(id:string)=>void;onSourceView?:(page:BrowserPage)=>void};
+type Props={page:BrowserPage;annotationDraft:AnnotationDraft;onReference:import('./preview-reference').SavePreviewReference;enabled:boolean;focusId?:string;focusKey?:string;focusRequest?:string;historyNote?:PreviewAnnotation;historySha256?:string;suspended?:boolean;isCurrent?:()=>boolean;onLocationApproval?:(id:string)=>void;onSourceView?:(page:BrowserPage)=>void};
 const previewModal='[aria-modal="true"]:not(#canvas-panel),[data-slot="dialog-overlay"],.desktop-settings-backdrop,.desktop-feature-tour-backdrop';
 const previewOverlay=previewModal+', [role="dialog"]:not(#canvas-panel), [role="menu"], .browser-location-panel';
 const overlaps=(a:DOMRect,b:DOMRect)=>Math.min(a.right,b.right)>Math.max(a.left,b.left)&&Math.min(a.bottom,b.bottom)>Math.max(a.top,b.top);
@@ -50,16 +50,20 @@ function changesPosition(effect:KeyframeEffect){
   positionProperty.test(property)&&frames.some(next=>next[property]!==frame[property])));
 }
 let layoutRevision=0;
-export function BrowserPreview({page,annotationDraft,onReference,enabled:referenceEnabled,focusId:requestedFocus,focusKey,focusRequest,historyNote,suspended=false,isCurrent=()=>true,onLocationApproval,onSourceView}:Props){
- const enabled=referenceEnabled&&!page.resource&&!(page.source.kind==='message-file'&&page.source.messageId==='local-preview')&&(page.source.kind!=='browser'||!!(page.source.requestId||page.source.messageId));
- const draft=useAnnotationDraft(annotationDraft),viewport=useRef<HTMLDivElement>(null),latest=useRef({page,onReference,enabled,isCurrent});latest.current={page,onReference,enabled,isCurrent};
+export function BrowserPreview({page,annotationDraft,onReference,enabled:referenceEnabled,focusId:requestedFocus,focusKey,focusRequest,historyNote,historySha256,suspended=false,isCurrent=()=>true,onLocationApproval,onSourceView}:Props){
+ const local=page.source.kind==='message-file'&&page.source.messageId==='local-preview';
+ const draft=useAnnotationDraft(annotationDraft);
+ const source=local&&page.source.kind==='message-file'?{...page.source,sha256:page.fileSha256}:page.source;
+ const key=referenceKey({kind:'web',source,page:{id:page.id,url:page.url,title:page.title}});
+ const reference=referencesOf(draft).find(r=>r.kind==='web'&&referenceKey(r)===key);
+ const enabled=referenceEnabled&&!page.resource&&(!local||!!window.homerDesktopFiles?.addPreview&&(page.localPicked||!!reference))&&(page.source.kind!=='browser'||!!(page.source.requestId||page.source.messageId));
+ const viewport=useRef<HTMLDivElement>(null),latest=useRef({page,onReference,enabled,isCurrent});latest.current={page,onReference,enabled,isCurrent};
  const locationPanel=useRef<HTMLElement>(null),locationButton=useRef<HTMLButtonElement>(null);
  const locationHistoryButton=useRef<HTMLButtonElement>(null),locationId=useId();
  const [location,setLocation]=useState<LocationPanel>();
  const [active,setActive]=useState(false),[syncing,setSyncing]=useState(false),[notice,setNotice]=useState('');
- const key=referenceKey({kind:'web',source:page.source,page:{id:page.id,url:page.url,title:page.title}});
- const focusId=focusKey===key?requestedFocus:undefined;
- const reference=referencesOf(draft).find(r=>r.kind==='web'&&referenceKey(r)===key);
+ const historyChanged=!!historySha256&&!page.loading&&page.fileSha256!==historySha256;
+ const focusId=focusKey===key&&!historyChanged?requestedFocus:undefined;
  const notes=reference?.kind==='web'?reference.annotations:[];
  const state:BrowserAnnotationState={document:page.document,active:active&&enabled&&!page.loading&&page.control==='user',revision:draft.revision,epoch:draft.epoch,notes:page.resource?[]:notes,...(focusId?{focusId,focusRequest,historyNote}:{})};
  const currentState=useRef(state);currentState.current=state;
@@ -80,14 +84,14 @@ export function BrowserPreview({page,annotationDraft,onReference,enabled:referen
     try{
      if(!current.enabled||!current.isCurrent()||change.document!==current.page.document||change.baseRevision!==before.revision||change.epoch!==before.epoch)throw Error('页面或草稿已变化，输入已保留，请重新保存。');
      const p=current.page;
-     const {capture}=change;
+     const capture=local?undefined:change.capture;
      const fresh=()=>Date.now()<change.expiresAt&&latest.current.isCurrent()&&latest.current.page.document===change.document&&annotationDraft.read().epoch===before.epoch&&annotationDraft.read().revision===before.revision;
      const file=capture?annotationDraft.imageFile(JSON.stringify([p.id,p.document,key,capture.hash]),new File([Uint8Array.from(atob(capture.data),char=>char.charCodeAt(0))],'网页批注.png',{type:'image/png'})):undefined;
      const saved=referencesOf(before).find(ref=>ref.kind==='web'&&referenceKey(ref)===key);
      const removing=saved?.kind==='web'&&saved.annotations.some(note=>!change.notes.some(candidate=>candidate.id===note.id));
-     const focus=await current.onReference({kind:'web',source:p.source,page:{id:p.id,url:p.url,title:p.title},annotations:change.notes},file,fresh,undefined,capture);
+     const focus=await current.onReference({kind:'web',source,page:{id:p.id,url:p.url,title:p.title},annotations:change.notes},file,fresh,undefined,capture,local?{pageId:p.id,document:p.document}:undefined);
      if(!removing)handoff=focus;
-     if(change.captureFailed)setNotice('批注已保存，截图未附上。');
+     if(!local&&change.captureFailed)setNotice('批注已保存，截图未附上。');
     }catch(e){error=e instanceof Error?e.message:'草稿保存尚未确认，输入已保留。';setNotice(error);}
     const after=annotationDraft.read(),p=latest.current.page;
     const saved=referencesOf(after).find(r=>r.kind==='web'&&referenceKey(r)===key);
@@ -98,9 +102,9 @@ export function BrowserPreview({page,annotationDraft,onReference,enabled:referen
     }catch{setNotice('草稿确认未送达，请重新核对保存结果。');}
    })();
   });return off;
- },[page.id,key,annotationDraft]);
+ },[page.id,key,annotationDraft,local]);
  const fileUnavailable=!!page.fileError;
- const loadNotice=page.error||(fileUnavailable?'文件预览失败（'+page.fileError+'）。':undefined);
+ const loadNotice=page.error||(fileUnavailable?'文件预览失败（'+page.fileError+'）。':historyChanged?'文件已换版，原备注已保留。':undefined);
  useLayoutEffect(()=>{
   const bridge=window.homerBrowserPreview,node=viewport.current;if(!bridge||!node)return;
   let frame=0,disposed=false,overlays=new Set<Element>();

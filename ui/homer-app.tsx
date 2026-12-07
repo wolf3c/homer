@@ -102,7 +102,7 @@ type CaptureScope={threadId:string;requestId:string;epoch:number};
 type CaptureResult={kind:'image';png:Uint8Array<ArrayBuffer>;width:number;height:number;ax?:WindowAXNode[];
   draft?:{id:string;action:'add'|'send';annotations:PreviewImageAnnotation[]}}|{kind:'too-large'|'unavailable'};
 type ScreenshotEdit={scope:CaptureScope;file:File;width:number;height:number;ax?:WindowAXNode[];attachment?:HomerAttachment;reference?:DraftImageReference;focusAnnotation?:string;returnFocusTo?:HTMLElement;upload?:HomerAttachment;cancelled?:boolean;committing?:boolean;joining?:boolean;annotations?:PreviewImageAnnotation[];error?:string};
-declare global{interface Window{homerDesktopFiles?:{select(input:{threadId:string;requestId:string}):Promise<MediaView[]>;drop?(files:File[],input:{threadId:string;requestId:string}):Promise<MediaView[]>|undefined};homerDesktopUpdate?:{
+declare global{interface Window{homerDesktopFiles?:{select(input:{threadId:string;requestId:string}):Promise<MediaView[]>;addPreview?(input:{threadId:string;requestId:string;reuse:string[]},page:import('../src/browser-preview').PreviewDocument):Promise<{asset:MediaView;sha256:string}>;drop?(files:File[],input:{threadId:string;requestId:string}):Promise<MediaView[]>|undefined};homerDesktopUpdate?:{
   state():Promise<DesktopUpdateState>;check?():Promise<DesktopUpdateState>;dismiss():Promise<DesktopUpdateState>;restart():Promise<DesktopUpdateState>;
   onChange(callback:()=>void):()=>void;
 };homerDesktopCapture?:{setReady(scope:CaptureScope|null,panel?:true):Promise<boolean>;acceptDraft?(id:string):Promise<boolean>;onResult(callback:(scope:CaptureScope,result:CaptureResult)=>void):()=>void}&Partial<CaptureShortcutBridge>;}}
@@ -266,9 +266,15 @@ function MediaAttachment({asset,messageId,index,history,ratio='4:3'}:{asset:Medi
  </ReferenceCard>;
 }
 function MediaAttachments({media,messageId,references=[],hideScreenshotDetails}:{media:MediaView[];messageId:string;references?:ResourceReference[];hideScreenshotDetails?:boolean}){
- const paired=new Set<number>(),{openImageAttachment}=useContext(BrowserPreviewContext);
- return <>{references.map(reference=>{
-  const index=reference.kind==='image'&&(reference.annotations?.length??1)>0?media.findIndex((asset,index)=>!paired.has(index)&&asset.kind==='image'&&asset.state==='ready'&&asset.assetId===reference.image.assetId&&asset.revision===reference.image.revision):-1;
+ const paired=new Set<number>(),{openImageAttachment,openReference,pairedFile}=useContext(BrowserPreviewContext);
+ return <>{references.map(saved=>{
+  const source=saved.source;
+  const local=source.kind==='message-file'?source.draftAttachment:undefined;
+  const reference:ResourceReference=local&&source.kind==='message-file'?{...saved,source:{
+   kind:'message-file',messageId,destination:'/api/media/'+[messageId,local.assetId,local.revision].map(encodeURIComponent).join('/'),
+   title:source.title,sha256:source.sha256
+  }}:saved;
+  const index=!local&&reference.kind==='image'&&(reference.annotations?.length??1)>0?media.findIndex((asset,index)=>!paired.has(index)&&asset.kind==='image'&&asset.state==='ready'&&asset.assetId===reference.image.assetId&&asset.revision===reference.image.revision):-1;
   if(index>=0)paired.add(index);
   const webScreenshots=new Map<string,string>();
   if(reference.kind==='web')for(const {screenshot} of reference.annotations){
@@ -288,10 +294,10 @@ function MediaAttachments({media,messageId,references=[],hideScreenshotDetails}:
      ?[{id,comment,region:screenshot.region,number:index+1}]:[]);
    openImageAttachment(messageId,asset,trigger,{width:frame.width,height:frame.height,notes:related,numbers:related.map(note=>note.number),highlight:id});
   }:undefined;
-  const openImageNote=index>=0&&reference.kind==='image'&&openImageAttachment?(id:string,trigger:HTMLElement)=>{
+  const openImageNote=local&&(window.homerBrowserPreview||pairedFile)&&!isDraftImageReference(reference)?(id:string,trigger:HTMLElement)=>openReference(reference,id,true,trigger):index>=0&&reference.kind==='image'&&openImageAttachment?(id:string,trigger:HTMLElement)=>{
    openImageAttachment(messageId,media[index]!,trigger,{width:reference.width,height:reference.height,notes:imageNotes(reference),highlight:id});
   }:undefined;
-  return <ResourceReferenceBlock key={referenceKey(reference)} reference={reference} hideScreenshotDetails={hideScreenshotDetails} webScreenshots={webScreenshots} openWebScreenshot={openWebScreenshot} openImageNote={openImageNote}>
+  return <ResourceReferenceBlock key={referenceKey(saved)} reference={reference} hideScreenshotDetails={hideScreenshotDetails} webScreenshots={webScreenshots} openWebScreenshot={openWebScreenshot} openImageNote={openImageNote} openWebNote={!!local}>
    {index>=0&&reference.kind==='image'&&<MediaAttachment asset={media[index]} index={index} messageId={messageId} ratio="auto"
     history={{width:reference.width,height:reference.height,notes:imageNotes(reference)}}/>}
   </ResourceReferenceBlock>;
@@ -662,8 +668,10 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
       refreshAttachmentChecks(value=>value+1);
     };
     update('checking');
+    const currentLocal=referencesOf(annotationDraft.read()).some(({source})=>source.kind==='message-file'&&
+      source.draftAttachment?.assetId===asset.assetId&&source.draftAttachment.revision===asset.revision);
     void fetch('/api/uploads/check',{method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({threadId,requestId,assetId:asset.assetId,revision:asset.revision}),signal})
+      body:JSON.stringify({threadId,requestId,assetId:asset.assetId,revision:asset.revision,...(currentLocal?{currentLocal:true}:{})}),signal})
       .then(async response=>{
         if(!response.ok){update('unconfirmed');return;}
         const {available}=await response.json();
@@ -1619,7 +1627,7 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
     }
     focusInput();
   }
-  async function addReference(reference:PreviewRequest,file?:File,isCurrent:()=>boolean=()=>true,htmlNotes?:import('./vendor/agentation-3.1.2/index.mjs').Annotation[],capture?:BrowserCaptureRegion){
+  async function addReference(reference:PreviewRequest,file?:File,isCurrent:()=>boolean=()=>true,htmlNotes?:import('./vendor/agentation-3.1.2/index.mjs').Annotation[],capture?:BrowserCaptureRegion,preview?:import('../src/browser-preview').PreviewDocument){
     if(restoring||scopedPending||answerRef.current||!state.features?.previewReferenceCollections)throw Error('请先返回普通输入，或刷新支持批注集合的界面。');
     if(state.features?.previewReferenceCollections!==2&&quotesRef.current.length)throw Error('请先移除当前消息引用，再保存成果批注。');
     const requestId=draftRequest.current,epoch=annotationDraft.read().epoch;
@@ -1630,6 +1638,45 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
       const order=referencesOf(annotationDraft.read()).map(referenceKey);const ai=order.indexOf(referenceKey(a)),bi=order.indexOf(referenceKey(b));return (ai<0?order.length:ai)-(bi<0?order.length:bi);
     });}
     if(reference.kind==='web'&&(uploading||uploadingRef.current))throw Error('附件正在处理，请稍后重试。');
+    const local=reference.source.kind==='message-file'&&reference.source.messageId==='local-preview'?reference.source:undefined;
+    if(local&&reference.annotations?.length){
+      const add=window.homerDesktopFiles?.addPreview;
+      const composer=aui.composer();
+      const assets=composer.getState().attachments.flatMap(item=>attachmentAsset(item)??[]);
+      const saved=referencesOf(annotationDraft.read()).find(ref=>referenceKey(ref)===key)?.source;
+      const reuse=saved?.kind==='message-file'&&saved.draftAttachment;
+      const attached=reuse&&assets.find(item=>item.assetId===reuse.assetId&&item.revision===reuse.revision);
+      if(attached&&local.sha256){
+        const next=parseResourceReference({...reference,source:{...local,draftAttachment:reuse},
+          ...(reference.kind==='image'?{image:reuse}:{})});
+        checkCandidate(merged(next,true));
+        annotationDraft.replace(merged(next));setDraftNotice('');
+        return true;
+      }
+      if(!add||!preview||uploadingRef.current)throw Error('本机附件暂不可用，请稍后重试。');
+      uploadingRef.current=true;setUploading(true);
+      let added:MediaView|undefined;
+      try{
+        const {asset,sha256}=await add({threadId:state.threadId,requestId,reuse:assets.map(item=>item.assetId)},preview);
+        if(!assets.some(item=>item.assetId===asset.assetId&&item.revision===asset.revision))added=asset;
+        const binding={assetId:asset.assetId,revision:asset.revision};
+        const next=parseResourceReference({...reference,source:{...local,sha256,draftAttachment:binding},
+          ...(reference.kind==='image'?{image:binding}:{})});
+        checkCandidate(merged(next,true),[binding]);
+        if(!current())throw Error('草稿或来源已变化，请重新保存。');
+        if(added)await composer.addAttachment(attachmentOwner.restore(added));
+        if(!current())throw Error('草稿或来源已变化，请重新保存。');
+        annotationDraft.replace(merged(next));setDraftNotice('');
+        return true;
+      }catch(error){
+        if(added){
+          const attached=composer.getState().attachments.find(item=>attachmentAsset(item)?.assetId===added?.assetId);
+          if(attached)await composer.attachment({id:attached.id}).remove();
+          else await post('/api/uploads/discard',{threadId:state.threadId,requestId,assetId:added.assetId,revision:added.revision});
+        }
+        throw error;
+      }finally{uploadingRef.current=false;if(composerMounted.current)setUploading(false);}
+    }
     if(reference.kind==='web'&&capture&&file){
       const commit=(value:PreviewRequest,failed=false)=>{
         const refs=merged(parseResourceReference(value));
@@ -1665,7 +1712,7 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
     if(!current())throw Error('页面或草稿已变化，输入已保留，请重新保存。');
     let next:ResourceReference|undefined;
     if(reference.annotations?.length===0){
-      if(reference.kind==='image'){
+      if(reference.kind==='image'&&!local){
         if(uploadingRef.current)throw Error('图片附件正在处理，请稍后重试。');
         const refs=referencesOf(annotationDraft.read());
         const saved=refs.find(r=>referenceKey(r)===key);
@@ -2407,12 +2454,12 @@ function HomerApp() {
       off?.();
     };
   },[]);
-  const addPreviewReference:SavePreviewReference=async(reference,file,isCurrent=()=>true,htmlNotes,capture)=>{
+  const addPreviewReference:SavePreviewReference=async(reference,file,isCurrent=()=>true,htmlNotes,capture,preview)=>{
     const composer=previewComposer.current;
     if(!composer)throw Error('输入框尚未就绪，请重试。');
     const generation=previewScope.current.generation,gesture=previewFocusGesture.current;
     const draftIsCurrent=composer.annotationFocusScope(),startingFocus=document.activeElement;
-    const saved=await composer.add(reference,file,()=>generation===previewScope.current.generation&&isCurrent(),htmlNotes,capture);
+    const saved=await composer.add(reference,file,()=>generation===previewScope.current.generation&&isCurrent(),htmlNotes,capture,preview);
     if(!saved||mobileView)return;
     const current=()=>{
       const active=document.activeElement;
@@ -3406,12 +3453,22 @@ function HomerApp() {
   function openBrowserReference(reference:PreviewRequest,id?:string,history=false,trigger?:HTMLElement,known?:CanvasArtifact){
     const native=!!window.homerBrowserPreview;
     const office=reference.kind==='text'&&reference.annotations?.[0]?.anchor?.representation==='office';
-    if(!native&&!(reference.kind==='text'&&(reference.source.kind==='attachment'||office&&pairedOfficeReadEpoch)))return;
+    const source=reference.source;
+    const pairedImage=pairedFile&&history&&reference.kind==='image'&&source.kind==='message-file'&&
+      messageAttachmentDestination(source.destination)?.messageId===source.messageId;
+    if(!native&&!pairedImage&&!(reference.kind==='text'&&(source.kind==='attachment'||office&&pairedOfficeReadEpoch)))return;
     const focus=id===undefined?undefined:{key:referenceKey(reference),id,...(history?{history:reference}:{})};
+    if(reference.source.kind==='message-file'&&reference.source.messageId==='local-preview'){
+      const {destination}=reference.source;
+      const existing=browser.pages.find(page=>page.source.kind==='message-file'&&page.source.messageId==='local-preview'&&page.source.destination===destination);
+      if(existing){claimPreviewOpen();showBrowser(existing,focus,false,taskOrigin(trigger),trigger);return;}
+    }
     if(reference.kind!=='web'&&reference.source.kind==='message-file'){
       const {messageId,destination,title}=reference.source;
       const activated=trigger?.closest<HTMLElement>('[data-preview-target]')?.dataset.previewTarget===destination;
-      openLocalFile(messageId,destination,title,trigger,focus,reference.source.resource,reference.kind==='text'&&!office?true:undefined,
+      const anchor=reference.kind==='text'?reference.annotations?.find(note=>note.id===id)?.anchor:undefined;
+      const sourceView=reference.kind==='text'&&!office&&(!messageAttachmentDestination(destination)||anchor?.representation!=='markdown');
+      openLocalFile(messageId,destination,title,trigger,focus,reference.source.resource,sourceView?true:undefined,
         undefined,undefined,activated?undefined:reference.source.inlineImage,reference.source.inlineImage);
       return;
     }

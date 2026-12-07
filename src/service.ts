@@ -588,7 +588,7 @@ export class Homer {
   private readMembershipReference(input:ConversationInput,path:string,cwd:string){
     const references=referencesOf(input);
     for(const {source} of references){
-      if(source.kind==='message-file'&&this.messageFilePath(source.destination)===path){
+      if(source.kind==='message-file'&&!source.draftAttachment&&this.messageFilePath(source.destination)===path){
         return this.readMessageFile({threadId:this.store.meta('mainThread')!,messageId:source.messageId,destination:source.destination});
       }
     }
@@ -1659,7 +1659,7 @@ export class Homer {
     // existing acceptance transaction still verifies its payload identity.
     if(this.history.inputs(threadId,[input.requestId]).has(input.requestId))return proof;
     for(const reference of referencesOf(input)){
-      if(!isOfficeReference(reference))continue;
+      if(!isOfficeReference(reference)||reference.source.kind==='message-file'&&reference.source.draftAttachment)continue;
       signal.throwIfAborted();
       const file=this.readOfficeReference(threadId,reference,paired),format=officeFormat(file.filename);
       if(!format||file.filename!==reference.source.title||file.mime!==officeMime(file.filename)||file.sha256!==('sha256' in reference.source&&reference.source.sha256))
@@ -1671,7 +1671,7 @@ export class Homer {
   }
   private withOfficeProof<T>(input:ConversationInput,submit:()=>T,paired?:WebPairedRequest):T|Promise<T>{
     paired?.signal.throwIfAborted();
-    if(!referencesOf(input).some(reference=>isOfficeReference(reference)))return submit();
+    if(!referencesOf(input).some(reference=>isOfficeReference(reference)&&!(reference.source.kind==='message-file'&&reference.source.draftAttachment)))return submit();
     // All Office sources in the message share the same verification deadline.
     const deadline=new AbortController(),expires=performance.now()+officeValidationTimeoutMs;
     const timeout=setTimeout(()=>deadline.abort(Error('preview_office_timeout')),officeValidationTimeoutMs);
@@ -1697,6 +1697,16 @@ export class Homer {
       this.withOfficeProof(request.input,()=>this.controlMain(request),paired):this.controlMain(request);
   }
   private validateResourceReference(threadId:string,input:ConversationInput,reference:ResourceReference,dispatch=false){
+    const source=reference.source;
+    if(source.kind==='message-file'&&source.draftAttachment){
+      const ref=source.draftAttachment,asset=this.media.asset(ref);
+      if(!input.attachments?.some(item=>item.assetId===ref.assetId&&item.revision===ref.revision)||
+         asset.requestId!==input.requestId||asset.bindingId!=='web:'+threadId||!asset.sourcePath||
+         source.title!==asset.filename||
+         reference.kind==='image'&&(reference.image.assetId!==ref.assetId||reference.image.revision!==ref.revision)||
+         reference.kind==='web'&&reference.annotations.some(note=>note.screenshot))throw Error('media_scope_denied');
+      return;
+    }
     if(isDraftImageReference(reference)){
       const {image}=reference;
       if(!input.attachments?.some(ref=>ref.assetId===image.assetId&&ref.revision===image.revision))throw Error('preview_image_missing');
@@ -1755,7 +1765,8 @@ export class Homer {
       const ids=reference.kind==='image'?[reference.image.assetId]:reference.kind==='web'
         ?reference.annotations.flatMap(note=>note.screenshot?[note.screenshot.assetId]:[]):[];
       try{
-        if(isOfficeReference(reference)){
+        if(reference.source.kind==='message-file'&&reference.source.draftAttachment)this.validateResourceReference(threadId,input,reference,true);
+        else if(isOfficeReference(reference)){
           const current=this.readOfficeReference(threadId,reference,pairedOffice);
           if(current.sha256!==('sha256' in reference.source&&reference.source.sha256))
             return (label:(image:AttachmentRef)=>string)=>'文件已换版，以下为批注时所见。\n'+resourceReferenceText(reference,label);
@@ -2558,8 +2569,14 @@ export class Homer {
   selectLocalAttachments(value:unknown){
     const input=object(value),{threadId,requestId}=this.localDraftScope(input);
     if(!Array.isArray(input.paths))throw Error('invalid_attachments');
-    const paths:unknown[]=input.paths;
-    return this.store.transaction(()=>paths.map(item=>this.addLocalDraftFile(threadId,requestId,realpathSync.native(string(item,4096)))));
+    const paths:unknown[]=input.paths,reuse=Array.isArray(input.reuse)?input.reuse:[];
+    return this.store.transaction(()=>paths.map(item=>{
+      const path=realpathSync.native(string(item,4096));
+      const reused=reuse.length&&this.media.referencesAtPath(path).find(ref=>
+        reuse.includes(ref.assetId)&&this.media.asset(ref).requestId===requestId&&
+        this.media.asset(ref).bindingId==='web:'+threadId);
+      return reused?this.media.view(reused):this.addLocalDraftFile(threadId,requestId,path);
+    }));
   }
   useLocalAnnotationImage(value:unknown){
     const input=object(value),{threadId,requestId}=this.localDraftScope(input),source=parsePreviewSource(input.source);
@@ -2595,7 +2612,7 @@ export class Homer {
     if(createHash('sha256').update(file.bytes).digest('hex')!==hash)throw Error('preview_source_mismatch');
     return file;
   }
-  private readDraftAsset(value:unknown,desktop:boolean,imageOnly:boolean){
+  private readDraftAsset(value:unknown,desktop:boolean,imageOnly:boolean,currentLocal=false){
     const input=object(value);
     if(this.closing||this.closed)throw Error('application_closing');
     if(input.threadId!==this.store.meta('mainThread')||typeof input.requestId!=='string'||! /^[\w:-]{1,100}$/.test(input.requestId)||typeof input.assetId!=='string'||! /^asset-[a-f0-9-]{36}$/.test(input.assetId)||!Number.isSafeInteger(input.revision)||Number(input.revision)<1)throw Error('media_scope_denied');
@@ -2607,7 +2624,8 @@ export class Homer {
     this.media.validateAttachments([ref]);
     if(draftAsset.sourcePath){
       if(!desktop)throw Error('media_local_original_requires_desktop');
-      return this.readDraftLocalOriginal(draftAsset.sourcePath,draftAsset.hash);
+      if(!currentLocal)return this.readDraftLocalOriginal(draftAsset.sourcePath,draftAsset.hash);
+      return this.readLocalAttachment(draftAsset.sourcePath);
     }
     const {asset,bytes}=this.media.read(input.requestId,ref);
     return {mime:asset.mime!,bytes};
@@ -2619,10 +2637,11 @@ export class Homer {
   }
 
   checkDraftAttachment(value:unknown){
-    try{this.readDraftAsset(value,true,false);return {available:true};}
+    try{this.readDraftAsset(value,true,false,object(value).currentLocal===true);return {available:true};}
     catch(error){
       if(error instanceof Error&&['media_asset_not_found','media_file_missing','media_file_denied','media_integrity_failed',
-        'media_scope_denied','preview_image_missing','preview_source_mismatch','EACCES','EPERM'].includes(
+        'media_scope_denied','preview_image_missing','preview_source_mismatch','artifact_missing','artifact_path_denied',
+        'artifact_changed','file_type_or_size_denied','EACCES','EPERM'].includes(
           (error as NodeJS.ErrnoException).code??error.message))return {available:false};
       throw error;
     }

@@ -29,7 +29,7 @@ const shadow=host.attachShadow({mode:'open'}),sheet=new CSSStyleSheet();
 sheet.replaceSync((globalThis as typeof globalThis&{homerAnnotationCss:string}).homerAnnotationCss+`:host{all:initial;font:14px system-ui} .marker{position:fixed;z-index:2147483645;cursor:pointer} .outline{position:fixed;z-index:2147483644} .editor{z-index:2147483646} :host([popover]) :is(.editor,.marker){pointer-events:auto}`);shadow.adoptedStyleSheets=[sheet];
 const mount=document.createElement('div');shadow.append(mount);
 let notes:PreviewAnnotation[]=[],active=false,editor:PreviewAnnotation|undefined,version=0,revision=0,epoch=0,focusedRequest:string|undefined;const editorElements=new WeakMap<PreviewAnnotation,Element>();const targets=new Map<string,{element:Element;modal?:HTMLDialogElement}>();let notify=()=>{};let dispose=()=>{};
-let historyNote:PreviewAnnotation|undefined;
+let historyNote:PreviewAnnotation|undefined,skipCapture=false;
 let hovered:Element|null=null,hoverFrame=0;
 function clearHover(){cancelAnimationFrame(hoverFrame);hoverFrame=0;if(hovered){hovered=null;notify();}}
 function move(event:PointerEvent){
@@ -38,7 +38,7 @@ function move(event:PointerEvent){
  hoverFrame=requestAnimationFrame(()=>{hoverFrame=0;if(!active||editor)return;const el=getElementAtPoint(x,y),next=el&&el!==document.body&&el!==document.documentElement&&el!==host?el:null;if(hovered!==next){hovered=next;notify();}});
 }
 function leave(event:PointerEvent){if(!event.relatedTarget)clearHover();}
-function sync(s:BrowserAnnotationState){if(!s.active||s.document!==version||s.epoch!==epoch)clearHover();if(s.document!==version||s.epoch!==epoch){editor=undefined;targets.clear();}if(active&&!s.active)editor=undefined;version=s.document;revision=s.revision;epoch=s.epoch;notes=s.notes;active=s.active;historyNote=s.historyNote;if(s.focusId&&s.focusRequest!==focusedRequest){focusedRequest=s.focusRequest;const n=historyNote??notes.find(n=>n.id===s.focusId);if(n)target(n)?.scrollIntoView({block:'center'});}notify();}
+function sync(s:BrowserAnnotationState){if(!s.active||s.document!==version||s.epoch!==epoch)clearHover();if(s.document!==version||s.epoch!==epoch){editor=undefined;targets.clear();}if(active&&!s.active)editor=undefined;version=s.document;revision=s.revision;epoch=s.epoch;notes=s.notes;active=s.active;historyNote=s.historyNote;skipCapture=!!s.skipCapture;if(s.focusId&&s.focusRequest!==focusedRequest){focusedRequest=s.focusRequest;const n=historyNote??notes.find(n=>n.id===s.focusId);if(n)target(n)?.scrollIntoView({block:'center'});}notify();}
 async function refresh(){const s=await bridge.read();sync(s);return s;}
 function target(note:PreviewAnnotation){
  const binding=targets.get(note.id),element=binding?.element;
@@ -116,7 +116,7 @@ function App(){
   const selected=editor,documentAtSave=version,epochAtSave=epoch,revisionAtSave=revision,previous=notes.find(n=>n.id===selected.id);
   try{
    const focusRevision=remove?undefined:await bridge.begin(true);
-   const captureRequested=!remove&&!previous;
+   const captureRequested=!remove&&!previous&&!skipCapture;
    const {note,capture}=captureRequested?await captureNote(selected):{note:{...selected,...(previous?.screenshot?{screenshot:previous.screenshot}:{})},capture:undefined};
    if(!editor||version!==documentAtSave||epoch!==epochAtSave||revision!==revisionAtSave)throw Error('页面或草稿已变化，输入已保留，请重新保存。');
    const candidate=remove?notes.filter(n=>n.id!==note.id):previous?notes.map(n=>n.id===note.id?note:n):[...notes,note];

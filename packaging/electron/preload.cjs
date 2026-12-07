@@ -94,6 +94,7 @@ if(process.isMainFrame===true){
  });
  contextBridge.exposeInMainWorld('homerDesktopFiles',{
   select:input=>ipcRenderer.invoke('homer:files:select',input),
+  addPreview:(input,page)=>ipcRenderer.invoke('homer:files:select',input,undefined,page),
   drop:(files,input)=>{
    const paths=files.map(file=>webUtils.getPathForFile(file));
    if(paths.every(Boolean))return ipcRenderer.invoke('homer:files:select',input,paths);

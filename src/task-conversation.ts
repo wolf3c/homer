@@ -64,6 +64,10 @@ function taskMessages(db:DatabaseSync,reader:WebHistoryPages,thread:string,taskI
   const allowed=referencesOf(m).filter(reference=>{
    const source=reference.source;
    if(source.kind==='draft-image')return reference.kind==='image'&&m.attachments?.some(asset=>asset.assetId===reference.image.assetId&&asset.revision===reference.image.revision);
+   if(source.kind==='message-file'&&source.draftAttachment){
+    const {assetId,revision}=source.draftAttachment;
+    return m.role==='user'&&m.attachments?.some(asset=>asset.assetId===assetId&&asset.revision===revision);
+   }
    if(source.kind==='browser'&&source.requestId)return !!inputSource.get(thread,source.requestId);
    if(!source.messageId)return false;
    const original=sources.message(source.messageId);

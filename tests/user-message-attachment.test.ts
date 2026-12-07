@@ -1,9 +1,11 @@
 import {readTestConversation} from './fixtures/read-test-conversation.js';
 import test from 'node:test';
+import {createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
-import {readFileSync,rmSync,unlinkSync,writeFileSync} from 'node:fs';
+import {readFileSync,rmSync,symlinkSync,unlinkSync,writeFileSync} from 'node:fs';
 import {basename,dirname,join} from 'node:path';
 import {pathToFileURL} from 'node:url';
+import {homerWebBridge} from '../src/web-homer.js';
 import {parseResourceReference} from '../src/preview-reference.js';
 import {commitSyntheticMessage} from './fixtures/synthetic-message.js';
 import {fixture,until} from './fixtures/worker-chat-host.js';
@@ -145,6 +147,49 @@ test('desktop-selected originals survive message and host restart without creati
     unlinkSync(path);
     assert.throws(()=>f.app.readAttachment({messageId,...file!,includeOriginal:true}),/artifact_missing/);
   }finally{await f.close();}
+});
+
+test('local preview notes reuse the normal attachment and keep the excerpt after the file changes',async()=>{
+  const f=webFixture();
+  const path=join(f.app.config.workspace,'budget.xlsx'),requestId='annotated-selection';
+  try{
+    await f.app.start();
+    const threadId=f.app.store.meta('mainThread')!;
+    const old='synthetic 900';
+    writeFileSync(path,old);
+    const selected=process.platform==='win32'?path:join(f.app.config.workspace,'alias.xlsx');
+    if(selected!==path)symlinkSync(path,selected);
+    const [file]=f.app.selectLocalAttachments({threadId,requestId,paths:[selected]});
+    assert.equal(f.app.media.originalPath(file!),path);
+    const draftAttachment={assetId:file!.assetId,revision:file!.revision};
+    const reference=parseResourceReference({kind:'text',
+      source:{kind:'message-file',messageId:'local-preview',destination:pathToFileURL(path).href,title:'budget.xlsx',
+        sha256:createHash('sha256').update(old).digest('hex'),draftAttachment},
+      annotations:[{id:'old-cell',text:'B2 = 900',comment:'check budget',
+        anchor:{representation:'office',format:'preview-office-v1',office:'xlsx',sheet:0,sheetId:1,sheetName:'Sheet1',range:'B2'}}]});
+    await f.restart();
+    writeFileSync(path,'synthetic 901');
+    assert.deepEqual(f.app.checkDraftAttachment({threadId,requestId,...draftAttachment,currentLocal:true}),{available:true});
+    const [reused]=f.app.selectLocalAttachments({threadId,requestId,paths:[path],reuse:[file!.assetId]});
+    assert.deepEqual(reused,file);
+    const {taskId,version}=f.app.tasks.createTask({agentId:f.app.store.meta('mainAgentId')!,threadId},
+      {operationId:'local-note-task',goal:'Review local note',workingDirectory:f.app.config.workspace});
+    const taskReference={taskId,version,title:'Review local note'};
+    const input={requestId,text:'Read local original',taskReference,attachments:[draftAttachment],resourceReferences:[reference]};
+    assert.throws(()=>f.app.submitPreviewMessage({...input,attachments:[]}),/media_scope_denied/);
+    const accepted=await f.app.submitPreviewMessage(input);
+    assert.equal(accepted.fresh,true);
+    assert.equal((await f.app.submitPreviewMessage(input)).fresh,false);
+    await f.app.idle();
+    const message=f.app.history.inputs(threadId,[requestId]).get(requestId)!;
+    assert.deepEqual(message.attachments,[draftAttachment]);
+    assert.deepEqual(message.resourceReferences,[reference]);
+    const taskPage=await homerWebBridge(f.app).history!.page({readEpoch:f.app.webReadEpoch,request:{taskId,around:message.id}});
+    assert.deepEqual(taskPage.messages.find(row=>row.id===message.id)?.resourceReferences,[reference]);
+    assert.ok(f.inputs.at(-1)?.includes(path));
+    assert.ok(f.inputs.at(-1)?.includes('B2 = 900'));
+    assert.equal(Buffer.from(f.app.readAttachment({messageId:message.id,...draftAttachment,includeOriginal:true}).data,'base64').toString(),'synthetic 901');
+  }finally{await f.app.close();rmSync(f.base,{recursive:true,force:true});}
 });
 
 test('uploads provide an original path to Main and preserve exact draft image bytes',async()=>{

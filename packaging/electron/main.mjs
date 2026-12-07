@@ -1260,17 +1260,18 @@ ipcMain.handle('homer:elicitation-link',async(event,action,ticket,address)=>{
  confirmedElicitationLink=undefined;
  try{await shell.openExternal(url.href);return true;}catch{return false;}
 });
-ipcMain.handle('homer:files:select',async(event,input,dropped)=>{
+ipcMain.handle('homer:files:select',async(event,input,dropped,preview)=>{
  const frame=event.senderFrame,navigation=permissionNavigation;
  if(!permissionCaller(event,frame)||!input||typeof input.threadId!=='string'||typeof input.requestId!=='string')throw Error('media_scope_denied');
- const picked=dropped===undefined?await dialog.showOpenDialog(window,{properties:['openFile','multiSelections']}):{filePaths:dropped,canceled:false};
+ const selected=preview?browserPreview.selectedLocalFile(input.threadId,preview):undefined;
+ const picked=selected?{filePaths:[selected.path],canceled:false}:dropped===undefined?await dialog.showOpenDialog(window,{properties:['openFile','multiSelections']}):{filePaths:dropped,canceled:false};
  if(picked.canceled)return [];
  if(navigation!==permissionNavigation||!permissionCaller(event,frame))throw Error('media_scope_denied');
  const response=await fetch(origin+'/api/uploads/local',{method:'POST',headers:{'X-Homer-Desktop-Access':desktopAccessToken,Origin:origin,'Content-Type':'application/json'},
-  body:JSON.stringify({threadId:input.threadId,requestId:input.requestId,paths:picked.filePaths})});
+  body:JSON.stringify({threadId:input.threadId,requestId:input.requestId,paths:picked.filePaths,...(selected?{reuse:input.reuse}:{})})});
  const result=await response.json();
  if(!response.ok)throw Error(result.error??'web_upload_failed');
- return result;
+ return selected?{asset:result[0],sha256:selected.sha256}:result;
 });
 function createWindow(){
  settingsSubscriber=undefined;

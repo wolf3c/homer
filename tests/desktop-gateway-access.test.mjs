@@ -35,6 +35,7 @@ test('desktop gateway authenticates Preview and privately supplies a fresh key o
    if(m.method==='preview.messageFileInfo'||m.method==='preview.revealMessageFile')value={method:m.method,source:m.input};
    if(m.method==='preview.open')value={id:'synthetic-page',loading:true};
    if(m.method==='schedules.read')value={input:m.input,credentialPassedToHost};
+   if(m.method==='media.checkDraft')value={available:true};
    if(m.method==='media.selectLocal'||m.method==='media.useLocalAnnotationImage')value={method:m.method,input:m.input};
    process.send({kind:'web_result',id:m.id,value});
   }
@@ -74,6 +75,8 @@ test('desktop gateway authenticates Preview and privately supplies a fresh key o
     assert.equal(result.status,201);
     assert.deepEqual(await result.json(),{method,input:{}});
    }
+   const checked=await post('/api/uploads/check');
+   assert.equal(checked.status,200);assert.deepEqual(await checked.json(),{available:true});
    const page=await post('/api/preview/open');
    assert.equal(page.status,200);assert.deepEqual(await page.json(),{id:'synthetic-page',loading:true});
    const agentFile=(path,resource,authorized=true)=>fetch(event.url+'/api/preview/agent-file',{method:'POST',headers:{Connection:'close',Origin:event.url,'Content-Type':'application/json',...(authorized?{'X-Homer-Desktop-Access':event.desktopAccessToken}:{})},body:JSON.stringify({path,resource})});

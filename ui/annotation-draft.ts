@@ -15,7 +15,8 @@ export function withoutDraftImage(draft:ResourceReferences&Pick<AnnotationDraftS
  for(const [key,ref] of Object.entries(imageAssets))if(removedKeys.has(key)||matches(ref)){delete imageAssets[key];removedKeys.add(key);}
  const preparingImages={...draft.preparingImages};
  for(const key of removedKeys)delete preparingImages[key];
- return {resourceReference:undefined,resourceReferences:referencesOf(draft).filter(ref=>!removedKeys.has(referenceKey(ref))&&(ref.kind!=='image'||!matches(ref.image))).map(ref=>ref.kind==='web'&&ref.annotations.some(n=>n.screenshot&&matches(n.screenshot))?{...ref,annotations:ref.annotations.map(n=>n.screenshot&&matches(n.screenshot)?{...n,screenshot:undefined}:n)}:ref),imageAssets,preparingImages};
+ return {resourceReference:undefined,resourceReferences:referencesOf(draft).filter(ref=>!removedKeys.has(referenceKey(ref))&&(ref.kind!=='image'||!matches(ref.image))&&
+  (ref.source.kind!=='message-file'||!ref.source.draftAttachment||!matches(ref.source.draftAttachment))).map(ref=>ref.kind==='web'&&ref.annotations.some(n=>n.screenshot&&matches(n.screenshot))?{...ref,annotations:ref.annotations.map(n=>n.screenshot&&matches(n.screenshot)?{...n,screenshot:undefined}:n)}:ref),imageAssets,preparingImages};
 }
 export function createAnnotationDraft(){
  let state:AnnotationDraftState={revision:0,epoch:0,htmlMetadata:{}};
