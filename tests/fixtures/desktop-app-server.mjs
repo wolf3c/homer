@@ -5,6 +5,7 @@ import {createInterface} from 'node:readline';
 import {existsSync,readFileSync,appendFileSync,writeFileSync,mkdirSync,readdirSync} from 'node:fs';
 import {join,dirname,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
+import {DatabaseSync} from 'node:sqlite';
 if(process.argv.includes('--version')){console.log('codex-cli 0.171.0-alpha.7');process.exit(0);}
 const home=process.env.CODEX_HOME;
 if(!home||!existsSync(join(dirname(home),'.homer-desktop-test-profile')))process.exit(80);
@@ -35,6 +36,13 @@ const complete=text=>{
  send({method:'turn/completed',params:{threadId:thread,turn:{id:turn,status:'completed'}}});
 };
 let thread,turn;
+function continuityThreads(run){
+  const db=new DatabaseSync(join(home,'state_5.sqlite'));
+  try{
+    db.exec("CREATE TABLE IF NOT EXISTS threads(id TEXT PRIMARY KEY, model_provider TEXT, memory_mode TEXT DEFAULT 'enabled')");
+    return run(db);
+  }finally{db.close();}
+}
 const trace=method=>appendFileSync(join(dirname(home),'fixture-methods.jsonl'),JSON.stringify({method,pid:process.pid})+'\n');
 process.on('SIGTERM',()=>{if(state().refuseStop)return;process.exit(0);});
 createInterface({input:process.stdin}).on('line',line=>{void receive(JSON.parse(line));});
@@ -45,8 +53,10 @@ async function receive(m){
   if(m.method==='initialize')return reply({userAgent:'desktop-synthetic/0.171.0-alpha.7',codexHome:home});
   if(m.method==='config/read')return reply({config:{...Object.fromEntries(['model','model_catalog_json','model_context_window','model_auto_compact_token_limit','model_auto_compact_token_limit_scope','web_search','project_root_markers'].map(name=>[name,settings[name]])),features:{memories:true},memories:{dedicated_tools:true,generate_memories:settings['memories.generate_memories'],extract_model:settings['memories.extract_model'],consolidation_model:settings['memories.consolidation_model']},mcp_servers:mcp?{homer_interactions:mcp}:{}},layers:[{name:{type:'sessionFlags'},config:{mcp_servers:mcp?{homer_interactions:mcp}:{}}},{name:{type:'user',file:join(home,'config.toml')},version:'synthetic-config-1',config:{}}]});
   if(m.method==='account/read'){
-    if(state().offline)return send({id:m.id,error:{code:-32000,message:'synthetic offline'}});
-    return reply({account:state().loggedIn?{type:'chatgpt',email:'synthetic@example.invalid',planType:'synthetic'}:null});
+    const accountState=state();
+    if(accountState.accountReadFailures>0)writeFileSync(statePath,JSON.stringify({...accountState,accountReadFailures:accountState.accountReadFailures-1}));
+    if(accountState.offline||accountState.accountReadFailures>0)return send({id:m.id,error:{code:-32000,message:'synthetic offline'}});
+    return reply({account:accountState.loggedIn?{type:'chatgpt',email:'synthetic@example.invalid',planType:'synthetic'}:null});
   }
   if(m.method==='account/login/start')return reply({type:'chatgpt',loginId:'synthetic-login',authUrl:'https://example.invalid/homer-login'});
   if(m.method==='account/login/cancel')return reply({status:'canceled'});
@@ -55,12 +65,25 @@ async function receive(m){
     const skills=join(home,'skills');return reply({data:[{skills:existsSync(skills)?readdirSync(skills).filter(name=>!name.startsWith('.')).map(name=>({name,path:join(skills,name,'SKILL.md'),enabled:true,description:'合成初始化技能'})):[],errors:[]}]});
   }
   if(m.method==='environment/info')return reply({shell:'/bin/zsh'});
-  if(m.method==='model/list')return reply({data:settings.model_catalog_json?[{id:settings.model,model:settings.model,defaultReasoningEffort:'high',supportedReasoningEfforts:['low','high','max'].map(reasoningEffort=>({reasoningEffort}))}]:[]});
-  if(m.method==='thread/read')return reply({thread:{id:m.params.threadId,modelProvider,...(m.params.includeTurns?{turns:[]}: {})}});
-  if(m.method==='thread/start'||m.method==='thread/resume'){
+  if(m.method==='configRequirements/read'&&state().sourceContinuity)return reply({requirements:null});
+  if(m.method==='model/list'){
+    const model=settings.model_catalog_json?settings.model:state().sourceContinuity?'gpt-6.1-terra':undefined;
+    return reply({data:model?[{id:model,model,hidden:false,defaultReasoningEffort:'high',supportedReasoningEfforts:['low','high','max'].map(reasoningEffort=>({reasoningEffort}))}]:[]});
+  }
+  if(m.method==='thread/read'){
+    const provider=state().sourceContinuity?continuityThreads(db=>db.prepare('SELECT model_provider FROM threads WHERE id=?').get(m.params.threadId)?.model_provider):modelProvider;
+    return reply({thread:{id:m.params.threadId,modelProvider:provider,...(m.params.includeTurns?{turns:[]}: {})}});
+  }
+  if(m.method==='thread/memoryMode/set'&&state().sourceContinuity){
+    continuityThreads(db=>db.prepare('UPDATE threads SET memory_mode=? WHERE id=?').run(m.params.mode,m.params.threadId));
+    return reply({});
+  }
+  if(m.method==='thread/start'||m.method==='thread/resume'||m.method==='thread/fork'&&state().sourceContinuity){
     if(state().failThread)return send({id:m.id,error:{code:-32000,message:'synthetic thread failure'}});
-    thread=m.params.threadId??(worker?'synthetic-desktop-worker-'+process.pid:'synthetic-desktop-main');
-    return reply({thread:{id:thread,modelProvider},modelProvider,activePermissionProfile:{id:'homer'},approvalPolicy:m.params.approvalPolicy??'on-request',approvalsReviewer:m.params.approvalsReviewer??'user'});
+    const from=m.method==='thread/fork'?m.params.threadId:undefined;
+    thread=from?'synthetic-desktop-branch-'+process.pid:m.params.threadId??(worker?'synthetic-desktop-worker-'+process.pid:'synthetic-desktop-main');
+    if(state().sourceContinuity)continuityThreads(db=>db.prepare('INSERT OR IGNORE INTO threads(id,model_provider) VALUES (?,?)').run(thread,modelProvider));
+    return reply({thread:{id:thread,modelProvider,...(from?{forkedFromId:from}:{})},modelProvider,activePermissionProfile:{id:'homer'},approvalPolicy:m.params.approvalPolicy??'on-request',approvalsReviewer:m.params.approvalsReviewer??'user'});
   }
   if(m.method==='mcpServerStatus/list')return reply({data:mcp?[{name:'homer_interactions',tools:Object.fromEntries(mcp.enabled_tools.map(name=>[name,{}]))}]:[]});
   if(m.method==='thread/backgroundTerminals/list')return reply({data:[]});
@@ -70,6 +93,18 @@ async function receive(m){
     turn='synthetic-turn-'+m.id;reply({turn:{id:turn,status:'inProgress'}});
     send({method:'turn/started',params:{threadId:thread,turn:{id:turn,status:'inProgress'}}});
     if(state().holdTurn)return;
+    if(state().sourceContinuity&&m.params.input.some(item=>item.text==='synthetic message with old commands')){
+      const db=new DatabaseSync(join(home,'thread_history_1.sqlite'));
+      try{
+        db.exec('CREATE TABLE thread_items(thread_id TEXT,turn_id TEXT,item_id TEXT,item_type TEXT,item_json TEXT,completed_at_ms INTEGER,PRIMARY KEY(thread_id,turn_id,item_id))');
+        const insert=db.prepare('INSERT INTO thread_items VALUES (?,?,?,?,?,?)');
+        for(const status of ['completed','failed']){
+          const item={id:'synthetic-old-command-'+status,type:'commandExecution'};
+          send({method:'item/started',params:{threadId:thread,turnId:turn,item:{...item,status:'inProgress'}}});
+          insert.run(thread,turn,item.id,item.type,JSON.stringify({...item,status}),Date.now());
+        }
+      }finally{db.close();}
+    }
     if(state().toolUpgrade){
       const text=m.params.input.map(item=>item.text??'').join('');
       if(!worker&&text.startsWith('[内部协作输入')){complete('Report received.');return;}

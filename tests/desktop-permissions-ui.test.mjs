@@ -634,12 +634,13 @@ for(const [name,phase,code,connected,mobile,bridgePresent,want] of [
  assert.equal(!!button(d,'登录荷马'),want);assert.equal(reads,want?1:0);
 }));
 
-test('existing ChatGPT source can restart after reconnecting without switching source again',async()=>withDom(async d=>{
+test('existing ChatGPT source shows chat loading after reconnecting without a restart action',async()=>withDom(async d=>{
  let current={...firstAccount,source:'codex'},changed;const actions=[];
  window.homerDesktopAccount={state:async()=>current,onChange:cb=>{changed=cb;return()=>{};},nativeConnect:async()=>{actions.push('nativeConnect');return current;},restart:async()=>{actions.push('restart');return current;}};
  await d.render(React.createElement(get().DesktopAccount,{onboarding:true}));await d.click(button(d,'改用 ChatGPT 套餐'));assert.ok(!button(d,'重启并应用'));
  await d.click(button(d,'通过 Codex 登录'));current={...current,native:{account:'chatgpt',connected:true,phase:'idle',pending:false,canReopen:false}};await act(async()=>changed());
- assert.ok(button(d,'重启并应用'));assert.ok(!button(d,'应用并重启'));await d.click(button(d,'重启并应用'));assert.deepEqual(actions,['nativeConnect','restart']);
+ assert.match(d.container.textContent,/正在加载主会话/);
+ assert.ok(!button(d,'重启并应用'));assert.ok(!button(d,'应用并重启'));assert.deepEqual(actions,['nativeConnect']);
 }));
 
 test('Homer login from an existing ChatGPT source only offers the action that applies website source',async()=>withDom(async d=>{
