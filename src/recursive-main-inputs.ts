@@ -141,7 +141,10 @@ export class MainInputs {
     const threadId=this.store.meta('mainThread');if(!threadId)throw Error('queue_thread_missing');
     const payload=JSON.stringify({...delivery,threadId,instanceId:this.agent});this.admit(Buffer.byteLength(payload),true);
     const key='schedule-delivery:'+operationId,messageId='scheduled-message:'+operationId;
-    this.db.prepare("INSERT INTO operations(id,actorAgentId,scopeId,operationId,kind,payloadHash,state,detailsJson,responseJson) VALUES(?,'host','scheduled-deliveries',?,'schedule_delivery',?,'confirmed',?,?)").run(key,operationId,hash,JSON.stringify({threadId}),JSON.stringify({messageId}));
+    // Include claims that can return to pending with their original order.
+    const first=this.dispatchRows()[0];
+    const details={threadId,mainQueueOrder:first?this.order(first)-1:undefined};
+    this.db.prepare("INSERT INTO operations(id,actorAgentId,scopeId,operationId,kind,payloadHash,state,detailsJson,responseJson) VALUES(?,'host','scheduled-deliveries',?,'schedule_delivery',?,'confirmed',?,?)").run(key,operationId,hash,JSON.stringify(details),JSON.stringify({messageId}));
     this.db.prepare("INSERT INTO agent_messages(id,senderAgentId,recipientAgentId,kind,operationKey,payloadJson) VALUES(?,'host',?,'scheduled_message',?,?)").run(messageId,this.agent,key,payload);
     this.db.prepare("INSERT INTO agent_receipts(messageId,recipientAgentId,state) VALUES(?,?,'pending')").run(messageId,this.agent);
     return messageId;

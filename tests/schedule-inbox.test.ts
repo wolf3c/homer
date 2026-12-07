@@ -62,15 +62,48 @@ test('same-instance unclaimed scheduled input survives desktop pause and claimed
   }finally{f.close();}
 });
 
-test('scheduled and user messages preserve one durable queue order',()=>{
+test('new scheduled messages take the waiting head and respect later manual moves',()=>{
   const f=fixture();
   try{
-    f.inputs.accept({requestId:'before-schedule',text:'User before'});
-    f.store.transaction(()=>f.inputs.enqueueScheduled(delivery('between-users')));
-    f.inputs.accept({requestId:'after-schedule',text:'User after'});
-    const items=f.inputs.dispatchPage(undefined,'mixed-epoch','all').items;
-    assert.deepEqual(items.map(item=>item.origin),['user','scheduled','user']);
-    assert.equal(items[1]!.editable,false);
+    const user=f.inputs.accept({requestId:'before-schedule',text:'User before'}).queueMessageId!;
+    const enqueue=(id:string)=>f.store.transaction(()=>f.inputs.enqueueScheduled(delivery(id)));
+    const a=enqueue('schedule-a');
+    const page=()=>f.inputs.dispatchPage(undefined,'mixed-epoch','all');
+    const move={messageId:a,operationId:'move-a',expectedRevision:0,threadId:'original-main',readEpoch:'mixed-epoch',expectedOrderVersion:page().orderVersion,beforeMessageId:null};
+    const b=enqueue('schedule-b');
+    assert.deepEqual(page().items.map(item=>item.messageId),[b,a,user]);
+    assert.equal(page().items[0]!.editable,false);
+    assert.equal(f.inputs.runnableHead('all')?.messageId,b);
+    assert.throws(()=>f.inputs.move(move),/queue_order_conflict/);
+    const confirmedMove={...move,expectedOrderVersion:page().orderVersion};
+    const receipt=f.inputs.move(confirmedMove);
+    assert.equal(enqueue('schedule-a'),a);
+    assert.deepEqual(f.inputs.move(confirmedMove),receipt);
+    assert.deepEqual(page().items.map(item=>item.messageId),[b,user,a]);
+    const reopened=new Store(f.path);
+    try{
+      const inputs=new MainInputs(new RecursiveTasks(reopened,new Files(join(f.root,'workspace'))),new ConversationHistory(reopened.db));
+      assert.deepEqual(inputs.dispatchPage(undefined,'mixed-epoch','all').items.map(item=>item.messageId),[b,user,a]);
+      assert.equal(inputs.claim([],'all')?.messageId,b);
+    }finally{reopened.close();}
+  }finally{f.close();}
+});
+
+test('a scheduled message keeps its new head place if an earlier claim returns to waiting',()=>{
+  const f=fixture();
+  try{
+    const enqueue=(id:string)=>f.store.transaction(()=>f.inputs.enqueueScheduled(delivery(id)));
+    const older=enqueue('older');
+    const active=f.inputs.claim([],'all');
+    if(active?.origin!=='scheduled')throw Error('expected a scheduled claim');
+    assert.equal(active.messageId,older);
+    const newer=enqueue('newer');
+    const page=()=>f.inputs.dispatchPage(undefined,'active-epoch','all').items;
+    assert.equal(page().find(item=>item.messageId===newer)!.position,1);
+    assert.equal(f.inputs.claim([],'all'),undefined);
+    f.inputs.settleUnstartedScheduled(active,'pending');
+    assert.deepEqual(page().map(item=>item.messageId),[newer,older]);
+    assert.equal(f.inputs.claim([],'all')?.messageId,newer);
   }finally{f.close();}
 });
 

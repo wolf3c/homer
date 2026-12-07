@@ -374,9 +374,9 @@ test('desktop v9 upgrade preserves an existing schedule pause boundary and permi
   await f.restart();
   for(const schedule of [before,after,fresh])f.app.store.transaction(()=>f.app.inputs.enqueueScheduled({deliveryId:schedule.id,scheduleId:schedule.id,scheduledAt:Date.now(),text:schedule.text,sourceRef:schedule.sourceRef}));
   f.app.recheckScheduledMessages();await f.app.idle();
-  assert.deepEqual(consumed,['After switch','New schedule after migration']);
+  assert.deepEqual(consumed,['New schedule after migration','After switch']);
   await f.app.message('Resume from the current source','schedule-confirmation');await f.app.idle();
-  assert.deepEqual(consumed,['After switch','New schedule after migration','Before switch']);
+  assert.deepEqual(consumed,['New schedule after migration','After switch','Before switch']);
  }finally{await f.close();}
 });
 
