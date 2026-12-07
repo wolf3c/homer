@@ -93,7 +93,6 @@ export type MainInputLifecycle = {
   // Only claim adopts the actual revision; enqueue merely records its source.
   claim(input: ConversationInput, threadId: string, source?: string): void;
   readiness?(input:ConversationInput,source?:string):'ready'|'preparing'|'failed';
-  scheduledWaiting?(input:ScheduledInput):boolean;
   accepted?(input:ConversationInput,threadId:string):void;
   edited?(input:ConversationInput,threadId:string):void;
   cancelled?(requestId:string):void;
@@ -118,6 +117,7 @@ export class MainInputClaimError extends Error{
 export class MainInputs {
   private readonly pausedActiveMessages:Set<string>;
   private readonly schedulePausedThroughRow:number;
+  private restoredInterruptThroughSeq=0;
   constructor(readonly tasks: RecursiveTasks, readonly history: ConversationHistory, private validateQuotes?: (input: ConversationInput) => void, private lifecycle?: MainInputLifecycle, private dispatchPolicy?:{pausedThroughSeq:number;userPausedThroughSeq?:number;pausedThroughProcessSeq?:number;resumeWorkers?:boolean;resumeScheduled?:boolean;schedulePausedThroughRow?:number;legacyScheduleBoundary?:boolean}) {
     if(dispatchPolicy&&[dispatchPolicy.pausedThroughSeq,dispatchPolicy.userPausedThroughSeq??0,dispatchPolicy.pausedThroughProcessSeq??0,dispatchPolicy.schedulePausedThroughRow??0].some(seq=>!Number.isSafeInteger(seq)||seq<0))throw Error('queue_pause_boundary_invalid');
     this.schedulePausedThroughRow=dispatchPolicy?.schedulePausedThroughRow??(dispatchPolicy?.resumeScheduled===false?Number(this.db.prepare('SELECT coalesce(max(rowid),0) n FROM schedules').get()!.n):0);
@@ -218,16 +218,13 @@ export class MainInputs {
         AND original.kind='user_input' AND original.recipientAgentId=m.recipientAgentId AND original.seq>?)`:'';
     const scheduledOwner=paused&&this.dispatchPolicy?.resumeScheduled===false&&!this.dispatchPolicy.resumeWorkers
       ?` AND (m.kind<>'scheduled_message' OR EXISTS(SELECT 1 FROM schedules s WHERE s.id=json_extract(m.payloadJson,'$.scheduleId') AND (s.rowid>?${legacySchedule})))`:'';
-    const activeSource=view==='head'?` AND (m.kind<>'user_input' OR ${activeUserSource})`:'';
+    const activeSource=view==='head'?` AND (m.kind<>'user_input' OR (${activeUserSource} AND
+      (m.seq>? OR json_extract(m.payloadJson,'$.interrupt') IS NULL OR json_extract(m.payloadJson,'$.interruptState')='confirmed')))`:'';
     const query=sql+" WHERE r.recipientAgentId=? AND "+state+` AND m.recipientAgentId=r.recipientAgentId AND m.targetRunId IS NULL AND (m.kind='user_input' OR m.senderAgentId='host') AND (CASE WHEN m.kind='user_input' THEN i.threadId WHEN m.kind='scheduled_message' THEN json_extract(m.payloadJson,'$.threadId') ELSE ${mainThread} END)=?`+eligible+scheduledOwner+activeSource+' ORDER BY '+dispatchOrder;
-    const args=[this.agent,this.store.meta('mainThread')!,...(paused?[cutoff,userCutoff]:[]),...(scheduledOwner?[this.schedulePausedThroughRow,...(legacySchedule?[userCutoff]:[])]:[])];
+    const args=[this.agent,this.store.meta('mainThread')!,...(paused?[cutoff,userCutoff]:[]),...(scheduledOwner?[this.schedulePausedThroughRow,...(legacySchedule?[userCutoff]:[])]:[]),...(view==='head'?[this.restoredInterruptThroughSeq]:[])];
     if(view==='head'){
       const head=this.db.prepare(query+' LIMIT 1').get(...args) as Row|undefined;
-      if(!head)return [];
-      if(!this.scheduledWaiting(head))return [head];
-      for(const candidate of this.db.prepare(query+' LIMIT -1 OFFSET 1').iterate(...args) as Iterable<Row>)
-        if(!this.scheduledWaiting(candidate))return [candidate];
-      return [];
+      return head?[head]:[];
     }
     const rows=this.db.prepare(query).all(...args) as Row[];
     // Ignore only owners inherited at startup. A newly claimed old message still owns dispatch.
@@ -326,7 +323,8 @@ export class MainInputs {
     },byMessage);
   }
   pendingInterrupts(){
-    return (this.db.prepare(inputRows+" WHERE m.kind='user_input' AND m.recipientAgentId=? AND r.state='pending' AND json_extract(m.payloadJson,'$.interruptState')='requested' AND "+activeUserSource+(this.dispatchPolicy?' AND m.seq>?':'')+' ORDER BY m.seq').all(this.agent,...(this.dispatchPolicy?[this.dispatchPolicy.pausedThroughSeq]:[])) as Row[]).map(row=>this.current(row));
+    const cutoff=Math.max(this.restoredInterruptThroughSeq,this.dispatchPolicy?.pausedThroughSeq??0);
+    return (this.db.prepare(inputRows+" WHERE m.kind='user_input' AND m.recipientAgentId=? AND r.state='pending' AND json_extract(m.payloadJson,'$.interruptState')='requested' AND "+activeUserSource+' AND m.seq>? ORDER BY m.seq').all(this.agent,cutoff) as Row[]).map(row=>this.current(row));
   }
   interruptIdsForGeneration(generationId:string){
     return this.db.prepare(`SELECT m.id FROM agent_messages m JOIN agent_receipts r ON r.messageId=m.id AND r.recipientAgentId=m.recipientAgentId
@@ -335,12 +333,6 @@ export class MainInputs {
       .all(this.agent,generationId).map(row=>String(row.id));
   }
   preparation(input:ConversationInput,source='local'){return this.lifecycle?.readiness?.(input,source)??'ready';}
-  private scheduledWaiting(row:Row){
-    const check=this.lifecycle?.scheduledWaiting;
-    if(!check||row.kind!=='scheduled_message')return false;
-    const input=this.workerCurrent(row);
-    return input.origin==='scheduled'&&check(input);
-  }
   // Keep the same candidate for observation and transactional claim.
   private candidate():Row|undefined {
     return this.dispatchRows('head')[0];
@@ -546,21 +538,24 @@ export class MainInputs {
     });}catch(error){if(selected)throw new MainInputClaimError(selected.id,this.payload(selected).requestId,selected.revision,error);throw error;}
   }
   // Only the caller that has not attempted a native turn may release its claim.
-  settleUnstartedScheduled(input:ScheduledInput,state:'pending'|'rejected'){
+  settleUnstartedInternal(input:InternalInput,state:'pending'|'rejected'){
     const result=this.db.prepare("UPDATE agent_receipts SET state=?,revision=revision+1 WHERE messageId=? AND recipientAgentId=? AND state='offered' AND revision=? AND offeredTurnId IS NULL")
       .run(state,input.messageId,this.agent,input.revision);
     if(!result.changes)throw Error('queue_revision_conflict');
   }
-  deferClaim(input:QueuedInput){
+  deferClaim(input:QueuedInput,reason:'channel-preparing'|'model-selection'='channel-preparing'){
     this.store.transaction(()=>{
       const row=this.row(input.input.requestId),request=this.store.request(input.input.requestId),reply=this.history.message(input.replyId);
       const details=JSON.parse(row?.detailsJson??'{}');
+      const mayDefer=reason==='model-selection'
+        ?details.interactionId===input.input.interactionId
+        :row&&this.payload(row).source==='channel_plugin'&&details.interactionId===undefined;
       if(row&&row.id===input.messageId&&row.replyId===input.replyId&&row.revision===input.revision&&row.receiptState==='offered'&&row.offeredTurnId===null&&
-        this.payload(row).source==='channel_plugin'&&details.turnId===undefined&&details.interactionId===undefined&&
+        mayDefer&&details.turnId===undefined&&
         request?.state==='started'&&request.response===null&&request.hash===createHash('sha256').update(input.input.text).digest('hex')&&
         reply?.status==='running'&&reply.text===''&&(reply.attachments?.length??0)===0){
         this.db.prepare("UPDATE agent_receipts SET state='pending',revision=revision+1 WHERE messageId=?").run(row.id);
-        // Acceptance and deduplication remain in conversation_inputs and operations.
+        // Keep the accepted input, its deduplication record and any recorded user answer.
         this.db.prepare('DELETE FROM requests WHERE id=?').run(input.input.requestId);
         this.db.prepare("UPDATE conversation_messages SET status='queued' WHERE requestId=? AND role='user'").run(input.input.requestId);
         this.db.prepare("UPDATE conversation_messages SET status='queued' WHERE id=?").run(input.replyId);
@@ -627,8 +622,11 @@ export class MainInputs {
     }
     this.db.prepare('UPDATE agent_messages SET payloadJson=? WHERE id=?').run(JSON.stringify({ ...p, interruptState: state }), messageId);
   }
-  reconcile() {
+  reconcile(preserveRestoredInterrupts=false) {
     this.store.transaction(() => {
+      // The recovered host can continue an input with a confirmed stop. An
+      // older unresolved stop remains pending and cannot target the new owner.
+      if(preserveRestoredInterrupts)this.restoredInterruptThroughSeq=Number(this.db.prepare('SELECT coalesce(max(seq),0) n FROM agent_messages').get()!.n);
       this.db.prepare("UPDATE agent_receipts SET state='uncertain',revision=revision+1 WHERE recipientAgentId=? AND state='offered'").run(this.agent);
       const active = this.list().filter(r => r.state === 'processing' || r.state === 'uncertain');
       for (const item of active) {

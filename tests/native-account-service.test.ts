@@ -1,4 +1,4 @@
-import test from 'node:test';import assert from 'node:assert/strict';import {EventEmitter}from'node:events';import{mkdtempSync,mkdirSync,rmSync}from'node:fs';import{join,resolve}from'node:path';import{tmpdir}from'node:os';import{Homer}from'../src/service.js';import{CodexEngine,type EngineOptions}from'../src/engine.js';import{NativeAccount}from'../src/native-account.js';
+import test from 'node:test';import assert from 'node:assert/strict';import {EventEmitter}from'node:events';import{mkdtempSync,mkdirSync,rmSync}from'node:fs';import{join,resolve}from'node:path';import{tmpdir}from'node:os';import{Homer}from'../src/service.js';import{ChatGPTSelectionUnavailable,CodexEngine,type EngineOptions}from'../src/engine.js';import{NativeAccount}from'../src/native-account.js';
 import {memberRuntimeConfig,resolveMemberSelection,type MemberOverrides} from '../src/member-models.js';
 const scratch=resolve('.codex/scratch/native-account-browser-login');mkdirSync(scratch,{recursive:true});
 function config(parent=scratch){const dir=mkdtempSync(join(parent,'service-'));mkdirSync(join(dir,'runtime'));mkdirSync(join(dir,'workspace'));return{appData:dir,codexHome:join(dir,'legacy-native'),nativeCodexHome:join(dir,'legacy-native'),codexBin:resolve('tests/fixtures/native-account-app-server.mjs'),runtime:join(dir,'runtime'),workspace:join(dir,'workspace'),model:'synthetic',requiresOpenaiAuth:false,stopGraceMs:100};}
@@ -68,24 +68,117 @@ function chatgptHost(sink:ConstructorParameters<typeof Homer>[1]=async()=>{}){
  return {c,app,internals,close:async()=>{await app.close();rmSync(c.appData,{recursive:true,force:true});}};
 }
 
-test('empty Main stays available after a known pre-send directory failure and accepts the next input',async()=>{
+for(const mode of ['unavailable','empty'])test('an open Main leaves the original inputs pending until a model selection is confirmed: '+mode,async()=>{
  const {app,internals,close}=chatgptHost();
  try{
   await app.manageNativeAccount({action:'account_state'});
-  await internals.nativeControl.request('fixture/model-catalog',{mode:'unavailable'});
+  await internals.nativeControl.request('fixture/model-catalog',{mode});
   await app.start({keepManagementOnFailure:true});
   const main=internals.main,thread=app.store.meta('mainThread'),pid=main.pid;
   assert.equal(main.resumable,false);
-  assert.match(await app.message('Model catalog is unavailable','first-rejected'),/模型列表暂时无法确认/);
-  assert.equal(app.inputs.list()[0]?.state,'failed');
+  const instanceId=app.store.meta('mainAgentId');
+  const sourceRef=JSON.stringify({instanceId,threadId:thread,creatorAgentId:instanceId});
+  const schedule=app.schedules.create({title:'Wait for the catalog',text:'Original timed input',trigger:{cron:'0 9 * * *',timeZone:'UTC'},sourceRef});
+  const scheduled=app.store.transaction(()=>app.inputs.enqueueScheduled({deliveryId:'cold-model',scheduleId:schedule.id,scheduledAt:Date.now(),text:schedule.text,sourceRef}));
+  const scheduledReceipt=()=>app.store.db.prepare('SELECT state,revision FROM agent_receipts WHERE messageId=?').get(scheduled);
+  const accepted=app.submitMessage({text:'Wait for the catalog',requestId:'waiting-for-model'});
+  await app.idle();
+  assert.deepEqual({...scheduledReceipt()},{state:'pending',revision:0});
+  assert.equal(app.inputs.list()[0]?.state,'queued');
+  assert.equal(app.store.request('waiting-for-model'),undefined);
   assert.equal((await main.request('fixture/inspect',{})).turnStarts,0);
   assert.equal(main.available,true);
   await internals.nativeControl.request('fixture/model-catalog',{mode:'recommended'});
-  const reply=JSON.parse(await app.message('Next explicit request','next-input'));
+  await app.chatgptModels();
+  await app.idle();
+  const reply=JSON.parse(app.history.message(accepted.replyId)!.text);
   assert.equal(reply.model,'gpt-6-luna');
-  assert.equal((await main.request('fixture/inspect',{})).turnStarts,1);
+  assert.equal((await main.request('fixture/inspect',{})).turnStarts,2);
+  assert.equal(scheduledReceipt()?.state,'received');
+  assert.equal(app.inputs.list()[0]?.messageId,accepted.queueMessageId);
   assert.equal(main.pid,pid);
   assert.equal(app.store.meta('mainThread'),thread);
+ }finally{await close();}
+});
+
+for(const scenario of ['user','scheduled','worker answer','early wake'])test('a catalog loss after claim preserves the '+scenario+' input until model recovery',async()=>{
+ const {app,internals,close}=chatgptHost();
+ try{
+  await app.start({keepManagementOnFailure:true});
+  const main=internals.main,threadId=app.store.meta('mainThread')!,instanceId=app.store.meta('mainAgentId')!;
+  const requestId='post-claim-loss',text='Original text';
+  let interactionId:string|undefined;
+  if(scenario==='worker answer'){
+   const sourceRequestId='worker-original';
+   await app.message('Original Worker task',sourceRequestId);
+   const actor={agentId:instanceId,threadId,sourceRequestId};
+   const task=app.tasks.createTask(actor,{operationId:'worker-task',goal:'Choose a format'});
+   const worker=app.tasks.workerOpen(actor,{operationId:'worker-open',taskId:task.taskId,text:'Choose a format'});
+   const run=app.tasks.claim(worker.runId)!;
+   app.tasks.bind(run.id,run.epoch,'worker-thread','worker-turn');
+   interactionId=app.interactions.openQuestion({
+    runId:run.id,runEpoch:run.epoch,taskVersion:run.version,threadId:'worker-thread',turnId:'worker-turn',
+    requestId:'worker-question',source:'ask_main',kind:'question',details:{question:'Choose a format'},
+    authority:{description:'Synthetic Worker test',sourceRequestId,nativeApprovals:false}
+   },()=>true).interactionId;
+   app.interactions.escalate(interactionId,'Which format?','User choice required');
+   await app.idle();
+   assert.equal(app.interactions.inspect(interactionId).state,'pending_user');
+  }
+  const turns=async()=>Number((await main.request('fixture/inspect',{})).turnStarts);
+  const before=await turns(),select=main.options.chatgptModel!;
+  let id:string,attempts=0;
+  const receipt=()=>app.store.db.prepare('SELECT state,revision FROM agent_receipts WHERE messageId=?').get(id);
+  main.options.chatgptModel=async allowUnselected=>{
+   if(++attempts===1){
+    await internals.nativeControl.request('fixture/model-catalog',{mode:'empty'});
+    await app.chatgptModels();
+    const error=new ChatGPTSelectionUnavailable('engine_model_catalog_unconfirmed');
+    if(scenario==='early wake'){
+     await internals.nativeControl.request('fixture/model-catalog',{mode:'recommended'});
+     await app.chatgptModels();
+     assert.equal(receipt()?.state,'offered');
+     assert.equal(await turns(),before);
+    }
+    throw error;
+   }
+   return select(allowUnselected);
+  };
+  if(scenario!=='scheduled')id=app.submitMessage({requestId,text,...(interactionId?{interactionId}:{})}).queueMessageId!;
+  else{
+   const sourceRef=JSON.stringify({threadId,instanceId,creatorAgentId:instanceId});
+   const schedule=app.schedules.create({title:'Post-claim loss',text,trigger:{cron:'0 9 * * *',timeZone:'UTC'},sourceRef});
+   id=app.store.transaction(()=>app.inputs.enqueueScheduled({deliveryId:requestId,scheduleId:schedule.id,scheduledAt:Date.now(),text:schedule.text,sourceRef}));
+   app.recheckScheduledMessages();
+  }
+  const position=()=>app.store.db.prepare(`SELECT m.seq,coalesce(json_extract(m.payloadJson,'$.queueOrder'),
+    json_extract(o.detailsJson,'$.mainQueueOrder'),m.seq) position
+    FROM agent_messages m JOIN operations o ON o.id=m.operationKey WHERE m.id=?`).get(id);
+  const originalPosition=position();
+  assert.ok(originalPosition);
+  await app.idle();
+  if(scenario!=='early wake'){
+   assert.deepEqual({...receipt()},{state:'pending',revision:2});
+   assert.equal(attempts,1);
+   assert.equal(await turns(),before);
+   if(interactionId){
+    const answer=app.interactions.inspect(interactionId);
+    assert.equal(answer.state,'pending_user');
+    assert.equal(answer.responseUserMessageId,requestId);
+    assert.equal(answer.responseUserText,text);
+    const duplicate=app.submitMessage({requestId,text,interactionId});
+    assert.equal(duplicate.fresh,false);
+    assert.equal(duplicate.queueMessageId,id);
+   }
+   await internals.nativeControl.request('fixture/model-catalog',{mode:'recommended'});
+   await app.chatgptModels();
+   await app.idle();
+  }
+  assert.equal(receipt()?.state,'received');
+  assert.deepEqual(position(),originalPosition);
+  assert.equal(attempts,2);
+  assert.equal(await turns(),before+1);
+  assert.equal(app.store.meta('mainThread'),threadId);
  }finally{await close();}
 });
 

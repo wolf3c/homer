@@ -101,7 +101,7 @@ test('a scheduled message keeps its new head place if an earlier claim returns t
     const page=()=>f.inputs.dispatchPage(undefined,'active-epoch','all').items;
     assert.equal(page().find(item=>item.messageId===newer)!.position,1);
     assert.equal(f.inputs.claim([],'all'),undefined);
-    f.inputs.settleUnstartedScheduled(active,'pending');
+    f.inputs.settleUnstartedInternal(active,'pending');
     assert.deepEqual(page().map(item=>item.messageId),[newer,older]);
     assert.equal(f.inputs.claim([],'all')?.messageId,newer);
   }finally{f.close();}

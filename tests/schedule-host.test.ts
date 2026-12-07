@@ -324,25 +324,94 @@ test('startup failure closes the scheduler before closing its storage',async()=>
   }finally{await f.close();}
 });
 
-test('a model-source switch keeps old reminders paused across consecutive same-source restarts',async()=>{
-  const f=fixture();let record:any,consumed=0;
+test('desktop source switches resume valid inputs without a new user round',async()=>{
+  const f=fixture(),consumed:string[]=[];
   try{
-    Object.assign(f.app.config,{pauseOldDesktopWork:true,desktopModelSource:'codex',desktopResources:{bundleRoot:f.app.config.runtime,manifestSha256:'a'.repeat(64)}});await f.restart();
-    f.setScript(async(main,text)=>{
-      if(text==='Set original ongoing reminder')record=(await call(main,'schedule_create',{title:'Old-source reminder',text:'Old-source reminder',trigger:{cron:'0 9 * * *',timeZone:'Asia/Shanghai'}},'before-source-switch')).result;
-      else if(text.includes('[定时消息正文]\nOld-source reminder'))consumed++;
+    Object.assign(f.app.config,{pauseOldDesktopWork:true,desktopModelSource:'codex',desktopResources:{bundleRoot:f.app.config.runtime,manifestSha256:'a'.repeat(64)}});
+    await f.restart();
+    f.setScript(async(_main,text)=>{
+      consumed.push(text.split('[定时消息正文]\n').at(-1)!);
       return {status:'completed',text:'Recorded'};
     });
-    await f.app.message('Set original ongoing reminder','before-source-switch');assert.ok(record.scheduleId);
-    Object.assign(f.app.config,{desktopModelSource:'website'});await f.restart();
-    f.app.store.transaction(()=>f.app.inputs.enqueueScheduled({deliveryId:'paused-source-change',scheduleId:record.scheduleId,scheduledAt:Date.now(),text:'Old-source reminder',sourceRef:f.app.schedules.get(record.scheduleId).sourceRef}));
-    f.app.recheckScheduledMessages();await f.app.idle();assert.equal(consumed,0);
-    await f.restart();await f.app.idle();assert.equal(consumed,0);
-    await f.app.message('Confirm original ongoing reminder','current-owner-confirmation');await f.app.idle();assert.equal(consumed,1);
+    const sourceRef=JSON.stringify({instanceId:f.app.store.meta('mainAgentId'),threadId:f.app.store.meta('mainThread'),creatorAgentId:f.app.store.meta('mainAgentId')});
+    const schedule=f.app.schedules.create({title:'Reminder',text:'Reminder',trigger:{cron:'0 9 * * *',timeZone:'UTC'},sourceRef});
+    const enqueue=(id:string)=>f.app.store.transaction(()=>f.app.inputs.enqueueScheduled({deliveryId:id,scheduleId:schedule.id,scheduledAt:Date.now(),text:id,sourceRef}));
+    const unknown=enqueue('Unknown reminder');
+    const skipped=enqueue('Skipped reminder');
+    f.app.store.db.prepare("UPDATE agent_receipts SET state='offered',revision=1 WHERE messageId=?").run(unknown);
+    f.app.store.db.prepare("UPDATE agent_receipts SET state='rejected',revision=1 WHERE messageId=?").run(skipped);
+    f.app.store.setMeta('desktopUserQueueBoundary',JSON.stringify({source:'codex',adopted:false,seq:1,scheduleRow:1}));
+
+    for(const desktopModelSource of ['website','codex'] as const){
+      f.app.inputs.accept({requestId:desktopModelSource,text:'User input for '+desktopModelSource});
+      enqueue('Reminder for '+desktopModelSource);
+      Object.assign(f.app.config,{desktopModelSource});
+      await f.restart();await f.app.idle();
+    }
+    await f.restart();await f.app.idle();
+    assert.deepEqual(consumed,['Reminder for website','User input for website','Reminder for codex','User input for codex']);
+    const receipt=(id:string)=>f.app.store.db.prepare('SELECT state,revision FROM agent_receipts WHERE messageId=?').get(id);
+    assert.deepEqual({...receipt(unknown)},{state:'uncertain',revision:2});
+    assert.deepEqual({...receipt(skipped)},{state:'rejected',revision:1});
   }finally{await f.close();}
 });
 
-test('desktop v9 upgrade preserves an existing schedule pause boundary and permits new schedules',async()=>{
+test('a legacy enabled plan generates its next delivery after switching sources without releasing a rejected receipt',async t=>{
+  let now=Date.parse('2026-11-12T00:00:00Z');t.mock.method(Date,'now',()=>now);
+  const f=fixture();
+  try{
+    await f.app.start();
+    const instanceId=f.app.store.meta('mainAgentId'),threadId=f.app.store.meta('mainThread');
+    const sourceRef=JSON.stringify({instanceId,threadId,creatorAgentId:instanceId});
+    const schedule=f.app.schedules.create({title:'Legacy plan',text:'Next occurrence',trigger:{cron:'* * * * *',timeZone:'UTC'},sourceRef});
+    const skipped=f.app.store.transaction(()=>f.app.inputs.enqueueScheduled({deliveryId:'skipped',scheduleId:schedule.id,scheduledAt:now,text:'Skipped occurrence',sourceRef}));
+    f.app.store.db.prepare("UPDATE agent_receipts SET state='rejected',revision=1 WHERE messageId=?").run(skipped);
+    f.app.store.setMeta('desktopUserQueueBoundary',JSON.stringify({source:'codex',adopted:false,seq:1,scheduleRow:1}));
+    Object.assign(f.app.config,{pauseOldDesktopWork:true,desktopModelSource:'website',desktopResources:{bundleRoot:f.app.config.runtime,manifestSha256:'a'.repeat(64)}});
+    await f.restart();await f.app.idle();
+    assert.deepEqual(f.inputs,[]);
+    now+=60000;
+    f.app.recheckScheduledMessages();await f.app.idle();
+    assert.equal(f.inputs.length,1);
+    assert.ok(f.inputs[0]?.endsWith('[定时消息正文]\nNext occurrence'));
+    assert.equal(f.app.schedules.get(schedule.id).nextFireAt,now+60000);
+    assert.deepEqual({...f.app.store.db.prepare('SELECT state,revision FROM agent_receipts WHERE messageId=?').get(skipped)},{state:'rejected',revision:1});
+  }finally{await f.close();}
+});
+
+test('a previous member-model failure does not block a currently valid configuration',async()=>{
+  const f=fixture();
+  try{
+    const selection={model:'gpt-6.1-terra',effort:'medium'};
+    const role={...selection,baseUrl:'https://member.example/v1',fast:false};
+    Object.assign(f.app.config,{dailyDeepSeek:true,pauseOldDesktopWork:true,desktopModelSource:'website',
+      desktopResources:{bundleRoot:f.app.config.runtime,manifestSha256:'a'.repeat(64)},member:{subject:'test',overrides:{}},
+      desktopConnection:{main:role,worker:role}});
+    await f.restart();
+    f.engines.at(-1)!.emit('memberModelUnavailable',selection);
+    const receipt=f.app.submitMessage({requestId:'member-next',text:'New input after a previous model failure'});
+    await f.app.idle();
+    assert.deepEqual(f.inputs,['New input after a previous model failure']);
+    assert.equal(f.app.inputs.byRequestIds(['member-next'])[0]?.messageId,receipt.queueMessageId);
+  }finally{await f.close();}
+});
+
+test('desktop adoption still holds work inherited from the previous owner',async()=>{
+  const f=fixture();
+  try{
+    await f.app.start();
+    const instanceId=f.app.store.meta('mainAgentId')!,threadId=f.app.store.meta('mainThread')!;
+    const sourceRef=JSON.stringify({instanceId,threadId,creatorAgentId:instanceId});
+    const schedule=f.app.schedules.create({title:'Inherited reminder',text:'Inherited reminder',trigger:{cron:'0 9 * * *',timeZone:'UTC'},sourceRef});
+    const id=f.app.store.transaction(()=>f.app.inputs.enqueueScheduled({deliveryId:'inherited',scheduleId:schedule.id,scheduledAt:Date.now(),text:schedule.text,sourceRef}));
+    Object.assign(f.app.config,{pauseOldDesktopWork:true,desktopAdopted:true,desktopModelSource:'codex',desktopResources:{bundleRoot:f.app.config.runtime,manifestSha256:'a'.repeat(64)}});
+    await f.restart();await f.app.idle();
+    assert.deepEqual(f.inputs,[]);
+    assert.equal(f.app.inputs.dispatchPage(undefined,'epoch','all').items.find(item=>item.messageId===id)?.state,'queued');
+  }finally{await f.close();}
+});
+
+test('desktop v9 upgrade resumes both existing and new schedules on the same source',async()=>{
  const f=fixture(),consumed:string[]=[];
  try{
   f.setScript(async(_main,text)=>{
@@ -374,8 +443,6 @@ test('desktop v9 upgrade preserves an existing schedule pause boundary and permi
   await f.restart();
   for(const schedule of [before,after,fresh])f.app.store.transaction(()=>f.app.inputs.enqueueScheduled({deliveryId:schedule.id,scheduleId:schedule.id,scheduledAt:Date.now(),text:schedule.text,sourceRef:schedule.sourceRef}));
   f.app.recheckScheduledMessages();await f.app.idle();
-  assert.deepEqual(consumed,['New schedule after migration','After switch']);
-  await f.app.message('Resume from the current source','schedule-confirmation');await f.app.idle();
   assert.deepEqual(consumed,['New schedule after migration','After switch','Before switch']);
  }finally{await f.close();}
 });
@@ -420,22 +487,25 @@ test('an existing schedule is consumed after its original message is withdrawn',
   }finally{await f.close();}
 });
 
-test('scheduled inputs remain pending until the restored Main engine finishes initialization',async t=>{
+test('scheduled and user inputs remain pending until Main finishes initialization',async t=>{
   let now=Date.now();t.mock.method(Date,'now',()=>now);
   let waiting=false,release!:()=>void;const gate=new Promise<void>(resolve=>{release=resolve;});
-  const f=fixture(undefined,async()=>{if(waiting)await gate;});let consumed=0,restarting:Promise<void>|undefined;
+  const f=fixture(undefined,async()=>{if(waiting)await gate;});const resumed:string[]=[];let restarting:Promise<void>|undefined;
   try{
     f.setScript(async(main,text)=>{
-      if(text.includes('[定时消息正文]'))consumed++;
+      if(text.includes('[定时消息正文]'))resumed.push('schedule');
+      else if(text==='Queued during startup')resumed.push('user');
       else assert.equal((await call(main,'schedule_create',{title:'Wait for initialized Main',text:'Wait for initialized Main',trigger:{at:new Date(now+60000).toISOString()}},'initialize-reminder')).error,undefined);
       return {status:'completed',text:'Set'};
     });
     await f.app.start();await f.app.message('Remind me after recovery','initializing-source');
     waiting=true;now+=60000;restarting=f.restart();await until(()=>f.engines.length===2);
+    f.app.submitMessage({requestId:'startup-user',text:'Queued during startup'});
     f.app.recheckScheduledMessages();await new Promise<void>(resolve=>setImmediate(resolve));
-    assert.equal(consumed,0);
+    assert.deepEqual(resumed,[]);
+    assert.equal(f.app.inputs.byRequestIds(['startup-user'])[0]?.state,'queued');
     assert.equal(f.app.store.db.prepare("SELECT state FROM agent_receipts r JOIN agent_messages m ON m.id=r.messageId WHERE m.kind='scheduled_message'").get()!.state,'pending');
-    release();await restarting;await f.app.idle();assert.equal(consumed,1);
+    release();await restarting;await f.app.idle();assert.deepEqual(resumed,['schedule','user']);
   }finally{release();await restarting?.catch(()=>{});await f.close();}
 });
 

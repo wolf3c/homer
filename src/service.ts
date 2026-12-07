@@ -187,6 +187,12 @@ export class DesktopReviewRequired extends Error {}
 
 type StateChangeReason='model-turn'|'user-input'|'native-account-changed'|'native-account-disconnected'|'member-models-changed';
 
+const modelSelectionDeferred=Symbol('model-selection-deferred');
+
+class MainModelSelectionDeferred extends Error {
+  constructor(cause:ChatGPTSelectionUnavailable){super('main_model_selection_deferred',{cause});}
+}
+
 class ScheduledSourceDenied extends Error {
   constructor(cause:unknown){super('scheduled_source_denied',{cause});}
 }
@@ -764,12 +770,15 @@ export class Homer {
   private nativeAccountChanged(){
     if(this.config.desktopModelSource==='codex'){this.nativeReconnect=true;this.nativeRevision++;}
     this.invalidateState('native-account-changed');
+    this.scheduleInputs();
   }
   async chatgptModels(overrides=this.config.chatgpt){
     const account=this.nativeAccount();
     const snapshot=await account.modelCatalog(true).catch(()=>undefined);
     const models=snapshot?.revision===account.modelRevision?snapshot.models:undefined;
-    return {...resolveChatGPTModels(overrides,models),revision:account.modelRevision,
+    const settings=resolveChatGPTModels(overrides,models);
+    if(models?.length&&settings.current.main&&!settings.unavailable?.includes('main'))this.scheduleInputs();
+    return {...settings,revision:account.modelRevision,
       ...(!models?.length||snapshot?.stale?{error:'native_models_unconfirmed'}:{})};
   }
   private async chatgptTurnModel(role:ModelRole,allowUnselected=false){
@@ -801,6 +810,7 @@ export class Homer {
     try{persist(overrides);}catch{throw Error('chatgpt_model_save_failed');}
     this.config.chatgpt=overrides;
     this.invalidateState();
+    this.scheduleInputs();
   }
   private memberUnavailable:MemberOverrides={};
   memberModels(){
@@ -825,6 +835,7 @@ export class Homer {
     const selected=overrides[role]??desktopConnection[role];
     if(!sameMemberSelection(this.memberUnavailable[role],selected))delete this.memberUnavailable[role];
     this.invalidateState();
+    this.scheduleInputs();
     return this.memberModels();
   }
   private async nativeRpc(method:string,params:any,signal?:AbortSignal){
@@ -975,6 +986,7 @@ export class Homer {
   private mainPending:{run:()=>Promise<void>}[]=[];
   private mainDraining=false;
   private inputScheduled=false;
+  private inputWakeRevision=0;
   private inputWaiters=new Map<string,{resolve:(value:string)=>void;reject:(error:Error)=>void}>();
   private mainJobs = 0;
   private mainTransportAttempts:number[]=[];
@@ -1082,14 +1094,15 @@ export class Homer {
       this.tasks.migrate();
       const pauseOldWork=config.pauseOldDesktopWork&&!this.mainToolsMigrationRequired;
       if(pauseOldWork)this.tasks.reconcile(true);
-      const pausedThroughSeq=pauseOldWork?Number(this.store.db.prepare('SELECT coalesce(max(seq),0) n FROM agent_messages').get()!.n):0;
-      let userPausedThroughSeq=pausedThroughSeq,resumeScheduled=!config.desktopAdopted;
+      const pauseOldInputs=pauseOldWork&&!this.resumeDesktopInputs;
+      const pausedThroughSeq=pauseOldInputs?Number(this.store.db.prepare('SELECT coalesce(max(seq),0) n FROM agent_messages').get()!.n):0;
+      let userPausedThroughSeq=pausedThroughSeq;
       let schedulePausedThroughRow:number|undefined,legacyScheduleBoundary=false;
-      if(pauseOldWork&&config.desktopModelSource){
+      if(pauseOldInputs&&config.desktopAdopted&&config.desktopModelSource){
         const key='desktopUserQueueBoundary';
         const stored=this.store.meta(key);
         const previous=stored?JSON.parse(stored) as {source:string;adopted:boolean;seq:number;scheduleRow?:number;legacyScheduleBoundary?:true}:undefined;
-        const source=config.desktopModelSource,adopted=config.desktopAdopted===true;
+        const source=config.desktopModelSource,adopted=true;
         const lastScheduleRow=()=>Number(this.store.db.prepare('SELECT coalesce(max(rowid),0) n FROM schedules').get()!.n);
         if(previous?.source===source&&previous.adopted===adopted){
           userPausedThroughSeq=previous.seq;
@@ -1099,11 +1112,10 @@ export class Homer {
         }
         else{
           // Preserve the queue boundary across subsequent restarts of the new source.
-          userPausedThroughSeq=previous||adopted?pausedThroughSeq:0;
+          userPausedThroughSeq=pausedThroughSeq;
           schedulePausedThroughRow=lastScheduleRow();
           this.store.setMeta(key,JSON.stringify({source,adopted,seq:userPausedThroughSeq,scheduleRow:schedulePausedThroughRow}));
         }
-        resumeScheduled=!adopted&&userPausedThroughSeq===0;
       }
       this.inputs=new MainInputs(this.tasks,this.history,input=>{
         this.media.validate(input.requestId,input.attachments);
@@ -1125,7 +1137,6 @@ export class Homer {
         },
         readiness:(input,source)=>source==='channel_plugin'&&this.channels?.channelInputState(input.requestId)==='preparing'
           ?'preparing':this.media.state(input.requestId,input.attachments),
-        scheduledWaiting:()=>this.scheduledInputWaiting(),
         claim:(input,_thread,source)=>{
           if(source==='channel_plugin'&&this.channels?.channelInputState(input.requestId)==='denied')throw Error('channel_binding_denied');
           this.media.validate(input.requestId,input.attachments);
@@ -1136,7 +1147,7 @@ export class Homer {
           if(this.history.inputs(this.store.meta('mainThread')!,[requestId]).get(requestId)?.status==='cancelled')this.media.revoke(requestId);
         },
         mutation:scope=>{if(scope.readEpoch!==undefined&&scope.readEpoch!==this.webReadEpoch)throw Error('history_epoch_changed');},
-      },pauseOldWork?{pausedThroughSeq,userPausedThroughSeq,resumeScheduled,schedulePausedThroughRow,legacyScheduleBoundary,pausedThroughProcessSeq:Number(this.store.meta('publicMainNodeSeq:v1')??0)}:undefined);
+      },pauseOldInputs?{pausedThroughSeq,userPausedThroughSeq,resumeScheduled:!config.desktopAdopted,schedulePausedThroughRow,legacyScheduleBoundary,pausedThroughProcessSeq:Number(this.store.meta('publicMainNodeSeq:v1')??0)}:undefined);
       this.recursiveTools=new RecursiveTools(this.tasks,{
         rootWorkingDirectory:()=>this.store.meta('mainWorkingDirectory')??this.config.workspace,
         readMessage:(actor,messageId)=>{
@@ -1481,6 +1492,9 @@ export class Homer {
   get mainToolsMigrationRequired(){
     return !!this.store.meta('mainThread')&&!this.mainTools();
   }
+  private get resumeDesktopInputs(){
+    return !!this.config.desktopModelSource&&!this.config.desktopAdopted;
+  }
   async start(options:{keepManagementOnFailure?:boolean}={}) {
     if(this.closing||this.closed)throw Error('application_closing');
     return this.startup??=this.withDesktopPower(()=>this.startMain(options))
@@ -1519,12 +1533,15 @@ export class Homer {
       const stages=this.store.db.prepare("SELECT id FROM operations WHERE kind IN ('attachment_stage','send_user_message') AND state='accepted'").all();
       for(const row of stages)this.abandonMessageOperation(String(row.id));
       // No original turn terminal survived: preserve the node and disclose the gap.
+      const resumeInputs=!this.config.pauseOldDesktopWork||this.resumeDesktopInputs;
+      if(resumeInputs&&savedThread)this.processes.reconcileUnknown(savedThread,true);
       if(!this.config.pauseOldDesktopWork){
-        if(this.store.meta('mainThread'))this.processes.reconcileUnknown(this.store.meta('mainThread')!,true);
         this.interactions.reconcile();
         // Reoffer interrupted coordination only after all original owners are gone.
         this.tasks.reconcile();
-        this.inputs.reconcile();
+      }
+      if(resumeInputs){
+        this.inputs.reconcile(this.resumeDesktopInputs);
         this.store.db.prepare("UPDATE requests SET state='interrupted' WHERE state='started'").run();
       }
       const cwd = canonicalDir(this.store.meta("mainWorkingDirectory")??this.config.workspace);
@@ -1586,8 +1603,6 @@ export class Homer {
 
       // Original owners have exited and the new host has not started accepting work.
       if(!this.mainBroken)this.inputs.retireFirstLaunch();
-      this.scheduleInputs();
-      this.scheduleInternal();
       this.pump();
       if(!this.mainBroken)this.channels?.start();
     } catch (e) {
@@ -1827,21 +1842,34 @@ export class Homer {
     });
   }
   private scheduleInputs(){
-    if(this.closing||this.mainBroken||this.mainPauseId()||this.inputScheduled)return;
+    this.inputWakeRevision++;
+    if(!this.main||this.startup||this.closing||this.mainBroken||this.mainPauseId()||this.inputScheduled)return;
     const head=this.inputs.runnableHead('all');
     if(!head)return;
     this.receptionTimings?.mark('head',{requestId:head.origin==='user'?head.input.requestId:undefined,messageId:head.messageId,kind:head.origin==='user'?'user':'internal'});
     this.inputScheduled=true;
     void this.enqueue(async()=>{
       this.inputScheduled=false;
-      let current:MainInput|undefined;
+      let current:MainInput|undefined,waitingForModel=false,claimWakeRevision=this.inputWakeRevision;
       try {
-        if(this.closing||this.mainBroken||this.mainPauseId())return;
+        if(!this.main||this.startup||this.closing||this.mainBroken||this.mainPauseId())return;
+        if(this.main instanceof CodexEngine&&this.config.desktopModelSource==='codex'){
+          try{
+            const model=await this.chatgptTurnModel('main');
+            if(!model?.current()||!model.selection)return;
+          }catch(error){if(error instanceof ChatGPTSelectionUnavailable)return;throw error;}
+          if(!this.main||this.startup||this.closing||this.mainBroken||this.mainPauseId())return;
+        }
+        if(this.config.desktopModelSource==='website'&&effectiveModelConfig(this.config,'main').memberModelUnavailable)return;
+        claimWakeRevision=this.inputWakeRevision;
         current=this.inputs.claim([],'all');if(!current)return;
-        if(current.origin!=='user'){await this.processWorkerInput(current);return;}
+        if(current.origin!=='user'){
+          waitingForModel=await this.processWorkerInput(current)===modelSelectionDeferred;
+          return;
+        }
         this.receptionTimings?.mark('claimed',{requestId:current.input.requestId,messageId:current.messageId,kind:'user'});
-        this.scheduleInputs();
         const reply=await this.processMessage(current);
+        if(reply===modelSelectionDeferred){waitingForModel=true;return;}
         if(reply===undefined)return;
         this.inputWaiters.get(current.input.requestId)?.resolve(reply);this.inputWaiters.delete(current.input.requestId);
       }catch(error){
@@ -1862,7 +1890,8 @@ export class Homer {
       }finally{
         if(current){
           if(this.mainPauseOwner){this.mainPauseOwner=undefined;this.invalidateState();}
-          this.scheduleInputs();
+          // A wake may have found only the offered input before it was returned to pending.
+          if(!waitingForModel||this.inputWakeRevision!==claimWakeRevision)this.scheduleInputs();
         }
       }
     }).catch(error=>{try{this.store.event(null,'input_processing_failed',engineError(error));}catch{/* A failed diagnostic write cannot release a broken owner. */}});
@@ -1873,7 +1902,7 @@ export class Homer {
     if(item.source==='ask_main'&&item.kind==='question'&&item.responseUserMessageId===input.requestId)return item;
   }
 
-  private async processMessage(queued:QueuedInput):Promise<string|undefined> {
+  private async processMessage(queued:QueuedInput):Promise<string|typeof modelSelectionDeferred|undefined> {
     const {input,replyId}=queued,{text,requestId,quote,quotes,interactionId}=input;
     const hash=createHash('sha256').update(text).digest('hex');
     const previous=this.store.request(requestId);
@@ -1898,6 +1927,10 @@ export class Homer {
         :contextText,context);
     }catch(error){
       const code=engineError(error),interrupted=code==='main_user_interrupted';replyStatus=interrupted?'interrupted':'failed';
+      if(error instanceof MainModelSelectionDeferred){
+        this.inputs.deferClaim(queued,'model-selection');
+        return modelSelectionDeferred;
+      }
       if(code==='channel_input_preparing'&&context.nativeStartAttempted===undefined){
         this.inputs.deferClaim(queued);return;
       }
@@ -2376,6 +2409,7 @@ export class Homer {
       if(context.explicitSent)return this.history.message(context.messageId??'')?.text??'';
       return result.text;
     } catch (e) {
+      if(prepared&&context.nativeStartAttempted===undefined&&e instanceof ChatGPTSelectionUnavailable)throw new MainModelSelectionDeferred(e);
       if(!context.nativeStartAttempted&&engineError(e)==='worker_compaction_notice_expired')throw e;
       const paused=this.mainPauseOwner===context;
       const shutdown=this.closing&&engineError(e)==='engine_closed';
@@ -3346,12 +3380,9 @@ export class Homer {
       throw error;
     }
   }
-  private scheduledInputWaiting(){
-    return !this.main||!!this.startup;
-  }
   private settleScheduledSource(input:ScheduledInput,error:unknown){
     if(!(error instanceof ScheduledSourceDenied))return false;
-    this.inputs.settleUnstartedScheduled(input,'rejected');
+    this.inputs.settleUnstartedInternal(input,'rejected');
     this.store.event(null,'scheduled_source_denied');
     return true;
   }
@@ -4520,6 +4551,11 @@ export class Homer {
     let sourceSettled=false;
     try{await this.mainTurn(prompt,context);}
     catch(error){
+      if(error instanceof MainModelSelectionDeferred){
+        this.inputs.settleUnstartedInternal(input,'pending');
+        sourceSettled=true;
+        return modelSelectionDeferred;
+      }
       if(input.origin==='scheduled'&&!context.nativeStartAttempted&&!context.nativeActivity?.turnId&&
         (!context.processId||!this.processes.exact(context.processId)))sourceSettled=this.settleScheduledSource(input,error);
       if(!sourceSettled){

@@ -61,10 +61,10 @@ test('desktop media maintenance waits for confirmed ownership and preserves refe
 });
 for(const scenario of ['restart','switch','adopt'] as const)test('desktop restores only eligible queued user inputs after '+scenario,async()=>{
  const scratch=resolve('.codex/scratch/desktop-daily-queue-test');mkdirSync(scratch,{recursive:true});const dir=mkdtempSync(join(scratch,'case-'));mkdirSync(join(dir,'runtime'));
- const turns:string[]=[];
+ const turns:string[]=[];let stopCalls=0;
  class Peer extends EventEmitter implements EngineLike{
   threadId:string;turnId?:string;constructor(options:EngineOptions){super();this.threadId=options.threadId??'synthetic-main';}
-  async start(){return this.threadId;}async close(){return true;}async interrupt(){return true;}
+  async start(){return this.threadId;}async close(){return true;}async interrupt(){stopCalls++;return true;}
   async turn(text:string,options?:{onStarted?:(id:string)=>void}):Promise<TurnResult>{this.turnId='synthetic-turn';options?.onStarted?.(this.turnId);turns.push(text);return {status:'completed',text:'synthetic answer'};}
  }
  const config={workspace:join(dir,'workspace'),runtime:join(dir,'runtime'),codexHome:join(dir,'codex'),nativeCodexHome:join(dir,'codex'),codexBin:'/usr/bin/false',model:'synthetic',requiresOpenaiAuth:false,stopGraceMs:100};
@@ -74,9 +74,18 @@ for(const scenario of ['restart','switch','adopt'] as const)test('desktop restor
  let app=open(scenario==='adopt'?config:desktop);
  try{
   await app.start();
+  app.inputs.accept({requestId:'stopped',text:'Previously running'});
+  const stopped=app.inputs.claim()!;
+  app.inputs.started(stopped.messageId,stopped.revision,'stopped-generation','stopped-turn');
+  app.inputs.finish(stopped.messageId,stopped.revision,'interrupted');
   const original=app.inputs.accept({requestId:'old',text:'old pending'});
-  app.inputs.accept({requestId:'old-interrupt',text:'old interrupt'},undefined,{messageId:'old-reply',generationId:'old-generation'});
-  app.inputs.accept({requestId:'old-approval',text:'old approval'});
+  const missingTarget={messageId:'missing-reply',generationId:'missing-generation'};
+  const requested=app.inputs.accept({requestId:'old-interrupt',text:'old interrupt'},undefined,missingTarget);
+  const unresolved=app.inputs.accept({requestId:'unknown-interrupt',text:'unknown interrupt'},undefined,missingTarget);
+  app.inputs.interruptReceipt(unresolved.queueMessageId!,'uncertain');
+  const confirmed=app.inputs.accept({requestId:'confirmed-interrupt',text:'confirmed interrupt'},undefined,{messageId:stopped.replyId,generationId:'stopped-generation'});
+  app.inputs.interruptReceipt(confirmed.queueMessageId!,'confirmed');
+  const forged=app.inputs.accept({requestId:'old-approval',text:'old approval'});
   app.store.db.prepare("UPDATE operations SET detailsJson=json_set(detailsJson,'$.interactionId','old-interaction') WHERE kind='user_accept' AND scopeId='old-approval'").run();
   app.inputs.accept({requestId:'old-active',text:'old active'});
   app.inputs.accept({requestId:'old-unknown',text:'old unknown'});
@@ -89,26 +98,39 @@ for(const scenario of ['restart','switch','adopt'] as const)test('desktop restor
   app.store.setMeta('publicMainNode:v1:old-node',JSON.stringify(node));app.store.setMeta('publicMainNodeSeq:v1','1');
   await app.close();
 
+  let stopsBeforeStart=stopCalls;
   app=open(target);await app.start();await app.idle();
-  const expected=scenario==='restart'?['old pending']:[];
+  assert.equal(stopCalls,stopsBeforeStart);
+  const adopted=scenario==='adopt',expected=adopted?[]:['old pending','confirmed interrupt'];
   assert.deepEqual(turns,expected);
   assert.equal(app.store.meta('mainThread'),'synthetic-main');
-  assert.equal(app.store.meta('publicMainNode:v1:old-node'),JSON.stringify(node));
+  const stored=JSON.parse(app.store.meta('publicMainNode:v1:old-node')!);
+  assert.equal(stored.state,adopted?'working':'worked');
+  assert.equal(stored.status,'unknown');
+  assert.deepEqual(stored.sourceMessageIds,node.sourceMessageIds);
   const state=(id:string)=>app.store.db.prepare('SELECT state FROM agent_receipts WHERE messageId=?').get(id)!.state;
-  assert.equal(state(active.messageId),'offered');
+  assert.equal(state(active.messageId),adopted?'offered':'uncertain');
   assert.equal(state(unknown.messageId),'uncertain');
-  assert.equal(state(original.queueMessageId!),scenario==='restart'?'received':'pending');
-  assert.equal(app.inputs.byRequestIds(['old-interrupt','old-approval']).filter(input=>input.state==='queued').length,2);
-  if(scenario==='restart')assert.equal(app.history.message(original.replyId)?.status,'completed');
+  assert.equal(state(original.queueMessageId!),adopted?'pending':'received');
+  assert.equal(state(confirmed.queueMessageId!),adopted?'pending':'received');
+  assert.equal(state(forged.queueMessageId!),adopted?'pending':'rejected');
+  for(const input of [requested,unresolved])assert.equal(state(input.queueMessageId!),'pending');
+  if(!adopted)assert.equal(app.history.message(original.replyId)?.status,'completed');
   app.inputs.accept({requestId:'next',text:'later pending'});
   await app.close();
 
+  stopsBeforeStart=stopCalls;
   app=open(target);await app.start();await app.idle();
   assert.deepEqual(turns,[...expected,'later pending']);
-  assert.equal(state(original.queueMessageId!),scenario==='restart'?'received':'pending');
+  assert.equal(state(original.queueMessageId!),adopted?'pending':'received');
   assert.equal(state(unknown.messageId),'uncertain');
+  app.mediaChanged();
   await app.message('new input','new');
   assert.deepEqual(turns,[...expected,'later pending','new input']);
+  assert.equal(stopCalls,stopsBeforeStart);
+  for(const input of [requested,unresolved])assert.equal(state(input.queueMessageId!),'pending');
+  const interrupted=app.inputs.byRequestIds(['old-interrupt','unknown-interrupt']);
+  assert.deepEqual(interrupted.map(input=>input.interruptState),['requested','uncertain']);
  }finally{await app.close();rmSync(dir,{recursive:true,force:true});}
 });
 for(const scenario of ['result','empty-report','model-failure','response-lost','forged-question'] as const)test('main service mixed durable order and public output: '+scenario,async()=>{
