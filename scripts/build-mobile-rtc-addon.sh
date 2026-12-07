@@ -35,12 +35,14 @@ else
   scratch=$(mktemp -d "$root/.codex/scratch/mobile-rtc-addon.XXXXXXXX")
 fi
 printf 'RTC build directory %s\n' "$scratch"
+rtc_phase() { printf 'RTC +%ss: %s\n' "$SECONDS" "$1"; }
 if [[ "$platform" == Darwin/x86_64 ]]; then
   openssl_version=3.5.10
   archive="openssl-${openssl_version}.tar.gz"
   curl --fail --silent --show-error --location --proto '=https' --max-time 120 \
     "https://github.com/openssl/openssl/releases/download/openssl-${openssl_version}/$archive" -o "$scratch/$archive"
   (cd "$scratch" && printf '%s  %s\n' 809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03 "$archive" | shasum -a 256 -c)
+  rtc_phase "Build static OpenSSL"
   tar -xzf "$scratch/$archive" -C "$scratch"
   openssl_root="$scratch/openssl"
   (
@@ -53,6 +55,7 @@ if [[ "$platform" == Darwin/x86_64 ]]; then
   ) > "$scratch/openssl.log" 2>&1
   [[ -f "$openssl_root/lib/libssl.a" && -f "$openssl_root/lib/libcrypto.a" ]]
 fi
+rtc_phase "Fetch pinned libdatachannel and submodules"
 source="$scratch/libdatachannel"
 git clone --depth 1 --branch v0.24.6 --recurse-submodules --shallow-submodules https://github.com/paullouisageneau/libdatachannel.git "$source" > "$scratch/source.log" 2>&1
 [[ $(git -C "$source" rev-parse HEAD) == 6b1e2e620f1e37f0eafeee702eaea0043cb305fd ]]
@@ -75,11 +78,13 @@ assert.equal(source.split(original).length, 2);
 writeFileSync(file, source.replace(original, 'Napi::String::New(info.Env(), RTC_VERSION "+homer-ice-role")'));
 NODE
 node_include=$(node -p 'require("node:path").resolve(process.execPath,"../../include/node")')
+rtc_phase "Configure native RTC"
 cmake -S "$addon" -B "$build" \
   -DCMAKE_BUILD_TYPE=Release "${platform_args[@]}" \
   -DCMAKE_POLICY_VERSION_MINIMUM=3.10 -DNO_EXAMPLES=ON -DNO_TESTS=ON \
   -DCMAKE_JS_INC="$node_include" \
   -DOPENSSL_ROOT_DIR="$openssl_root" -DFETCHCONTENT_SOURCE_DIR_LIBDATACHANNEL="$source" > "$scratch/configure.log" 2>&1
+rtc_phase "Compile and link native RTC"
 cmake --build "$build" --config Release --target node_datachannel --parallel 6 > "$scratch/build.log" 2>&1
 if [[ "$platform" == Darwin/x86_64 ]]; then
   binary="$build/node_datachannel.node"
@@ -91,6 +96,8 @@ if [[ "$platform" == Darwin/x86_64 ]]; then
     exit 1
   fi
 fi
+rtc_phase "Run native ICE probe"
 node packaging/rtc/check-ice-role.mjs "$build/node_datachannel.node"
 cp "$build/node_datachannel.node" "$scratch/node_datachannel.node"
+rtc_phase "Native RTC ready"
 shasum -a 256 "$scratch/node_datachannel.node"

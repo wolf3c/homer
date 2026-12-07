@@ -80,7 +80,7 @@ if(mobileRtc){
  const nativeBuild=join(scratch,'mobile-rtc-addon');
  const proxyEnv=Object.fromEntries(Object.entries(process.env).filter(([name])=>/^(https?|all|no)_proxy$/i.test(name)));
  execFileSync('/bin/bash',[join(stage,'scripts/build-mobile-rtc-addon.sh'),appleSilicon?(option('--rtc-openssl-root')??'/opt/homebrew/opt/openssl@3'):'-',nativeBuild],{
-  cwd:stage,stdio:'inherit',timeout:600000,env:{...proxyEnv,PATH:dirname(process.execPath)+':/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin',HOME:join(scratch,'build-home'),TMPDIR:join(scratch,'build-tmp'),LANG:'en_US.UTF-8'},
+  cwd:stage,stdio:'inherit',timeout:appleSilicon?600000:1200000,env:{...proxyEnv,PATH:dirname(process.execPath)+':/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin',HOME:join(scratch,'build-home'),TMPDIR:join(scratch,'build-tmp'),LANG:'en_US.UTF-8'},
  });
  cpSync(join(nativeBuild,'node_datachannel.node'),addon);
  nativePackage.contentsHash=dependencyFilesHash(dirname(addon));
