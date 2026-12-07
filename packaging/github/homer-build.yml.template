@@ -135,6 +135,7 @@ jobs:
           echo "HOMER_KEYCHAIN_PASSWORD=$password" >> "$GITHUB_ENV"
           printf '%s' "$CERTIFICATE_BASE64" | base64 --decode > "$RUNNER_TEMP/homer-signing.p12"
           security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -l -u -t 3600 "$keychain"
           security unlock-keychain -p "$password" "$keychain"
           security import "$RUNNER_TEMP/homer-signing.p12" -k "$keychain" -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
           rm -f "$RUNNER_TEMP/homer-signing.p12"
