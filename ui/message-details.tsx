@@ -52,8 +52,6 @@ const desktopActions='(hover:hover) and (pointer:fine) and (not (any-pointer:coa
 export function MessageDetails({ message, runtime = false, children, afterBubble }: { message: import('../src/conversation-projection').DisplayMessage; runtime?: boolean; children?: ReactNode; afterBubble?: ReactNode }) {
   const hasBody=hasMessageBody(message);
   const [notice, setNotice] = useState(''), [busy, setBusy] = useState(false);
-  const [favoriteFeedback,setFavoriteFeedback]=useState('');
-  const favoriteFeedbackRef=useRef<HTMLSpanElement>(null);
   const copying = useRef(false), current=useRef(message.id);
   const favorite=useMessageFavorite(message.id);
   const [menu,setMenu]=useState<boolean|{getBoundingClientRect:()=>DOMRect}>(false);
@@ -67,36 +65,7 @@ export function MessageDetails({ message, runtime = false, children, afterBubble
     window.addEventListener('scroll',closeOnScroll,true);
     return ()=>window.removeEventListener('scroll',closeOnScroll,true);
   },[menu]);
-  useLayoutEffect(()=>{current.current=message.id;copying.current=false;setBusy(false);setNotice('');setFavoriteFeedback('');setMenu(false);focusAfterMenu.current=null;},[message.id]);
-  useLayoutEffect(()=>{
-    const feedback=favoriteFeedbackRef.current,bar=feedback?.parentElement;
-    if(!feedback||!bar)return;
-    const scroller=feedback.closest('.thread-viewport');
-    const viewport=scroller?.getBoundingClientRect();
-    const bounds=feedback.getBoundingClientRect();
-    if(window.matchMedia(desktopActions).matches){
-      feedback.toggleAttribute('data-above',bounds.bottom>(viewport?.bottom??window.innerHeight));
-      return;
-    }
-
-    // Short user bubbles can leave the spare space outside their own action bar.
-    const buttons=[...bar.querySelectorAll(':scope > .aui-message-action')].map(button=>button.getBoundingClientRect());
-    let before=Math.min(...buttons.map(button=>button.left))-bounds.width-4;
-    let after=Math.max(...buttons.map(button=>button.right))+4;
-    const latest=scroller?.querySelector('.scroll-latest:not(:disabled)')?.getBoundingClientRect();
-    if(latest&&latest.top<bounds.bottom&&latest.bottom>bounds.top){
-      if(before<latest.right&&before+bounds.width>latest.left)before=latest.left-bounds.width-4;
-      if(after<latest.right&&after+bounds.width>latest.left)after=latest.right+4;
-    }
-    const fitsAfter=after+bounds.width<=(viewport?.right??window.innerWidth);
-    const preferBefore=feedback.closest('.user-message')&&before>=(viewport?.left??0);
-    feedback.style.left=((!fitsAfter||preferBefore?before:after)-bar.getBoundingClientRect().left)+'px';
-  },[favoriteFeedback]);
-  useEffect(()=>{
-    if(!favoriteFeedback)return;
-    const timer=setTimeout(()=>setFavoriteFeedback(''),2400);
-    return ()=>clearTimeout(timer);
-  },[favoriteFeedback]);
+  useLayoutEffect(()=>{current.current=message.id;copying.current=false;setBusy(false);setNotice('');setMenu(false);focusAfterMenu.current=null;},[message.id]);
   useLayoutEffect(()=>{
     if(typeof ResizeObserver==='undefined')return;
     const row=rowRef.current, list=row?.closest('.messages');
@@ -145,7 +114,7 @@ export function MessageDetails({ message, runtime = false, children, afterBubble
   }
   const openOrigin=useContext(TaskMessageOriginContext);
   const sources = !!message.sources?.length && <MessageSources key={JSON.stringify([message.threadId,message.id])} sources={message.sources}/>;
-  const more=(hasBody||favorite)&&<><Menu.Root modal={false} open={!!menu} onOpenChange={setMenu}>
+  const more=(hasBody||favorite)&&<Menu.Root modal={false} open={!!menu} onOpenChange={setMenu}>
     <Menu.Trigger className="aui-message-action" aria-label="更多" title="更多">
       <Ellipsis aria-hidden/>{notice==='已复制'&&<Check className="message-copy-confirmed" aria-hidden/>}
     </Menu.Trigger>
@@ -158,20 +127,15 @@ export function MessageDetails({ message, runtime = false, children, afterBubble
         {hasBody&&<Menu.Item className="preview-more-item message-menu-item" disabled={busy} onClick={()=>void copy()}>
           <Copy size={18} aria-hidden/>复制消息
         </Menu.Item>}
-        {favorite&&<Menu.Item className="preview-more-item message-menu-item" disabled={favorite.disabled} onClick={async ()=>{
-          const id=message.id;
+        {favorite&&<Menu.Item className="preview-more-item message-menu-item" disabled={favorite.disabled} onClick={()=>{
           if(favorite.selected)focusAfterMenu.current=rowRef.current?.closest<HTMLElement>('.favorite-history')??null;
-          setFavoriteFeedback('');
-          if(await favorite.toggle()&&current.current===id)
-            setFavoriteFeedback(favorite.selected?'已取消收藏':'已收藏');
+          void favorite.toggle();
         }}>
           <Bookmark size={18} aria-hidden fill={favorite.selected?'currentColor':'none'}/>{favorite.label}
         </Menu.Item>}
       </Menu.Popup>
     </Menu.Positioner></Menu.Portal>
-  </Menu.Root>
-    {favoriteFeedback&&<span ref={favoriteFeedbackRef} className="message-favorite-feedback" role="status">{favoriteFeedback}</span>}
-  </>;
+  </Menu.Root>;
   function openContextMenu(event:MouseEvent<HTMLDivElement>){
     const bubble=event.currentTarget.firstElementChild;
     if(!more||!window.matchMedia(desktopActions).matches||
@@ -188,7 +152,7 @@ export function MessageDetails({ message, runtime = false, children, afterBubble
   const actions = runtime
     ? (more||openOrigin)&&<RuntimeMessageActions message={message} more={more} onNotice={setNotice} showTimestamp={!children}/>
     : more&&<MessageActions className="message-actions" aria-label="消息操作">{more}{!children&&<MessageTimestamp messageId={message.id}/>}</MessageActions>;
-  const feedback=notice&&<p className={'message-action-notice'+(notice==='已复制'?' sr-only':'')} role="status">{notice}</p>;
+  const feedback=notice&&notice!=='已复制'&&<p className="message-action-notice" role="status">{notice}</p>;
   return children||afterBubble
     ? <><div ref={rowRef} className="message-bubble-row" onContextMenu={openContextMenu}>{children}{afterBubble}{actions}{feedback}</div>{sources}</>
     : <>{sources}{actions}{feedback}</>;

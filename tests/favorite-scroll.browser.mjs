@@ -20,6 +20,7 @@ const shortProbe={...messages[0],id:'short-corner-probe',requestId:'request-shor
 const shortUserProbe={...shortProbe,id:'short-user-corner-probe',requestId:'request-short-user-corner',role:'user',text:'当前短消息。'};
 const probeIds=new Set([cornerProbe.id,shortProbe.id,shortUserProbe.id]);
 const probeSaved=new Set();
+let rejectFavorite=false;
 messages.at(-1).text+='\n\n![延迟收藏图片](/api/media/synthetic/late.svg)';
 messages[42].text+='\n\n![延迟历史图片](/api/media/synthetic/earlier.svg)';
 const mediaResponses=new Map();
@@ -36,6 +37,7 @@ const fixture=await composerFixture({
    body.ids.filter(id=>probeIds.has(id)).map(id=>[id,probeSaved.has(id)])));
   if(action==='set'){
    assert.ok(probeIds.has(body.messageId));
+   if(rejectFavorite)return json({error:'favorite_message_unavailable'},404);
    if(body.favorite)probeSaved.add(body.messageId);
    else probeSaved.delete(body.messageId);
    return json({favorite:body.favorite});
@@ -97,6 +99,13 @@ try{
   try{
    const previousImage=mediaResponses.get('late.svg');
    const previousEarlier=mediaResponses.get('earlier.svg');
+   await page.command('Page.addScriptToEvaluateOnNewDocument',{source:`
+    window.clipboardWrites=[];
+    Object.defineProperty(navigator,'clipboard',{value:{async writeText(text){
+     if(window.rejectCopy)throw Error('synthetic_clipboard_denied');
+     window.clipboardWrites.push(text);
+    }}});
+   `});
    await page.navigate();
    await page.until(`!!document.querySelector(${JSON.stringify(header)})`,7000);
    await wait(()=>!!document.querySelector('#message-corner-probe .message-actions [aria-label="更多"]'));
@@ -119,45 +128,55 @@ try{
     await page.command('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',text:'\r',windowsVirtualKeyCode:13});
     await page.command('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter'});
    };
-   const toggle=async(trigger=more)=>{
+   const selectAction=async(trigger,label)=>{
     if(coarse)await tap(await rect(trigger));
     else {
      await page.evaluate(`document.querySelector(${JSON.stringify(trigger)}).focus({preventScroll:true})`);
      await enter();
     }
-    await wait(()=>[...document.querySelectorAll('[role="menuitem"]')].some(item=>/收藏/.test(item.textContent)&&!item.hasAttribute('aria-disabled')));
-    const item=await page.evaluate(()=>{
-     const target=[...document.querySelectorAll('[role="menuitem"]')].find(item=>/收藏/.test(item.textContent));
+    const item=`[...document.querySelectorAll('[role="menuitem"]')].find(item=>item.textContent===${JSON.stringify(label)}&&!item.hasAttribute('aria-disabled'))`;
+    await page.until(`!!${item}`,7000);
+    const bounds=await page.evaluate(`(() => {
+     const target=${item};
      target.focus({preventScroll:true});
      return target.getBoundingClientRect().toJSON();
-    });
-    if(coarse)await tap(item);
+    })()`);
+    if(coarse)await tap(bounds);
     else await enter();
    };
-   const feedbackPosition=()=>page.evaluate(()=>{
-    const view=document.querySelector('.thread-viewport');
-    const thread=view.getBoundingClientRect(),row=document.querySelector('#message-corner-probe');
-    const feedback=row.querySelector('.message-favorite-feedback').getBoundingClientRect();
-    const more=row.querySelector('[aria-label="更多"]').getBoundingClientRect();
-    return {top:thread.top,bottom:thread.bottom,feedbackTop:feedback.top,feedbackBottom:feedback.bottom,moreBottom:more.bottom,
-     markBottom:row.querySelector('.message-favorite-status')?.getBoundingClientRect().bottom,
-     scrollTop:view.scrollTop,height:row.offsetHeight};
-   });
+   const assertNoSuccessNotice=async row=>{
+    const bar=await page.evaluate(`(() => {
+     const row=document.querySelector(${JSON.stringify(row)});
+     return {
+      notice:!!row.querySelector('.message-favorite-feedback,.message-action-notice'),
+      labels:[...row.querySelectorAll('.message-actions button')].map(button=>button.getAttribute('aria-label')),
+      titles:[...row.querySelectorAll('.message-actions button')].map(button=>button.title),
+     };
+    })()`);
+    assert.deepEqual(bar,{notice:false,labels:['引用','更多'],titles:['引用','更多']});
+   };
    if(coarse)await page.command('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:5});
    await alignActions();
+   const longRow='#message-corner-probe';
    const beforeToggle=await page.evaluate(()=>({
     scrollTop:document.querySelector('.thread-viewport').scrollTop,
     height:document.querySelector('#message-corner-probe').offsetHeight,
    }));
-   await toggle();
-   await wait(()=>document.querySelector('#message-corner-probe .message-favorite-feedback')?.textContent==='已收藏');
+   await selectAction(more,'收藏消息');
    await wait(()=>!!document.querySelector('#message-corner-probe .message-favorite-status'));
-   const saved=await feedbackPosition();
-   if(coarse)assert.ok(Math.abs(saved.moreBottom-saved.bottom)<=1,JSON.stringify(saved));
-   assert.ok(saved.markBottom<saved.top&&saved.feedbackTop>=saved.top&&saved.feedbackBottom<=saved.bottom,JSON.stringify(saved));
+   assert.ok(probeSaved.has(cornerProbe.id));
+   await assertNoSuccessNotice(longRow);
+   const saved=await page.evaluate(()=>{
+    const thread=document.querySelector('.thread-viewport'),row=document.querySelector('#message-corner-probe');
+    const viewport=thread.getBoundingClientRect(),mark=row.querySelector('.message-favorite-status').getBoundingClientRect();
+    return {scrollTop:thread.scrollTop,height:row.offsetHeight,markAboveViewport:mark.bottom<viewport.top,
+     moreBottomOffset:row.querySelector('[aria-label="更多"]').getBoundingClientRect().bottom-viewport.bottom};
+   });
+   assert.ok(saved.markAboveViewport,JSON.stringify(saved));
+   if(coarse)assert.ok(Math.abs(saved.moreBottomOffset)<=1,JSON.stringify(saved));
    assert.equal(saved.scrollTop,beforeToggle.scrollTop);
    assert.equal(saved.height,beforeToggle.height);
-   await page.screenshot(coarse?'favorite-feedback-bottom-'+width+'.png':'favorite-feedback-middle.png');
+   await page.screenshot('favorite-long-after-save-'+width+'.png');
    await page.evaluate(()=>{document.querySelector('.thread-viewport').scrollTop=0;});
    assert.ok(await page.evaluate(()=>{
     const row=document.querySelector('#message-corner-probe'),mark=row.querySelector('.message-favorite-status'),glyph=mark.firstElementChild.getBoundingClientRect();
@@ -168,12 +187,11 @@ try{
    }),'small passive mark fits above the long heading and preserves Quote');
    await page.screenshot('favorite-corner-'+width+'.png');
    await alignActions();
-   await toggle();
-   await wait(()=>document.querySelector('#message-corner-probe .message-favorite-feedback')?.textContent==='已取消收藏');
-   const removed=await feedbackPosition();
-   assert.ok(removed.feedbackTop>=removed.top&&removed.feedbackBottom<=removed.bottom,JSON.stringify(removed));
+   await selectAction(more,'取消收藏');
    await wait(()=>!document.querySelector('#message-corner-probe .message-favorite-status'));
-   checks.push({width,label:'fixed passive mark and confirmed menu feedback on a long message'});
+   assert.equal(probeSaved.has(cornerProbe.id),false);
+   await assertNoSuccessNotice(longRow);
+   checks.push({width,label:'long message bookmark toggles without success notices or layout shifts'});
    fixture.update({messages:[cornerProbe,shortProbe,shortUserProbe,{...messages[1],text:'后续长段落。\n\n'.repeat(25)}]});
    for(const probe of [shortProbe,shortUserProbe]){
     const shortRow='#message-'+probe.id;
@@ -188,28 +206,41 @@ try{
      })()`);
      await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(resolve)));
      const shortScroll=await page.evaluate(()=>document.querySelector('.thread-viewport').scrollTop);
-     for(const [saved,label] of [[true,'已收藏'],[false,'已取消收藏']]){
-      await toggle(shortMore);
-      await page.until(`document.querySelector(${JSON.stringify(shortRow+' .message-favorite-feedback')})?.textContent===${JSON.stringify(label)}`,7000);
+     for(const [saved,label] of [[true,'收藏消息'],[false,'取消收藏']]){
+      await selectAction(shortMore,label);
       await page.until(`!!document.querySelector(${JSON.stringify(shortRow+' .message-favorite-status')})===${saved}`,7000);
+      assert.equal(probeSaved.has(probe.id),saved);
+      await assertNoSuccessNotice(shortRow);
       const position=await page.evaluate(`(() => {
        const view=document.querySelector('.thread-viewport');
        const row=document.querySelector(${JSON.stringify(shortRow)});
-       const box=selector=>row.querySelector(selector).getBoundingClientRect().toJSON();
-       return {view:view.getBoundingClientRect().toJSON(),bubble:box('.assistant-message-bubble,.user-message-bubble'),feedback:box('.message-favorite-feedback'),
-        more:box('[aria-label="更多"]'),quote:box('[aria-label="引用"]'),
-        latest:view.querySelector('.scroll-latest:not(:disabled)')?.getBoundingClientRect().toJSON(),scrollTop:view.scrollTop};
+       const button=row.querySelector('[aria-label="更多"]');
+       return {viewEdge:view.getBoundingClientRect().${edge},buttonEdge:button.getBoundingClientRect().${edge},scrollTop:view.scrollTop};
       })()`);
-      const {view,bubble,feedback,more,quote,latest,scrollTop}=position;
-      const separate=other=>feedback.right<=other.left||feedback.left>=other.right||feedback.bottom<=other.top||feedback.top>=other.bottom;
-      assert.ok(Math.abs(more[edge]-view[edge])<=3,JSON.stringify(position));
-      assert.ok(feedback.top>=view.top&&feedback.bottom<=view.bottom&&feedback.left>=view.left&&feedback.right<=view.right&&[bubble,more,quote,latest].filter(Boolean).every(separate),JSON.stringify(position));
-      assert.equal(scrollTop,shortScroll);
+      assert.ok(Math.abs(position.buttonEdge-position.viewEdge)<=3,JSON.stringify(position));
+      assert.equal(position.scrollTop,shortScroll);
       await page.screenshot('favorite-short-'+probe.role+'-'+edge+'-'+width+'-'+(saved?'saved':'removed')+'.png');
      }
-     checks.push({width,label:probe.role+' short-message feedback stays visible and clear of content and controls at the '+edge+' edge'});
+     checks.push({width,label:probe.role+' bookmark toggles without a success notice or scroll movement at the '+edge+' edge'});
     }
+    await page.evaluate(`document.querySelector(${JSON.stringify(shortMore)}).scrollIntoView({block:'center'})`);
+    await page.evaluate('window.rejectCopy=true');
+    await selectAction(shortMore,'复制消息');
+    await page.until(`document.querySelector(${JSON.stringify(shortRow+' .message-action-notice')})?.textContent.includes('synthetic_clipboard_denied')`,7000);
+    assert.ok((await rect(shortRow+' .message-action-notice')).height>1);
+    await page.evaluate('window.rejectCopy=false');
+    await selectAction(shortMore,'复制消息');
+    await page.until(`!!document.querySelector(${JSON.stringify(shortRow+' .message-copy-confirmed')})`,7000);
+    assert.equal(await page.evaluate('window.clipboardWrites.at(-1)'),probe.text);
+    await assertNoSuccessNotice(shortRow);
+    checks.push({width,label:probe.role+' copies exact text with a check icon and visible failure feedback'});
    }
+   rejectFavorite=true;
+   await selectAction('#message-short-user-corner-probe [aria-label="更多"]','收藏消息');
+   await wait(()=>[...document.querySelectorAll('[role="status"]')].some(node=>node.textContent==='原消息已无法收藏。'&&node.getBoundingClientRect().height>1));
+   assert.equal(probeSaved.has(shortUserProbe.id),false);
+   rejectFavorite=false;
+   checks.push({width,label:'failed favorite is visible and leaves the message unsaved'});
    if(coarse)await page.command('Emulation.setTouchEmulationEnabled',{enabled:false});
 
 

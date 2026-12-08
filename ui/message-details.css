@@ -20,11 +20,6 @@
   position:absolute;inset-block-start:3px;inset-inline-end:6px;color:var(--muted);pointer-events:none
 }
 .message-favorite-status svg{display:block;width:8px;height:8px}
-.message-favorite-feedback{
-  position:absolute;z-index:1;inset-block-start:100%;inset-inline-end:0;padding:2px 6px;
-  border:1px solid var(--line);border-radius:6px;background:var(--surface);color:var(--ink);
-  font-size:12px;white-space:nowrap;pointer-events:none
-}
 .message-bubble-row .message-actions{margin-top:2px}
 .message-bubble-row .message-actions>.aui-message-action{width:44px;height:44px}
 
@@ -61,12 +56,7 @@
   }
   .message-bubble-row[data-single-line]>.message-actions{position:relative;inset-block-start:auto;align-self:center;flex-direction:row}
   .user-message>.message-bubble-row>.message-actions{grid-column:1;grid-row:1}
-  .message-favorite-feedback{
-    max-inline-size:100%;padding-inline:1px;font-size:11px;text-align:center;white-space:normal;overflow-wrap:anywhere
-  }
-  .message-favorite-feedback[data-above]{inset-block-start:auto;inset-block-end:100%}
-  .user-message .message-favorite-feedback{inset-inline-start:0;inset-inline-end:auto}
-  .message-bubble-row:is(:hover,:focus-within)>.message-actions,.message-bubble-row>.message-actions:has([aria-expanded="true"],.message-favorite-feedback),.message:focus-visible .message-bubble-row>.message-actions{opacity:1}
+  .message-bubble-row:is(:hover,:focus-within)>.message-actions,.message-bubble-row>.message-actions:has([aria-expanded="true"]),.message:focus-visible .message-bubble-row>.message-actions{opacity:1}
   .message-bubble-row>.message-actions>.aui-message-action{width:36px;height:36px}
   .message-bubble-row>.message-actions>.aui-message-action svg{width:18px;height:18px}
   .message-bubble-row>.message-actions>.aui-message-action:focus-visible{outline-offset:-2px}
@@ -74,7 +64,6 @@
 }
 @media(hover:none),(pointer:coarse),(any-pointer:coarse){
   .message .message-actions>.aui-message-action{width:44px;height:44px}
-  .message-favorite-feedback{inset-block:0;inset-inline-end:auto;inline-size:max-content;block-size:max-content;margin-block:auto}
 }
 
 .aui-message-action:has(>.message-copy-confirmed)>svg{grid-area:1/1}

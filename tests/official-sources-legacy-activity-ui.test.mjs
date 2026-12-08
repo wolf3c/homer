@@ -32,27 +32,17 @@ test('legacy tool metadata no longer adds a disclosure or hides message actions'
  assert.equal(slot(d,'run-activity'),undefined);assert.equal(d.all().filter(n=>n.attrs['data-tool-id']).length,0);assert.doesNotMatch(d.container.textContent,/同名检查|调用中|调用失败/);
 }));
 
-// Real message runtime and MessageDetails; synthetic DOM, no native clipboard/layout.
-test('runtime text messages expose Copy and Quote while preserving copy feedback',async()=>withDom(async d=>{
- const text='**literal source**',original={...message,id:'copy-message',text},writes=[];
- const previous=Object.getOwnPropertyDescriptor(globalThis,'navigator');
- let fail=false;
- Object.defineProperty(globalThis,'navigator',{configurable:true,value:{clipboard:{writeText:async value=>{if(fail)throw Error('synthetic_clipboard_denied');writes.push(value);}}}});
- try{
+// The real menu and clipboard interactions are covered by favorite-scroll.browser.mjs.
+test('runtime text messages expose Quote and the More menu',async()=>withDom(async d=>{
+ const text='**literal source**',original={...message,id:'copy-message',text};
  function Harness(){
   const runtime=useExternalStoreRuntime({messages:[{id:original.id,role:'assistant',content:[{type:'text',text}]}],convertMessage:value=>value,onNew:async()=>{}});
   return h(AssistantRuntimeProvider,{runtime},h(ThreadPrimitive.Messages,{components:{AssistantMessage:()=>h(MessageDetails,{message:original,runtime:true})}}));
  }
  await d.render(h(Harness));
  const bar=slot(d,'message-actions');assert.ok(bar);
- assert.deepEqual(bar.childNodes.filter(n=>n.tagName==='BUTTON').map(n=>n.attrs['aria-label']),['复制','引用']);
- const copy=()=>slot(d,'message-actions').childNodes.find(n=>n.tagName==='BUTTON');
- assert.equal(copy().attrs['aria-busy'],'false');
- await d.click(copy());assert.deepEqual(writes,[text]);
- const notice=()=>d.find(n=>n.attrs.role==='status');
- assert.equal(notice().textContent,'已复制');assert.match(notice().attrs.class,/sr-only/);
- fail=true;await d.click(copy());
- assert.match(notice().textContent,/复制失败：synthetic_clipboard_denied/);assert.doesNotMatch(notice().attrs.class,/sr-only/);
- assert.equal(copy().attrs['aria-busy'],'false');assert.deepEqual(writes,[text]);
- }finally{if(previous)Object.defineProperty(globalThis,'navigator',previous);else delete globalThis.navigator;}
+ const buttons=bar.childNodes.filter(n=>n.tagName==='BUTTON');
+ assert.deepEqual(buttons.map(n=>n.attrs['aria-label']),['引用','更多']);
+ assert.equal(buttons[1].attrs['aria-haspopup'],'menu');
+ assert.equal(d.find(n=>n.attrs.role==='status'),undefined);
 }));

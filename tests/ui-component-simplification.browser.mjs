@@ -47,7 +47,8 @@ try{
    await wait(()=>document.querySelector('#message-fixture-17 .message-action-notice')?.textContent.includes('复制失败'));
    assert.equal(await page.evaluate(()=>window.__copies.length),1);
    await page.evaluate(()=>window.__copyMode='success');await press(page,'#message-fixture-17 [aria-label="更多"]');await press(page,'[role="menuitem"]');
-   await wait(()=>document.querySelector('#message-fixture-17 .message-action-notice')?.textContent==='已复制');
+   await wait(()=>!!document.querySelector('#message-fixture-17 .message-copy-confirmed'));
+   await check('copy success displays only the check icon',()=>!document.querySelector('#message-fixture-17 .message-action-notice'));
    assert.equal(await page.evaluate(()=>window.__copies.length),2);
    assert.equal(await page.evaluate(()=>window.__copies[1].text),('已整理这份合成材料。先核对目标，再逐项检查细节。\n\n这是隔离浏览器检查使用的示例内容。').repeat(2));
    checks.push({width,label:'clipboard success, failure, pending guard and exact body',passed:true});
