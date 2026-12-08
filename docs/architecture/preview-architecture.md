@@ -216,11 +216,24 @@ event.preventDefault();
 
 macOS 隔离 Electron 45.0.0 的真实事件已验证严格帧条件可同时满足，原件和模拟本地、附件 iframe 形态的合成 PDF 恢复显示，普通跨源子帧仍被拦截，退出码为 0，`watchdog:false`。随后在 macOS 隔离 Electron 45.0.0 上接入产品回调、Canvas、宿主读盘及指定版本媒体路由。旧回调的首屏捕获复现黑屏。修复后，从本地消息链接和固定附件卡打开两页合成 PDF，均可看到首屏和滚动后的第二页，读取结果的 SHA-256 与输入相符。核对本地隐藏工具栏及默认应用交接的原件路径，系统调用由测试替身记录。固定附件下载与输入字节一致。Electron 正常退出，`watchdog:false`。现有本地 HTML 和网页专项冒烟均通过。定向桌面壳测试覆盖帧读取异常和既有导航边界，全部壳测试在当前环境通过 474 项，另 4 项运行时锁接管用例同样在基线失败。macOS、Windows 候选安装包、实际系统应用打开，以及与统一读取合入后的组合验证仍待完成。
 
-## PDF 预览的键盘收起入口
+## PDF 预览底部入口简化方案
 
-PDF 阅读区底部的提示和「收起预览」只在按钮获得焦点时浮在阅读区内。按钮排在内置阅读器之后，离开焦点即隐藏。平时 PDF 使用完整的阅读区，鼠标可直接操作 PDF，也可使用顶部收起按钮。底部按钮沿用现有收起和焦点恢复逻辑。旧网页 iframe 继续使用原有底部入口。 [阅读器](../../ui/canvas-panel.tsx) · [样式](../../ui/canvas-panel.css)
+**已接入源码候选。** 移除 PDF 阅读区底部的提示和「收起预览」按钮，结束为 PDF iframe 单独提供键盘退出入口的需求。本机 PDF 和固定附件都沿用 Preview 顶部已有的「收起预览」，也可用标签自身的关闭按钮关闭该文件。收起面板与关闭标签继续走各自的现有操作。提交 `1b35f435` 曾验证过底部按钮的聚焦显示与退出行为，该结果是现状记录。
 
-隔离 macOS Electron 45.0.0 用本地消息链接和固定附件打开合成 PDF，在 1280、390、320 CSS px 共六组验证 Tab 进入和离开阅读器、Shift+Tab 返回、回车或空格收起，以及焦点回原入口。聚焦前后 PDF 尺寸一致，窄屏按钮完整可见。Electron 退出码为 0，`watchdog:false`。验证使用现有 Electron Preview 专项夹具。安装版、Windows 和配对真机待验。 [Electron 专项](../../tests/browser-preview.electron.test.mjs)
+### 最小修改
+
+1. **组件。** 删除 `CanvasReader` 的 `pdfFrame`，把共用页脚条件改为 `webSource && …`。页脚直接使用 `canvas-frame-exit`，带上旧网页的原文案和现有按钮回调，即 `onClick={onClose}`。PDF 分支继续直接渲染现有 iframe，本机原件沿用 `#toolbar=0`。保留 Blob 读取、固定附件读取和现有 Electron PDF 子帧准入。直接修改对应片段，整笔回退 `1b35f435` 会恢复更早的 PDF 常驻页脚。 [组件](../../ui/canvas-panel.tsx) · [Electron 主窗口](../../packaging/electron/main.mjs)
+2. **样式。** 删除 `canvas-pdf-exit` 的四条规则。旧网页 iframe 仍使用 `canvas-frame-exit`、现有共享按钮规则和普通提示样式。原生网页、HTML、其他文件以及预览区布局继续走各自现有分支。 [样式](../../ui/canvas-panel.css)
+3. **专项测试。** 删除专测该功能的 `pdf-focus` 用例、模式分支、专用环境变量分支和合成 PDF 夹具。保留「更多」专项内原有的本机 PDF 用例，以及 Electron 壳的内置 PDF 子帧导航契约。沿用已登记的 Electron 专项，无需增设入口。验收后把本节与架构索引更新为实际状态。 [Electron 专项](../../tests/browser-preview.electron.test.mjs) · [壳测试](../../tests/electron-shell.test.mjs) · [专项登记](../../scripts/test.mjs)
+
+### 关闭路径与验收
+
+顶部按钮继续是普通按钮，通过 `closeCanvas` 收起面板并保留 PDF 标签。标签关闭继续由 `onCloseArtifact` 处理。保留 Dialog 的现有焦点恢复，返回仍可用的发起控件，并沿用原有回退条件。焦点进入 PDF iframe 后，按键顺序和 Escape 的处理取决于内置阅读器与平台。删除底部 Tab 停靠点是预期变化。实现只需删除现有分支和样式，PDF iframe 的焦点属性、Homer 按键处理和通用关闭逻辑沿用现状。 [顶部按钮和焦点恢复](../../ui/canvas-panel.tsx) · [收起面板和关闭标签](../../ui/homer-app.tsx)
+
+- **PDF 正常阅读及收起。** 使用现有隔离 macOS Electron 夹具，在宽窗和窄窗（1280、390 CSS px）分别从本机链接和固定附件打开带醒目标记的合成 PDF，共四组。用截图核对正文标记真实绘制和阅读区底部布局，用 DOM 确认整个面板只有顶部一个「收起预览」按钮。点击顶部收起，检查焦点回到原入口。从对话顶栏重新打开 Preview，核对原 PDF 标签仍选中，再以该文件的标签关闭按钮关闭，确认该标签已移除。记录截图、Electron 退出码和 watchdog 状态。 [专项运行说明](../testing.md#内置浏览器正式源码2026-11-17)
+- **共享入口回归。** 跑 `preview-header-fallback.browser.mjs`，核对受控旧网页 iframe 的底部按钮仍能收起并把焦点还给原入口。跑现有 PDF 壳导航定向用例并做 UI 类型检查，核对本机 PDF 在「更多」专项里仍能通过原路径交给默认应用。 [旧网页专项](../../tests/preview-header-fallback.browser.mjs) · [Electron 专项](../../tests/browser-preview.electron.test.mjs)
+
+隔离 macOS Electron 45.0.0 四组实测通过，截图像素确认正文已绘制，顶部收起、焦点返回、重开和标签关闭均符合上述流程。Chrome 旧网页页脚三宽度回归、Electron「更多」及 PDF 壳导航定向用例通过。Electron 和 Chrome 均退出 0，`watchdog:false`。安装版、Windows 和配对真机待验。
 
 ## 本地文件统一使用当前原件
 

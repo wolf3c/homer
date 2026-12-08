@@ -42,10 +42,6 @@
 .canvas-panel iframe{color-scheme:light dark;flex:1;flex-shrink:0;min-height:360px;width:100%;border:1px solid var(--line);background:var(--surface)}
 .canvas-panel pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px;line-height:1.6}
 .canvas-frame-exit{flex-shrink:0}
-.canvas-pdf-exit{position:absolute;inset:auto 1rem 1rem;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px;border:1px solid var(--line);border-radius:8px;background:var(--surface)}
-.canvas-pdf-exit:not(:focus-within){opacity:0;pointer-events:none}
-.canvas-pdf-exit .canvas-note{margin:0}
-.canvas-pdf-exit button{flex:none}
 .preview-selection-positioner{z-index:1}
 .preview-selection-positioner[data-anchor-hidden]{visibility:hidden;pointer-events:none}
 .canvas-note{font-size:13px;color:var(--muted);line-height:1.5}
