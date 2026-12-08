@@ -22,6 +22,7 @@ test('desktop Preview opens explicit document links and preserves foreground own
 test('native HTML modal annotation preserves its draft and uses the real Composer', {timeout:60000},()=>runPreview('modal'));
 test('real Preview UI, service provenance, Worker MCP and native page content close the synthetic loop', {timeout:120000},()=>runPreview());
 test('desktop Preview locates linked source lines in Markdown and plain text', {timeout:60000},()=>runPreview('lines'));
+test('desktop PDF exits the built-in reader by Tab and restores focus', {timeout:60000},()=>runPreview('pdf-focus'));
 test('desktop Preview more actions follow the current document and real native viewport', {timeout:120000},()=>runPreview('more'));
 test('native Preview AI lock preserves real page input and handoff', {timeout:60000},()=>runPreview('lock'));
 test('native Preview yields to overlapping popups and full-window modals',{timeout:60000},()=>runPreview('overlays'));
@@ -32,6 +33,7 @@ async function choosePreviewAction(host,name){
 }
 async function runPreview(mode='.'){
  const linksOnly=mode==='links',modalOnly=mode==='modal',linesOnly=mode==='lines',moreOnly=mode==='more',lockOnly=mode==='lock';
+ const pdfFocusOnly=mode==='pdf-focus';
  const scratch=await mkdtemp('/private/tmp/homer-preview-product-'),out=resolve(evidence,mode);await mkdir(out,{recursive:true});
  const openFilesDirectory=join(scratch,'exports'),oldExport=join(openFilesDirectory,'snapshot-staled');
  if(moreOnly){await mkdir(oldExport,{recursive:true});await writeFile(join(oldExport,'Preview.md'),'external edits');await utimes(oldExport,1,1);}
@@ -151,7 +153,7 @@ async function runPreview(mode='.'){
   }
   const desktopAccessToken='a'.repeat(64);
   web=await createWebServer({bridge:homerWebBridge(f.app),port:0,uiDirectory:resolve(ui),desktopAccessToken});
-  const env={...process.env,TEST_ORIGIN:web.url,TEST_ACCESS:desktopAccessToken};delete env.ELECTRON_RUN_AS_NODE;
+  const env={...process.env,TEST_ORIGIN:web.url,TEST_ACCESS:desktopAccessToken,...(pdfFocusOnly?{HOME:scratch,TMPDIR:scratch}:{})};delete env.ELECTRON_RUN_AS_NODE;
   electron=await _electron.launch({executablePath:require('electron'),args:[join(scratch,'main.cjs')],env,timeout:30000});
   watchdog=setTimeout(()=>electron.process()?.kill('SIGKILL'),110000);
   const host=await electron.firstWindow();host.on('pageerror',e=>errors.push(e.message));
@@ -160,6 +162,81 @@ async function runPreview(mode='.'){
   const waitPage=async target=>{let p;await until(()=>!!(p=electron.context().pages().find(p=>p.url()===target)));return p;};
   async function annotationMode(active){const button=host.getByRole('button',{name:'批注',exact:true});await button.click();await host.waitForFunction(active=>document.querySelector('.preview-annotation-button')?.getAttribute('aria-pressed')===String(active),active);await host.waitForFunction(()=>document.querySelector('.preview-annotation-button')?.getAttribute('aria-busy')==='false');}
   async function hoverMatch(target,selector){await target.locator(selector).hover();await target.waitForFunction(selector=>{const h=document.querySelector('[data-homer-annotation]')?.shadowRoot?.querySelector('.annotation-hover-outline'),e=document.querySelector(selector);if(!h||!e)return false;const a=h.getBoundingClientRect(),b=e.getBoundingClientRect();return Math.abs(a.x-b.x)<1&&Math.abs(a.y-b.y)<1&&Math.abs(a.width-b.width)<1&&Math.abs(a.height-b.height)<1;},selector);}
+  if(pdfFocusOnly){
+   const threadId=f.app.store.meta('mainThread');
+   const pageContent='0.16 0.44 0.62 rg 24 240 360 50 re f';
+   let pdf='%PDF-1.4\n';
+   const offsets=[
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 408 320] /Resources << >> /Contents 4 0 R >>',
+    `<< /Length ${pageContent.length} >>\nstream\n${pageContent}\nendstream`,
+   ].map((body,index)=>{
+    const offset=pdf.length;
+    pdf+=`${index+1} 0 obj\n${body}\nendobj\n`;
+    return String(offset).padStart(10,'0')+' 00000 n \n';
+   });
+   const xref=pdf.length;
+   pdf+=`xref\n0 5\n0000000000 65535 f \n${offsets.join('')}trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+   const original=join(scratch,'local-focus.pdf');
+   await writeFile(original,pdf);
+   f.app.history.record('pdf-focus-original',threadId,`[打开本地 PDF](${pathToFileURL(original).href})`);
+   commitSyntheticMessage(f.app,threadId,'PDF 固定附件',[{filename:'fixed-focus.pdf',mime:'application/pdf',content:pdf}]);
+   const panel=host.locator('#canvas-panel'),frame=panel.locator('iframe[title="PDF 成果"]');
+   const footer=panel.locator('.canvas-frame-exit');
+   const exitButton=footer.getByRole('button',{name:'收起预览',exact:true});
+   const frameFocused=()=>frame.evaluate(node=>document.activeElement===node);
+   for(const [width,height] of [[1280,800],[390,640],[320,500]]){
+    await electron.evaluate((_,size)=>testWindow.setContentSize(...size),[width,height]);
+    await host.waitForFunction(width=>innerWidth===width,width);
+    for(const [source,opener] of [
+     ['local',host.getByRole('link',{name:'打开本地 PDF',exact:true})],
+     ['fixed',host.getByRole('button',{name:'预览 fixed-focus.pdf',exact:true})],
+    ]){
+     await opener.focus();
+     await host.keyboard.press('Enter');
+     await frame.waitFor();
+     const more=panel.getByRole('button',{name:'更多',exact:true});
+     await more.focus();
+     assert.deepEqual(await footer.evaluate(node=>{const css=getComputedStyle(node);return [css.position,css.opacity,css.pointerEvents];}),
+      ['absolute','0','none'],'the idle exit neither reserves space nor intercepts PDF input');
+     await until(()=>electron.evaluate(()=>testWindow.webContents.mainFrame.framesInSubtree.some(frame=>
+      frame.parent?.url==='chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/index.html'&&
+      (frame.url.startsWith('blob:')||frame.url.startsWith('chrome-extension://')),
+     )));
+     const frameBounds=await frame.boundingBox();
+     if(source==='local')await host.screenshot({path:join(out,`idle-${width}.png`)});
+     for(let i=0;i<10&&!await frameFocused();i++)await host.keyboard.press('Tab');
+     assert.equal(await frameFocused(),true,`Tab enters the built-in PDF reader at ${width}px from ${source}`);
+     for(let i=0;i<25&&!await exitButton.evaluate(node=>document.activeElement===node);i++)await host.keyboard.press('Tab');
+     assert.equal(await exitButton.evaluate(node=>document.activeElement===node),true,'Tab leaves the reader at the collapse button');
+     assert.equal(await footer.evaluate(node=>getComputedStyle(node).opacity),'1');
+     assert.deepEqual(await frame.boundingBox(),frameBounds,'keyboard focus does not resize the PDF');
+     assert.equal(await footer.evaluate(node=>{
+      const bounds=node.getBoundingClientRect(),button=node.querySelector('button');
+      const target=button.getBoundingClientRect();
+      return bounds.left>=0&&bounds.right<=innerWidth&&bounds.top>=0&&bounds.bottom<=innerHeight&&
+       button===document.elementFromPoint(target.x+target.width/2,target.y+target.height/2);
+     }),true,'the focused exit fits and is interactive');
+     if(source==='local')await host.screenshot({path:join(out,`focused-${width}.png`)});
+     await host.keyboard.press('Shift+Tab');
+     assert.equal(await frameFocused(),true,'Shift+Tab returns into the reader');
+     assert.equal(await footer.evaluate(node=>getComputedStyle(node).opacity),'0');
+     await host.keyboard.press('Tab');
+     assert.equal(await exitButton.evaluate(node=>document.activeElement===node),true);
+     await host.keyboard.press(source==='local'?'Enter':'Space');
+     await panel.waitFor({state:'hidden'});
+     await until(()=>opener.evaluate(node=>document.activeElement===node));
+     record(`PDF keyboard exit at ${width}px from ${source}`);
+    }
+   }
+   await electron.close();const exit=await electronExit;
+   clearTimeout(watchdog);electronClosed=true;
+   assert.deepEqual(exit,{code:0,signal:null});
+   assert.deepEqual(errors,[]);
+   await writeFile(join(out,'pdf-focus-report.json'),JSON.stringify({checks,errors,exit,watchdog:false},null,2));
+   return;
+  }
   if(mode==='overlays'){
    f.app.history.record('overlay-fixture',f.app.store.meta('mainThread'),`[打开浮层验收网页](${url}/overlays)`);
    await host.getByRole('link',{name:'打开浮层验收网页'}).click();

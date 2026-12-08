@@ -697,7 +697,7 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
     reader.scrollTop+=offset-reader.clientHeight/4;
   },[file,sourceRange,showSource,sourceView]);
   const rawText=file&&<SourceCodePreview name={file.name} code={file.text} size={file.blob.size} range={sourceRange}/>;
-  const hasFrame=!!webSource||file?.mime==='application/pdf';
+  const pdfFrame=!webSource&&file?.mime==='application/pdf';
   const imagePreview=!!file&&file.mime.startsWith('image/');
   const isImage=!!file&&editableImage(file.mime);
   const nativeHtml=isHtml&&!showSource&&window.homerBrowserPreview&&source;
@@ -935,6 +935,9 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
         }:undefined} onDone={(handoff,removedLast)=>{if(!removedLast)(onImageDone??onClose)(handoff);}} onLoadError={onImageError}/>:<PreviewImageViewport key={file.url} actions={imageActions}><ImageRoot className="canvas-image-root"><ImagePreview draggable={false} onStatusChange={status=>{if(status==='error')onImageError();}} src={file.url} alt={local?file.name:artifact?.title??'成果图片'}/></ImageRoot></PreviewImageViewport>:
       file.mime==='application/pdf'?<iframe title="PDF 成果" src={file.url+(localFile?'#toolbar=0':'')}/>:null}
     </>:<p className="canvas-note">从对话中选择网页或成果进行预览。</p>}
-    {hasFrame&&<div className="canvas-frame-exit"><p className="canvas-note">预览内部的快捷键由网页处理，可用 Tab 移到“收起预览”按钮。</p><button type="button" onClick={onClose}>收起预览</button></div>}
+    {(webSource||pdfFrame)&&<div className={pdfFrame?'canvas-frame-exit canvas-pdf-exit':'canvas-frame-exit'}>
+      <p className="canvas-note">{pdfFrame?'按回车键或空格键收起预览。':'预览内部的快捷键由网页处理，可用 Tab 移到“收起预览”按钮。'}</p>
+      <button type="button" onClick={onClose}>收起预览</button>
+    </div>}
     </CanvasSplitBody></CanvasSplitDocument>;
 }

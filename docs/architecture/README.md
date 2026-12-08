@@ -1,5 +1,7 @@
 # Homer 核心架构
 
+2026-12-08 [PDF 预览的键盘收起入口](preview-architecture.md#pdf-预览的键盘收起入口)仅在底部按钮聚焦时显示。隔离 macOS Electron 验证了三种宽度、本地消息链接与固定附件的键盘进出和焦点恢复。安装版与其他平台待验。
+
 2026-12-07 [从本机预览加入对话批注](preview-architecture.md#从本机预览加入对话批注)已接入隔离源码候选。首次保存复用普通本机附件草稿，发送前更新文件仍保留摘录和备注。历史读取当前文件，仅在版本和位置均匹配时显示高亮。安装版与配对真机待验。
 
 2026-12-06 [Office 文件预览与批注](preview-architecture.md#office-文件预览与批注)已接入 DOCX、XLSX、PPTX。隔离 Electron 已通过真实 Composer 保存、发送和历史定位，覆盖 Word 段内换行和跨段、Excel 合并格及 PPT 形状和表格。iOS 18.1 模拟器已通过内联阅读资源和许可读回。配对真机、Intel Mac 和 Windows 安装版待验。
