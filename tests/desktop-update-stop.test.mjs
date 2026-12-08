@@ -10,7 +10,7 @@ import vm from 'node:vm';
 
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 async function fixture({missingThread=false}={}){
- const events=[],sent=[],pending=[],children=[],locks=[];
+ const events=[],sent=[],pending=[],children=[],locks=[],faults=[];
  const input=new PassThrough(),output=new Writable({write(_b,_e,done){done();}}),proc=new EventEmitter();
  Object.assign(proc,{env:{},argv:[],execPath:process.execPath});
  let stop,account,power;
@@ -18,7 +18,7 @@ async function fixture({missingThread=false}={}){
   pending(){return pending;} rejected(){return [];} bindContract(){} bindThread(thread){this.thread=thread;} close(){locks.push('journal-closed');}
  }
  const modules={
-  'node:child_process':{fork(){const child=new EventEmitter();child.connected=true;child.send=value=>sent.push(value);children.push(child);return child;}},
+  'node:child_process':{fork(){const child=new EventEmitter();child.connected=true;child.pid=421;child.send=value=>sent.push(value);children.push(child);return child;}},
   'node:fs':{existsSync:()=>false,readFileSync(){throw Error('unexpected_source_read');},mkdirSync(){},rmSync(){throw Error('unexpected_cleanup');}},
   './dev-ingress.mjs':{IngressJournal:Journal},
   './state-refresh-timings.mjs':{StateRefreshTimings:class{}},
@@ -28,6 +28,7 @@ async function fixture({missingThread=false}={}){
  const dynamic={
   'file:///fixture/dist/desktop-management.js':{desktopManagementAllowed:()=>false},
   'file:///fixture/dist/processes.js':{acquireLock:()=>()=>locks.push('gateway-released')},
+  'file:///fixture/dist/desktop-fault-log.js':{writeDesktopFault:(runtime,file,record)=>faults.push({runtime,file,record}),safeDesktopFatalCode:()=>'other'},
  };
  const deadlines=[];
  const context=vm.createContext({process:proc,console,Buffer,setTimeout:(fn,ms)=>{
@@ -41,7 +42,7 @@ async function fixture({missingThread=false}={}){
  const done=entry.namespace.runDev({root:'/fixture',input,output,fixedBuild:build,desktop:{bindAccount:fn=>{account=fn;},bindPower:fn=>{power=fn;},bindUpdateStop:fn=>{stop=fn;},onEvent:event=>events.push(event)}});
  await tick();assert.equal(children.length,1);
  const child=children[0];child.emit('message',{kind:'ready',thread:build.thread});await tick();
- return {done,events,sent,pending,children,locks,stop,account,power,input,child,deadlines,cleanup:async()=>{input.write('/quit\n');child.emit('exit',0,null);await done;input.destroy();}};
+ return {done,events,sent,pending,children,locks,stop,account,power,input,child,deadlines,faults,cleanup:async()=>{input.write('/quit\n');child.emit('exit',0,null);await done;input.destroy();}};
 }
 if(!vm.SourceTextModule){
  test('desktop update stop contracts run with VM modules',()=>{
@@ -50,6 +51,27 @@ if(!vm.SourceTextModule){
   assert.match(output,/# tests [1-9]\d*/);
  });
 }else{
+ for(const [gatewayStop,hostStopSignal,exitSignal] of [[false,'SIGTERM',null],[false,null,'SIGKILL'],[true,null,null]])
+  test(`desktop records shutdown intent and signals separately (${gatewayStop}, ${hostStopSignal??exitSignal})`,async()=>{
+   const f=await fixture();try{
+    if(gatewayStop){f.input.write('/quit\n');await tick();}
+    if(!exitSignal)f.child.emit('message',{kind:'desktop_stopped',confirmed:true,signal:hostStopSignal});
+    f.child.emit('exit',exitSignal?null:0,exitSignal);await f.done;
+    assert.equal(f.faults.length,1);
+    const [{runtime,file,record}]=f.faults;
+    assert.equal(runtime,'/fixture/runtime');
+    assert.equal(file,'host-exit');
+    assert.equal(record.pid,421);
+    assert.equal(record.version,'0.1.0');
+    assert.equal(record.phase,gatewayStop?'stopping':'running');
+    assert.equal(record.gatewayStopRequested,gatewayStop);
+    assert.equal(record.hostCleanupConfirmed,exitSignal?null:true);
+    assert.equal(record.hostStopSignal,hostStopSignal);
+    assert.equal(record.signal,exitSignal);
+    assert.equal(record.exitCode,exitSignal?null:0);
+    assert.ok(record.startedAt<=record.at);
+   }finally{await f.cleanup();}
+  });
  test('desktop forwards channel management to the host and returns its receipt',async()=>{
   const f=await fixture();
   try{

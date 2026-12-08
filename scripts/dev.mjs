@@ -23,7 +23,7 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
   let building = false, lastHash, changedAt = 0, rejectedHash, checking = false;
   let expectedThread, handoffThread, timer, readyTimer, initial = true, upgradeProbe = false;
   let buildController;
-  let refreshTimings;
+  let refreshTimings, desktopFaultLog;
   let web, cachedHistoryState, webHistoryProtocol=0, finishing = false, desktopStoppedConfirmed=false,desktopChatError,desktopHostStarted=false,desktopStartupError;
   let review, approvedSourceHash, acceptedSnapshot, pendingUi, drainingReads=false, updateStopId, updateStopWork=false, updateStopped=false;
   let recoveryCode;
@@ -290,6 +290,8 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
     }
     phase = rollback ? "rollback" : "starting";web?.reset();
     handoffThread = undefined;
+    const startedAt = Date.now();
+    let hostCleanupConfirmed = null, hostStopSignal = null, fatalCode;
     const own = fork(join(build.directory, "dist/dev-host.js"), [], {
       cwd: desktop?build.config.appData:root, execPath: process.execPath, execArgv: ["--disable-warning=ExperimentalWarning"], stdio: ["ignore", "ignore", "ignore", "ipc"],
     });
@@ -310,6 +312,12 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
     });
     own.on("exit", (code, exitSignal) => {
       if(own!==child)return;
+      desktopFaultLog?.writeDesktopFault(build.config.runtime, 'host-exit', {
+        at: Date.now(), version: build.version, pid: own.pid ?? null, startedAt, phase,
+        session: refreshTimings?.session, exitCode: code, signal: exitSignal,
+        gatewayStopRequested: stopped || (phase === 'preparing' && !!updateStopId),
+        hostCleanupConfirmed, hostStopSignal, fatalCode,
+      });
       clearTimeout(readyTimer); child = undefined;
       desktop?.onEvent?.({kind:'native-account-disconnected'});
       void exited(code, exitSignal);
@@ -319,7 +327,11 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
       if(own!==child)return;
       if(desktop&&m.kind==='desktop_notification'){desktop.onEvent?.(m);return;}
       if(desktop&&(m.kind==='power_state'||m.kind==='power_acquire')){desktop.onEvent?.({kind:m.kind,...(m.kind==='power_acquire'?{id:m.id}:{}),facts:m.facts});return;}
-      if(desktop&&m.kind==='desktop_stopped'){desktopStoppedConfirmed=m.confirmed===true;return;}
+      if(desktop&&m.kind==='desktop_stopped'){
+        desktopStoppedConfirmed=hostCleanupConfirmed=m.confirmed===true;
+        hostStopSignal=m.signal==='SIGINT'||m.signal==='SIGTERM'?m.signal:null;
+        return;
+      }
       if(desktop&&m.kind==='management_ready'){
         if(m.stateInvalidationProtocol!==1)throw Error('state_invalidation_protocol_required');
         webHistoryProtocol=m.webHistoryProtocol??0;
@@ -350,7 +362,11 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
       }
       else if (m.kind === 'browser_request') { desktop?.onEvent?.(m); }
       else if (m.kind === "settled") { inFlight.delete(m.id); flush(); }
-      else if (m.kind === "fatal") { if(desktop&&initial)desktopStartupError=m.code;await notice(`开发服务启动／运行失败：${m.code}；未自动重放请求。`); }
+      else if (m.kind === "fatal") {
+        fatalCode=desktopFaultLog?.safeDesktopFatalCode(m.code);
+        if(desktop&&initial)desktopStartupError=m.code;
+        await notice(`开发服务启动／运行失败：${m.code}；未自动重放请求。`);
+      }
       else if (m.kind === "ready") {
         desktopChatError=undefined;
         webHistoryProtocol=m.webHistoryProtocol??0;
@@ -506,6 +522,7 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
       uiCurrent = fixedBuild;
       uiBuilds.set(fixedBuild.uiHash, fixedBuild);
       await notice("Homer 桌面运行时：保留原业务版本与消息队列；/quit 正常退出，不自动换版。");
+      if(desktop)desktopFaultLog=await import(pathToFileURL(join(fixedBuild.directory,"dist/desktop-fault-log.js")).href).catch(()=>undefined);
       launch(fixedBuild);
     } catch (error) { desktopStartupError=error.message;process.exitCode = 1; await notice(error.message); finish(); }
   } else {

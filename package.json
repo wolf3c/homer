@@ -64,6 +64,7 @@
   "dependencies": {
     "@silurus/ooxml": "0.91.1",
     "croner": "11.0.0",
+    "electron-log": "5.4.4",
     "mdast-util-from-markdown": "2.1.0",
     "mdast-util-gfm": "3.1.0",
     "mdast-util-math": "3.0.0",

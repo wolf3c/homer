@@ -39,6 +39,7 @@ test('desktop private IPC reuses native state/login/cancel and exposes no web ac
   if(name==='./dingtalk-channel.js')return {dingtalkChannel:()=>undefined};
   if(name==='./desktop-channels.js')return {DesktopChannels};
   if(name==='./media-decode.js')return {configureDesktopImageDecoder(){}};
+  if(name==='./desktop-fault-log.js')throw Error('synthetic_diagnostics_unavailable');
   if(name==='./first-launch.js')return {syncDesktopBundledSkills(home,report){
    assert.equal(home,'/synthetic/codex');
    startup.push('skills-synced');
@@ -61,7 +62,10 @@ test('desktop private IPC reuses native state/login/cancel and exposes no web ac
  const count=calls.length;
  assert.equal((await request('logout')).error,'desktop_account_forbidden');
  assert.ok((await request('capabilities.manage','web')).error);assert.equal(calls.length,count);
- await receive({kind:'stop'});assert.equal((await request('state')).error,'desktop_account_forbidden');
+ process.emit('SIGTERM');
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.deepEqual(sent.findLast(value=>value.kind==='desktop_stopped'),{kind:'desktop_stopped',confirmed:true,signal:'SIGTERM'});
+ assert.equal((await request('state')).error,'desktop_account_forbidden');
 });
 
 test('live model private IPC writes the real desktop profile separately from adopted appData and preserves it on failure',async()=>{
@@ -79,6 +83,7 @@ test('live model private IPC writes the real desktop profile separately from ado
   if(name==='./telegram-channel.js')return{telegramChannel:()=>undefined};if(name==='./wechat-channel.js')return{wechatChannel:()=>undefined};if(name==='./dingtalk-channel.js')return{dingtalkChannel:()=>undefined};
   if(name==='./desktop-channels.js')return {DesktopChannels};
   if(name==='./media-decode.js')return{configureDesktopImageDecoder(){}};
+  if(name==='./desktop-fault-log.js')throw Error('synthetic_diagnostics_unavailable');
   if(name==='./first-launch.js')return {syncDesktopBundledSkills(){assert.fail('adopted home must never be synchronized');}};
   if(name.startsWith('./'))return{};return require(name);
  },process,{});

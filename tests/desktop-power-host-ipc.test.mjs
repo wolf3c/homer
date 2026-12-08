@@ -8,7 +8,7 @@ import {transpileModule,ModuleKind,ScriptTarget} from 'typescript';
 import vm from 'node:vm';
 
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
-async function fixture(schedules={start(){}}){
+async function fixture(schedules={start(){}},stopDuringDiagnostics=false){
  const sent=[],calls=[],intervals=new Map();let instance,protect,scheduledReads=0;
  const proc=new EventEmitter();Object.assign(proc,{connected:true,env:{},send(value,done){sent.push(value);done?.();},disconnect(){this.connected=false;}});
  class App{
@@ -34,7 +34,11 @@ async function fixture(schedules={start(){}}){
  const context=vm.createContext({process:proc,Buffer,console,queueMicrotask,setTimeout,clearTimeout,
   setInterval(callback,delay){const timer={unref(){}};intervals.set(timer,{callback,delay});return timer;},clearInterval:timer=>intervals.delete(timer)});
  const source=transpileModule(readFileSync('src/dev-host.ts','utf8'),{compilerOptions:{module:ModuleKind.ESNext,target:ScriptTarget.ES2023}}).outputText;
- const entry=new vm.SourceTextModule(source,{context});
+ const entry=new vm.SourceTextModule(source,{context,importModuleDynamically(name){
+  assert.equal(name,'./desktop-fault-log.js');
+  if(stopDuringDiagnostics)proc.emit('SIGTERM');
+  throw Error('synthetic_diagnostics_unavailable');
+ }});
  await entry.link(async name=>{assert.ok(modules[name],name);const exports=modules[name],module=new vm.SyntheticModule(Object.keys(exports),function(){for(const [key,value]of Object.entries(exports))this.setExport(key,value);},{context});await module.link(()=>{});return module;});
  await entry.evaluate();proc.emit('message',{kind:'init',desktop:true,config:{runtime:'/synthetic',desktopResources:{}}});await tick();
  return {proc,sent,calls,instance,get protect(){return protect;},get scheduledReads(){return scheduledReads;},
@@ -48,6 +52,14 @@ if(!vm.SourceTextModule){
   assert.match(output,/# tests [1-9]\d*/);
  });
 }else{
+ test('a stop during diagnostics initialization never starts the host',async()=>{
+  const f=await fixture(undefined,true);
+  try{
+   assert.equal(f.instance,undefined);
+   assert.equal(f.proc.connected,false);
+   assert.equal(f.sent.find(event=>event.kind==='desktop_stopped')?.signal,'SIGTERM');
+  }finally{await f.cleanup();}
+ });
  test('browser host IPC preserves owner, large content and errors without replaying a request',async()=>{
   const f=await fixture();try{
    const owner={threadId:'thread-a',owner:'worker:a:1'},waiting=f.instance.browser(owner,'read',{pageId:'page-a'});await tick();

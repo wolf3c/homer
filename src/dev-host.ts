@@ -125,7 +125,7 @@ async function output(message: Message) {
   }
   finally { receipts.delete(id); }
 }
-async function stop(stopWork=false) {
+async function stop(stopWork=false, signal?: 'SIGINT' | 'SIGTERM') {
   if (stopping) return;
   stopping = true;
   for(const call of browserRequests.values()){clearTimeout(call.timer);call.reject(Error(call.lostReceipt));}browserRequests.clear();
@@ -143,11 +143,11 @@ async function stop(stopWork=false) {
   }
   catch { process.exitCode = 1; }
   if(confirmed){powerRuntimeAvailable=false;publishPower();}
-  if(desktop){try{await send({kind:'desktop_stopped',confirmed});}catch{process.exitCode=1;}}
+  if(desktop){try{await send({kind:'desktop_stopped',confirmed,signal});}catch{process.exitCode=1;}}
   process.disconnect?.();
 }
-process.on("SIGINT", () => void stop());
-process.on("SIGTERM", () => void stop());
+process.on("SIGINT", () => void stop(false, "SIGINT"));
+process.on("SIGTERM", () => void stop(false, "SIGTERM"));
 process.on("disconnect", () => {
   for(const controller of pairedWebCalls.values())controller.abort(Error('mobile_device_denied'));
   for (const receipt of receipts.values()) receipt.reject(new Error("cli_output_unconfirmed"));
@@ -176,7 +176,13 @@ async function receive(raw: unknown) {
     if (app) throw new Error("dev_already_initialized");
     desktop=m.desktop===true;
     if(!desktop&&(m.config.pauseOldDesktopWork||m.config.dailyDeepSeek||m.config.desktopConnection||m.config.desktopModelSource||m.config.desktopProfile!==undefined||m.config.desktopAdopted||m.config.chatgpt||m.config.member||m.config.memberModelUnavailable||m.config.serviceTier!==undefined))throw Error('desktop_pause_scope_invalid');
-    if(desktop){if(!m.config.desktopResources)throw Error('desktop_resource_identity_required');configureDesktopImageDecoder(m.config.desktopResources);}
+    if(desktop){
+      if(!m.config.desktopResources)throw Error('desktop_resource_identity_required');
+      const diagnostics=await import('./desktop-fault-log.js').catch(()=>undefined);
+      if(stopping||!process.connected)return;
+      diagnostics?.monitorDesktopFaults(m.config.runtime);
+      configureDesktopImageDecoder(m.config.desktopResources);
+    }
     webUploadProtocol=m.webUploadProtocol===1;
     if(webUploadProtocol)startHostStateTiming();
     // Only an explicit plain-terminal opt-out skips IPC. Legacy/private host
