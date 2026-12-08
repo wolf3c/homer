@@ -563,11 +563,13 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
   const savedCount=referencesOf(draft).find(r=>r.kind==='web'&&referenceKey(r)===htmlKey)?.annotations?.length??0;
   const focusId=annotationFocus&&source&&[referenceKey({kind:isImageSource()?'image':'text',source}),htmlKey].includes(annotationFocus.key)?annotationFocus.id:undefined;
   const historicImageNotes=historicImage?imageNotes(historicImage):[];
-  const displayedImageHistory=artifact?.imageHistory??(historicImage?{width:historicImage.width,height:historicImage.height,notes:historicImageNotes,highlight:focusId}:undefined);
+  const displayedImageHistory=useMemo(()=>artifact?.imageHistory??(historicImage?{
+    width:historicImage.width,height:historicImage.height,notes:imageNotes(historicImage),highlight:focusId
+  }:undefined),[artifact?.imageHistory,historicImage,focusId]);
   const imageHistoryFocus=historicImageNotes.find(note=>note.id===focusId)?.id;
   const historyText=focusId&&annotationFocus?.history?.kind==='text'?annotationFocus.history.annotations?.find(note=>note.id===focusId):undefined;
   const focusedText=historyText??(textReference?.kind==='text'?textReference.annotations?.find(note=>note.id===focusId):undefined);
-  useEffect(()=>{if(annotationFocus&&source&&(!focusId||imageHistory&&!imageHistoryFocus)&&!(file?.mime==='text/html'&&window.homerBrowserPreview))setNotice('当前预览无法准确定位这条批注，原摘录与备注已保留。');},[annotationFocus?.nonce,source,focusId,imageHistory,imageHistoryFocus]);
+  useEffect(()=>{if(annotationFocus&&source&&(imageHistory?(!historicImage||!!focusId&&!imageHistoryFocus):!focusId)&&!(file?.mime==='text/html'&&window.homerBrowserPreview))setNotice('当前预览无法准确定位这条批注，原摘录与备注已保留。');},[annotationFocus?.nonce,source,focusId,imageHistory,imageHistoryFocus]);
   function isImageSource(){return !!file&&file.mime.startsWith('image/');}
   useEffect(()=>{if(focusId&&!focusedText&&file?.mime==='text/html'&&!runtime)setNotice('已打开来源；点击“批注”后定位这条网页批注。');},[focusId,annotationFocus?.nonce,runtime]);
   function stopHtmlAnnotation(error=false){

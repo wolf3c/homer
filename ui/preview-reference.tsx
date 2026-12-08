@@ -2,7 +2,6 @@ import type {BrowserCaptureRegion,PreviewDocument} from '../src/browser-preview'
 import {ReferenceCard} from './reference-card';
 import {createContext,useContext,type ReactNode} from 'react';
 import {FileTextIcon,ImageIcon,GlobeIcon} from 'lucide-react';
-import {Button} from '@base-ui/react/button';
 import {LazyMedia,useImageLoads} from './lazy-media';
 import {ImageZoom} from './vendor/assistant-ui/image';
 import './image-reference.css';
@@ -51,7 +50,7 @@ export function imageNotes(reference:Extract<ResourceReference|PreviewRequest,{k
 export function ImageReferenceRegions({width,height,notes}:{width:number;height:number;notes:readonly {id:string;number:number;region:PreviewImageAnnotation['region']}[]}){
  return <div className="image-reference-regions" aria-hidden="true">{notes.map(({id,number,region})=><div key={id} className="image-reference-region" style={{left:region.x/width*100+'%',top:region.y/height*100+'%',width:region.width/width*100+'%',height:region.height/height*100+'%'}}><span>{number}</span></div>)}</div>;
 }
-type AnnotationRow={key:string;excerpt?:ReactNode;comment?:string;thumbnail?:ReactNode;action?:ReactNode};
+type AnnotationRow={key:string;excerpt?:ReactNode;comment?:string;thumbnail?:ReactNode;locate?:(trigger:HTMLElement)=>void};
 
 export function AnnotationCard({title,icon,open,previewTarget,top,rows,className}:{title:string;icon:ReactNode;open?:(trigger:HTMLElement)=>void;previewTarget?:ReturnType<typeof previewTargetProps>;top?:ReactNode;rows:AnnotationRow[];className?:string}){
  return <ReferenceCard as="section" className={['preview-reference web-annotation-reference',className].filter(Boolean).join(' ')} aria-label={title}>
@@ -59,18 +58,19 @@ export function AnnotationCard({title,icon,open,previewTarget,top,rows,className
    {open?<button type="button" className="annotation-source-action" {...previewTarget} onClick={event=>open(event.currentTarget)}>{title}</button>:title}
   </div></header>
   {top}
-  {rows.length>0&&<ol role="list">{rows.map(({key,excerpt,comment,thumbnail,action},i)=><li key={key}>
-   {rows.length>1&&<span className="web-annotation-index" aria-hidden="true">{i+1}</span>}
+  {rows.length>0&&<ol role="list">{rows.map(({key,excerpt,comment,thumbnail,locate},i)=><li key={key}>
+   {rows.length>1&&(locate
+    ?<button type="button" className="web-annotation-index" aria-label={'定位第 '+(i+1)+' 条批注'} aria-controls="canvas-panel" {...previewTarget} onClick={event=>locate(event.currentTarget)}>{i+1}</button>
+    :<span className="web-annotation-index" aria-hidden="true">{i+1}</span>)}
    <div className="annotation-row">{thumbnail}<div className="annotation-row-text">
     {excerpt&&<div className="web-annotation-element">{excerpt}</div>}
     {comment&&<p className="web-annotation-comment">{comment}</p>}
-    {action}
    </div></div>
   </li>)}</ol>}
  </ReferenceCard>;
 }
 
-export function ResourceReferenceBlock({reference,children,hideScreenshotDetails,webScreenshots,openWebScreenshot,openImageNote,openWebNote}:{reference:ResourceReference;children?:ReactNode;hideScreenshotDetails?:boolean;webScreenshots?:ReadonlyMap<string,string>;openWebScreenshot?:(id:string,trigger:HTMLElement)=>void;openImageNote?:(id:string,trigger:HTMLElement)=>void;openWebNote?:boolean}){
+export function ResourceReferenceBlock({reference,children,hideScreenshotDetails,webScreenshots,openWebScreenshot,openImageNote,openWebNote,currentImage}:{reference:ResourceReference;children?:ReactNode;hideScreenshotDetails?:boolean;webScreenshots?:ReadonlyMap<string,string>;openWebScreenshot?:(id:string,trigger:HTMLElement)=>void;openImageNote?:(id:string,trigger:HTMLElement)=>void;openWebNote?:boolean;currentImage?:boolean}){
  const browser=useContext(BrowserPreviewContext);
  const loads=useImageLoads(webScreenshots);
  const source=reference.source,title=source.kind==='draft-image'?'截图':source.title;
@@ -104,11 +104,11 @@ export function ResourceReferenceBlock({reference,children,hideScreenshotDetails
   const screenshot=isDraftImageReference(reference);
   if(screenshot&&!notes.length&&reference.ax)return <WindowAXExcerpt ax={reference.ax}/>;
   const top=children&&<div className="annotation-top-image"><div className="image-reference-image" style={{maxWidth:Math.min(reference.height>reference.width?220:320,360*reference.width/reference.height)}}>
-   {children}<ImageReferenceRegions width={reference.width} height={reference.height} notes={notes.map((note,i)=>({...note,number:i+1}))}/>
+   {children}{!currentImage&&<ImageReferenceRegions width={reference.width} height={reference.height} notes={notes.map((note,i)=>({...note,number:i+1}))}/>}
   </div></div>;
-  return <><AnnotationCard title={screenshot&&reference.ax?'截图':'图片批注'} icon={<ImageIcon size={15} aria-hidden/>} className="image-reference"
-   top={top} rows={notes.map((note,i)=>({key:note.id,comment:note.comment,
-    action:openImageNote?<Button type="button" className="annotation-source-action" {...target} onClick={event=>openImageNote(note.id,event.currentTarget)}>打开批注 {i+1}</Button>:undefined}))}/>
+  return <><AnnotationCard title={screenshot&&(reference.source.capture||reference.ax)?'截图':'图片批注'} icon={<ImageIcon size={15} aria-hidden/>} className="image-reference" previewTarget={currentImage?target:undefined}
+   top={top} rows={notes.map(note=>({key:note.id,comment:note.comment,
+    locate:openImageNote?trigger=>openImageNote(note.id,trigger):undefined}))}/>
    {screenshot&&!hideScreenshotDetails&&reference.ax&&<WindowAXExcerpt ax={reference.ax}/>}
   </>;
  }

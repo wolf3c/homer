@@ -15,7 +15,9 @@ export function PreviewImageEditor({url,title,actions,control,history,draft,save
  history?:ImagePreviewNotes;draft?:ImagePreviewNotes;save?:SaveImageNotes;onDone:(handoff?:PreviewSaveHandoff,removedLast?:boolean)=>void;onLoadError?:()=>void;
 }){
  const [edit,setEdit]=useState<{notes:readonly PreviewImageAnnotation[];size:Pick<ImagePreviewNotes,'width'|'height'>}>();
- const [highlight,setHighlight]=useState<string>();
+ const [selection,setSelection]=useState<{id:string;history?:ImagePreviewNotes}>();
+ const activeSelection=selection?.history===history?selection:undefined;
+ const highlight=activeSelection?.id;
  const [keyboard,setKeyboard]=useState(false);
  const [failed,setFailed]=useState(false),[notice,setNotice]=useState(''),[busy,setBusy]=useState(false);
  const saving=useRef(false),editor=useRef<ImageAnnotationControl|null>(null),toggle=useRef<HTMLButtonElement>(null);
@@ -70,17 +72,14 @@ export function PreviewImageEditor({url,title,actions,control,history,draft,save
    <ImageAnnotation preview toolbarAction={toolbar} session={!!edit} startWithKeyboard={!!edit&&keyboard} initialEnabled={false} readOnly={!edit||busy}
     url={url} title={title} actions={actions} control={editor} notes={edit?.notes??shown?.notes??noNotes}
     expectedSize={edit?undefined:shown} numbers={edit?undefined:shown?.numbers} readOnlyHighlight={edit?undefined:highlight??shown?.highlight}
+    readOnlyFocusRequest={activeSelection??shown}
     onLoadError={()=>{setFailed(true);if(onLoadError)onLoadError();else setNotice('图片加载失败，已有备注仍可查看。');}}
     onSave={async(notes,size)=>{setEdit({notes,size});setNotice('');}}
     onRemove={id=>{setEdit(old=>old&&({...old,notes:old.notes.filter(note=>note.id!==id)}));}}/>
   </Suspense>
   {!edit&&shown?.notes.length?<ol className="preview-image-notes" aria-label="图片批注">
    {shown.notes.map((note,index)=><li key={note.id}><button type="button"
-    aria-pressed={(highlight??shown.highlight)===note.id} onClick={event=>{
-     setHighlight(note.id);
-     const marker=event.currentTarget.closest('.canvas-image-body')?.querySelectorAll<HTMLElement>('.image-region-number')[index];
-     marker?.scrollIntoView({block:'nearest'});
-    }}><strong>{shown.numbers?.[index]??index+1}</strong> {note.comment}</button></li>)}
+    aria-pressed={(highlight??shown.highlight)===note.id} onClick={()=>setSelection({id:note.id,history})}><strong>{shown.numbers?.[index]??index+1}</strong> {note.comment}</button></li>)}
   </ol>:null}
  </div>;
 }

@@ -235,7 +235,7 @@ function ResourceDownload({path,filename,mimeType,size,downloadInPreview}:{path:
  <FileDownload data={new URL(path,location.href).href} sourceType="url" filename={filename} mimeType={mimeType} onClick={event=>{event.preventDefault();void download();}}/>}
  {error&&<span role="status">{error}</span>}</>;
 }
-function MediaAttachment({asset,messageId,index,history,ratio='4:3'}:{asset:MediaView;messageId:string;index:number;history?:ImagePreviewNotes;ratio?:'auto'|'4:3'}){
+function MediaAttachment({asset,messageId,index,history,openLocalImage,ratio='4:3'}:{asset:MediaView;messageId:string;index:number;history?:ImagePreviewNotes;openLocalImage?:(trigger:HTMLElement)=>void;ratio?:'auto'|'4:3'}){
  const labels:Record<string,string>={received:'等待下载',downloading:'准备中',retryable_failed:'等待重试',failed:'准备失败',expired:'已过期',deleted:'已清理',revoked:'已撤回'};
  const path='/api/media/'+messageId+'/'+asset.assetId+'/'+asset.revision;
  const previewPath=path;
@@ -243,6 +243,8 @@ function MediaAttachment({asset,messageId,index,history,ratio='4:3'}:{asset:Medi
  const canOpenHtml=!!openHtml&&asset.kind!=='image'&&asset.state==='ready'&&(pairedFile||!!window.homerBrowserPreview&&(asset.mime?.startsWith('text/html')||/\.html?$/i.test(asset.filename)));
  const localUnavailable=asset.local&&!window.homerDesktopFiles;
  const canOpenImage=!!openImageAttachment&&asset.kind==='image'&&asset.state==='ready'&&!!asset.sha256&&(!localUnavailable||pairedFile);
+ const openImage=(trigger:HTMLElement)=>openLocalImage?openLocalImage(trigger):openImageAttachment?.(messageId,asset,trigger,history);
+ const previewTarget=openLocalImage?{'data-preview-target':path,'data-preview-message':messageId}:undefined;
  const previewable=!localUnavailable&&asset.state==='ready'&&(asset.kind==='image'||asset.kind==='video'||asset.kind==='voice');
  const image=previewable&&asset.kind==='image';
  const [failedPath,setFailedPath]=useState(''),imageFailed=failedPath===previewPath;
@@ -251,14 +253,14 @@ function MediaAttachment({asset,messageId,index,history,ratio='4:3'}:{asset:Medi
  const previewImage=(url:string)=>{
   const picture=<ImagePreview src={url} alt={asset.filename} ratio={ratio} onStatusChange={previewStatus}/>;
   return openImageAttachment&&asset.sha256?<button type="button" className="message-image-action" aria-label={'预览 '+asset.filename}
-    aria-controls="canvas-panel" onClick={event=>openImageAttachment(messageId,asset,event.currentTarget,history)}>{picture}</button>:<ImageZoom src={url} alt={asset.filename}>{picture}</ImageZoom>;
+    aria-controls="canvas-panel" {...previewTarget} onClick={event=>openImage(event.currentTarget)}>{picture}</button>:<ImageZoom src={url} alt={asset.filename}>{picture}</ImageZoom>;
  };
  const preview=previewable&&<LazyMedia key={previewPath} path={previewPath} kind={asset.kind as 'image'|'video'|'voice'} onError={image?previewError:undefined}>{url=>image?previewImage(url):asset.kind==='voice'?<audio controls preload="none" src={url} aria-label={'语音附件 '+(index+1)} onError={previewError}/>:<video controls preload="metadata" src={url} aria-label={'视频附件 '+(index+1)}/>}</LazyMedia>;
  return <ReferenceCard as="figure" className="message-attachment">
   {image?<ImageRoot className="homer-image-attachment">{preview}</ImageRoot>:preview}
   {asset.kind==='voice'&&imageFailed&&<span role="status">当前设备无法播放此音频</span>}
   {(!image||imageFailed)&&<figcaption><FileRoot className="homer-media-file"><FileIconDisplay mimeType={asset.mime??undefined}/><FileName title={asset.filename}>{asset.filename}</FileName>{asset.size>0&&<FileSize bytes={asset.size}/>}
-   {canOpenImage&&!image&&<button type="button" onClick={event=>openImageAttachment(messageId,asset,event.currentTarget,history)}>在预览中打开</button>}
+   {canOpenImage&&(!image||openLocalImage&&imageFailed)&&<button type="button" {...previewTarget} onClick={event=>openImage(event.currentTarget)}>在预览中打开</button>}
    {canOpenHtml&&<button type="button" data-preview-target={path} data-preview-message={messageId} onClick={event=>openHtml(messageId,asset,event.currentTarget)}>在预览中打开</button>}
    {localUnavailable&&!pairedFile&&<span>在 Homer 桌面打开原件</span>}
    {!localUnavailable&&asset.state==='ready'&&<ResourceDownload key={path} path={path} filename={asset.filename} size={asset.size} mimeType={asset.mime??'application/octet-stream'} downloadInPreview={pairedTransfer&&canOpenHtml}/>}</FileRoot>
@@ -274,7 +276,7 @@ function MediaAttachments({media,messageId,references=[],hideScreenshotDetails}:
    kind:'message-file',messageId,destination:'/api/media/'+[messageId,local.assetId,local.revision].map(encodeURIComponent).join('/'),
    title:source.title,sha256:source.sha256
   }}:saved;
-  const index=!local&&reference.kind==='image'&&(reference.annotations?.length??1)>0?media.findIndex((asset,index)=>!paired.has(index)&&asset.kind==='image'&&asset.state==='ready'&&asset.assetId===reference.image.assetId&&asset.revision===reference.image.revision):-1;
+  const index=reference.kind==='image'&&(reference.annotations?.length??1)>0?media.findIndex((asset,index)=>(!paired.has(index)||!!local)&&asset.kind==='image'&&asset.state==='ready'&&asset.assetId===reference.image.assetId&&asset.revision===reference.image.revision):-1;
   if(index>=0)paired.add(index);
   const webScreenshots=new Map<string,string>();
   if(reference.kind==='web')for(const {screenshot} of reference.annotations){
@@ -294,12 +296,17 @@ function MediaAttachments({media,messageId,references=[],hideScreenshotDetails}:
      ?[{id,comment,region:screenshot.region,number:index+1}]:[]);
    openImageAttachment(messageId,asset,trigger,{width:frame.width,height:frame.height,notes:related,numbers:related.map(note=>note.number),highlight:id});
   }:undefined;
-  const openImageNote=local&&(window.homerBrowserPreview||pairedFile)&&!isDraftImageReference(reference)?(id:string,trigger:HTMLElement)=>openReference(reference,id,true,trigger):index>=0&&reference.kind==='image'&&openImageAttachment?(id:string,trigger:HTMLElement)=>{
-   openImageAttachment(messageId,media[index]!,trigger,{width:reference.width,height:reference.height,notes:imageNotes(reference),highlight:id});
-  }:undefined;
-  return <ResourceReferenceBlock key={referenceKey(saved)} reference={reference} hideScreenshotDetails={hideScreenshotDetails} webScreenshots={webScreenshots} openWebScreenshot={openWebScreenshot} openImageNote={openImageNote} openWebNote={!!local}>
+  const notes=reference.kind==='image'?imageNotes(reference):undefined;
+  const openLocalImage=local&&index>=0&&media[index]?.sha256&&(window.homerBrowserPreview||pairedFile)&&reference.kind==='image'&&!isDraftImageReference(reference)
+   ?(id:string|undefined,trigger:HTMLElement)=>openReference(reference,id,true,trigger):undefined;
+  const openImageNote=openLocalImage??(!local&&index>=0&&reference.kind==='image'&&media[index]?.sha256&&
+   (!media[index].local||window.homerDesktopFiles||pairedFile)&&openImageAttachment?(id:string,trigger:HTMLElement)=>{
+   openImageAttachment(messageId,media[index],trigger,{width:reference.width,height:reference.height,notes:notes!,highlight:id});
+  }:undefined);
+  return <ResourceReferenceBlock key={referenceKey(saved)} reference={reference} hideScreenshotDetails={hideScreenshotDetails} webScreenshots={webScreenshots} openWebScreenshot={openWebScreenshot} openImageNote={openImageNote} openWebNote={!!local} currentImage={!!local}>
    {index>=0&&reference.kind==='image'&&<MediaAttachment asset={media[index]} index={index} messageId={messageId} ratio="auto"
-    history={{width:reference.width,height:reference.height,notes:imageNotes(reference)}}/>}
+    openLocalImage={openLocalImage&&((trigger)=>openLocalImage(notes?.length===1?notes[0].id:undefined,trigger))}
+    history={local?undefined:{width:reference.width,height:reference.height,notes:notes!,highlight:notes?.length===1?notes[0].id:undefined}}/>}
   </ResourceReferenceBlock>;
  })}<div className="message-attachments">{media.map((asset,index)=>paired.has(index)?null:<MediaAttachment key={asset.assetId} asset={asset} index={index} messageId={messageId}/>)}</div></>;
 }
@@ -1277,7 +1284,10 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
           return;
         }
         const ax=previous&&isDraftImageReference(previous)?previous.ax:undefined;
-        const next=annotations.length||ax?parseResourceReference({kind:'image',source:previous?.source??{kind:'draft-image'},image,...size,annotations,ax}):undefined;
+        const key=referenceKey({kind:'image',source:{kind:'draft-image'},image});
+        const capture=annotationDraft.read().imageAssets?.[key]?.capture;
+        const source=previous?.source??{kind:'draft-image',capture};
+        const next=annotations.length||ax?parseResourceReference({kind:'image',source,image,...size,annotations,ax}):undefined;
         const replace=(refs:ResourceReference[])=>{
           const position=previous?refs.findIndex(item=>referenceKey(item)===referenceKey(previous)):-1;
           if(position<0)return next?[...refs,next]:refs;
@@ -1311,7 +1321,7 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
     const close=()=>{if(screenshotRef.current===editor){setScreenshot(null);if(!mobileView)focusInput();}};
     const updatedReferences=(image:AttachmentRef)=>{
       const {width,height}=editor;
-      const next=annotations.length||ax?parseResourceReference({kind:'image',source:{kind:'draft-image'},image,width,height,annotations,ax}):undefined;
+      const next=annotations.length||ax?parseResourceReference({kind:'image',source:editor.reference?.source??{kind:'draft-image',capture:true},image,width,height,annotations,ax}):undefined;
       const key=next?referenceKey(next):editor.reference&&referenceKey(editor.reference);
       const replace=(refs:ResourceReference[])=>{
         const at=refs.findIndex(ref=>referenceKey(ref)===key);
@@ -1353,7 +1363,7 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
       const before=approved?readCaptureDraft():undefined;
       const refs=updatedReferences(image);
       contextOrder.current.record(contextKey('attachment',asset.assetId));
-      annotationDraft.replace(refs);
+      annotationDraft.replace(refs,undefined,image);
       setDraftNotice('');
       if(approved&&before){
         const otherIds=before.ids.filter(id=>id!==staged.id);
@@ -3457,7 +3467,8 @@ function HomerApp() {
     const pairedImage=pairedFile&&history&&reference.kind==='image'&&source.kind==='message-file'&&
       messageAttachmentDestination(source.destination)?.messageId===source.messageId;
     if(!native&&!pairedImage&&!(reference.kind==='text'&&(source.kind==='attachment'||office&&pairedOfficeReadEpoch)))return;
-    const focus=id===undefined?undefined:{key:referenceKey(reference),id,...(history?{history:reference}:{})};
+    const showImageGroup=history&&reference.kind==='image'&&reference.source.kind==='message-file';
+    const focus=id===undefined&&!showImageGroup?undefined:{key:referenceKey(reference),id:id??'',...(history?{history:reference}:{})};
     if(reference.source.kind==='message-file'&&reference.source.messageId==='local-preview'){
       const {destination}=reference.source;
       const existing=browser.pages.find(page=>page.source.kind==='message-file'&&page.source.messageId==='local-preview'&&page.source.destination===destination);

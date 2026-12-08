@@ -29,7 +29,7 @@ type PreviewReference =
  | {kind:'image';source:PreviewSource;width:number;height:number;region:PreviewRegion;comment:string;image:AttachmentRef;annotations?:never}
  | {kind:'image';source:PreviewSource;width:number;height:number;annotations:PreviewImageAnnotation[];image:AttachmentRef;region?:never;comment?:never}
  | {kind:'web';source:PreviewSource;annotations:PreviewAnnotation[];page?:PreviewPageCapture};
-export type DraftImageReference={kind:'image';source:{kind:'draft-image'};width:number;height:number;image:AttachmentRef;annotations:PreviewImageAnnotation[];ax?:WindowAXNode[];region?:never;comment?:never};
+export type DraftImageReference={kind:'image';source:{kind:'draft-image';capture?:true};width:number;height:number;image:AttachmentRef;annotations:PreviewImageAnnotation[];ax?:WindowAXNode[];region?:never;comment?:never};
 export type ResourceReference=PreviewReference|DraftImageReference;
 
 type WithoutImage<T>=T extends {kind:'image'}?Omit<T,'image'>:T;
@@ -160,7 +160,7 @@ export function parseResourceReference(value:unknown):ResourceReference{
  if(s.kind==='draft-image'){
   if(v.kind!=='image'||v.region!==undefined||v.comment!==undefined)invalid();
   const image=imageReference(v),ax=v.ax===undefined?undefined:parseWindowAX(v.ax);
-  return {kind:'image',source:{kind:'draft-image'},...image,annotations:previewImageAnnotations(v.annotations,image.width,image.height,!!ax),...(ax?{ax}:{})};
+  return {kind:'image',source:{kind:'draft-image',...(s.capture===true?{capture:true as const}:{})},...image,annotations:previewImageAnnotations(v.annotations,image.width,image.height,!!ax),...(ax?{ax}:{})};
  }
  const source=parsePreviewSource(s);
  if(v.kind==='text'){

@@ -17,9 +17,12 @@ const ref=(id:string,count=1)=>({kind:'text' as const,source:source(id),annotati
 const refs=[ref('one'),ref('two')];
 test('screenshot references contain only region notes bound to exactly one current attachment',()=>{
  const image={assetId:'asset-00000000-0000-4000-8000-000000000002',revision:1};
- const screenshot={kind:'image',source:{kind:'draft-image'},image,width:32,height:32,annotations:[{id:'area',region:{x:0,y:0,width:1,height:1},comment:'核对错误码'}]};
+ const screenshot={kind:'image',source:{kind:'draft-image',capture:true},image,width:32,height:32,annotations:[{id:'area',region:{x:0,y:0,width:1,height:1},comment:'核对错误码'}]};
  const input=conversationInput({requestId:'screenshot',text:'分析错误',attachments:[image],resourceReferences:[{...screenshot,ocrText:'Synthetic OCR'}]});
  assert.deepEqual(input.resourceReferences,[screenshot]);
+ const legacy={...screenshot,source:{kind:'draft-image'}};
+ assert.deepEqual(parseResourceReference(legacy),legacy);
+ assert.equal(resourceReferenceText(input.resourceReferences![0]!),resourceReferenceText(parseResourceReference(legacy)));
  assert.equal(conversationUserText(input),'分析错误\n用户预览批注：\n核对错误码');
  assert.match(resourceReferenceText(input.resourceReferences![0]!),/核对错误码/);
  assert.equal(canSubmitMessage('',[],[image],undefined,input.resourceReferences),true);

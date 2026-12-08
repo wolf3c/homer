@@ -1556,7 +1556,7 @@ async function runPreview(mode='.'){
   await host.locator('.composer-area button[type="submit"]').click();
   await until(()=>f.inputs.some(text=>text.includes('测试本地图片批注')&&text.includes('批注时所见')));
   await host.getByRole('button',{name:'关闭local.png',exact:true}).click();
-  const reopenImage=host.locator('.image-reference').filter({hasText:'测试本地图片批注'}).getByRole('button',{name:'打开批注 1',exact:true});
+  const reopenImage=host.locator('.image-reference').filter({hasText:'测试本地图片批注'}).getByRole('button',{name:'定位第 1 条批注',exact:true});
   await reopenImage.click();await host.locator('.image-region-number').first().waitFor();
   const highlight=host.locator('.image-history-highlight');
   await highlight.waitFor();
@@ -1564,7 +1564,7 @@ async function runPreview(mode='.'){
   const second=f.app.history.list(f.app.store.meta('mainThread')).find(m=>m.resourceReferences?.some(ref=>ref.kind==='image'&&ref.annotations?.some(note=>note.comment==='同一张本地图片的第二条批注')));
   const secondId=second?.resourceReferences?.find(ref=>ref.kind==='image')?.annotations?.[1]?.id;
   assert(secondId&&secondId!==firstHighlight);
-  await host.locator('.image-reference').filter({hasText:'同一张本地图片的第二条批注'}).getByRole('button',{name:'打开批注 2',exact:true}).click();
+  await host.locator('.image-reference').filter({hasText:'同一张本地图片的第二条批注'}).getByRole('button',{name:'定位第 2 条批注',exact:true}).click();
   await host.locator('.image-history-highlight[data-annotation-id='+JSON.stringify(secondId)+']').waitFor();
   assert.equal(await host.locator('.image-annotation.is-annotating').count(),0);
   await host.getByRole('button',{name:'关闭local.png',exact:true}).click();
@@ -1578,7 +1578,7 @@ async function runPreview(mode='.'){
   await host.reload();
   const draftBox=host.locator('.composer-context .annotation-chip').filter({hasText:'当前草稿标框'});
   await draftBox.waitFor();
-  await host.locator('.image-reference').filter({hasText:'旧单框历史批注'}).getByRole('button',{name:'打开批注 1',exact:true}).click();
+  await host.locator('.image-reference').filter({hasText:'旧单框历史批注'}).locator('button.message-image-action').click();
   await host.locator('.image-history-highlight[data-annotation-id="legacy"]').waitFor();
   assert.equal(await host.locator('.image-region-number').count(),1);
   assert.match(await host.locator('.image-region-number').getAttribute('title'),/旧单框历史批注/);

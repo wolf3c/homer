@@ -72,8 +72,8 @@ function RegionComment({popup,anno,pending,onDone,title,image,onSave,onRemove,ca
    finally{saving.current=false;setBusy(false);}
   }:undefined}/>;
 }
-type Props={toolbarAction?:ReactNode;startWithKeyboard?:boolean;session?:boolean;expectedSize?:{width:number;height:number};numbers?:readonly number[];readOnlyHighlight?:string;preview?:boolean;initialEnabled?:boolean;readOnly?:boolean;url:string;title:string;actions?:HTMLElement;control:MutableRefObject<ImageAnnotationControl|null>;notes:readonly PreviewImageAnnotation[];onSave:(notes:PreviewImageAnnotation[],size:{width:number;height:number},isCurrent:()=>boolean)=>Promise<void>;onRemove:(id:string)=>void|Promise<void>;focusAnnotation?:string;focusRequest?:string;onLoadError?:()=>void};
-function Regions({toolbarAction,preview=false,session=false,startWithKeyboard=false,expectedSize,numbers,initialEnabled=true,readOnly=false,url,title,actions,control,notes,onSave,onRemove,focusAnnotation,focusRequest,onLoadError,readOnlyHighlight}:Props){
+type Props={toolbarAction?:ReactNode;startWithKeyboard?:boolean;session?:boolean;expectedSize?:{width:number;height:number};numbers?:readonly number[];readOnlyHighlight?:string;readOnlyFocusRequest?:object;preview?:boolean;initialEnabled?:boolean;readOnly?:boolean;url:string;title:string;actions?:HTMLElement;control:MutableRefObject<ImageAnnotationControl|null>;notes:readonly PreviewImageAnnotation[];onSave:(notes:PreviewImageAnnotation[],size:{width:number;height:number},isCurrent:()=>boolean)=>Promise<void>;onRemove:(id:string)=>void|Promise<void>;focusAnnotation?:string;focusRequest?:string;onLoadError?:()=>void};
+function Regions({toolbarAction,preview=false,session=false,startWithKeyboard=false,expectedSize,numbers,initialEnabled=true,readOnly=false,url,title,actions,control,notes,onSave,onRemove,focusAnnotation,focusRequest,onLoadError,readOnlyHighlight,readOnlyFocusRequest}:Props){
  const anno=useAnnotator<Annotator>(),annotations=useAnnotations<NativeAnnotation>(),regions=saved(annotations);
  const image=useRef<HTMLImageElement>(null),stage=useRef<HTMLDivElement>(null),toggle=useRef<HTMLButtonElement>(null),pending=useRef<Pending|null>(null),mounted=useRef(true);
  const [drawingEnabled,setEnabled]=useState(initialEnabled),[dimensions,setDimensions]=useState({width:0,height:0});
@@ -81,6 +81,21 @@ function Regions({toolbarAction,preview=false,session=false,startWithKeyboard=fa
  const match=!expectedSize||dimensions.width===expectedSize.width&&dimensions.height===expectedSize.height;
  const visibleNotes=match?notes:undefined;
  const highlighted=readOnly?visibleNotes?.find(note=>note.id===readOnlyHighlight):undefined;
+ const highlightElement=useRef<HTMLDivElement>(null);
+ useLayoutEffect(()=>{
+  if(!highlighted||!dimensions.width)return;
+  const frame=requestAnimationFrame(()=>{
+   const target=highlightElement.current;
+   const viewport=target?.closest<HTMLElement>('.canvas-image-body');
+   if(!target||!viewport)return;
+   const region=target.getBoundingClientRect(),bounds=viewport.getBoundingClientRect();
+   viewport.scrollBy({
+    top:region.top<bounds.top?region.top-bounds.top:Math.max(0,Math.min(region.bottom-bounds.bottom,region.top-bounds.top)),
+    left:region.left<bounds.left?region.left-bounds.left:Math.max(0,Math.min(region.right-bounds.right,region.left-bounds.left)),
+   });
+  });
+  return()=>cancelAnimationFrame(frame);
+ },[highlighted,dimensions.width,readOnlyFocusRequest]);
  const editing=useSelection<NativeAnnotation>().selected.length>0;
  const [keyboard,setKeyboard]=useState<{cursor:Point;start?:Point}|null>(null);
  const [hint,setHint]=useState(initialEnabled),[loadError,setLoadError]=useState(false);
@@ -202,7 +217,7 @@ function Regions({toolbarAction,preview=false,session=false,startWithKeyboard=fa
   {loadError&&!onLoadError&&<p role="alert">图片加载失败，可下载原图。</p>}
   <div className="image-region-labels" aria-label={`${regions.length} 个已保存区域`}>{dimensions.width>0&&regions.map((a,i)=>{const r=coordinates(a);return <span key={a.id} data-annotation-id={a.id} className="image-region-number annotation-marker" style={{left:`${r.x/dimensions.width*100}%`,top:`${r.y/dimensions.height*100}%`}} title={`区域 ${numbers?.[i]??i+1} · ${note(a)}`}>{numbers?.[i]??i+1}</span>;})}</div>
   {expectedSize&&dimensions.width>0&&!match&&<p role="status">图片尺寸与批注不符，原备注已保留。</p>}
-  {highlighted&&dimensions.width>0&&<div className="image-history-highlight" data-annotation-id={highlighted.id} aria-hidden="true"
+  {highlighted&&dimensions.width>0&&<div ref={highlightElement} className="image-history-highlight" data-annotation-id={highlighted.id} aria-hidden="true"
    style={{left:100*highlighted.region.x/dimensions.width+'%',top:100*highlighted.region.y/dimensions.height+'%',width:100*highlighted.region.width/dimensions.width+'%',height:100*highlighted.region.height/dimensions.height+'%'}}/>}
   {enabled&&hint&&<div className="image-annotation-hint" role="status">{keyboard?'方向键移动，Enter 定角':'拖动选择区域进行批注'}</div>}
   {enabled&&!hint&&!actions&&<span className="image-annotation-status image-annotation-floating-status" role="status">批注中</span>}

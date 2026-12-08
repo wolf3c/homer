@@ -103,6 +103,9 @@ html[data-mobile] [data-narrow-preview] .canvas-panel{padding-top:0}
 .web-annotation-reference li{padding:9px 0 10px}
 .web-annotation-reference li+li{border-top:1px solid var(--line)}
 .web-annotation-index{flex:none;min-width:18px;padding:0 2px;background:var(--soft-hover);border-radius:4px;text-align:center;font-size:11px;line-height:18px}
+button.web-annotation-index{border:1px solid var(--strong-line);cursor:pointer;position:relative}
+button.web-annotation-index::before{content:"";position:absolute;inset:-4px}
+button.web-annotation-index:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
 .web-annotation-element{padding-left:7px;border-left:2px solid var(--strong-line)}
 .web-annotation-comment{margin:4px 0 0;font-size:14px;line-height:1.55}
 .web-annotation-element,.web-annotation-comment{white-space:pre-wrap}
@@ -119,6 +122,7 @@ html[data-mobile] [data-narrow-preview] .canvas-panel{padding-top:0}
 .annotation-web-frame{position:relative;border:1px solid var(--strong-line);border-radius:6px;overflow:hidden}
 .annotation-web-frame img{display:block;width:100%;height:auto}
 .annotation-web-frame>.image-reference-regions,.aui-image-zoom-framed>.image-reference-regions{display:block}
+.annotation-web-frame .image-reference-region{border-color:#1767c4;outline:1px solid #fff}
 .annotation-web-frame .image-reference-region>span{display:none}
 .image-history-highlight{position:absolute;pointer-events:none;outline:2px solid var(--focus);background:color-mix(in srgb,var(--focus) 18%,transparent);border-radius:2px}
 
