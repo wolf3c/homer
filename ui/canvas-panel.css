@@ -211,6 +211,7 @@ html[data-mobile] [data-narrow-preview] .canvas-panel{padding-top:0}
 .composer .composer-context .composer-upload-status{padding-inline:12px}
 :is(.composer-reference-strip,.message-reference-strip){display:flex;align-items:center;gap:6px;min-width:0;max-width:100%;overflow-x:auto;overflow-y:hidden;overscroll-behavior-x:contain;scrollbar-width:thin;padding:3px 12px 5px;scroll-padding-inline:12px}
 :is(.composer-reference-strip,.message-reference-strip):focus-visible{outline:1px solid var(--focus);outline-offset:-1px;border-radius:7px}
+.composer-reference-strip{scrollbar-width:none}
 .composer-reference-strip>.annotation-chips{display:contents}
 :is(.composer-context,.user-message-bubble) .reference-card-compact,.message-reference-item{flex:0 0 auto;width:240px}
 :is(.composer-context,.user-message-bubble) .reference-card-compact{min-height:56px;border:1px solid var(--line);border-radius:7px;background:var(--surface);color:var(--ink);font-size:13px}
