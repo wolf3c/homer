@@ -554,5 +554,23 @@ test('desktop HTML reads the original and uses its directory for supported resou
     assert.equal((await readLocalFile(pathToFileURL(html).href,()=>{})).mime,'text/plain');
     await writeFile(html,Buffer.from([0,1,2]));
     await assert.rejects(readLocalFile(pathToFileURL(html).href,()=>{}),/file_preview_unsupported/);
+    const app=join(folder,'Preview Fixture.app');
+    mkdirSync(app);
+    const info: Array<{path:string;directory?:true}>=[];
+    for(const directory of [folder,app]){
+      const destination=pathToFileURL(directory).href;
+      const collect=(value:{path:string;directory?:true})=>{info.push(value);};
+      await assert.rejects(readLocalFile(destination,undefined,undefined,collect,true),/file_type_or_size_denied/);
+      assert.equal(info.length,0);
+      await assert.rejects(readLocalFile(destination,undefined,undefined,collect,false,true),/file_preview_directory/);
+      assert.equal(info.pop()?.directory,true);
+      assert.equal((await readLocalFile(destination,undefined,undefined,collect,true,true)).bytes.length,0);
+      assert.equal(info.pop()?.directory,true);
+    }
+    await assert.rejects(readLocalFileResource(initial.path,'Preview Fixture.app',undefined,undefined,undefined,true),/file_type_or_size_denied/);
+    const appFile=join(folder,'Just a file.app');
+    await writeFile(appFile,'plain text');
+    assert.equal((await readLocalFile(pathToFileURL(appFile).href,undefined,undefined,value=>info.push(value),false,true)).mime,'text/plain');
+    assert.equal(info.pop()?.directory,undefined);
   }finally{await rm(root,{recursive:true,force:true});}
 });

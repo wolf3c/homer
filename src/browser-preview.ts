@@ -1,7 +1,7 @@
 import type{PreviewAnnotation,PreviewSource,PreviewScreenshot}from'./preview-reference.js';
 
 // Page state is owned by Electron, annotation notes by the existing composer.
-export type BrowserPage={id:string;threadId:string;owner:string;url:string;title:string;document:number;control:'user'|'agent';locked?:boolean;agentAssigned?:boolean;source:PreviewSource;resource?:string;hasOriginal?:true;directFile?:true;fileReader?:true;fileSha256?:string;localPicked?:true;loading?:boolean;error?:string;fileError?:string;locationDenied?:true;locationApproval?:string};
+export type BrowserPage={id:string;threadId:string;owner:string;url:string;title:string;document:number;control:'user'|'agent';locked?:boolean;agentAssigned?:boolean;source:PreviewSource;resource?:string;hasOriginal?:true;directFile?:true;fileReader?:true;fileSha256?:string;localPicked?:true;loading?:boolean;error?:string;fileError?:string;fileInfo?:LocalPreviewFileInfo;locationDenied?:true;locationApproval?:string};
 export type PreviewLinkResult={page:BrowserPage}|{messageId:string;destination:string;title:string;resource?:string;navigation?:PreviewFileNavigation}|{attachment:{messageId:string;assetId:string;revision:number;resource?:string;sha256?:string;title:string}};
 export type BrowserAnnotationState={document:number;active:boolean;revision:number;epoch:number;notes:PreviewAnnotation[];focusId?:string;focusRequest?:string;historyNote?:PreviewAnnotation;historyNumber?:number;skipCapture?:true};
 export type BrowserCaptureImage={data:string;hash:string;width:number;height:number};
@@ -14,13 +14,15 @@ export type PreviewFileNavigation=PreviewDocument&{ticket:string};
 export type PreviewWebOrigin=PreviewDocument&{href:string};
 export type PreviewMoreAction={threadId:string}&(
  {action:'browser';page:PreviewDocument}|
- {action:'reveal'|'open';file:{messageId:string;destination:string;resource?:string};page?:PreviewDocument;localIdentity?:{dev:number;ino:number}}|
+ {action:'reveal'|'open';file:{messageId:string;destination:string;resource?:string};page?:PreviewDocument;localIdentity?:LocalPreviewFileIdentity}|
  {action:'download';attachment:Extract<PreviewSource,{kind:'attachment'}>;page?:PreviewDocument}|
  {action:'reveal'|'open';attachment:{messageId:string;assetId:string;revision:number;sha256?:string};resource?:string;page?:PreviewDocument}
 );
 export type PreviewMoreResult={requested:true}|{download:{filename:string;mime:string;bytes:ArrayBuffer}};
 export type MessageFileOperation=boolean|'open';
-export type MessageFileInfo={kind:'local';filename:string;size:number;overLimit:boolean;reveal:boolean;platform:string;dev?:number;ino?:number}|{kind:'attachment'};
+type LocalPreviewFileIdentity={dev:number;ino:number;directory?:true};
+type LocalPreviewFileInfo=LocalPreviewFileIdentity&{filename:string;size:number};
+export type MessageFileInfo=Partial<LocalPreviewFileIdentity>&{kind:'local';filename:string;size:number;overLimit:boolean;reveal:boolean;platform:string}|{kind:'attachment'};
 
 export function previewFileCanReveal(platform?:string){
  return platform==='darwin'||platform==='win32'||platform==='linux';
@@ -33,7 +35,7 @@ export function previewFileCanOpen(filename:string,platform?:string){
  return !launcher.test(name)&&(platform!=='win32'||!windowsScript.test(name))&&(platform!=='darwin'||!/\.tool$/i.test(name));
 }
 export type PreviewFileResult={page:BrowserPage}|{
- info?:{filename:string;size:number;dev:number;ino:number};error?:string;
+ info?:LocalPreviewFileInfo;error?:string;
  filename?:string;mime?:string;sourceLine?:string;htmlPageId?:string;bytes?:Uint8Array<ArrayBuffer>;sha256?:string;
 };
 export type BrowserPreviewBridge={

@@ -2,7 +2,7 @@ import {officeFormat,officeMime} from '../src/preview-office';
 import {OfficePreview} from './office-preview';
 import {canDecodePreviewText,decodePreviewText,isPatchFile,markdownPreview,MAX_PATCH_BYTES,PATCH_PREFIX_BYTES} from '../src/preview-text';
 import {parsePreviewDiff} from '../src/preview-diff';
-import type {MessageFileInfo,PreviewFileNavigation} from '../src/browser-preview';
+import {previewFileCanReveal,type MessageFileInfo,type PreviewFileNavigation} from '../src/browser-preview';
 import {LazyMarkdownImage} from './lazy-media';
 import {deliverPairedFile,mobileFileSaveReady,subscribePairedBridge} from './mobile-file-transfer';
 import type {MobileFileOperation} from '../src/paired-transfer-contract';
@@ -34,7 +34,7 @@ import rehypeKatex from 'rehype-katex';
 import { Highlight, SourceCodePreview } from './markdown-code';
 import './canvas-panel.css';
 import {ImageRoot,ImagePreview} from './vendor/assistant-ui/image';
-import {FileDownload,FileSize} from './vendor/assistant-ui/file';
+import {FileDownload} from './vendor/assistant-ui/file';
 import {CanvasSplitDocument,CanvasSplitBody} from './vendor/assistant-ui/canvas-split';
 import {WebPreview} from './vendor/assistant-ui/web-preview';
 import {remarkPreviewMath} from './preview-selection';
@@ -42,7 +42,7 @@ import {PreviewSelectionToolbar} from './preview-selection-toolbar';
 import{BrowserPreview,AttachmentBrowserPreview}from'./browser-preview';
 import{PreviewToolbar}from'./preview-toolbar';
 import{PreviewImageViewport}from'./preview-image-viewport';
-import{attachmentMoreItems,attachmentResourceItems,localMoreItems,PreviewMoreMenu,runPreviewMore,type PreviewMoreItem,type PreviewMenuCommand}from'./preview-more';
+import{attachmentMoreItems,attachmentResourceItems,localFallbackReason,localMoreItems,PreviewFileFallback,PreviewMoreMenu,runPreviewMore,type PreviewMoreItem,type PreviewMenuCommand}from'./preview-more';
 import{AnnotationButton}from'./annotation-button';
 import type{BrowserPage}from'../src/browser-preview';
 import {type ImageAnnotationControl} from './image-annotation';
@@ -486,7 +486,7 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
         const stamp=local?.nativeSource??artifact?.nativeSource;
         readId=stamp?undefined:crypto.randomUUID();
         const result=await desktopFile({threadId,...(stamp?{page:stamp}:local?{
-          source:{kind:'message-file',messageId:local.messageId,destination:local.destination,resource:local.resource,title:local.title},sourceView:local.sourceView,readId,navigation:local.navigation,
+          source:{kind:'message-file',messageId:local.messageId,destination:local.destination,resource:local.resource,title:local.title,...(local.inlineImage?{inlineImage:true as const}:{})},sourceView:local.sourceView,readId,navigation:local.navigation,
         }:{
           source:{...artifact!,kind:'attachment'},sourceView:artifact?.sourceView,readId,
         })});
@@ -497,9 +497,13 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
         if('page'in result||!result.htmlPageId)readId=undefined;
         if('page'in result){onNativeFile?.(result.page);return;}
         htmlPageId=result.htmlPageId;
-        if(result.info)setLocalInfo({...result.info,kind:'local',overLimit:result.error==='file_type_or_size_denied',reveal:true,platform:window.homerBrowserPreview?.platform??''});
+        if(result.info){
+          const platform=window.homerBrowserPreview?.platform??'';
+          setLocalInfo({...result.info,kind:'local',overLimit:result.error==='file_type_or_size_denied',reveal:previewFileCanReveal(platform),platform});
+        }
         if(!result.bytes){
-          if(result.info&&['file_type_or_size_denied','file_preview_unsupported'].includes(result.error??''))return;
+          if(result.info&&['file_preview_directory','file_type_or_size_denied','file_preview_unsupported'].includes(result.error??''))return;
+          if(local&&!result.info&&result.error==='file_type_or_size_denied')throw new FileReadFailure('此文件暂不支持预览。',false);
           throw readFailure(result.error,local?'本地文件读取失败，请重试。':'此文件的交付版本不可用，请重试。');
         }
         response=new Response(result.bytes,{headers:{'Content-Type':result.mime??'application/octet-stream',
@@ -765,8 +769,8 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
     }
     else if(local&&!local.inlineImage&&!artifact&&(file||localInfo))
       moreItems=localMoreItems({threadId,file:{messageId:local.messageId,destination:local.destination,resource:local.resource},
-        ...(localInfo?.dev!==undefined&&localInfo.ino!==undefined?{localIdentity:{dev:localInfo.dev,ino:localInfo.ino}}:{})},
-        localInfo?.filename??file!.name,platform,fileFallback||readError?!!localInfo?.reveal:undefined);
+        ...(localInfo?.dev!==undefined&&localInfo.ino!==undefined?{localIdentity:{dev:localInfo.dev,ino:localInfo.ino,directory:localInfo.directory}}:{})},
+        localInfo?.filename??file!.name,platform,fileFallback||readError?!!localInfo?.reveal:undefined,!!localInfo?.directory||!!readError);
     if(readError&&!localInfo)moreItems=moreItems.filter(item=>item.input.action==='reveal');
   }
   async function savePaired(operation:MobileFileOperation){
@@ -796,6 +800,12 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
       <button type="button" disabled={acting} onClick={event=>{if(event.isTrusted)void run('share');}}>分享</button></>;
   }
   const pairedSave=canTransfer&&(file||readError?.code==='mobile_packet_size_limit')?mobileFileButtons(savePaired,true):null;
+  function localRevealFailed(input:PreviewMoreItem['input'],message:string,code?:string){
+    if(input.action!=='reveal'||!('localIdentity'in input)||!input.localIdentity||
+       !code||!['artifact_missing','artifact_changed','artifact_path_denied'].includes(code))return false;
+    invalidateFile(readFailure(code,message));
+    return true;
+  }
   async function runFallback(item?:PreviewMoreItem,operation:MobileFileOperation='save'){
     if(actionPending.current||!readerCurrent())return;
     actionPending.current=true;setActing(true);setNotice('');
@@ -806,6 +816,7 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
     try{
       if(item){
         await runPreviewMore(item.input,current,(message,code)=>{
+          if(localRevealFailed(item.input,message,code))return;
           if(item.input.action==='open'&&'file'in item.input&&code==='artifact_path_denied')
             setNotice('无法用默认应用打开此文件。');
           else if(code==='file_type_or_size_denied')invalidateFile(new FileReadFailure(message,false));
@@ -858,8 +869,8 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
   }
   const mobileShare=mobileView&&!!window.ReactNativeWebView;
   const fallbackName=localInfo?.filename??file?.name??local?.title??tabArtifact?.title;
-  const fallbackSize=localInfo?.size??file?.blob.size;
-  const fallbackHint=localInfo?.overLimit?'文件超过 50 MiB 的预览上限。':mediaError||localInfo&&!file&&'此文件暂不支持预览。'||
+  const fallbackSize=localInfo?.directory?undefined:localInfo?.size??file?.blob.size;
+  const fallbackHint=localFallbackReason(localInfo,localInfo?.platform,localInfo?.overLimit)||mediaError||localInfo&&!file&&'此文件暂不支持预览。'||
     (local&&!artifact&&!moreItems.length&&(localInfo||!desktopMore)?'请在电脑的文件管理器中查看此文件。':'');
   const onImageError=()=>{if(readerCurrent())setMediaError('此图片无法在当前预览中显示。');};
   const moreCommands:PreviewMenuCommand[]=[];
@@ -895,7 +906,9 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
   }});
   for(const {label,input} of moreItems)moreCommands.push({label,run:()=>{
     const epoch=generation.current;
-    void runPreviewMore(input,()=>readerCurrent()&&generation.current===epoch,setNotice);
+    void runPreviewMore(input,()=>readerCurrent()&&generation.current===epoch,(message,code)=>{
+      if(!localRevealFailed(input,message,code))setNotice(message);
+    });
   }});
   return <CanvasSplitDocument>
     {actions&&pairedSave&&!fileFallback&&!readError&&createPortal(pairedSave,actions)}
@@ -918,27 +931,26 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
     <CanvasSplitBody ref={body} tabIndex={-1} className={isHtml&&!showSource?'html-preview-body':isPatch?'patch-preview-body':imagePreview&&!fileFallback?'canvas-image-body':undefined}>
     {historyWebNote&&!showSource&&(reviewingHtml||pairedHtml)&&<WebAnnotationHistory key={annotationFocus?.nonce}
       note={historyWebNote} number={webHistoryIndex+1}/>}
-    {!fileFallback&&(notice||downloadNotice)&&<p role="status" className="canvas-note">{notice||downloadNotice}</p>}
+    {!fileFallback&&!readError&&(notice||downloadNotice)&&<p role="status" className="canvas-note">{notice||downloadNotice}</p>}
     {webSource&&<p className="canvas-note canvas-web-narrow-note">网页元素批注暂限桌面使用。</p>}
     {local&&isImage&&file&&file.blob.size>8*1024*1024&&<p role="status" className="canvas-note">图片超过草稿附件的 8 MiB 上限，可预览。</p>}
     {(referencesEnabled||historyTextNotes)&&source&&!webSource&&isText&&(!isHtml||showSource)&&(!isPatch||file?.sha256)&&<PreviewSelectionToolbar key={JSON.stringify([artifact?.id,file?.sha256])} body={body} source={source} annotations={textReference?.kind==='text'?textReference.annotations??[]:[]} diffFiles={diffFiles} onReference={async reference=>{(await onReference(reference))?.focus();}} onRemove={id=>annotationDraft.remove(referenceKey({kind:'text',source}),id)} onNotice={setNotice} focusAnnotation={focusId} focusRequest={annotationFocus?.nonce} editingEnabled={referencesEnabled} historyNotes={historyTextNotes}/>}
     {webSource?<><p className="canvas-note">{ready?'网页已接入批注器，可使用页面内工具栏选择元素。':'网站可能禁止嵌入；未接入批注器的网页只能预览。'}</p><WebPreview origin={webSource.url} loading={false} onReload={()=>{setReady(false);if(webFrame.current)webFrame.current.src=webSource.url;}} onOpenExternal={()=>window.open(webSource.url,'_blank','noopener,noreferrer')}><iframe ref={webFrame} key={webSource.url} title="网页预览" onLoad={()=>setFrameRevision(value=>value+1)} src={webSource.url} sandbox="allow-scripts allow-forms" referrerPolicy="no-referrer"/></WebPreview></>:
-    loading?<p role="status">{local?'正在读取本地文件…':'正在读取成果…'}</p>:readError||fileFallback?<div className="canvas-file-fallback">
-      <span className="canvas-file-glyph"><FileIcon size={24} aria-hidden/></span>
-      <h2>{fallbackName||'文件'}</h2>
-      {fallbackSize!==undefined&&<p className="canvas-note">{artifact&&!artifact.resource?'交付附件':local?'本地文件':'文件'} · {fallbackSize<1048576?<FileSize bytes={fallbackSize}/>:((fallbackSize/1048576).toFixed(1)+' MiB')}</p>}
-      {readError?<p role="alert">{readError.message}</p>:<>{fallbackHint&&<p role={mediaError?'alert':undefined}>{fallbackHint}</p>}{downloadNotice&&<p>{downloadNotice}</p>}</>}
-      <div className="canvas-file-actions">
+    loading?<p role="status">{local?'正在读取本地文件…':'正在读取成果…'}</p>:readError||fileFallback?<PreviewFileFallback
+      name={fallbackName} size={fallbackSize} source={artifact&&!artifact.resource?'交付附件':local?'本地文件':'文件'}
+      reason={readError?.message??fallbackHint} alert={!!(readError||mediaError)} notice={notice||undefined}
+      actions={<>
         {pairedSave}
         {readError?.retryable&&<button type="button" {...(local?previewTargetProps(local):undefined)} onClick={event=>{if(local&&!event.isTrusted)return;setRetry(value=>value+1);}}>重试读取</button>}
-        {moreItems.length?moreItems.map(item=><button type="button" key={item.input.action} aria-disabled={acting||undefined} onClick={event=>{if(event.isTrusted)void runFallback(item);}}>
-            {item.input.action==='reveal'&&'file'in item.input?'在文件夹中显示':item.input.action==='download'?'下载文件':item.label}
+        {moreItems.length?moreItems.map(item=><button type="button" key={item.input.action} aria-disabled={acting||undefined}
+          {...(localInfo?.directory&&local?previewTargetProps(local):undefined)} onClick={event=>{if(event.isTrusted)void runFallback(item);}}>
+            {item.input.action==='download'?'下载文件':item.label}
           </button>):!canTransfer&&!readError&&(fixedSource||pairedSelection&&file||supportsSave&&file&&!localFile)&&!downloadNotice&&
             (mobileShare?mobileFileButtons(operation=>runFallback(undefined,operation)):
               <button type="button" disabled={acting} onClick={event=>{if(event.isTrusted)void runFallback();}}>下载文件</button>)}
-      </div>
-      {fileFallback&&notice&&<p className="canvas-note" role="status">{notice}</p>}
-    </div>:file?<>
+      </>}>
+      {!readError&&downloadNotice&&<p>{downloadNotice}</p>}
+    </PreviewFileFallback>:file?<>
       {officeAvailable&&source?<OfficePreview key={file.url} blob={file.blob} format={officeAvailable} source={source} mobile={officeMobile}
         enabled={referencesEnabled&&!!file.sha256} notes={textReference?.kind==='text'?textReference.annotations??[]:[]}
         focus={officeChanged?undefined:focusedText} focusRequest={annotationFocus?.nonce} changed={officeChanged}

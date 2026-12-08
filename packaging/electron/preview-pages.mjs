@@ -133,7 +133,7 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
  const localSource=source=>source.kind==='message-file'||source.kind==='attachment';
  const localHtmlPolicy="default-src homer-preview: http: https: data: blob:; script-src 'unsafe-inline' 'unsafe-eval' homer-preview: http: https: data: blob:; style-src 'unsafe-inline' homer-preview: http: https:; connect-src http: https: ws: wss:; frame-src about: blob: http: https:; sandbox allow-scripts allow-forms";
  const preferences={session:browserSession,preload,sandbox:true,contextIsolation:true,nodeIntegration:false,webviewTag:false,backgroundThrottling:false};
- const publicPage=p=>({id:p.id,threadId:p.threadId,owner:p.owner,url:p.view.webContents.getURL(),title:(p.fileError||p.directFile?.reader?p.source.title:p.view.webContents.getTitle()||p.source.title).slice(0,500),document:p.document,control:locked(p)?'agent':'user',locked:locked(p),agentAssigned:!!p.agentAssigned,source:p.source,loading:!!p.loading,...(p.resultUnknown?{resultUnknown:true}:{}),...(p.directFile?{directFile:true}:{}),...(p.localPicked?{localPicked:true}:{}),...(p.directFile?.reader?{fileReader:true}:{}),...(p.directFile?.fileDocument===p.document&&p.directFile?.file?.sha256?{fileSha256:p.directFile.file.sha256}:{}),...(p.resource?{resource:p.resource}:{}),...(p.hasOriginal||p.directFile?.info?{hasOriginal:true}:{}),...(p.error?{error:p.error}:{}),...(p.fileError?{fileError:p.fileError}:{}),...(p.locationDenied?{locationDenied:true}:{}),...(p.locationApproval?{locationApproval:p.locationApproval}:{})});
+ const publicPage=p=>({id:p.id,threadId:p.threadId,owner:p.owner,url:p.view.webContents.getURL(),title:(p.fileError||p.directFile?.reader?p.source.title:p.view.webContents.getTitle()||p.source.title).slice(0,500),document:p.document,control:locked(p)?'agent':'user',locked:locked(p),agentAssigned:!!p.agentAssigned,source:p.source,loading:!!p.loading,...(p.resultUnknown?{resultUnknown:true}:{}),...(p.directFile?{directFile:true}:{}),...(p.localPicked?{localPicked:true}:{}),...(p.directFile?.reader?{fileReader:true}:{}),...(p.directFile?.fileDocument===p.document&&p.directFile?.file?.sha256?{fileSha256:p.directFile.file.sha256}:{}),...(p.resource?{resource:p.resource}:{}),...(p.hasOriginal||p.directFile?.info?{hasOriginal:true}:{}),...(p.directFile?.info?{fileInfo:publicFileInfo(p.directFile.info)}:{}),...(p.error?{error:p.error}:{}),...(p.fileError?{fileError:p.fileError}:{}),...(p.locationDenied?{locationDenied:true}:{}),...(p.locationApproval?{locationApproval:p.locationApproval}:{})});
  const changed=()=>{const w=window();if(w&&!w.isDestroyed())w.webContents.send('homer:preview:changed');};
  const page=id=>{const p=pages.get(id);if(!p||p.closed||p.view.webContents.isDestroyed())throw Error('preview_page_unavailable');return p;};
  const annotationState=p=>({document:p.document,active:false,revision:0,epoch:0,notes:[],...p.annotations,
@@ -467,17 +467,26 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
   if(!['open','reveal','download'].includes(action)||p&&!(p.directFile?.info&&p.fileError)&&!atFileDocument(p,action!=='download'))throw Error('preview_document_changed');
   const source=p?.source;
   if(p?.directFile&&p.source.kind==='message-file'){
-   const file=p.directFile.info;
-   if(!file||action==='download')throw Error('preview_system_action_unavailable');
-   return localSystemAction(action,file);
+   const local=p.directFile,expected=local.info,read=local.abort;
+   if(!expected||action==='download'||locked(p))throw Error('preview_system_action_unavailable');
+   if(action==='open'&&(expected.directory||p.fileError==='artifact_path_denied'))throw Error('preview_file_open_unsupported');
+   if(action==='open')return localSystemAction(action,expected);
+   const current=()=>{
+    guard();
+    if(local.abort!==read||local.info!==expected||locked(p))throw Error('preview_document_changed');
+   };
+   try{return await actOnLocalFile(action,source,expected,current,local.allowDirectory);}
+   catch(error){
+    if(['artifact_missing','artifact_changed','artifact_path_denied'].includes(error.message)){
+     current();
+     failDirectPage(p,error.message);
+    }
+    throw error;
+   }
   }
   if(input.localIdentity){
    if(!readLocalFile||p||action==='download')throw Error('preview_system_action_unavailable');
-   let file;
-   await localRead(undefined,signal=>localFile(input.file,signal,info=>{file=info;},true));
-   guard();
-   if(!file||file.dev!==input.localIdentity.dev||file.ino!==input.localIdentity.ino)throw Error('artifact_path_denied');
-   return localSystemAction(action,file);
+   return actOnLocalFile(action,input.file,input.localIdentity,guard,action==='reveal'&&input.localIdentity.directory===true);
   }
   if(source?.kind==='message-file'||!p&&input.file){
    if(action==='download'||!actOnMessageFile)throw Error('preview_system_action_unavailable');
@@ -504,12 +513,27 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
   guard();
   return {download:{filename:attachment.title,mime:response.headers.get('Content-Type')??'',bytes}};
  });
+ async function actOnLocalFile(action,source,expected,guard,allowDirectory){
+  let file;
+  try{await localRead(undefined,signal=>localFile(source,signal,info=>{file=info;},true,allowDirectory));}
+  catch(error){
+   if(action==='reveal'&&error.message==='file_type_or_size_denied')throw Error('artifact_changed');
+   throw error;
+  }
+  guard();
+  if(!file||file.dev!==expected.dev||file.ino!==expected.ino||file.directory!==expected.directory||
+     expected.path&&file.path!==expected.path)
+   throw Error(action==='reveal'?'artifact_changed':'artifact_path_denied');
+  return localSystemAction(action,file);
+ }
  async function localSystemAction(action,file){
-  const actual=lstatSync(file.path);
-  if(realpathSync.native(file.path)!==file.path||!actual.isFile()||actual.dev!==file.dev||actual.ino!==file.ino)
-   throw Error('artifact_path_denied');
+  let actual,canonical;
+  try{canonical=realpathSync.native(action==='reveal'?file.original:file.path);actual=lstatSync(canonical);}
+  catch(error){throw Error(['ENOENT','ENOTDIR'].includes(error.code)?'artifact_missing':'artifact_path_denied');}
+  if(canonical!==file.path||!(file.directory?actual.isDirectory():actual.isFile())||actual.dev!==file.dev||actual.ino!==file.ino)
+   throw Error(action==='reveal'?'artifact_changed':'artifact_path_denied');
   if(action==='open')return openFile(file.path,actual);
-  shell.showItemInFolder(file.path);
+  try{shell.showItemInFolder(file.path);}catch{throw Error('preview_system_open_failed');}
   return {requested:true};
  }
  function readFailure(error){
@@ -525,14 +549,14 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
   });
   try{return await Promise.race([read(deadline),canceled]);}finally{deadline.removeEventListener('abort',abort);}
  }
- async function localFile(input,signal,onInfo,infoOnly=false){
+ async function localFile(input,signal,onInfo,infoOnly=false,allowDirectory=false){
   if(typeof input?.destination!=='string'||!input.destination||input.destination.length>16000||
      input.resource!==undefined&&(typeof input.resource!=='string'||input.resource.length>16000))
    throw Error('message_file_path_unsupported');
   const destination=input.destination.startsWith('/api/media/')&&fetchAttachmentOriginal
    ?await fetchAttachmentOriginal(input.destination,input.messageId,signal):input.destination;
   if(input.resource===undefined){
-   const file=await readLocalFile(destination,undefined,signal,onInfo,infoOnly);
+   const file=await readLocalFile(destination,undefined,signal,onInfo,infoOnly,allowDirectory&&!input.destination.startsWith('/api/media/'));
    if(!infoOnly&&!file.sha256&&(input.messageId==='local-preview'||input.destination.startsWith('/api/media/')))
     file.sha256=createHash('sha256').update(file.bytes).digest('hex');
    return file;
@@ -540,9 +564,11 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
   return readLocalFile(destination,undefined,signal,undefined,true).then(parent=>
    readLocalFileResource(parent.path,input.resource,undefined,signal,onInfo,infoOnly));
  }
+ function publicFileInfo({path,size,dev,ino,directory}){
+  return {filename:basename(path),size,dev,ino,...(directory?{directory:true}:{})};
+ }
  function readerFile(file,info){
-  const metadata=info&&{filename:basename(info.path),size:info.size,dev:info.dev,ino:info.ino};
-  return {...(metadata?{info:metadata}:{}),...(file?{filename:file.filename,mime:file.mime,sourceLine:file.sourceLine,
+  return {...(info?{info:publicFileInfo(info)}:{}),...(file?{filename:file.filename,mime:file.mime,sourceLine:file.sourceLine,
    bytes:new Uint8Array(file.bytes),sha256:file.sha256}: {})};
  }
  function directAddress(p){
@@ -574,7 +600,19 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
    bytes:Buffer.from(await response.arrayBuffer()),sourceLine:response.headers.get('X-Homer-Source-Line')??undefined,
    sha256:response.headers.get('X-Homer-Artifact-Hash')??undefined};
  }
- async function loadDirectPage(p,initial){
+ function failDirectPage(p,code,info){
+  const local=p.directFile;
+  local.info=info;
+  local.file=undefined;local.fileDocument=undefined;local.reader=false;
+  p.fileError=code;
+  p.error=p.source.kind==='attachment'?'此文件的交付版本不可用，可重新加载核对。':({preview_file_timeout:'本地文件读取超时，请重试。',artifact_missing:'找不到本地文件。恢复原路径后可以重试。',
+    artifact_path_denied:'本地文件访问受限。',artifact_changed:'文件在读取时发生变化，请重试。',
+    file_type_or_size_denied:'只能预览不超过 50 MiB 的普通文件。',file_preview_unsupported:'此文件暂不支持预览。',
+    message_file_path_unsupported:'当前系统不支持此本地文件路径。'})[code]??'本地文件读取失败，请重试。';
+  p.loading=false;p.view.setVisible(false);changed();
+ }
+ const hasFallbackInfo=code=>['file_preview_directory','file_type_or_size_denied','file_preview_unsupported','artifact_path_denied'].includes(code);
+ async function loadDirectPage(p,initial,allowDirectory=p.directFile.allowDirectory){
   const local=p.directFile;
   local.abort?.abort();
   const controller=new AbortController();
@@ -582,7 +620,7 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
   p.loading=true;p.error=undefined;p.fileError=undefined;changed();
   try{
    const file=initial?.file??await localRead(controller.signal,signal=>p.localPath&&!readLocalFile?agentFile(p,undefined,signal):
-    p.source.kind==='attachment'?fixedFile(p.source,signal):localFile(p.source,signal,info=>{if(!signal.aborted)local.info=info;}));
+    p.source.kind==='attachment'?fixedFile(p.source,signal):localFile(p.source,signal,info=>{if(!signal.aborted)local.info=info;},false,allowDirectory));
    if(controller.signal.aborted||p.closed)return;
    local.file=file;
    local.reader=!file.mime.startsWith('text/html');
@@ -600,13 +638,8 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
    }
   }catch(error){
    if(!controller.signal.aborted&&!p.closed){
-    local.file=undefined;local.reader=false;
-    p.fileError=readFailure(error);
-    p.error=p.source.kind==='attachment'?'此文件的交付版本不可用，可重新加载核对。':({preview_file_timeout:'本地文件读取超时，请重试。',artifact_missing:'找不到本地文件。恢复原路径后可以重试。',
-      artifact_path_denied:'本地文件访问受限。',artifact_changed:'文件在读取时发生变化，请重试。',
-      file_type_or_size_denied:'只能预览不超过 50 MiB 的普通文件。',file_preview_unsupported:'此文件暂不支持预览。',
-      message_file_path_unsupported:'当前系统不支持此本地文件路径。'})[p.fileError]??'本地文件读取失败，请重试。';
-    p.loading=false;p.view.setVisible(false);changed();
+    const code=readFailure(error);
+    failDirectPage(p,code,hasFallbackInfo(code)?local.info:undefined);
    }
   }
  }
@@ -653,7 +686,7 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
      return {page:publicPage(existing)};
     }
     const file=await localRead(controller?.signal,signal=>source.kind==='attachment'?fixedFile(source,signal):
-     localFile(source,signal,value=>{if(!signal.aborted)info=value;}));
+     localFile(source,signal,value=>{if(!signal.aborted)info=value;},false,source.inlineImage!==true));
     controller?.signal.throwIfAborted();
     if(!uiCaller(event))throw Error('preview_sender_denied');
     if(file.mime.startsWith('text/html')&&(!(sourceView||file.sourceLine)||readId)){
@@ -666,15 +699,18 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
      const p=make({threadId,owner:'main:'+threadId,source:target});
      p.fileReadId=readId;
      if(sourceView||file.sourceLine){
-      p.directFile={file,info,unloaded:true};
+      p.directFile={file,info,unloaded:true,allowDirectory:true};
       return {...readerFile(file,info),htmlPageId:p.id};
      }
-     p.directFile={};
+     p.directFile={allowDirectory:true};
      void loadDirectPage(p,{file,info});
      return {page:publicPage(p)};
     }
     return readerFile(file,info);
-   }catch(error){return {...readerFile(undefined,info),error:readFailure(error)};}
+   }catch(error){
+    const code=readFailure(error);
+    return {...readerFile(undefined,hasFallbackInfo(code)?info:undefined),error:code};
+   }
    finally{if(controller)fileReads.delete(readId);}
   });
  }
@@ -741,7 +777,7 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
    source={kind:'message-file',messageId:'local-preview',destination:pathToFileURL(path).href,title:basename(path)};
   }
   let created=false;
-  const opened=await execute({threadId,owner:'main:'+threadId},'open',{source,url:source.url,user:true,show:false},()=>{created=true;});
+  const opened=await execute({threadId,owner:'main:'+threadId},'open',{source,url:source.url,user:true,localPicked:source.kind==='message-file',show:false},()=>{created=true;});
   if(source.kind==='message-file'){
    const p=page(opened.id);
    p.localPicked=true;
@@ -854,7 +890,7 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
     if(!input.user&&existing.inFlight)throw Error('preview_page_busy');
     if(!input.user&&existing.directFile&&existing.fileError&&!existing.manualHelp){
      acquire(existing);
-     await waitForWork(existing,loadDirectPage(existing),actor,deadline,{sent:true});
+     await waitForWork(existing,loadDirectPage(existing,undefined,false),actor,deadline,{sent:true});
     }else if(input.user&&input.source.kind==='message-file'&&!existing.loading&&!locked(existing)&&!existing.inFlight){
      if(existing.directFile)void loadDirectPage(existing);else existing.view.webContents.reload();
     }
@@ -867,7 +903,7 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
    };
    p.resource=input.resource;p.localPath=input.localPath;
    if(localSource(p.source)&&(!input.user||!p.resource&&!p.source.resource&&(readLocalFile||p.source.kind==='attachment'))){
-    p.directFile={};
+    p.directFile={allowDirectory:input.localPicked===true&&input.user===true};
     const loaded=startOpening(()=>loadDirectPage(p));
     if(!input.user)await waitForWork(p,loaded,actor,deadline,{sent:true});
     else if(input.show!==false)window().webContents.send('homer:preview:show',publicPage(p));

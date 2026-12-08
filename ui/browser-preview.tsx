@@ -9,7 +9,7 @@ import{TooltipIconButton}from'./vendor/assistant-ui/attachment-icon-button';
 import{PreviewToolbar}from'./preview-toolbar';
 import{AnnotationButton}from'./annotation-button';
 import{WebAnnotationHistory}from'./web-annotation-history';
-import{attachmentMoreItems,attachmentResourceItems,localMoreItems,PreviewMoreMenu,runPreviewMore,type PreviewMoreItem,type PreviewMenuCommand}from'./preview-more';
+import{attachmentMoreItems,attachmentResourceItems,localFallbackReason,localMoreItems,PreviewFileFallback,PreviewMoreMenu,runPreviewMore,type PreviewMoreItem,type PreviewMenuCommand}from'./preview-more';
 declare global{interface Window{homerBrowserPreview?:BrowserPreviewBridge;}}
 export const BrowserPreviewContext=createContext<{openLink:(url:string,trigger:HTMLAnchorElement)=>boolean;openReference:(reference:PreviewRequest,id?:string,history?:boolean,trigger?:HTMLElement)=>void;openDraftImage?:(tab:import('./canvas-panel').DraftImageTab,trigger?:HTMLElement)=>void;
  openLinkedImage?:(src:string,title:string,trigger:HTMLElement)=>void;
@@ -114,6 +114,7 @@ export function BrowserPreview({page,annotationDraft,onReference,enabled:referen
  },[page.id,key,annotationDraft,local]);
  const fileUnavailable=!!page.fileError;
  const loadNotice=page.error||(fileUnavailable?'文件预览失败（'+page.fileError+'）。':historyChanged?'文件已换版，原备注已保留。':undefined);
+ useEffect(()=>{setNotice('');},[page.id,page.document,page.loading]);
  useLayoutEffect(()=>{
   const bridge=window.homerBrowserPreview,node=viewport.current;if(!bridge||!node)return;
   let frame=0,disposed=false,overlays=new Set<Element>();
@@ -229,14 +230,15 @@ export function BrowserPreview({page,annotationDraft,onReference,enabled:referen
  let items:PreviewMoreItem[]=[];
  if(locationBridge?.more&&!suspended&&!page.loading){
   if(fileUnavailable&&page.hasOriginal&&page.source.kind==='message-file')
-   items=localMoreItems({...target,file:page.source},page.source.title,locationBridge.platform);
+   items=localMoreItems({...target,file:page.source},page.fileInfo?.filename??page.source.title,locationBridge.platform,
+    undefined,!!page.fileInfo?.directory||page.fileError==='artifact_path_denied');
   else if(page.error)items=[];
   else if(['http:','https:'].includes(url.protocol)&&!url.username&&!url.password)
    items=[{label:'在默认浏览器中打开',input:{...target,action:'browser'}}];
   else if(url.hostname===page.id&&url.protocol==='homer-preview:'){
    const source=page.source;
    if(source.kind==='message-file'&&url.pathname==='/local/'+(source.resource??'index.html')&&!url.search)
-    items=localMoreItems({...target,file:source},source.title,locationBridge.platform);
+    items=localMoreItems({...target,file:source},page.fileInfo?.filename??source.title,locationBridge.platform);
    else if(source.kind==='attachment'&&url.pathname==='/attachment/'+(page.resource??'index.html'))
     items=page.resource
      ?page.hasOriginal?attachmentResourceItems({...target,attachment:source,resource:page.resource},page.resource,locationBridge.platform):[]
@@ -296,14 +298,22 @@ export function BrowserPreview({page,annotationDraft,onReference,enabled:referen
  const siteGrants=shown?.grants?.filter(key=>key.split(' ')[0]===origin);
  const grants=shown?.history?shown.grants:siteGrants;
  const siteButton=(canManage||settings)&&<button type="button" className="aui-button-icon" ref={locationButton} title="网站定位权限" aria-label="网站定位权限" aria-expanded={!!shown} aria-controls={shown?locationId:undefined} onClick={toggleLocation}><MapPin size={16} aria-hidden/></button>;
- const moreCommands:PreviewMenuCommand[]=items.map(({label,input})=>({label,run:()=>{
-   void runPreviewMore(input,()=>latest.current.isCurrent()&&latest.current.page.id===stamp.pageId&&latest.current.page.document===stamp.document,setNotice);
- }}));
+ const pageCurrent=()=>latest.current.isCurrent()&&latest.current.page.id===stamp.pageId&&latest.current.page.document===stamp.document;
+ function runItem({input}:PreviewMoreItem){
+  void runPreviewMore(input,pageCurrent,(message,code)=>{
+   if(input.action==='reveal'&&page.directFile&&code&&['artifact_missing','artifact_changed','artifact_path_denied'].includes(code))return;
+   setNotice(message);
+  });
+ }
+ const moreCommands:PreviewMenuCommand[]=items.map(item=>({label:item.label,run:()=>runItem(item)}));
  if(canViewSource)moreCommands.unshift({label:'查看源码',changesView:true,run:()=>{if(isCurrent())onSourceView?.(page);}});
- return <div className="browser-preview" data-location-open={shown?'true':undefined}><PreviewToolbar
+ const canRetryFile=fileUnavailable&&!page.fileInfo?.directory&&
+  !['artifact_path_denied','message_file_path_unsupported'].includes(page.fileError??'')&&
+  (page.fileError!=='file_type_or_size_denied'||!!page.fileInfo);
+ return <div className="browser-preview" data-location-open={shown?'true':undefined}>{!fileUnavailable&&<PreviewToolbar
   more={<PreviewMoreMenu key={JSON.stringify([page.id,page.document])} nativePageId={page.id} items={moreCommands}/>} title={page.title} detail={page.loading?domain+' · 加载中':domain} identityStart={siteButton} identityEnd={approval&&<button type="button" className="aui-button-icon browser-location-pending" title="查看定位审批" aria-label="查看定位审批" onClick={()=>{dismissLocation();onLocationApproval?.(approval);}}><Clock size={16} aria-hidden/><span>待审批</span></button>} leading={<>{([{action:'back',label:'后退',Icon:ArrowLeft},{action:'forward',label:'前进',Icon:ArrowRight},{action:'reload',label:'重新加载',Icon:RotateCw}]as const).map(({action,label,Icon})=><TooltipIconButton side="top" key={action} disabled={page.locked} aria-label={label} tooltip={label} onClick={()=>void control(action)}><Icon size={16} aria-hidden/></TooltipIconButton>)}</>}>
   <AnnotationButton disabled={!!historyNote||!enabled||fileUnavailable||page.loading||syncing||page.locked} aria-busy={syncing} active={active} aria-label="批注" tooltip={active?'退出网页批注':'选择网页元素批注'} onClick={()=>void control('takeover').then(ok=>{if(ok)setActive(value=>!value);})}/>
- </PreviewToolbar>
+ </PreviewToolbar>}
  {shown&&<section className="browser-location-panel" id={locationId} ref={locationPanel} tabIndex={-1} aria-labelledby={locationId+'-title'}>
   <header><div><h2 id={locationId+'-title'}>{shown.history?'已记住的网站':'网站定位'}</h2>{!shown.history&&origin&&<p>{origin}</p>}</div><button type="button" aria-label="关闭网站定位" onClick={()=>dismissLocation(true)}><X size={16} aria-hidden/></button></header>
   {!shown.history&&origin&&approval&&<p role="status">等待定位审批</p>}
@@ -320,9 +330,18 @@ export function BrowserPreview({page,annotationDraft,onReference,enabled:referen
    {canManage&&<button type="button" ref={locationHistoryButton} onClick={()=>{locationPanel.current?.focus();updatePanel(shown.session,{history:true});}}>已记住的网站<ChevronRight size={14} aria-hidden/></button>}
   </footer>}
  </section>}
- {(notice||loadNotice)&&<p role={fileUnavailable?'alert':'status'} className="canvas-note">{notice||loadNotice}</p>}
+ {!fileUnavailable&&(notice||loadNotice)&&<p role="status" className="canvas-note">{notice||loadNotice}</p>}
  {showingHistory&&historyNote&&<WebAnnotationHistory key={focusRequest} note={historyNote} number={historyNumber}/>}
- <div className="browser-preview-viewport" ref={viewport} aria-label="内置网页内容"><span className="sr-only" role="status">{page.locked?(page.error||"AI 正在操作此页"):""}</span>{suspended&&<p>关闭对话框后继续查看网页。</p>}</div></div>;
+ <div className={'browser-preview-viewport'+(fileUnavailable?' browser-preview-file-fallback':'')} ref={viewport} aria-label="内置网页内容">
+  <span className="sr-only" role="status">{page.locked?(page.error||"AI 正在操作此页"):""}</span>
+  {fileUnavailable?<PreviewFileFallback name={page.fileInfo?.filename??page.source.title}
+   size={page.fileInfo?.directory?undefined:page.fileInfo?.size} source="本地文件" alert
+   reason={localFallbackReason(page.fileInfo,locationBridge?.platform,page.fileError==='file_type_or_size_denied'&&!!page.fileInfo)??loadNotice}
+   notice={notice} actions={<>
+    {canRetryFile&&<button type="button" disabled={page.locked||suspended} onClick={event=>{if(event.isTrusted&&pageCurrent())void control('reload');}}>重试读取</button>}
+    {items.map(item=><button type="button" key={item.input.action} disabled={page.locked} onClick={event=>{if(event.isTrusted)runItem(item);}}>{item.label}</button>)}
+   </>}/>:suspended&&<p>关闭对话框后继续查看网页。</p>}
+ </div></div>;
 }
 export function AttachmentBrowserPreview(props:Omit<Props,'page'>&{threadId:string;source:PreviewSource;onFileError?:(code:string)=>void}){
  const [page,setPage]=useState<BrowserPage>(),[error,setError]=useState('');const{pages}=useBrowserPages(props.threadId);
