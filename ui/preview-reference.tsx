@@ -79,13 +79,14 @@ export function ResourceReferenceBlock({reference,children,hideScreenshotDetails
  function open(trigger:HTMLElement,id?:string){if(!isDraftImageReference(reference))browser.openReference(reference,id,true,trigger);}
  if(reference.kind==='web'){
   const pageTitle=reference.page?.title||title||'网页批注';
+  const canOpenWeb=source.kind==='attachment'||openWebNote&&desktop;
   return <AnnotationCard title={pageTitle} className="web-annotation-card" icon={<GlobeIcon size={15} aria-hidden/>}
-   open={desktop?trigger=>open(trigger):undefined} previewTarget={target}
+   open={desktop||source.kind==='attachment'?trigger=>open(trigger):undefined} previewTarget={target}
    rows={reference.annotations.map(({id,element,comment,screenshot},index)=>{
     const path=screenshot&&webScreenshots?.get(screenshot.assetId+'@'+screenshot.revision);
     const frame=screenshot&&{width:screenshot.width,height:screenshot.height,
      content:<ImageReferenceRegions width={screenshot.width} height={screenshot.height} notes={[{id,number:index+1,region:screenshot.region}]}/>};
-    return {key:id+':'+index,excerpt:openWebNote&&desktop
+    return {key:id+':'+index,excerpt:canOpenWeb
      ?<button type="button" className="annotation-excerpt-action annotation-clip" {...target} onClick={event=>open(event.currentTarget,id)}>{element}</button>
      :<span className="annotation-clip">{element}</span>,comment,
      thumbnail:path&&frame?<LazyMedia className="annotation-web-thumbnail" path={path} loads={loads} fallback={<></>}>

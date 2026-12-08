@@ -8,6 +8,7 @@ import{ArrowLeft,ArrowRight,RotateCw,MapPin,Clock,X,ChevronRight}from'lucide-rea
 import{TooltipIconButton}from'./vendor/assistant-ui/attachment-icon-button';
 import{PreviewToolbar}from'./preview-toolbar';
 import{AnnotationButton}from'./annotation-button';
+import{WebAnnotationHistory}from'./web-annotation-history';
 import{attachmentMoreItems,attachmentResourceItems,localMoreItems,PreviewMoreMenu,runPreviewMore,type PreviewMoreItem,type PreviewMenuCommand}from'./preview-more';
 declare global{interface Window{homerBrowserPreview?:BrowserPreviewBridge;}}
 export const BrowserPreviewContext=createContext<{openLink:(url:string,trigger:HTMLAnchorElement)=>boolean;openReference:(reference:PreviewRequest,id?:string,history?:boolean,trigger?:HTMLElement)=>void;openDraftImage?:(tab:import('./canvas-panel').DraftImageTab,trigger?:HTMLElement)=>void;
@@ -39,7 +40,7 @@ export function useBrowserPages(threadId:string){
 }
 type LocationPanel={scope:string;session:symbol;grants?:string[];history?:boolean;busy?:boolean;notice?:string};
 const locationLabel=(type:string)=>type==='geolocation-approximate'?'近似位置':'位置';
-type Props={page:BrowserPage;annotationDraft:AnnotationDraft;onReference:import('./preview-reference').SavePreviewReference;enabled:boolean;focusId?:string;focusKey?:string;focusRequest?:string;historyNote?:PreviewAnnotation;historySha256?:string;suspended?:boolean;isCurrent?:()=>boolean;onLocationApproval?:(id:string)=>void;onSourceView?:(page:BrowserPage)=>void};
+type Props={page:BrowserPage;annotationDraft:AnnotationDraft;onReference:import('./preview-reference').SavePreviewReference;enabled:boolean;focusId?:string;focusKey?:string;focusRequest?:string;historyNote?:PreviewAnnotation;historyNumber?:number;historySha256?:string;suspended?:boolean;isCurrent?:()=>boolean;onLocationApproval?:(id:string)=>void;onSourceView?:(page:BrowserPage)=>void};
 const previewModal='[aria-modal="true"]:not(#canvas-panel),[data-slot="dialog-overlay"],.desktop-settings-backdrop,.desktop-feature-tour-backdrop';
 const previewOverlay=previewModal+', [role="dialog"]:not(#canvas-panel), [role="menu"], .browser-location-panel';
 const overlaps=(a:DOMRect,b:DOMRect)=>Math.min(a.right,b.right)>Math.max(a.left,b.left)&&Math.min(a.bottom,b.bottom)>Math.max(a.top,b.top);
@@ -50,30 +51,38 @@ function changesPosition(effect:KeyframeEffect){
   positionProperty.test(property)&&frames.some(next=>next[property]!==frame[property])));
 }
 let layoutRevision=0;
-export function BrowserPreview({page,annotationDraft,onReference,enabled:referenceEnabled,focusId:requestedFocus,focusKey,focusRequest,historyNote,historySha256,suspended=false,isCurrent=()=>true,onLocationApproval,onSourceView}:Props){
+export function BrowserPreview({page,annotationDraft,onReference,enabled:referenceEnabled,focusId:requestedFocus,focusKey,focusRequest,historyNote,historyNumber,historySha256,suspended=false,isCurrent=()=>true,onLocationApproval,onSourceView}:Props){
  const local=page.source.kind==='message-file'&&page.source.messageId==='local-preview';
  const draft=useAnnotationDraft(annotationDraft);
  const source=local&&page.source.kind==='message-file'?{...page.source,sha256:page.fileSha256}:page.source;
  const key=referenceKey({kind:'web',source,page:{id:page.id,url:page.url,title:page.title}});
  const reference=referencesOf(draft).find(r=>r.kind==='web'&&referenceKey(r)===key);
  const enabled=referenceEnabled&&!page.resource&&(!local||!!window.homerDesktopFiles?.addPreview&&(page.localPicked||!!reference))&&(page.source.kind!=='browser'||!!(page.source.requestId||page.source.messageId));
- const viewport=useRef<HTMLDivElement>(null),latest=useRef({page,onReference,enabled,isCurrent});latest.current={page,onReference,enabled,isCurrent};
+ const viewport=useRef<HTMLDivElement>(null),latest=useRef({page,onReference,enabled,isCurrent,history:!!historyNote});latest.current={page,onReference,enabled,isCurrent,history:!!historyNote};
  const locationPanel=useRef<HTMLElement>(null),locationButton=useRef<HTMLButtonElement>(null);
  const locationHistoryButton=useRef<HTMLButtonElement>(null),locationId=useId();
  const [location,setLocation]=useState<LocationPanel>();
  const [active,setActive]=useState(false),[syncing,setSyncing]=useState(false),[notice,setNotice]=useState('');
  const historyChanged=!!historySha256&&!page.loading&&page.fileSha256!==historySha256;
  const focusId=focusKey===key&&!historyChanged?requestedFocus:undefined;
- const notes=reference?.kind==='web'?reference.annotations:[];
- const state:BrowserAnnotationState={document:page.document,active:active&&enabled&&!page.loading&&page.control==='user',revision:draft.revision,epoch:draft.epoch,notes:page.resource?[]:notes,...(focusId?{focusId,focusRequest,historyNote}:{})};
+ const historyPage=useRef<{request:string;document:number;id:string}>(undefined);
+ if(historyNote&&focusRequest&&focusId&&!page.loading&&historyPage.current?.request!==focusRequest)
+  historyPage.current={request:focusRequest,document:page.document,id:page.id};
+ const showingHistory=!!historyNote&&!!focusId&&!page.loading&&!page.locked&&page.control==='user'&&
+  historyPage.current?.request===focusRequest&&historyPage.current?.document===page.document&&historyPage.current?.id===page.id;
+ const notes=!historyNote&&reference?.kind==='web'?reference.annotations:[];
+ const state:BrowserAnnotationState={document:page.document,active:active&&!historyNote&&enabled&&!page.loading&&page.control==='user',
+  revision:draft.revision,epoch:draft.epoch,notes:page.resource?[]:notes,
+  ...(showingHistory&&historyNote?{focusId,focusRequest,historyNumber,historyNote:{...historyNote,comment:'',screenshot:undefined}}:
+   focusId&&!historyNote?{focusId,focusRequest}:{})};
  const currentState=useRef(state);currentState.current=state;
- useEffect(()=>{if(page.control==='agent')setActive(false);},[page.control]);
+ useEffect(()=>{if(page.control==='agent'||historyNote)setActive(false);},[page.control,historyNote]);
  useEffect(()=>{if(focusId&&enabled&&!historyNote)setActive(true);},[focusId,focusRequest,enabled,historyNote]);
  useEffect(()=>{
   const bridge=window.homerBrowserPreview;if(!bridge)return;
   let current=true;setSyncing(state.active);
   void bridge.annotations({pageId:page.id,threadId:page.threadId,state}).catch(()=>{if(current)setNotice('批注同步未确认，已保存备注仍在草稿中。');}).finally(()=>{if(current)setSyncing(false);});return()=>{current=false;};
- },[page.id,page.document,page.control,page.loading,draft.revision,active,enabled,focusId,focusRequest,historyNote]);
+ },[page.id,page.document,page.control,page.loading,draft.revision,active,enabled,focusId,focusRequest,historyNote,historyNumber,showingHistory]);
  useEffect(()=>{
   const bridge=window.homerBrowserPreview;if(!bridge)return;
   const off=bridge.onAnnotation((change:BrowserAnnotationChange)=>{
@@ -82,7 +91,7 @@ export function BrowserPreview({page,annotationDraft,onReference,enabled:referen
     const current=latest.current,before=annotationDraft.read();
     let error:string|undefined,handoff:import('./preview-reference').PreviewSaveHandoff|undefined;
     try{
-     if(!current.enabled||!current.isCurrent()||change.document!==current.page.document||change.baseRevision!==before.revision||change.epoch!==before.epoch)throw Error('页面或草稿已变化，输入已保留，请重新保存。');
+     if(current.history||!current.enabled||!current.isCurrent()||change.document!==current.page.document||change.baseRevision!==before.revision||change.epoch!==before.epoch)throw Error('页面或草稿已变化，输入已保留，请重新保存。');
      const p=current.page;
      const capture=local?undefined:change.capture;
      const fresh=()=>Date.now()<change.expiresAt&&latest.current.isCurrent()&&latest.current.page.document===change.document&&annotationDraft.read().epoch===before.epoch&&annotationDraft.read().revision===before.revision;
@@ -293,7 +302,7 @@ export function BrowserPreview({page,annotationDraft,onReference,enabled:referen
  if(canViewSource)moreCommands.unshift({label:'查看源码',changesView:true,run:()=>{if(isCurrent())onSourceView?.(page);}});
  return <div className="browser-preview" data-location-open={shown?'true':undefined}><PreviewToolbar
   more={<PreviewMoreMenu key={JSON.stringify([page.id,page.document])} nativePageId={page.id} items={moreCommands}/>} title={page.title} detail={page.loading?domain+' · 加载中':domain} identityStart={siteButton} identityEnd={approval&&<button type="button" className="aui-button-icon browser-location-pending" title="查看定位审批" aria-label="查看定位审批" onClick={()=>{dismissLocation();onLocationApproval?.(approval);}}><Clock size={16} aria-hidden/><span>待审批</span></button>} leading={<>{([{action:'back',label:'后退',Icon:ArrowLeft},{action:'forward',label:'前进',Icon:ArrowRight},{action:'reload',label:'重新加载',Icon:RotateCw}]as const).map(({action,label,Icon})=><TooltipIconButton side="top" key={action} disabled={page.locked} aria-label={label} tooltip={label} onClick={()=>void control(action)}><Icon size={16} aria-hidden/></TooltipIconButton>)}</>}>
-  <AnnotationButton disabled={!enabled||fileUnavailable||page.loading||syncing||page.locked} aria-busy={syncing} active={active} aria-label="批注" tooltip={active?'退出网页批注':'选择网页元素批注'} onClick={()=>void control('takeover').then(ok=>{if(ok)setActive(value=>!value);})}/>
+  <AnnotationButton disabled={!!historyNote||!enabled||fileUnavailable||page.loading||syncing||page.locked} aria-busy={syncing} active={active} aria-label="批注" tooltip={active?'退出网页批注':'选择网页元素批注'} onClick={()=>void control('takeover').then(ok=>{if(ok)setActive(value=>!value);})}/>
  </PreviewToolbar>
  {shown&&<section className="browser-location-panel" id={locationId} ref={locationPanel} tabIndex={-1} aria-labelledby={locationId+'-title'}>
   <header><div><h2 id={locationId+'-title'}>{shown.history?'已记住的网站':'网站定位'}</h2>{!shown.history&&origin&&<p>{origin}</p>}</div><button type="button" aria-label="关闭网站定位" onClick={()=>dismissLocation(true)}><X size={16} aria-hidden/></button></header>
@@ -312,6 +321,7 @@ export function BrowserPreview({page,annotationDraft,onReference,enabled:referen
   </footer>}
  </section>}
  {(notice||loadNotice)&&<p role={fileUnavailable?'alert':'status'} className="canvas-note">{notice||loadNotice}</p>}
+ {showingHistory&&historyNote&&<WebAnnotationHistory key={focusRequest} note={historyNote} number={historyNumber}/>}
  <div className="browser-preview-viewport" ref={viewport} aria-label="内置网页内容"><span className="sr-only" role="status">{page.locked?(page.error||"AI 正在操作此页"):""}</span>{suspended&&<p>关闭对话框后继续查看网页。</p>}</div></div>;
 }
 export function AttachmentBrowserPreview(props:Omit<Props,'page'>&{threadId:string;source:PreviewSource;onFileError?:(code:string)=>void}){

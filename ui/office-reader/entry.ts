@@ -1,3 +1,6 @@
+import {createElement} from 'react';
+import {createRoot,type Root} from 'react-dom/client';
+import {OfficeAnnotationReview,type OfficeReview,type OfficeReviewAnchor} from './review';
 import {DocxDocument,DocxScrollViewer} from '@silurus/ooxml/docx';
 import {PptxPresentation,PptxViewer} from '@silurus/ooxml/pptx';
 import {XlsxViewer,XlsxWorkbook} from '@silurus/ooxml/xlsx';
@@ -9,7 +12,8 @@ const toolbar=document.querySelector<HTMLDivElement>('#toolbar')!;
 const base={format:'preview-office-v1',representation:'office'} as const;
 const options={resourceLimits:officeResourceLimits,enableHyperlinks:false,enableMediaPlayback:false};
 type Target={anchor:PreviewOfficeAnchor;text:string};
-type Reader={focus:(target:Target|null,current:()=>boolean)=>Promise<boolean>;destroy:()=>void};
+type Reader={focus:(target:Target|null,current:()=>boolean)=>Promise<OfficeReviewAnchor|false>;destroy:()=>void};
+let reviewRoot:Root|undefined;
 let reader:Reader|undefined,enabled=false,opened=false,native=false,focusVersion=0;
 let parentOrigin='';
 let addButton:HTMLButtonElement|undefined,selection:Target|undefined;
@@ -153,7 +157,9 @@ async function word(bytes:ArrayBuffer):Promise<Reader>{
           }
           if(current()&&text.length===anchor.parts.length&&normalize(text.join('\n'))===normalize(target.text)){
             if(typeof Highlight==='function')CSS.highlights.set('homer-office',new Highlight(...ranges));
-            return true;
+            const first=ranges[0]!;
+            first.startContainer.parentElement?.scrollIntoView({block:'nearest'});
+            return first;
           }
           break;
         }
@@ -204,7 +210,8 @@ async function sheet(bytes:ArrayBuffer):Promise<Reader>{
     },
   });
   return {destroy:()=>{request++;viewer.destroy();workbook.destroy();},async focus(target,current){
-    if(!target){viewer.setSelection(null);return false;}
+    viewer.setSelection(null);
+    if(!target)return false;
     const {anchor}=target;
     if(anchor.office!=='xlsx'||workbook.isHidden(anchor.sheet)||sheets?.[anchor.sheet]?.sheetId!==anchor.sheetId||
        viewer.sheetNames[anchor.sheet]!==anchor.sheetName)return false;
@@ -215,7 +222,12 @@ async function sheet(bytes:ArrayBuffer):Promise<Reader>{
     await viewer.scrollToCell(bounds.first);
     if(!current())return false;
     viewer.setSelection(anchor.range);
-    return true;
+    return {getBoundingClientRect(){
+      const cell=viewer.sheetIndex===anchor.sheet
+        ?viewer.getCellViewportRect(bounds.first):null;
+      const canvas=root.querySelector('canvas')?.getBoundingClientRect();
+      return cell&&canvas?new DOMRect(canvas.left+cell.x,canvas.top+cell.y,cell.width,cell.height):new DOMRect();
+    }};
   }};
 }
 
@@ -255,7 +267,7 @@ async function slides(bytes:ArrayBuffer):Promise<Reader>{
     const {slide,object}=target.anchor;
     await viewer.goToSlide(slide);
     if(!current())return false;
-    if(!object)return true;
+    if(!object)return {getBoundingClientRect:()=>visibleSlide===slide?frame.getBoundingClientRect():new DOMRect()};
     const candidates=await presentation.collectSlideElements(slide);
     const matches=candidates.filter(item=>item.elementType===object.type&&item.origin===object.origin&&
       (object.id?item.shapeId===object.id:object.renderer===officeRendererVersion&&!item.shapeId&&item.elementIndex===object.index));
@@ -264,7 +276,7 @@ async function slides(bytes:ArrayBuffer):Promise<Reader>{
     Object.assign(outline.style,{left:x/presentation.slideWidth*100+'%',top:y/presentation.slideHeight*100+'%',
       width:width/presentation.slideWidth*100+'%',height:height/presentation.slideHeight*100+'%',transform:'rotate('+rotation+'deg)'});
     outline.hidden=false;
-    return true;
+    return outline;
   }};
 }
 
@@ -284,11 +296,17 @@ async function load(format:OfficeFormat,bytes:ArrayBuffer,annotations:boolean){
     send('failed');
   }
 }
-async function focus(target:Target|null,request:string){
+async function focus(target:Target|null,request:string,review?:OfficeReview){
   const revision=++focusVersion,current=()=>revision===focusVersion;
+  reviewRoot?.render(null);
   try{
-    const located=await reader?.focus(target,current)===true;
-    if(current())send('focused',{request,located});
+    const anchor=await reader?.focus(target,current);
+    if(!current())return;
+    if(anchor&&target&&review?.comment.trim()){
+      reviewRoot??=createRoot(document.querySelector('#office-annotation')!);
+      reviewRoot.render(createElement(OfficeAnnotationReview,{key:revision,review,excerpt:target.text,anchor,viewport:root}));
+    }
+    send('focused',{request,located:!!anchor});
   }catch{if(current())send('focused',{request,located:false});}
 }
 window.addEventListener('message',event=>{
@@ -297,9 +315,9 @@ window.addEventListener('message',event=>{
   if(event.data.homerOffice==='load'&&event.data.bytes instanceof ArrayBuffer){
     parentOrigin=event.origin;
     void load(event.data.format,event.data.bytes,event.data.annotations===true);
-  }else if(event.data.homerOffice==='focus'&&opened)void focus(event.data.target,event.data.request);
+  }else if(event.data.homerOffice==='focus'&&opened)void focus(event.data.target,event.data.request,event.data.review);
 });
-Object.assign(window,{homerOfficeNative:async(input:{format:OfficeFormat;annotations:boolean;target?:Target},encoded?:string)=>{
+Object.assign(window,{homerOfficeNative:async(input:{format:OfficeFormat;annotations:boolean;target?:Target;review?:OfficeReview},encoded?:string)=>{
   native=true;
   try{
     let bytes:ArrayBuffer;
@@ -310,8 +328,8 @@ Object.assign(window,{homerOfficeNative:async(input:{format:OfficeFormat;annotat
       bytes=await reply.arrayBuffer();
     }
     await load(input.format,bytes,input.annotations);
-    if(input.target)await focus(input.target,'native');
+    if(input.target)await focus(input.target,'native',input.review);
   }catch{send('failed');}
 }});
-window.addEventListener('pagehide',()=>{focusVersion++;reader?.destroy();},{once:true});
+window.addEventListener('pagehide',()=>{focusVersion++;reviewRoot?.unmount();reader?.destroy();},{once:true});
 send('ready');

@@ -3,7 +3,7 @@ import type{PreviewAnnotation,PreviewSource,PreviewScreenshot}from'./preview-ref
 // Page state is owned by Electron, annotation notes by the existing composer.
 export type BrowserPage={id:string;threadId:string;owner:string;url:string;title:string;document:number;control:'user'|'agent';locked?:boolean;agentAssigned?:boolean;source:PreviewSource;resource?:string;hasOriginal?:true;directFile?:true;fileReader?:true;fileSha256?:string;localPicked?:true;loading?:boolean;error?:string;fileError?:string;locationDenied?:true;locationApproval?:string};
 export type PreviewLinkResult={page:BrowserPage}|{messageId:string;destination:string;title:string;resource?:string;navigation?:PreviewFileNavigation}|{attachment:{messageId:string;assetId:string;revision:number;resource?:string;sha256?:string;title:string}};
-export type BrowserAnnotationState={document:number;active:boolean;revision:number;epoch:number;notes:PreviewAnnotation[];focusId?:string;focusRequest?:string;historyNote?:PreviewAnnotation;skipCapture?:true};
+export type BrowserAnnotationState={document:number;active:boolean;revision:number;epoch:number;notes:PreviewAnnotation[];focusId?:string;focusRequest?:string;historyNote?:PreviewAnnotation;historyNumber?:number;skipCapture?:true};
 export type BrowserCaptureImage={data:string;hash:string;width:number;height:number};
 export type BrowserCaptureRegion=Omit<PreviewScreenshot,'assetId'|'revision'>&{noteId:string;hash:string};
 export type BrowserAnnotationCapture=BrowserCaptureRegion&{data:string};

@@ -278,10 +278,12 @@ try{
     return row&&body.scrollTop>0&&row.getBoundingClientRect().bottom<=innerHeight;
    });
    const historyHighlighted=()=>[...CSS.highlights.values()].some(h=>[...h].some(range=>range.toString()==='新增行 505'));
-   assert.equal(await ev(()=>!!document.querySelector('.annotation-comment-form')),false);
+   await until(()=>!!document.querySelector('.annotation-comment-read'));
+   assert.equal(await ev(()=>!!document.querySelector('.annotation-comment-form textarea')),false);
    assert.equal(await ev(historyHighlighted),true);
+   await page.screenshot('diff-history-read-'+width+'.png');
    await activate(historyCard+' .annotation-source-action');
-   await until('!!document.querySelector("#canvas-panel")&&!('+historyHighlighted+')()');
+   await until('!!document.querySelector("#canvas-panel")&&!document.querySelector(".annotation-comment-read")&&!('+historyHighlighted+')()');
    await page.screenshot('diff-history-cleared-'+width+'.png');
    await close();
 

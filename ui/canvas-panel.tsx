@@ -46,6 +46,7 @@ import{attachmentMoreItems,attachmentResourceItems,localMoreItems,PreviewMoreMen
 import{AnnotationButton}from'./annotation-button';
 import type{BrowserPage}from'../src/browser-preview';
 import {type ImageAnnotationControl} from './image-annotation';
+import {WebAnnotationHistory} from './web-annotation-history';
 import {editableImage,PreviewImageEditor,type ImagePreviewNotes,type SaveImageNotes} from './preview-image-editor';
 import type {Element as HastElement,ElementContent,Root,RootContent} from 'hast';
 import type {PreviewImportGuard,PreviewSaveHandoff,SavePreviewReference} from './preview-reference';
@@ -286,8 +287,10 @@ export function CanvasPanel({tabs,activeId,scheduleContent,favoriteContent,taskC
     :tabs?.find((tab):tab is MessageFileTab=>tab.id===selected&&'kind'in tab&&tab.kind==='message-file');
   const nativeArtifact=fileReader?.source.kind==='attachment'&&artifact?{...artifact,nativeSource}:artifact;
   const imageTab=tabs?.find(tab=>tab.id===selected&&'kind'in tab&&(tab.kind==='draft-image'||tab.kind==='linked-image'));
+  const webHistory=readerProps.annotationFocus?.history?.kind==='web'?readerProps.annotationFocus.history:undefined;
+  const historyIndex=webHistory?.annotations.findIndex(note=>note.id===readerProps.annotationFocus?.id)??-1;
   const reader=showHome?<PreviewHome {...homeActions}/>:imageTab&&'kind'in imageTab&&(imageTab.kind==='draft-image'||imageTab.kind==='linked-image')?
-    <ImageTabReader key={imageTab.id} tab={imageTab} actions={actions} control={imageControl} enabled={!!readerProps.referencesEnabled} onDone={handoff=>onCloseArtifact?.(imageTab.id,handoff)}/>:selected==='schedules'?scheduleContent:selected==='favorites'?favoriteContent:browser&&'kind'in browser&&browser.kind==='browser'&&!fileReader?<BrowserPreview onLocationApproval={readerProps.onLocationApproval} onSourceView={readerProps.onSourceView&&(page=>{focusNextView.current=true;readerProps.onSourceView?.(page);})} page={browser.page} annotationDraft={readerProps.annotationDraft} onReference={readerProps.onReference} enabled={!!readerProps.referencesEnabled} isCurrent={readerProps.isCurrent} focusId={readerProps.annotationFocus?.id} focusKey={readerProps.annotationFocus?.key} focusRequest={readerProps.annotationFocus?.nonce} historySha256={readerProps.annotationFocus?.history?.source.kind==='message-file'?readerProps.annotationFocus.history.source.sha256:undefined} historyNote={readerProps.annotationFocus?.history?.kind==='web'?readerProps.annotationFocus.history.annotations.find(note=>note.id===readerProps.annotationFocus?.id):undefined}/>:<CanvasReader {...readerProps} artifact={nativeArtifact} local={local} threadId={threadId} key={JSON.stringify([threadId,local?.id??artifact?.id??(webSource?[webSource.messageId,webSource.sourceId,webSource.url]:'empty')])} actions={actions} moreActions={moreActions} onSourceTransition={pageId=>{focusNextView.current=pageId;}} imageControl={imageControl}/>;
+    <ImageTabReader key={imageTab.id} tab={imageTab} actions={actions} control={imageControl} enabled={!!readerProps.referencesEnabled} onDone={handoff=>onCloseArtifact?.(imageTab.id,handoff)}/>:selected==='schedules'?scheduleContent:selected==='favorites'?favoriteContent:browser&&'kind'in browser&&browser.kind==='browser'&&!fileReader?<BrowserPreview onLocationApproval={readerProps.onLocationApproval} onSourceView={readerProps.onSourceView&&(page=>{focusNextView.current=true;readerProps.onSourceView?.(page);})} page={browser.page} annotationDraft={readerProps.annotationDraft} onReference={readerProps.onReference} enabled={!!readerProps.referencesEnabled} isCurrent={readerProps.isCurrent} focusId={readerProps.annotationFocus?.id} focusKey={readerProps.annotationFocus?.key} focusRequest={readerProps.annotationFocus?.nonce} historySha256={readerProps.annotationFocus?.history?.source.kind==='message-file'?readerProps.annotationFocus.history.source.sha256:undefined} historyNote={webHistory?.annotations[historyIndex]} historyNumber={historyIndex+1}/>:<CanvasReader {...readerProps} artifact={nativeArtifact} local={local} threadId={threadId} key={JSON.stringify([threadId,local?.id??artifact?.id??(webSource?[webSource.messageId,webSource.sourceId,webSource.url]:'empty')])} actions={actions} moreActions={moreActions} onSourceTransition={pageId=>{focusNextView.current=pageId;}} imageControl={imageControl}/>;
   const activeTitle=webSource?.title??tabs?.find(tab=>tab.id===selected)?.title??artifact?.title??'预览';
   const nativeBrowser=!!browser&&!fileReader;
   const loadingNative=browser&&'kind'in browser&&browser.kind==='browser'&&browser.page.loading;
@@ -567,11 +570,15 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
     width:historicImage.width,height:historicImage.height,notes:imageNotes(historicImage),highlight:focusId
   }:undefined),[artifact?.imageHistory,historicImage,focusId]);
   const imageHistoryFocus=historicImageNotes.find(note=>note.id===focusId)?.id;
-  const historyText=focusId&&annotationFocus?.history?.kind==='text'?annotationFocus.history.annotations?.find(note=>note.id===focusId):undefined;
+  const historyTextNotes=focusId&&annotationFocus?.history?.kind==='text'?annotationFocus.history.annotations:undefined;
+  const historyText=historyTextNotes?.find(note=>note.id===focusId);
+  const webHistory=focusId&&annotationFocus?.history?.kind==='web'?annotationFocus.history:undefined;
+  const webHistoryIndex=webHistory?.annotations.findIndex(note=>note.id===focusId)??-1;
+  const historyWebNote=webHistory?.annotations[webHistoryIndex];
   const focusedText=historyText??(textReference?.kind==='text'?textReference.annotations?.find(note=>note.id===focusId):undefined);
   useEffect(()=>{if(annotationFocus&&source&&(imageHistory?(!historicImage||!!focusId&&!imageHistoryFocus):!focusId)&&!(file?.mime==='text/html'&&window.homerBrowserPreview))setNotice('当前预览无法准确定位这条批注，原摘录与备注已保留。');},[annotationFocus?.nonce,source,focusId,imageHistory,imageHistoryFocus]);
   function isImageSource(){return !!file&&file.mime.startsWith('image/');}
-  useEffect(()=>{if(focusId&&!focusedText&&file?.mime==='text/html'&&!runtime)setNotice('已打开来源；点击“批注”后定位这条网页批注。');},[focusId,annotationFocus?.nonce,runtime]);
+  useEffect(()=>{if(focusId&&!historyWebNote&&!focusedText&&file?.mime==='text/html'&&!runtime)setNotice('已打开来源；点击“批注”后定位这条网页批注。');},[focusId,annotationFocus?.nonce,runtime,historyWebNote]);
   function stopHtmlAnnotation(error=false){
     generation.current++;setRuntime('');setReady(false);setSelection(error?'error':'idle');
     if(error)setNotice('批注加载失败，已返回预览；请点击批注重试。');
@@ -582,22 +589,23 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
     return()=>clearTimeout(timer);
   },[selection]);
   useEffect(()=>{if(!referencesEnabled)stopHtmlAnnotation();},[referencesEnabled]);
+  useEffect(()=>{if(historyWebNote&&runtime)stopHtmlAnnotation();},[historyWebNote,runtime]);
   function nativeNotes():Annotation[]{
     const state=annotationDraft.read();
     const reference=referencesOf(state).find(r=>r.kind==='web'&&referenceKey(r)===htmlKey);
     return reference?.kind==='web'?reference.annotations.map(note=>({...state.htmlMetadata[htmlKey]?.[note.id],...note,timestamp:0})):[];
   }
   useEffect(()=>{
-    if(!runtime||!ready)return;
+    if(!runtime||!ready||historyWebNote)return;
     const state=annotationDraft.read();
     webFrame.current?.contentWindow?.postMessage({type:'homer-preview-replace',token,sourceKey:htmlKey,notes:nativeNotes(),revision:state.revision,epoch:state.epoch,focusId},'*');
-  },[draft.revision,runtime,ready,token,htmlKey,focusId,annotationFocus?.nonce]);
+  },[draft.revision,runtime,ready,token,htmlKey,focusId,annotationFocus?.nonce,historyWebNote]);
   useEffect(()=>{
     setReady(false);let connected=false,active=false,disposed=false;
     let pendingFocus:{id:string;handoff:PreviewSaveHandoff}|undefined;
     const receive=(event:MessageEvent)=>{
       const child=webFrame.current?.contentWindow;
-      if(disposed||!readerCurrent()||!child||event.source!==child||webSource||!runtime||!source)return;
+      if(disposed||!readerCurrent()||!child||event.source!==child||webSource||!runtime||!source||historyWebNote)return;
       const data=event.data;
       if(data?.type==='homer-preview-ready'){
         const state=annotationDraft.read();
@@ -644,7 +652,7 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
       }catch(error){const message=error instanceof Error&&error.message!=='invalid_resource_reference'?error.message:'批注内容无效或超出限制：最多20条，每条16000字符，合计48000字符。';setNotice(message);result(message);}
     };
     addEventListener('message',receive);return()=>{disposed=true;removeEventListener('message',receive);};
-  },[token,source,referencesEnabled,runtime,webSource,htmlKey,annotationDraft]);
+  },[token,source,referencesEnabled,runtime,webSource,htmlKey,annotationDraft,historyWebNote]);
   useEffect(()=>{if(webSource)webFrame.current?.contentWindow?.postMessage({type:'homer-preview-connect',token},'*');},[token,webSource]);
   async function enableWebAnnotation(){
     if(annotationLoading||!referencesEnabled||!source||webSource)return;
@@ -686,6 +694,32 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
   const hasMarkdownTarget=!!(isMarkdown&&file&&sourceRange&&/\S/.test(file.text.slice(sourceRange.from,sourceRange.to)));
   const markdownLinePlugin=useMemo(()=>hasMarkdownTarget&&sourceLines?rehypeSourceLines(sourceLines):undefined,[hasMarkdownTarget,sourceLines]);
   const showSource=(isHtml||pairedHtml||isMarkdown)&&(sourceView??(!!sourceLines&&(isHtml||!!sourceRange&&!hasMarkdownTarget)));
+  const reviewingHtml=!!historyWebNote&&isHtml&&!showSource&&!window.homerBrowserPreview;
+  const [readRuntime,setReadRuntime]=useState('');
+  useEffect(()=>{
+    if(!reviewingHtml||readRuntime)return;
+    let current=true;
+    void import('../dist/preview-annotation/runtime.js?raw').then(bundle=>{if(current)setReadRuntime(bundle.default);})
+      .catch(()=>{if(current)setNotice('原网页位置暂无法确认，原备注已保留。');});
+    return()=>{current=false;};
+  },[reviewingHtml,readRuntime]);
+  useEffect(()=>{
+    if(!reviewingHtml||!readRuntime||!historyWebNote||!annotationFocus?.nonce)return;
+    const request=annotationFocus.nonce;
+    const child=webFrame.current?.contentWindow;
+    const review=()=>{
+      child?.postMessage({type:'homer-preview-review',token,sourceKey:htmlKey,request,
+        target:{path:historyWebNote.elementPath,number:webHistoryIndex+1}},'*');
+    };
+    function receive(event:MessageEvent){
+      if(event.source!==child||!readerCurrent())return;
+      if(event.data?.type==='homer-preview-ready')review();
+      else if(event.data?.type==='homer-preview-location-missing'&&event.data.token===token&&event.data.sourceKey===htmlKey&&event.data.request===request)
+        setNotice('网页中无法唯一定位这条批注，原备注已保留。');
+    }
+    addEventListener('message',receive);review();
+    return()=>removeEventListener('message',receive);
+  },[reviewingHtml,readRuntime,historyWebNote,token,htmlKey,webHistoryIndex,annotationFocus?.nonce]);
   const locationLabel=sourceLines&&(sourceLines.start===sourceLines.end?String(sourceLines.start):`${sourceLines.start}–${sourceLines.end}`);
   useLayoutEffect(()=>{
     const reader=body.current;
@@ -878,14 +912,16 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
       <span role="status">{sourceRange?`源文件第 ${locationLabel} 行`:`第 ${locationLabel} 行超出范围（共 ${location?.lineCount} 行）`}</span>
     </div>,actions)}
     {actions&&!fileFallback&&createPortal(isHtml&&!showSource&&!window.homerBrowserPreview&&referencesEnabled&&source?<div ref={setHtmlActions} className="html-preview-actions aui-attachment-surface">
-      <AnnotationButton active={selection==='active'} className="html-annotation-toggle" tooltipContainer={htmlActions} aria-pressed={selection==='active'} aria-busy={annotationLoading} aria-label={annotationLabel} tooltip={annotationLabel} onClick={()=>{if(interactive||annotationLoading)stopHtmlAnnotation();else void enableWebAnnotation();}}/>
+      <AnnotationButton active={selection==='active'} className="html-annotation-toggle" tooltipContainer={htmlActions} aria-pressed={selection==='active'} aria-busy={annotationLoading} disabled={!!historyWebNote} aria-label={annotationLabel} tooltip={annotationLabel} onClick={()=>{if(interactive||annotationLoading)stopHtmlAnnotation();else void enableWebAnnotation();}}/>
     </div>:imagePreview?<span ref={setImageActions} className="image-preview-actions aui-attachment-surface"/>:null,actions)}
     {moreActions&&!fileFallback&&!readError&&createPortal(<PreviewMoreMenu items={moreCommands}/>,moreActions)}
     <CanvasSplitBody ref={body} tabIndex={-1} className={isHtml&&!showSource?'html-preview-body':isPatch?'patch-preview-body':imagePreview&&!fileFallback?'canvas-image-body':undefined}>
+    {historyWebNote&&!showSource&&(reviewingHtml||pairedHtml)&&<WebAnnotationHistory key={annotationFocus?.nonce}
+      note={historyWebNote} number={webHistoryIndex+1}/>}
     {!fileFallback&&(notice||downloadNotice)&&<p role="status" className="canvas-note">{notice||downloadNotice}</p>}
     {webSource&&<p className="canvas-note canvas-web-narrow-note">网页元素批注暂限桌面使用。</p>}
     {local&&isImage&&file&&file.blob.size>8*1024*1024&&<p role="status" className="canvas-note">图片超过草稿附件的 8 MiB 上限，可预览。</p>}
-    {referencesEnabled&&source&&!webSource&&isText&&(!isHtml||showSource)&&(!isPatch||file?.sha256)&&<PreviewSelectionToolbar key={JSON.stringify([artifact?.id,file?.sha256])} body={body} source={source} annotations={textReference?.kind==='text'?textReference.annotations??[]:[]} diffFiles={diffFiles} onReference={async reference=>{(await onReference(reference))?.focus();}} onRemove={id=>annotationDraft.remove(referenceKey({kind:'text',source}),id)} onNotice={setNotice} focusAnnotation={focusId} focusRequest={annotationFocus?.nonce} historyNote={historyText||undefined}/>}
+    {(referencesEnabled||historyTextNotes)&&source&&!webSource&&isText&&(!isHtml||showSource)&&(!isPatch||file?.sha256)&&<PreviewSelectionToolbar key={JSON.stringify([artifact?.id,file?.sha256])} body={body} source={source} annotations={textReference?.kind==='text'?textReference.annotations??[]:[]} diffFiles={diffFiles} onReference={async reference=>{(await onReference(reference))?.focus();}} onRemove={id=>annotationDraft.remove(referenceKey({kind:'text',source}),id)} onNotice={setNotice} focusAnnotation={focusId} focusRequest={annotationFocus?.nonce} editingEnabled={referencesEnabled} historyNotes={historyTextNotes}/>}
     {webSource?<><p className="canvas-note">{ready?'网页已接入批注器，可使用页面内工具栏选择元素。':'网站可能禁止嵌入；未接入批注器的网页只能预览。'}</p><WebPreview origin={webSource.url} loading={false} onReload={()=>{setReady(false);if(webFrame.current)webFrame.current.src=webSource.url;}} onOpenExternal={()=>window.open(webSource.url,'_blank','noopener,noreferrer')}><iframe ref={webFrame} key={webSource.url} title="网页预览" onLoad={()=>setFrameRevision(value=>value+1)} src={webSource.url} sandbox="allow-scripts allow-forms" referrerPolicy="no-referrer"/></WebPreview></>:
     loading?<p role="status">{local?'正在读取本地文件…':'正在读取成果…'}</p>:readError||fileFallback?<div className="canvas-file-fallback">
       <span className="canvas-file-glyph"><FileIcon size={24} aria-hidden/></span>
@@ -906,6 +942,8 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
       {officeAvailable&&source?<OfficePreview key={file.url} blob={file.blob} format={officeAvailable} source={source} mobile={officeMobile}
         enabled={referencesEnabled&&!!file.sha256} notes={textReference?.kind==='text'?textReference.annotations??[]:[]}
         focus={officeChanged?undefined:focusedText} focusRequest={annotationFocus?.nonce} changed={officeChanged}
+        historyNumber={historyText&&annotationFocus?.history?.kind==='text'
+          ?(annotationFocus.history.annotations?.indexOf(historyText)??-1)+1:undefined}
         onSave={async reference=>{(await onReference(reference,undefined,()=>!officeConnection||officeConnection.current()))?.focus();}}
         onRemove={id=>annotationDraft.remove(referenceKey({kind:'text',source}),id)}/>:pairedHtml&&!showSource?<>{pairedSelection&&pairedHtmlSource&&file.htmlConnection&&file.htmlReadEpoch&&file.htmlReadEpoch===pairedHtmlReadEpoch&&pairedHtmlAvailable
         ?<PairedHtmlPreview source={pairedHtmlSource} title={file.name} blob={file.blob} connection={file.htmlConnection} readEpoch={file.htmlReadEpoch} onReopen={()=>setRetry(value=>value+1)}/>
@@ -915,7 +953,8 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
       <PatchPreviewBoundary key={JSON.stringify([artifact?.id,file.sha256,retry])} fallback={<><p role="status" className="canvas-note">差异预览失败，显示原文。</p>{patchRaw}</>}>
         <details ref={patchDetails}><summary>原始补丁文本</summary>{patchRaw}</details>
         <DiffViewer previewFiles={diffFiles} annotationFocus={focusedText?.anchor?.representation==='diff'&&annotationFocus?{file:focusedText.anchor.file,request:annotationFocus.nonce}:undefined} maxCollapsedLines={200}/>
-      </PatchPreviewBoundary>:isHtml?window.homerBrowserPreview&&source?<AttachmentBrowserPreview onFileError={local&&!artifact?code=>invalidateFile(readFailure(code,'无法打开本地 HTML。')):undefined} threadId={threadId} source={source} annotationDraft={annotationDraft} onReference={onReference} enabled={referencesEnabled} isCurrent={readerCurrent} focusId={annotationFocus?.id} focusKey={annotationFocus?.key} focusRequest={annotationFocus?.nonce}/>:<><iframe ref={webFrame} key={token} title="隔离 HTML 成果" sandbox="allow-scripts allow-forms" referrerPolicy="no-referrer" {...(mobileView?{srcDoc:htmlPreviewShell}:{src:'/preview/interactive'})} onLoad={event=>event.currentTarget.contentWindow?.postMessage({type:'homer-html-preview',html:file.text,runtime},'*')}/>
+      </PatchPreviewBoundary>:isHtml?window.homerBrowserPreview&&source?<AttachmentBrowserPreview onFileError={local&&!artifact?code=>invalidateFile(readFailure(code,'无法打开本地 HTML。')):undefined} threadId={threadId} source={source} annotationDraft={annotationDraft} onReference={onReference} enabled={referencesEnabled} isCurrent={readerCurrent} focusId={annotationFocus?.id} focusKey={annotationFocus?.key} focusRequest={annotationFocus?.nonce} historyNote={historyWebNote} historyNumber={webHistoryIndex+1}
+        historySha256={webHistory?.source.kind==='message-file'?webHistory.source.sha256:undefined}/>:<><iframe ref={webFrame} key={reviewingHtml?token+':review:'+Boolean(readRuntime):token} title="隔离 HTML 成果" sandbox="allow-scripts allow-forms" referrerPolicy="no-referrer" {...(mobileView?{srcDoc:htmlPreviewShell}:{src:'/preview/interactive'})} onLoad={event=>event.currentTarget.contentWindow?.postMessage({type:'homer-html-preview',html:file.text,runtime:reviewingHtml?readRuntime:runtime},'*')}/>
       {savedCount>0&&!interactive&&<p className="canvas-note html-notes-status">已保存 {savedCount} 条网页批注到输入草稿</p>}</>:
       mediaKind?<div className="canvas-media">
         <p className="canvas-note">{file.name}</p>

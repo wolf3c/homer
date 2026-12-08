@@ -37,7 +37,7 @@ try{
  }
  await seed.close();
  for(const width of [1440,390,320]){
-  const context=await chrome.browser.newContext({viewport:{width,height:1000}}),page=await context.newPage(),errors=[],blocked=[];
+  const context=await chrome.browser.newContext({viewport:{width,height:1000},hasTouch:width<400}),page=await context.newPage(),errors=[],blocked=[];
   page.on('pageerror',error=>errors.push(String(error)));
   await context.route('**/*',route=>{const url=new URL(route.request().url());if(url.origin!==fixture.url&&!['about:','blob:','data:'].includes(url.protocol)){blocked.push(url.origin);return route.abort();}return route.continue();});
   const check=async(label,fn)=>{assert.ok(await page.evaluate(fn),label);checks.push({width,label});};
@@ -127,6 +127,81 @@ try{
    await page.screenshot({path:join(destination,'image-long-note-'+width+'.png')});
    const longTrigger=longFrame.getByRole('button',{name:'放大图片'});await longFrame.scrollIntoViewIfNeeded();await longTrigger.scrollIntoViewIfNeeded();await longTrigger.focus();const source=await longFrame.locator('img').getAttribute('src');await page.keyboard.press('Enter');await page.waitForFunction(()=>document.querySelector('[data-slot="image-zoom-content"]')?.naturalHeight===4000);
    assert.equal(await page.locator('[data-slot="image-zoom-content"]').getAttribute('src'),source);assert.equal(await page.locator('[data-slot="image-zoom-overlay"] .image-reference-region').count(),0);await page.keyboard.press('Escape');assert.ok(await longTrigger.evaluate(e=>e===document.activeElement));checks.push({width,label:'zoom keeps original image without markers and restores keyboard focus'});
+   const longAsset={...media(longId),sha256:createHash('sha256').update(images.get(longId)).digest('hex')};
+   fixture.reset({features:{draftUpload:true,taskOverview:false,previewReferenceCollections:2},messages:[message([longAsset],[longRef])]});
+   await page.reload();
+   const imageCard=page.locator('.image-reference');
+   await imageCard.locator('button.message-image-action').click();
+   const detail=page.locator('#canvas-panel');
+   await detail.locator('.image-read-marker').nth(1).waitFor();
+   assert.equal(await detail.locator('.annotation-comment-read').count(),0,'a multi-note image opens with neither note selected');
+   await detail.getByRole('button',{name:'收起预览'}).click();
+   await imageCard.getByRole('button',{name:'定位第 2 条批注',exact:true}).click();
+   await detail.locator('.annotation-comment-text').filter({hasText:'短批注直接显示'}).waitFor();
+   await page.waitForFunction(()=>{
+    const region=document.querySelector('.image-history-highlight')?.getBoundingClientRect(),body=document.querySelector('.canvas-image-body');
+    if(!region||!body||body.scrollTop<=0)return false;
+    const bounds=body.getBoundingClientRect();
+    return region.top>=bounds.top-1&&region.bottom<=bounds.bottom+1;
+   });
+   await page.screenshot({path:join(destination,'long-image-history-'+width+'.png')});
+   await detail.getByRole('button',{name:'收起预览'}).click();
+   fixture.update({messages:[message([longAsset],[{...longRef,annotations:[longRef.annotations[1]]}])]});
+   await page.waitForFunction(()=>document.querySelectorAll('.image-reference li').length===1);
+   await imageCard.locator('button.message-image-action').click();
+   await detail.locator('.annotation-comment-text').filter({hasText:'短批注直接显示'}).waitFor();
+   await detail.getByRole('button',{name:'收起预览'}).click();
+   checks.push({width,label:'single-image click opens its note, multi-image click stays plain, and numbered history reveals the deep region'});
+   if(width===320){
+    const stripId='asset-00000000-0000-4000-8000-000000000098',stripWidth=2920,stripHeight=30;
+    const bytes=await page.evaluate(({width,height})=>{
+     const canvas=document.createElement('canvas');canvas.width=width;canvas.height=height;
+     return canvas.toDataURL('image/png').split(',')[1];
+    },{width:stripWidth,height:stripHeight});
+    const strip=Buffer.from(bytes,'base64');images.set(stripId,strip);
+    const region={x:30,y:14,width:100,height:10};
+    const stripAsset={...media(stripId),sha256:createHash('sha256').update(strip).digest('hex')};
+    for(const count of [8,20]){
+     const crowded={...longRef,width:stripWidth,height:stripHeight,image:{assetId:stripId,revision:1},
+      annotations:Array.from({length:count},(_,i)=>({id:'crowded-'+i,region,comment:'密集批注 '+(i+1)}))};
+     fixture.reset({features:{draftUpload:true,taskOverview:false,previewReferenceCollections:2},messages:[message([stripAsset],[crowded])]});
+     await page.reload();
+     await imageCard.locator('button.message-image-action').click();
+     const stage=detail.locator('.image-annotation');
+     await stage.locator('.image-read-marker').nth(count-1).waitFor();
+     const samples=await stage.evaluate(async(stage,{region,width,height})=>{
+      const picture=stage.querySelector('img');
+      const frames=[];
+      for(let frame=0;frame<16;frame++){
+       await new Promise(resolve=>requestAnimationFrame(resolve));
+       const image=picture.getBoundingClientRect();
+       const outline=stage.querySelector('.image-read-outline').getBoundingClientRect();
+       const rail=stage.querySelector('.image-marker-row');
+       frames.push({
+        height:image.height,
+        numberCount:rail?.querySelectorAll('.image-read-marker').length??0,
+        railOffset:rail&&rail.getBoundingClientRect().top-image.bottom,
+        error:Math.max(
+         Math.abs(outline.left-image.left-region.x*image.width/width),
+         Math.abs(outline.top-image.top-region.y*image.height/height),
+         Math.abs(outline.width-region.width*image.width/width),
+         Math.abs(outline.height-region.height*image.height/height),
+        ),
+       });
+      }
+      return frames;
+     },{region,width:stripWidth,height:stripHeight});
+     assert.ok(samples.every(({height,numberCount,railOffset,error})=>
+      height<4&&numberCount===count&&Math.abs(railOffset)<.05&&error<.05),JSON.stringify({count,samples}));
+     for(let number=1;number<=count;number++){
+      await detail.getByRole('button',{name:'查看批注 '+number,exact:true}).tap({timeout:2000});
+      await detail.getByText('密集批注 '+number,{exact:true}).waitFor();
+      await detail.getByRole('button',{name:'关闭批注',exact:true}).tap();
+     }
+     await page.screenshot({path:join(destination,'ultrawide-image-'+count+'-notes.png')});
+     checks.push({width,label:count+' coincident annotations keep their image geometry, stable number row and independent touch targets',samples});
+    }
+   }
    const screenshot={assetId:ids[0],revision:1,width:960,height:540,region:{x:120,y:140,width:240,height:170}};
    const web={kind:'web',source:{kind:'browser',messageId:'attachment-fixture',url:'https://synthetic.invalid',title:'合成网页'},annotations:[
     {id:'no-frame',element:'标题',elementPath:'h1',comment:'第一条无图',x:0,y:0},
@@ -140,8 +215,27 @@ try{
    const preview=page.locator('#canvas-panel');
    await preview.locator('.image-region-number').waitFor();
    assert.equal(await preview.locator('.image-region-number').textContent(),'2');
-   assert.equal(await preview.getByRole('button',{name:'2 第二条有图'}).count(),1);
+   const marker=preview.getByRole('button',{name:'查看批注 2',exact:true});
+   const comment=preview.locator('.annotation-comment-read');
+   await comment.waitFor({timeout:3000});
+   assert.equal(await comment.locator('.annotation-comment-text').textContent(),'第二条有图');
+   assert.equal(await comment.locator('form,textarea,input').count(),0);
+   assert.equal(await preview.locator('.preview-image-notes').count(),0);
+   const colors=await marker.evaluate(e=>({
+    number:getComputedStyle(e.querySelector('.annotation-marker')).backgroundColor,
+    frame:getComputedStyle(e.closest('.image-annotation').querySelector('.annotation-outline')).borderColor,
+   }));
+   assert.equal(colors.number,colors.frame);
    await page.screenshot({path:join(destination,'html-screenshot-preview-'+width+'.png')});
+   await comment.getByRole('button',{name:'关闭批注'}).click();
+   assert.equal(await comment.count(),0);
+   await page.waitForFunction(()=>document.activeElement?.getAttribute('aria-label')==='查看批注 2');
+   if(width<400)await marker.tap();
+   else await marker.press('Space');
+   await comment.waitFor();
+   await page.keyboard.press('Escape');
+   await comment.waitFor({state:'hidden'});
+   assert.ok(await preview.isVisible(),'first Escape closes only the comment');
    await preview.getByRole('button',{name:'批注',exact:true}).click();
    assert.equal(await preview.locator('.image-region-number').count(),0);
    await preview.getByRole('button',{name:'完成',exact:true}).click();

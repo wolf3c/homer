@@ -4,6 +4,7 @@ import {createPortal} from 'react-dom';
 import {Annotorious,ImageAnnotator,ImageAnnotationPopup,useAnnotator,useAnnotations,useSelection,type PopupProps} from '@annotorious/react';
 import {ShapeType,UserSelectAction,type Rectangle,type ImageAnnotator as Annotator,type ImageAnnotation as NativeAnnotation} from '@annotorious/annotorious';
 import {AnnotationCommentForm} from './annotation-comment-form';
+import {ImageAnnotationRead} from './image-annotation-read';
 import {previewImageAnnotations,type PreviewImageAnnotation} from '../src/preview-reference';
 import '@annotorious/react/annotorious-react.css';
 import './image-annotation.css';
@@ -72,30 +73,18 @@ function RegionComment({popup,anno,pending,onDone,title,image,onSave,onRemove,ca
    finally{saving.current=false;setBusy(false);}
   }:undefined}/>;
 }
-type Props={toolbarAction?:ReactNode;startWithKeyboard?:boolean;session?:boolean;expectedSize?:{width:number;height:number};numbers?:readonly number[];readOnlyHighlight?:string;readOnlyFocusRequest?:object;preview?:boolean;initialEnabled?:boolean;readOnly?:boolean;url:string;title:string;actions?:HTMLElement;control:MutableRefObject<ImageAnnotationControl|null>;notes:readonly PreviewImageAnnotation[];onSave:(notes:PreviewImageAnnotation[],size:{width:number;height:number},isCurrent:()=>boolean)=>Promise<void>;onRemove:(id:string)=>void|Promise<void>;focusAnnotation?:string;focusRequest?:string;onLoadError?:()=>void};
-function Regions({toolbarAction,preview=false,session=false,startWithKeyboard=false,expectedSize,numbers,initialEnabled=true,readOnly=false,url,title,actions,control,notes,onSave,onRemove,focusAnnotation,focusRequest,onLoadError,readOnlyHighlight,readOnlyFocusRequest}:Props){
+type Props={toolbarAction?:ReactNode;startWithKeyboard?:boolean;session?:boolean;expectedSize?:{width:number;height:number};numbers?:readonly number[];readOnlyHighlight?:string;readOnlyRequest?:object;preview?:boolean;initialEnabled?:boolean;readOnly?:boolean;url:string;title:string;actions?:HTMLElement;control:MutableRefObject<ImageAnnotationControl|null>;notes:readonly PreviewImageAnnotation[];onSave:(notes:PreviewImageAnnotation[],size:{width:number;height:number},isCurrent:()=>boolean)=>Promise<void>;onRemove:(id:string)=>void|Promise<void>;focusAnnotation?:string;focusRequest?:string;onLoadError?:()=>void};
+function Regions({toolbarAction,preview=false,session=false,startWithKeyboard=false,expectedSize,numbers,initialEnabled=true,readOnly=false,url,title,actions,control,notes,onSave,onRemove,focusAnnotation,focusRequest,onLoadError,readOnlyHighlight,readOnlyRequest}:Props){
  const anno=useAnnotator<Annotator>(),annotations=useAnnotations<NativeAnnotation>(),regions=saved(annotations);
  const image=useRef<HTMLImageElement>(null),stage=useRef<HTMLDivElement>(null),toggle=useRef<HTMLButtonElement>(null),pending=useRef<Pending|null>(null),mounted=useRef(true);
  const [drawingEnabled,setEnabled]=useState(initialEnabled),[dimensions,setDimensions]=useState({width:0,height:0});
  const enabled=!readOnly&&(session||!actions||drawingEnabled);
  const match=!expectedSize||dimensions.width===expectedSize.width&&dimensions.height===expectedSize.height;
  const visibleNotes=match?notes:undefined;
- const highlighted=readOnly?visibleNotes?.find(note=>note.id===readOnlyHighlight):undefined;
- const highlightElement=useRef<HTMLDivElement>(null);
- useLayoutEffect(()=>{
-  if(!highlighted||!dimensions.width)return;
-  const frame=requestAnimationFrame(()=>{
-   const target=highlightElement.current;
-   const viewport=target?.closest<HTMLElement>('.canvas-image-body');
-   if(!target||!viewport)return;
-   const region=target.getBoundingClientRect(),bounds=viewport.getBoundingClientRect();
-   viewport.scrollBy({
-    top:region.top<bounds.top?region.top-bounds.top:Math.max(0,Math.min(region.bottom-bounds.bottom,region.top-bounds.top)),
-    left:region.left<bounds.left?region.left-bounds.left:Math.max(0,Math.min(region.right-bounds.right,region.left-bounds.left)),
-   });
-  });
-  return()=>cancelAnimationFrame(frame);
- },[highlighted,dimensions.width,readOnlyFocusRequest]);
+ const reading=preview&&readOnly&&!session;
+ const [viewed,setViewed]=useState<{request?:object;id?:string}>();
+ const viewedId=viewed&&viewed.request===readOnlyRequest?viewed.id:readOnlyHighlight;
+ function viewNote(id?:string){setViewed({request:readOnlyRequest,id});}
  const editing=useSelection<NativeAnnotation>().selected.length>0;
  const [keyboard,setKeyboard]=useState<{cursor:Point;start?:Point}|null>(null);
  const [hint,setHint]=useState(initialEnabled),[loadError,setLoadError]=useState(false);
@@ -112,7 +101,7 @@ function Regions({toolbarAction,preview=false,session=false,startWithKeyboard=fa
  useLayoutEffect(()=>{if(!anno)return;if(image.current)setDimensions({width:image.current.naturalWidth,height:image.current.naturalHeight});return()=>{cancelPending();anno.destroy();};},[anno,cancelPending]);
  useLayoutEffect(()=>{
   if(!anno)return;
-  const next=fromNotes(visibleNotes??[]);
+  const next=fromNotes(reading?[]:visibleNotes??[]);
   const deleted=previous.current.filter(old=>!next.some(n=>n.id===old.id));
   for(const old of deleted){if(anno.getSelected().some(n=>n.id===old.id))cancelPending();anno.removeAnnotation(old.id);}
   for(const item of next){
@@ -122,7 +111,7 @@ function Regions({toolbarAction,preview=false,session=false,startWithKeyboard=fa
    else if(old.properties?.homerOrder!==item.properties?.homerOrder)anno.updateAnnotation(withCurrentBounds({...actual,properties:{...actual.properties,homerOrder:item.properties?.homerOrder}}));
   }
   previous.current=next;
- },[anno,visibleNotes,cancelPending]);
+ },[anno,visibleNotes,cancelPending,reading]);
  useLayoutEffect(()=>{if(anno&&focusAnnotation&&anno.getAnnotationById(focusAnnotation)){setEnabled(true);anno.setSelected(focusAnnotation,true);}},[anno,focusAnnotation,focusRequest]);
  const leave=useCallback((restoreFocus=true)=>{
   setKeyboard(null);setEnabled(false);
@@ -130,6 +119,11 @@ function Regions({toolbarAction,preview=false,session=false,startWithKeyboard=fa
  },[]);
  useLayoutEffect(()=>{
   const value={cancel:cancelPending,editing:()=>!!pending.current||!!anno?.getSelected().length,escape:()=>{
+   if(reading&&viewedId&&visibleNotes?.some(note=>note.id===viewedId)){
+    setViewed({request:readOnlyRequest});
+    stage.current?.querySelector<HTMLButtonElement>('.image-read-marker[aria-expanded="true"]')?.focus({preventScroll:true});
+    return true;
+   }
    if(preview&&enabled&&!session){
     if(!pending.current?.busy()){cancelPending();leave();}
     return true;
@@ -138,7 +132,7 @@ function Regions({toolbarAction,preview=false,session=false,startWithKeyboard=fa
    if(actions&&enabled&&!session){cancelPending();setEnabled(false);toggle.current?.focus({preventScroll:true});return true;}
    return false;
   }};control.current=value;return()=>{if(control.current===value)control.current=null;};
- },[anno,actions,enabled,cancelPending,control,preview,session,leave]);
+ },[anno,actions,enabled,cancelPending,control,preview,session,leave,reading,viewedId,readOnlyRequest,visibleNotes]);
  const done=useCallback((restoreFocus:boolean)=>{
   if(preview&&!session)leave(restoreFocus);
   else if(restoreFocus)stage.current?.querySelector<SVGElement>('.a9s-annotationlayer')?.focus({preventScroll:true});
@@ -215,10 +209,10 @@ function Regions({toolbarAction,preview=false,session=false,startWithKeyboard=fa
    <circle cx={keyboard.cursor.x} cy={keyboard.cursor.y} r={dimensions.width*.006} fill="#fff" vectorEffect="non-scaling-stroke"/>
   </svg>}
   {loadError&&!onLoadError&&<p role="alert">图片加载失败，可下载原图。</p>}
-  <div className="image-region-labels" aria-label={`${regions.length} 个已保存区域`}>{dimensions.width>0&&regions.map((a,i)=>{const r=coordinates(a);return <span key={a.id} data-annotation-id={a.id} className="image-region-number annotation-marker" style={{left:`${r.x/dimensions.width*100}%`,top:`${r.y/dimensions.height*100}%`}} title={`区域 ${numbers?.[i]??i+1} · ${note(a)}`}>{numbers?.[i]??i+1}</span>;})}</div>
+  {reading?visibleNotes?.length&&dimensions.width>0?<ImageAnnotationRead image={dimensions} picture={image}
+   notes={visibleNotes} numbers={numbers} request={readOnlyRequest} selected={viewedId} onSelect={viewNote}/>:null:
+   <div className="image-region-labels" aria-label={`${regions.length} 个已保存区域`}>{dimensions.width>0&&regions.map((a,i)=>{const r=coordinates(a);return <span key={a.id} data-annotation-id={a.id} className="image-region-number annotation-marker" style={{left:`${r.x/dimensions.width*100}%`,top:`${r.y/dimensions.height*100}%`}} title={`区域 ${numbers?.[i]??i+1} · ${note(a)}`}>{numbers?.[i]??i+1}</span>;})}</div>}
   {expectedSize&&dimensions.width>0&&!match&&<p role="status">图片尺寸与批注不符，原备注已保留。</p>}
-  {highlighted&&dimensions.width>0&&<div ref={highlightElement} className="image-history-highlight" data-annotation-id={highlighted.id} aria-hidden="true"
-   style={{left:100*highlighted.region.x/dimensions.width+'%',top:100*highlighted.region.y/dimensions.height+'%',width:100*highlighted.region.width/dimensions.width+'%',height:100*highlighted.region.height/dimensions.height+'%'}}/>}
   {enabled&&hint&&<div className="image-annotation-hint" role="status">{keyboard?'方向键移动，Enter 定角':'拖动选择区域进行批注'}</div>}
   {enabled&&!hint&&!actions&&<span className="image-annotation-status image-annotation-floating-status" role="status">批注中</span>}
   {enabled&&<ImageAnnotationPopup popup={popup}/>}

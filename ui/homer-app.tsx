@@ -16,7 +16,7 @@ import {isViewportAtBottom,observeContentResize} from '@assistant-ui/store/clien
 import {remarkPreviewMath} from './preview-selection';
 import {captureSourceQuoteSelection,completeSourceQuote,locateSourceQuote,resolveSourceQuote,sourceQuoteBody,visibleQuoteLine,type SourceQuoteSelection} from './message-source-selection';
 import {Popover} from '@base-ui/react/popover';
-import {AnnotationCommentForm} from './annotation-comment-form';
+import {AnnotationCommentForm,AnnotationReadPopover} from './annotation-comment-form';
 import {createAnnotationDraft,useAnnotationDraft,annotationValidationReferences,withoutDraftImage,type AnnotationDraft,type AnnotationDraftState} from './annotation-draft';
 import {previewIntentTooLong} from '../src/user-intent';
 import {Group,Panel,Separator} from 'react-resizable-panels';
@@ -303,7 +303,7 @@ function MediaAttachments({media,messageId,references=[],hideScreenshotDetails}:
    (!media[index].local||window.homerDesktopFiles||pairedFile)&&openImageAttachment?(id:string,trigger:HTMLElement)=>{
    openImageAttachment(messageId,media[index],trigger,{width:reference.width,height:reference.height,notes:notes!,highlight:id});
   }:undefined);
-  return <ResourceReferenceBlock key={referenceKey(saved)} reference={reference} hideScreenshotDetails={hideScreenshotDetails} webScreenshots={webScreenshots} openWebScreenshot={openWebScreenshot} openImageNote={openImageNote} openWebNote={!!local} currentImage={!!local}>
+  return <ResourceReferenceBlock key={referenceKey(saved)} reference={reference} hideScreenshotDetails={hideScreenshotDetails} webScreenshots={webScreenshots} openWebScreenshot={openWebScreenshot} openImageNote={openImageNote} openWebNote currentImage={!!local}>
    {index>=0&&reference.kind==='image'&&<MediaAttachment asset={media[index]} index={index} messageId={messageId} ratio="auto"
     openLocalImage={openLocalImage&&((trigger)=>openLocalImage(notes?.length===1?notes[0].id:undefined,trigger))}
     history={local?undefined:{width:reference.width,height:reference.height,notes:notes!,highlight:notes?.length===1?notes[0].id:undefined}}/>}
@@ -318,8 +318,9 @@ function ArtifactFiles({files}:{files:WebArtifact[]}){
 type PositionClaim=()=>((write:()=>void)=>boolean);
 type TaskMessageOrigin={generation:number;source?:HTMLElement;onUnavailable:()=>void;favorite?:true};
 const MessageIdPrefixContext=createContext('message-');
-const QuoteNavigationContext=createContext<(quote:MessageQuote)=>void>(()=>{});
-function QuoteSource({quote,index}:{quote:MessageQuote;index:number}){
+type NavigatedQuote=MessageQuote&{annotation?:string};
+const QuoteNavigationContext=createContext<(quote:NavigatedQuote)=>void>(()=>{});
+function QuoteSource({quote,index}:{quote:NavigatedQuote;index:number}){
  const locate=useContext(QuoteNavigationContext);
  return <a className="message-quote-source annotation-excerpt-action" href={'#message-'+encodeURIComponent(quote.messageId)} aria-label={'查看引用 '+(index+1)+' 的原消息'} onClick={event=>{
   event.preventDefault();event.stopPropagation();
@@ -2499,7 +2500,7 @@ function HomerApp() {
   const anchor=useRef<{id:string;top:number;version:number;next?:{id:string;top:number}}|null>(null);
   const [isAtBottom,setIsAtBottom]=useState(false),[hasNewContent,setHasNewContent]=useState(false);
   const reader=useRef<{gesture:boolean;top:number;height:number;viewHeight:number;frame?:number;initializedThread?:string;connected:boolean;
-    pending?:{kind:'latest'|'initialize'|'around'|'preserve'|'selection';positioned?:boolean;focused?:boolean;scope:string;navigation:number;user:number;recent?:HistoryWindow['recent'];id?:string;quote?:MessageQuote;origin?:TaskMessageOrigin};
+    pending?:{kind:'latest'|'initialize'|'around'|'preserve'|'selection';positioned?:boolean;focused?:boolean;scope:string;navigation:number;user:number;recent?:HistoryWindow['recent'];id?:string;quote?:NavigatedQuote;origin?:TaskMessageOrigin};
     summary:Map<string,{source:object;signature:string}>;
   }>({gesture:false,top:0,height:0,viewHeight:0,connected:false,summary:new Map()});
   const navigation=useRef(0),beforeAttempt=useRef(''),protection=useRef(''),messageList=useRef<HTMLDivElement>(null);
@@ -2639,7 +2640,7 @@ function HomerApp() {
   function currentOrigin(origin:TaskMessageOrigin){
     return origin.generation===previewScope.current.generation&&(!origin.source||origin.source.isConnected);
   }
-  async function loadPage(direction:'before'|'around',id?:string,quote?:MessageQuote,positionCommit?:ReturnType<PositionClaim>,allowReplyOwner=false,origin?:TaskMessageOrigin){
+  async function loadPage(direction:'before'|'around',id?:string,quote?:NavigatedQuote,positionCommit?:ReturnType<PositionClaim>,allowReplyOwner=false,origin?:TaskMessageOrigin){
     if(pageBusy&&direction!=='around')return;const cache=history.current,epoch=cache.epoch,position=direction==='around'?id:cache.before;if(!position)return;
     const commit=positionCommit??claimPosition(),viewNavigation=navigation.current,read=++pageRead.current;setPageBusy(true);setPageNotice('');
     try{
@@ -2684,10 +2685,16 @@ function HomerApp() {
     }
   }
   function loadMore(kind:'queue'|'interactions'){const after=activePages.current[kind].more;if(after!==null)void readActivePage(kind,after);}
-  async function selectQuote(quote:MessageQuote,commit:ReturnType<PositionClaim>){
+  const [readQuote,setReadQuote]=useState<{quote:NavigatedQuote;row:HTMLElement;range?:Range;scope:string}>();
+  function showQuoteNote(quote:NavigatedQuote,range?:Range){
+    const row=document.getElementById('message-'+quote.messageId);
+    if(quote.annotation?.trim()&&row)setReadQuote({quote,row,range,scope:positionScope()});
+  }
+  async function selectQuote(quote:NavigatedQuote,commit:ReturnType<PositionClaim>){
     try{
       const range=await locateSourceQuote(quote);
       commit(()=>{
+        showQuoteNote(quote,range);
         if(!range){setPageNotice(value=>value.startsWith('后续消息')?value:'原消息已定位；原文暂无法准确定位，摘录与批注已保留。');return;}
         const selection=window.getSelection();selection?.removeAllRanges();selection?.addRange(range);
         const view=viewport.current;if(view){const box=view.getBoundingClientRect(),rect=range.getBoundingClientRect();if(rect.top<box.top||rect.bottom>box.bottom)virtualizer.scrollToOffset(view.scrollTop+rect.top-box.top-view.clientHeight/3);}
@@ -2695,7 +2702,8 @@ function HomerApp() {
       });
     }catch{commit(()=>setPageNotice(value=>value.startsWith('后续消息')?value:'原消息已定位；原文暂无法准确定位，摘录与批注已保留。'));}
   }
-  function locateMessage(id:string,quote?:MessageQuote,origin?:TaskMessageOrigin){
+  function locateMessage(id:string,quote?:NavigatedQuote,origin?:TaskMessageOrigin){
+    setReadQuote(undefined);
     const commit=claimPosition();
     if(!origin?.favorite&&history.current.messages.some(message=>message.id===id)){reader.current.pending={kind:'around',scope:positionScope(),navigation:navigation.current,user:userScroll.current,id,quote,origin};setState(old=>({...old}));}
     else return loadPage('around',id,quote,commit,false,origin);
@@ -3122,7 +3130,8 @@ function HomerApp() {
           {backgroundColor:appearance.backgroundColor,boxShadow:appearance.boxShadow},
         ],{id:'task-original',duration:4900});
       }
-      if(pending.quote){
+      if(pending.quote?.whole===true)showQuoteNote(pending.quote);
+      else if(pending.quote){
         pending.kind='selection';reader.current.pending=pending;
         const commit=guardPosition();
         void selectQuote(pending.quote,write=>commit(()=>{
@@ -3466,7 +3475,8 @@ function HomerApp() {
     const source=reference.source;
     const pairedImage=pairedFile&&history&&reference.kind==='image'&&source.kind==='message-file'&&
       messageAttachmentDestination(source.destination)?.messageId===source.messageId;
-    if(!native&&!pairedImage&&!(reference.kind==='text'&&(source.kind==='attachment'||office&&pairedOfficeReadEpoch)))return;
+    const fixedHtml=reference.kind==='web'&&history&&source.kind==='attachment';
+    if(!native&&!pairedImage&&!fixedHtml&&!(reference.kind==='text'&&(source.kind==='attachment'||office&&pairedOfficeReadEpoch)))return;
     const showImageGroup=history&&reference.kind==='image'&&reference.source.kind==='message-file';
     const focus=id===undefined&&!showImageGroup?undefined:{key:referenceKey(reference),id:id??'',...(history?{history:reference}:{})};
     if(reference.source.kind==='message-file'&&reference.source.messageId==='local-preview'){
@@ -3504,7 +3514,7 @@ function HomerApp() {
         openBrowserReference(local,id,history,trigger);
         return;
       }
-      if(reference.kind!=='web'||window.homerBrowserPreview?.file&&!browser.pages.some(page=>page.id===reference.page?.id&&page.url===reference.page.url)){
+      if(reference.kind!=='web'||!native&&fixedHtml||window.homerBrowserPreview?.file&&!browser.pages.some(page=>page.id===reference.page?.id&&page.url===reference.page.url)){
         openArtifact(reference.kind==='text'&&!office?{...file,sourceView:true}:file,trigger,focus,reference.kind==='text');return;
       }
     }
@@ -3559,7 +3569,7 @@ function HomerApp() {
   useEffect(()=>{if(pairedFile&&state.features?.pairedTransfer===1)probePairedBridge();},[pairedFile,state.features?.pairedTransfer]);
   const pairedOfficeReadEpoch=pairedFile&&state.features?.pairedOffice===1?state.history?.readEpoch:undefined;
   const pairedTransfer=pairedFile&&nativeFileBridge&&state.features?.pairedTransfer===1;
-  return <FavoritesProvider value={favorites}><BrowserPreviewContext.Provider value={{pairedFile,pairedTransfer,pairedOfficeReadEpoch,pairedHtmlAvailable:pairedFile&&nativeFileBridge&&state.features?.pairedHtml===1,pairedHtmlReadEpoch:pairedFile&&state.features?.pairedHtml===1?state.history?.readEpoch:undefined,openLink:openBrowserLink,openReference:openBrowserReference,openHtmlAttachment,openImageAttachment,openDraftImage:openImageTab,openLinkedImage,openInlineImage}}><QuoteNavigationContext.Provider value={quote=>locateMessage(quote.messageId,quote.whole===true?undefined:quote)}><TaskReferenceNavigationContext.Provider value={taskId=>setTaskLocation({taskId,threadId:state.threadId,readEpoch:state.history?.readEpoch})}><ScheduleNavigationContext.Provider value={connected?openScheduleDetail:undefined}><ArtifactsContext.Provider value={{files:artifacts,selectedId:canvasOpen?canvasArtifact?.id:undefined,open:openArtifact}}><AssistantRuntimeProvider runtime={runtime}><PreviewActionsContext.Provider value={{canQuote:()=>previewComposer.current?.canQuote()??false,openQuote:(snapshot,trigger)=>previewComposer.current?.openQuote(snapshot,trigger)??false,quoteNotice:message=>previewComposer.current?.quoteNotice(message),appendQuote:quote=>previewComposer.current?.appendQuote(quote)}}>
+  return <FavoritesProvider value={favorites}><BrowserPreviewContext.Provider value={{pairedFile,pairedTransfer,pairedOfficeReadEpoch,pairedHtmlAvailable:pairedFile&&nativeFileBridge&&state.features?.pairedHtml===1,pairedHtmlReadEpoch:pairedFile&&state.features?.pairedHtml===1?state.history?.readEpoch:undefined,openLink:openBrowserLink,openReference:openBrowserReference,openHtmlAttachment,openImageAttachment,openDraftImage:openImageTab,openLinkedImage,openInlineImage}}><QuoteNavigationContext.Provider value={quote=>locateMessage(quote.messageId,quote.whole===true&&!quote.annotation?.trim()?undefined:quote)}><TaskReferenceNavigationContext.Provider value={taskId=>setTaskLocation({taskId,threadId:state.threadId,readEpoch:state.history?.readEpoch})}><ScheduleNavigationContext.Provider value={connected?openScheduleDetail:undefined}><ArtifactsContext.Provider value={{files:artifacts,selectedId:canvasOpen?canvasArtifact?.id:undefined,open:openArtifact}}><AssistantRuntimeProvider runtime={runtime}><PreviewActionsContext.Provider value={{canQuote:()=>previewComposer.current?.canQuote()??false,openQuote:(snapshot,trigger)=>previewComposer.current?.openQuote(snapshot,trigger)??false,quoteNotice:message=>previewComposer.current?.quoteNotice(message),appendQuote:quote=>previewComposer.current?.appendQuote(quote)}}>
     <div className={canvasOpen?"app-shell canvas-open":"app-shell"} data-preview-settings-open={settingsOpen||undefined} data-android-chat={mobileView&&/\bAndroid\b/.test(navigator.userAgent)||undefined} data-native-titlebar={nativeTitlebar||undefined} data-narrow-preview={narrowPreview||undefined}>
       {featureTour && <DesktopFeatureTour bridge={featureTour}
         ready={accountRequired || (connected && !!state.threadId && state.upgrade.phase === 'running')}
@@ -3591,6 +3601,10 @@ function HomerApp() {
           <div ref={viewport} className="thread-viewport" tabIndex={-1} style={{overflowAnchor:'none'}} onScroll={recordReaderScroll} onWheel={noteReaderGesture} onTouchStart={noteReaderGesture} onTouchMove={noteReaderGesture} onPointerDown={noteReaderGesture} onKeyDown={noteReaderGesture}
             onClickCapture={event=>{const target=event.target as Element,control=target.closest('[aria-expanded], summary');if(target.closest('[data-conversation-message]')&&control&&(control.tagName==='SUMMARY'?!control.parentElement?.hasAttribute('open'):control.getAttribute('aria-expanded')==='false'&&(control.getAttribute('aria-haspopup')??'false')==='false'&&control.getAttribute('role')!=='combobox'))captureAnchor();}}
             onClick={event=>{const link=(event.target as Element).closest<HTMLAnchorElement>('a[href^="#message-"]');if(link){event.preventDefault();locateMessage(decodeURIComponent(link.hash.slice(9)));}}}>
+            {readQuote&&readQuote.scope===positionScope()&&readQuote.row.isConnected&&<AnnotationReadPopover title="消息批注"
+              excerpt={readQuote.quote.whole?undefined:readQuote.quote.text} comment={readQuote.quote.annotation??''}
+              anchor={readQuote.range?{getBoundingClientRect:()=>readQuote.range!.getBoundingClientRect()}:readQuote.row}
+              returnFocus={readQuote.row} boundary={viewport.current} initialFocus={false} onClose={()=>setReadQuote(undefined)}/>}
             {state.history&&<nav className="history-navigation" aria-label="对话记录分页">
               {history.current.before&&pageBusy&&<span role="status">正在读取更早消息…</span>}
               {history.current.archived&&connected&&!pageNotice&&!tailRead.current.blocked&&<span role="status">正在补齐后续消息…</span>}

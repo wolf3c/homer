@@ -97,6 +97,8 @@ try{
    await page.evaluate(()=>{const e=document.querySelector('[contenteditable=true]');e.focus();});await page.command('Input.insertText',{text:'保留主草稿'});
    await page.screenshot('history-excerpts-'+width+'.png');
    await click(page,0);await wait(()=>getSelection()?.toString()==='重复原文'&&getSelection().anchorOffset===11);
+   await wait(()=>document.querySelector('.annotation-comment-read .annotation-comment-text')?.textContent==='保留批注');
+   assert.equal(await page.evaluate(()=>!!document.querySelector('.annotation-comment-read textarea')),false);
    await highlight('current-source');
    await check('exact second occurrence selected in the recorded source, not same-text neighbour',()=>getSelection().anchorNode.parentElement.closest('[data-conversation-message]').id==='message-current-source'&&document.activeElement.id==='message-current-source');
    await check('navigation keeps draft and sends nothing',()=>document.querySelector('[contenteditable=true]').innerText==='保留主草稿');assert.equal(fixture.received.messages.length,0);

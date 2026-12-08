@@ -21,3 +21,23 @@
 .annotation-comment-actions .delete-note{margin-right:auto;padding-left:0;padding-right:4px}
 @media(max-width:800px){.annotation-comment-form textarea{font-size:16px}}
 @media(prefers-reduced-motion:reduce){.annotation-comment-form *{transition:none!important;animation:none!important}}
+
+.annotation-read-positioner{z-index:3;max-width:var(--available-width)}
+.annotation-read-positioner[data-anchor-hidden]{visibility:hidden}
+.annotation-comment-read{display:flex;flex-direction:column;gap:5px;max-height:var(--available-height,calc(100dvh - 32px));padding:8px 12px 12px;user-select:text}
+.annotation-comment-read header{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.annotation-comment-read h2{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin:0;color:#ddd;font:400 12px/18px system-ui}
+.annotation-comment-read header button{flex:none;min-width:28px;min-height:28px;border:0;border-radius:6px;background:transparent;color:inherit;font:20px/1 system-ui;cursor:pointer}
+.annotation-comment-read header button:hover{background:#ffffff1f}
+.annotation-comment-read blockquote{flex:none;margin:0}
+.annotation-comment-text{min-height:0;max-height:8rem;overflow:auto;overscroll-behavior:contain;padding:8px 10px;border:1px solid #ffffff26;border-radius:8px;background:#ffffff0d;font-size:13px;line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere}
+.annotation-comment-text:focus-visible{outline:1px solid var(--note-accent);outline-offset:-1px}
+@media(pointer:coarse){.annotation-comment-read header button{min-width:44px}}
+@media(max-width:480px) and (max-height:420px){
+ .annotation-read-positioner .annotation-comment-read{max-height:min(98px,var(--available-height,98px))}
+ .annotation-read-positioner .annotation-comment-read blockquote{max-height:20px}
+}
+
+.web-annotation-history{display:flex;align-items:flex-start;gap:8px;padding:8px 12px;flex:none;min-width:0}
+.web-annotation-history>.annotation-marker{flex:none;cursor:pointer}
+.web-annotation-history>.annotation-comment-read{min-width:0;max-height:min(40dvh,240px)}

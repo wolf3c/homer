@@ -20,6 +20,7 @@ if(!ui||!runtime||!evidence)throw Error('preview_electron_requires_explicit_ui_r
 test('desktop files and web open and refresh without their gateway',{timeout:60000},runLocalOfflinePreview);
 test('desktop Preview opens explicit document links and preserves foreground ownership', {timeout:60000},()=>runPreview('links'));
 test('native HTML modal annotation preserves its draft and uses the real Composer', {timeout:60000},()=>runPreview('modal'));
+test('native webpage history displays a read-only annotation with the page still visible',{timeout:60000},()=>runPreview('history-view'));
 test('real Preview UI, service provenance, Worker MCP and native page content close the synthetic loop', {timeout:120000},()=>runPreview());
 test('desktop Preview locates linked source lines in Markdown and plain text', {timeout:60000},()=>runPreview('lines'));
 test('desktop Preview more actions follow the current document and real native viewport', {timeout:120000},()=>runPreview('more'));
@@ -32,6 +33,7 @@ async function choosePreviewAction(host,name){
 }
 async function runPreview(mode='.'){
  const linksOnly=mode==='links',modalOnly=mode==='modal',linesOnly=mode==='lines',moreOnly=mode==='more',lockOnly=mode==='lock';
+ const historyOnly=mode==='history-view';
  const scratch=await mkdtemp('/private/tmp/homer-preview-product-'),out=resolve(evidence,mode);await mkdir(out,{recursive:true});
  const openFilesDirectory=join(scratch,'exports'),oldExport=join(openFilesDirectory,'snapshot-staled');
  if(moreOnly){await mkdir(oldExport,{recursive:true});await writeFile(join(oldExport,'Preview.md'),'external edits');await utimes(oldExport,1,1);}
@@ -66,7 +68,7 @@ async function runPreview(mode='.'){
   shell.openExternal=async url=>{globalThis.browserRequests.push(url);if(globalThis.failOpen)throw Error('simulated system failure');};
   (async()=>{const{registerPreviewScheme,createBrowserPreview}=await import(${JSON.stringify(pathToFileURL(resolve('packaging/electron/preview-pages.mjs')).href)});registerPreviewScheme();await app.whenReady();
   const localReaders=${linksOnly||moreOnly}?await import(${JSON.stringify(pathToFileURL(resolve('dist/preview-local-html.js')).href)}):{};
-  const window=new BrowserWindow({width:1280,height:900,useContentSize:true,webPreferences:{preload:${JSON.stringify(join(scratch,'preload.cjs'))},contextIsolation:true,nodeIntegration:false,sandbox:true}});
+  const window=new BrowserWindow({width:1280,height:900,show:${!historyOnly},useContentSize:true,webPreferences:{preload:${JSON.stringify(join(scratch,'preload.cjs'))},contextIsolation:true,nodeIntegration:false,sandbox:true}});
   globalThis.previewPresentRevision=0;
   const register=ipcMain.handle.bind(ipcMain);
   ipcMain.handle=(channel,listener)=>register(channel,channel==='homer:preview:present'?async (...args)=>{
@@ -149,6 +151,16 @@ async function runPreview(mode='.'){
    f.app.history.record('desktop-line-fixture',f.app.store.meta('mainThread'),
     `[打开第 37 行](${md}:37:3) · [打开跨段范围](${md}:35-37) · [打开空行](${md}:36) · [打开文本末行](${pathToFileURL(plainPath).href}:2001) · [打开 HTML 源码](${html}:4) · [打开列表范围](${shapeLink}:1-2) · [打开表格与代码范围](${shapeLink}:7-10) · [打开公式段落](${shapeLink}:13-14) · [打开显示公式](${shapeLink}:17) · [打开项内范围](${shapeLink}:21-22) · [打开越界范围](${shapeLink}:9-30)`);
   }
+  if(historyOnly){
+   const threadId=f.app.store.meta('mainThread'),messageId='native-history-source';
+   f.app.history.record(messageId,threadId,`[合成历史网页](${url}/start)`);
+   f.app.history.accept(threadId,{requestId:'native-history-annotation',text:'打开已保存的网页批注',resourceReferences:[{
+    kind:'web',source:{kind:'browser',messageId,url:url+'/start',title:'合成历史网页'},annotations:[
+     {id:'target-history',element:'需要完善的结论',elementPath:'#target',comment:'只读网页历史备注',x:0,y:0},
+     {id:'lower-history',element:'页面下方的建议',elementPath:'#lower',comment:'第二条只读网页备注',x:0,y:0},
+    ],
+   }]});
+  }
   const desktopAccessToken='a'.repeat(64);
   web=await createWebServer({bridge:homerWebBridge(f.app),port:0,uiDirectory:resolve(ui),desktopAccessToken});
   const env={...process.env,TEST_ORIGIN:web.url,TEST_ACCESS:desktopAccessToken};delete env.ELECTRON_RUN_AS_NODE;
@@ -160,6 +172,43 @@ async function runPreview(mode='.'){
   const waitPage=async target=>{let p;await until(()=>!!(p=electron.context().pages().find(p=>p.url()===target)));return p;};
   async function annotationMode(active){const button=host.getByRole('button',{name:'批注',exact:true});await button.click();await host.waitForFunction(active=>document.querySelector('.preview-annotation-button')?.getAttribute('aria-pressed')===String(active),active);await host.waitForFunction(()=>document.querySelector('.preview-annotation-button')?.getAttribute('aria-busy')==='false');}
   async function hoverMatch(target,selector){await target.locator(selector).hover();await target.waitForFunction(selector=>{const h=document.querySelector('[data-homer-annotation]')?.shadowRoot?.querySelector('.annotation-hover-outline'),e=document.querySelector(selector);if(!h||!e)return false;const a=h.getBoundingClientRect(),b=e.getBoundingClientRect();return Math.abs(a.x-b.x)<1&&Math.abs(a.y-b.y)<1&&Math.abs(a.width-b.width)<1&&Math.abs(a.height-b.height)<1;},selector);}
+  if(historyOnly){
+   const card=host.getByRole('region',{name:'合成历史网页',exact:true});
+   await card.getByRole('button',{name:'需要完善的结论',exact:true}).click();
+   releaseSlowPage();
+   const page=await waitPage(url+'/start');
+   page.on('pageerror',error=>errors.push(error.message));
+   const remark=host.locator('.annotation-comment-read');
+   await remark.getByText('只读网页历史备注',{exact:true}).waitFor();
+   await page.locator('[data-homer-annotation] .annotation-outline').waitFor();
+   assert.equal(await page.locator('[data-homer-annotation] .annotation-marker').textContent(),'1');
+   assert.doesNotMatch(await page.locator('[data-homer-annotation]').evaluate(element=>element.shadowRoot?.textContent??''),/只读网页历史备注/);
+   const visible=()=>electron.evaluate((_,href)=>testWindow.contentView.children.some(view=>view.webContents?.getURL()===href&&view.getVisible()),page.url());
+   assert.equal(await visible(),true);
+   await host.screenshot({path:join(out,'history-host.png')});
+   await page.screenshot({path:join(out,'history-page.png')});
+   await remark.getByRole('button',{name:'关闭批注'}).click();
+   await remark.waitFor({state:'hidden'});
+   const marker=host.getByRole('button',{name:'查看批注 1',exact:true});
+   await marker.press('Enter');
+   await remark.waitFor();
+   await marker.press('Escape');
+   await remark.waitFor({state:'hidden'});
+   assert.equal(await marker.evaluate(element=>element===document.activeElement),true);
+   assert.equal(await visible(),true);
+   await card.getByRole('button',{name:'页面下方的建议',exact:true}).click();
+   await remark.getByText('第二条只读网页备注',{exact:true}).waitFor();
+   await page.waitForFunction(()=>document.querySelector('[data-homer-annotation]')?.shadowRoot?.querySelector('.annotation-marker')?.textContent==='2');
+   await card.getByRole('button',{name:'合成历史网页',exact:true}).click();
+   await remark.waitFor({state:'hidden'});
+   await page.locator('[data-homer-annotation] .annotation-outline').waitFor({state:'hidden'});
+   record('native annotation history uses host remark without covering native page or exposing remark to the website');
+   await electron.close();const exit=await electronExit;
+   clearTimeout(watchdog);electronClosed=true;
+   await writeFile(join(out,'history-report.json'),JSON.stringify({checks,errors,exit,watchdog:false},null,2));
+   assert.deepEqual(exit,{code:0,signal:null});assert.deepEqual(errors,[]);
+   return;
+  }
   if(mode==='overlays'){
    f.app.history.record('overlay-fixture',f.app.store.meta('mainThread'),`[打开浮层验收网页](${url}/overlays)`);
    await host.getByRole('link',{name:'打开浮层验收网页'}).click();

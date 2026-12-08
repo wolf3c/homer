@@ -201,11 +201,19 @@ function Client({initialPreference}:{initialPreference:Preference}){
     if(isMainFrame!==true||!loaded.current||!HtmlView||typeof item.session!=='string'||! /^[a-f0-9-]{36}$/.test(item.session))return;
     if(item.type==='html-open'&&status==='active'&&typeof item.title==='string'){
      const office=item.office;
-     if(office===undefined&&!nativeHtmlSupported()||office!==undefined&&(
-      typeof office!=='object'||!['docx','xlsx','pptx'].includes(office.format)||typeof office.annotations!=='boolean'||
-      JSON.stringify(office).length>24000))return;
+     let officeConfig:string|undefined;
+     if(office===undefined){
+      if(!nativeHtmlSupported())return;
+     }else{
+      if(!office||typeof office!=='object')return;
+      const {review,...reader}=office;
+      if(!['docx','xlsx','pptx'].includes(reader.format)||typeof reader.annotations!=='boolean'||
+       JSON.stringify(reader).length>24000||review!==undefined&&(!review||typeof review.comment!=='string'||
+        review.comment.length>16000||!Number.isInteger(review.number)||review.number<1||review.number>20))return;
+      officeConfig=JSON.stringify({...reader,review:review&&{comment:review.comment,number:review.number}});
+     }
      closeHtml();htmlOwner.current=item.session;setHtmlError(false);
-     setHtml({session:item.session,title:item.title.slice(0,255),office:office===undefined?undefined:JSON.stringify(office)});
+     setHtml({session:item.session,title:item.title.slice(0,255),office:officeConfig});
     }else if(item.session===htmlOwner.current){
      if(item.type==='html-close')closeHtml();
      else if(item.type==='html-result'&&Number.isSafeInteger(item.id))

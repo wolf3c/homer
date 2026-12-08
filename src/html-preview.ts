@@ -7,7 +7,7 @@ addEventListener('message',event=>{
   if(frame&&event.source===frame.contentWindow&&childTypes.includes(event.data?.type)){
     parent.postMessage(event.data,'*');return;
   }
-  if(event.source===parent&&(location.href==='about:srcdoc'||event.origin===new URL(location.href).origin)&&frame&&['homer-preview-connect','homer-preview-replace'].includes(event.data?.type)){
+  if(event.source===parent&&(location.href==='about:srcdoc'||event.origin===new URL(location.href).origin)&&frame&&['homer-preview-connect','homer-preview-replace','homer-preview-review'].includes(event.data?.type)){
     frame.contentWindow.postMessage(event.data,'*');return;
   }
   if(event.source!==parent||(location.href!=='about:srcdoc'&&event.origin!==new URL(location.href).origin)||event.data?.type!=='homer-html-preview'||typeof event.data.html!=='string')return;

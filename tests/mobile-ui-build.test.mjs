@@ -113,6 +113,10 @@ test('Office mobile assets carry the exact iOS script hash and split Android res
   const hash=createHash('sha256').update(embedded).digest('base64');
   assert.ok(page.includes(`'sha256-${hash}'`));
   assert.doesNotMatch(page,/<script[^>]+src=/i);
+  for(const html of [page,readFileSync(join(split,'index.html'),'utf8')]){
+   assert.match(html,/<style>[^<]*\.annotation-comment-read\b/);
+   assert.doesNotMatch(html,/<link[^>]+stylesheet/i);
+  }
   for(const format of ['docx','xlsx','pptx']){
    assert.equal(readFileSync(join(split,'vendor',format+'_parser_bg.wasm')).subarray(0,4).toString('hex'),'0061736d');
   }

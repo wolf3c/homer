@@ -8,7 +8,7 @@ export const DESKTOP_CANDIDATE_PATHS=[
  'packaging/electron/main.mjs','packaging/electron/office-preview.mjs','scripts/build-office-preview.mjs','scripts/copy-media-readers.mjs',
  'src/preview-office.ts','src/preview-office-validation.ts','src/preview-office-worker.mjs','src/preview-office-word.mjs',
  'src/preview-office-word.d.mts','ui/office-preview.tsx','ui/office-preview.css',
- 'ui/office-reader/index.html','ui/office-reader/entry.ts','ui/office-reader/NOTICES.txt','packaging/electron/preload.cjs','packaging/electron/forge.config.mjs','packaging/electron/node-entitlements.plist',
+ 'ui/office-reader/index.html','ui/office-reader/entry.ts','ui/office-reader/review.tsx','ui/annotation-comment-form.tsx','ui/annotation-comment-form.css','ui/annotation-marker.css','ui/office-reader/NOTICES.txt','packaging/electron/preload.cjs','packaging/electron/forge.config.mjs','packaging/electron/node-entitlements.plist',
  'packaging/electron/capture-panel-preload.cjs','ui/capture-panel.html','ui/capture-panel.tsx','ui/capture-panel.css','ui/capture-panel-vite.config.mjs','ui/screenshot-dialog.tsx',
  'scripts/pinned-build.mjs','scripts/trusted-build.mjs','scripts/windows-security.mjs','scripts/windows-security.d.mts','packaging/windows/image-decoder.mjs','src/processes.ts','src/desktop-resources.ts','src/media-decode.ts','src/homer-account.ts','ui/desktop-permissions.tsx',
  'packaging/windows/CuaWindows.cs','packaging/macos/ChromeViewport.swift','src/desktop-cua.ts','src/desktop-cua-driver.ts','src/cua-processes.ts',
