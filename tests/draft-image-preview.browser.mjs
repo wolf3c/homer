@@ -32,13 +32,13 @@ try{
    const enter=()=>preview.getByRole('button',{name:'批注',exact:true}).click();
    const uploadCount=()=>fixture.app.store.db.prepare('SELECT count(*) as count FROM media_web_uploads').get().count;
    const count=uploadCount();
-   const draw=async(text,left)=>{
+   const draw=async(text,left,save=true,top=.18)=>{
     const image=preview.locator('.image-annotation img');
     await image.scrollIntoViewIfNeeded();
     const box=await image.boundingBox();
     assert.ok(box);
-    const start={x:box.x+left*box.width,y:box.y+.18*box.height};
-    const end={x:start.x+.27*box.width,y:start.y+.44*box.height};
+    const start={x:box.x+left*box.width,y:box.y+top*box.height};
+    const end={x:start.x+.27*box.width,y:start.y+(top>.5?.23:.44)*box.height};
     if(width===390){
      const touch=await context.newCDPSession(page);
      await touch.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[start]});
@@ -50,20 +50,35 @@ try{
     }
     const form=preview.locator('.annotation-comment-form');
     await form.locator('textarea').fill(text);
-    await form.locator('button[type=submit]').click();
-    await form.waitFor({state:'hidden'});
+    if(save){await form.locator('button[type=submit]').click();await form.waitFor({state:'hidden'});}
+    return form;
    };
-   await open();await enter();
-   await draw('放弃这条',.12);
-   await preview.getByRole('button',{name:'取消批注',exact:true}).click();
-   assert.equal(await page.locator('.composer-area .annotation-chips').count(),0);
+   await open();
+   await preview.getByRole('button',{name:'新建标签页'}).click();
+   await preview.getByRole('tab',{name:'synthetic-'+width+'.png',exact:true}).click();
    await enter();
-   await draw('改标题',.12);await draw('改底色',.57);
-   assert.equal(await page.locator('.composer-area .annotation-chips').count(),0);
-   await preview.getByRole('button',{name:'完成',exact:true}).click();
-   await page.waitForFunction(()=>document.activeElement?.matches('.composer-input [contenteditable=true], .composer-input[contenteditable=true]'));
-
+   const pending=await draw('应该取消的备注',.12,false);
+   const dirtyNotice=preview.getByText('请先保存或取消正在编辑的批注。',{exact:true});
+   for(const action of [
+    ()=>preview.getByRole('button',{name:'退出图片批注'}).click(),
+    ()=>preview.getByRole('button',{name:'收起预览'}).click(),
+    ()=>preview.getByRole('button',{name:'关闭synthetic-'+width+'.png'}).click(),
+    ()=>preview.getByRole('button',{name:'新建标签页'}).click(),
+    ()=>preview.getByRole('tab',{name:'打开内容',exact:true}).click(),
+    ()=>page.keyboard.press('Escape'),
+   ]){
+    await action();await dirtyNotice.waitFor();
+    assert.equal(await pending.locator('textarea').inputValue(),'应该取消的备注');
+   }
+   await pending.getByRole('button',{name:'取消',exact:true}).click();
+   await pending.waitFor({state:'hidden'});
+   assert.equal(await preview.locator('.image-region-number').count(),0);
+   await draw('改标题',.12);
+   assert.equal(await page.locator('.composer-area .annotation-chips').count(),1);
+   await draw('改底色',.57);
    assert.equal(await page.locator('.composer-area .annotation-chips').count(),2);
+   assert.equal(await preview.getByRole('button',{name:'完成',exact:true}).count(),0);
+   await page.screenshot({path:join(dir,'saved-draft-'+width+'.png')});
    assert.equal(uploadCount(),count);
    await page.reload();
    await open();
@@ -89,35 +104,41 @@ try{
    assert.equal(await preview.getByRole('tab',{name:'synthetic-'+width+'.png',exact:true}).count(),1);
    assert.deepEqual(await preview.locator('.image-region-number').allTextContents(),['1','2']);
    await page.screenshot({path:join(dir,'sent-image-preview-'+width+'.png')});
+   await enter();
+   assert.equal(await preview.locator('.image-region-number').count(),0);
    if(width===1360){
-    await enter();await draw('切走时放弃这条批注',.13);
-    let continueUpload,uploadStarted;
+    let releaseUpload,uploadStarted;
     const started=new Promise(resolve=>{uploadStarted=resolve;});
-    const route=async route=>{
-     await new Promise(resolve=>{continueUpload=resolve;uploadStarted();});
-     await route.continue();
-    };
-    await page.route('**/api/uploads',route,{times:1});
-    await preview.getByRole('button',{name:'完成',exact:true}).click();
+    await page.route('**/api/uploads',async route=>{
+     await new Promise(resolve=>{releaseUpload=resolve;uploadStarted();});
+     await route.fulfill({status:500,json:{error:'synthetic_save_failure'}});
+    },{times:1});
+    const form=await draw('历史图的新一轮意见',.17,false);
+    await form.getByRole('button',{name:'保存',exact:true}).click();
     await started;
     try{
      await preview.getByRole('button',{name:'收起预览'}).click();
-     await page.locator('.composer-input[contenteditable=true], .composer-input [contenteditable=true]').fill('切走后继续的输入');
-     await history.click();
-    }finally{continueUpload?.();}
-    await queueUntil(()=>fixture.discards.length===1);
-    assert.equal(await page.locator('.composer-area .aui-attachment-root').count(),0);
-    assert.equal(await page.locator('.composer-area .annotation-chips').count(),0);
+     await dirtyNotice.waitFor();
+     assert.equal(await form.locator('textarea').inputValue(),'历史图的新一轮意见');
+     assert.equal(await page.locator('.composer-area .annotation-chips').count(),0);
+    }finally{releaseUpload();}
+    await form.getByRole('alert').filter({hasText:/上传|synthetic_save_failure/}).waitFor();
+    assert.equal(await form.locator('textarea').inputValue(),'历史图的新一轮意见');
+    await form.getByRole('button',{name:'保存',exact:true}).click();
+    await form.waitFor({state:'hidden'});
+    await draw('继续追加第二条',.59);
+    assert.equal(await page.locator('.composer-area .annotation-chips').count(),2);
+    // Sending still uses the confirmed draft while the open form holds another note.
+    const unsaved=await draw('发送时未保存的备注',.28,false,.72);
+    await history.click();
+    await dirtyNotice.waitFor();
+    assert.equal(await unsaved.locator('textarea').inputValue(),'发送时未保存的备注');
+   }else{
+    await draw('历史图的新一轮意见',.17);
+    await preview.getByRole('button',{name:'收起预览'}).click();
    }
-   await enter();
-   assert.equal(await preview.locator('.image-region-number').count(),0);
-   await draw('历史图的新一轮意见',.17);
-   await preview.getByRole('button',{name:'完成',exact:true}).click();
-   await page.waitForFunction(()=>document.activeElement?.matches('.composer-input [contenteditable=true], .composer-input[contenteditable=true]'));
-   assert.equal(await preview.isVisible(),width===1360);
-   assert.match(await page.locator('.composer-area .annotation-chips').innerText(),/历史图的新一轮意见/);
-   assert.equal(await page.locator('.composer-area .annotation-chips').count(),1);
-   assert.equal(uploadCount(),count+(width===1360?2:1));
+   assert.match(await page.locator('.composer-area .annotation-chips').first().innerText(),/历史图的新一轮意见/);
+   assert.equal(uploadCount(),count+1);
    fixture.release();
    await sendButton.waitFor();
    const secondSend=page.waitForResponse(response=>response.url().endsWith('/api/messages')&&response.request().method()==='POST');
@@ -127,10 +148,17 @@ try{
    const secondInput=secondReceipt.request().postDataJSON();
    assert.equal(secondInput.attachments?.length,1);
    assert.deepEqual(fixture.app.media.readAttachment(secondInput.attachments[0]).bytes,bytes);
-   assert.deepEqual((secondInput.resourceReferences??[secondInput.resourceReference])[0].annotations.map(note=>note.comment),['历史图的新一轮意见']);
-   if(width===1360)assert.equal(secondInput.text,'切走后继续的输入');
+   const sentNotes=(secondInput.resourceReferences??[secondInput.resourceReference])[0].annotations.map(note=>note.comment);
+   assert.deepEqual(sentNotes,width===1360?['历史图的新一轮意见','继续追加第二条']:['历史图的新一轮意见']);
+   if(width===1360){
+    const form=preview.locator('.annotation-comment-form');
+    await form.getByRole('button',{name:'保存',exact:true}).click();
+    await form.getByText('当前草稿已变化，请取消后重新打开。').waitFor();
+    assert.equal(await page.locator('.composer-area .annotation-chips').count(),0);
+    await form.getByRole('button',{name:'取消',exact:true}).click();
+   }
    assert.deepEqual(errors,[]);
-   console.log(width+'px: exact original, cancel, batched save, reload, queue input and historical re-annotation verified');
+   console.log(width+'px: immediate save, protected exit, original reuse, reload and sent notes verified');
   }catch(error){
    await page.screenshot({path:join(dir,'failure-'+width+'.png')});
    console.error(await page.locator('.composer-area').innerText(),errors);

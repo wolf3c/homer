@@ -53,9 +53,9 @@ try{
    await page.locator('.image-annotation-toggle').click();await page.waitForSelector('.image-annotation-hint');
    const r=await page.locator('.image-annotation img').boundingBox();await page.mouse.move(r.x+r.width*.2,r.y+r.height*.25);await page.mouse.down();await page.mouse.move(r.x+r.width*.65,r.y+r.height*.52,{steps:8});assert.equal(await page.locator('.image-annotation-hint').count(),0);await shot('drag-'+width);await page.mouse.up();
    await page.locator('.annotation-comment-form textarea').fill('请核对这处区域。');await page.locator('.annotation-comment-form button[type=submit]').click();await page.waitForSelector('.annotation-comment-form',{state:'detached'});assert.equal(await page.locator('.image-region-number').count(),1);const geometry=await page.locator('.image-region-number').evaluate(el=>{const r=el.getBoundingClientRect(),img=el.closest('.image-annotation').querySelector('img').getBoundingClientRect();return{left:r.x-img.x,top:r.y-img.y,width:r.width,height:r.height,color:getComputedStyle(el).backgroundColor};});assert.equal(geometry.width,28);assert.equal(geometry.color,'rgb(0, 108, 255)');assert(Math.abs(geometry.left+14-r.width*.2)<4);assert(Math.abs(geometry.top+14-r.height*.25)<4);await shot('saved-markers-'+width);
-   assert.equal(await page.locator('.image-annotation-toggle').getAttribute('aria-pressed'),'true');assert.equal(await page.locator('.composer-area .annotation-chips').count(),0);
-   await page.getByRole('button',{name:'完成',exact:true}).click();
-   await page.waitForSelector('.image-annotation-finish',{state:'detached'});await page.waitForSelector('.composer-area .annotation-chips');await shot('exit-'+width);
+   assert.equal(await page.locator('.image-annotation-toggle').getAttribute('aria-pressed'),'true');assert.equal(await page.locator('.composer-area .annotation-chips').count(),1);
+   await page.getByRole('button',{name:'退出图片批注',exact:true}).click();
+   assert.equal(await page.locator('.image-annotation.is-annotating').count(),0);await shot('exit-'+width);
    await open(files[2].title);
    await page.locator('.image-annotation-toggle').click();await page.waitForSelector('.image-annotation-hint');await page.keyboard.press('Escape');await page.waitForTimeout(1750);assert.equal(await page.locator('.image-annotation-hint,.image-annotation-status').count(),0);
    // Tab-key navigation and long active title stay inside the rail as actions grow.

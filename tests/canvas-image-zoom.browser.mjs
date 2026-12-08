@@ -146,7 +146,6 @@ async function verifyAnnotation(page,width){
   await editor.waitFor();
  };
  const toggle=page.locator('.image-annotation-toggle');
- const finish=page.locator('.image-annotation-finish');
  const restored=async()=>{
   await editor.waitFor({state:'detached'});
   await toggle.click();
@@ -159,31 +158,31 @@ async function verifyAnnotation(page,width){
  await restored();assert.equal(await page.locator('.image-region-number').count(),0);
  await draw();
  await page.keyboard.press('Escape');
+ await editor.waitFor();
+ await editor.getByRole('button',{name:'取消',exact:true}).click();
  await restored();
  await draw();
  const textarea=editor.locator('textarea');
  await textarea.fill('放大后的原图坐标');
  await page.screenshot({path:join(destination,'zoomed-annotation-'+width+'.png')});
- await editor.getByRole('button',{name:'保存',exact:true}).click();
- await editor.waitFor({state:'detached'});await stable();
- assert.equal(await page.locator('.composer-area .annotation-chips').count(),0);
+ const save=editor.getByRole('button',{name:'保存',exact:true});
  if(width===1440){
   const reached=new Promise(resolve=>{rejectUpload=resolve;});
-  await finish.click();
+  await save.click();
   const release=await reached;
   try{
    await page.keyboard.press('Escape');
-   assert(await finish.isDisabled());
+   assert(await save.isDisabled());
    assert.equal(await toggle.getAttribute('aria-pressed'),'true');
+   assert.equal(await textarea.inputValue(),'放大后的原图坐标');
    assert(await page.locator('#canvas-panel').isVisible());
   }finally{release();}
-  await page.locator('#canvas-panel [role=alert]').waitFor();
-  assert.equal(await page.locator('.image-region-number').count(),1);
-  assert.equal((await view(page)).width,normal.width);
+  await editor.getByRole('alert').filter({hasNotText:'请先保存或取消正在编辑的批注。'}).waitFor();
+  assert.equal(await page.locator('.image-region-number').count(),0);
  }
- await finish.click();
- await finish.waitFor({state:'detached'});
- if(width<700)await page.locator('#canvas-panel').waitFor({state:'detached'});
+ await save.click();
+ await editor.waitFor({state:'detached'});await stable();
+ assert.equal(await page.locator('.composer-area .annotation-chips').count(),1);
  const region=await page.evaluate(()=>JSON.parse(sessionStorage.getItem('homer-draft:composer-review')).resourceReferences.find(r=>r.kind==='image').annotations[0].region);
  const scale=normal.width/1920;
  for(const [key,expected] of Object.entries({x:(point.x-normal.left)/scale,y:(point.y-normal.top)/scale,width:64/scale,height:56/scale}))
@@ -199,8 +198,6 @@ async function verifyAnnotation(page,width){
  await editor.waitFor();
  await textarea.fill('键盘框选');await textarea.press('Enter');await editor.waitFor({state:'detached'});
  assert.equal(await page.locator('.image-region-number').count(),2);
- await finish.click();await finish.waitFor({state:'detached'});
- if(width<700)await page.locator('#canvas-panel').waitFor({state:'detached'});
  await openFile(page,specs[2].title);await page.waitForFunction(()=>document.querySelector('.image-annotation img')?.naturalWidth===1920);await settle(page);
  assert((await view(page)).width<1920);assert.equal(await page.locator('.image-region-number').count(),2);
  checks.push({width,anchoredWheel:true,mousePan:true,exactRegion:region,stableAfterSaveCancelAndEscape:true,keyboardRectangle:true});
@@ -264,8 +261,8 @@ async function verifyTouchAnnotation(page,fixture,files){
  await editor.locator('textarea').fill('触摸原始批注');
  await editor.getByRole('button',{name:'保存',exact:true}).click();
  await editor.waitFor({state:'detached'});
- const finish=async()=>{
-  await page.locator('.image-annotation-finish').click();
+ const close=async()=>{
+  await page.getByRole('button',{name:'收起预览'}).click();
   await page.waitForSelector('#canvas-panel',{state:'detached'});
  };
  const reopen=async()=>{
@@ -273,7 +270,7 @@ async function verifyTouchAnnotation(page,fixture,files){
   await page.getByRole('button',{name:'100%',exact:true}).click();
   await page.locator('.canvas-image-body').evaluate(e=>e.scrollTo(100,60));
  };
- await finish();await reopen();
+ await close();await reopen();
  const original=await draft();
  assert.equal(original.annotations.length,1);
  assert.equal(uploads.length-startUploads,1);
@@ -304,6 +301,9 @@ async function verifyTouchAnnotation(page,fixture,files){
  const rotated=await shapes();
  assert.equal(rotated.length,before.length,'touch rotation must keep the selection active');
  assert.notDeepEqual(rotated,resized,'touch rotation handle must change the selected rectangle');
+ await page.getByRole('button',{name:'退出图片批注'}).click();
+ await editor.getByText('请先保存或取消正在编辑的批注。').waitFor();
+ assert.deepEqual(await shapes(),rotated);
  await page.screenshot({path:join(destination,'touch-adjusted.png')});
  await editor.getByRole('button',{name:'取消',exact:true}).click();
  await editor.waitFor({state:'detached'});
@@ -315,7 +315,7 @@ async function verifyTouchAnnotation(page,fixture,files){
  await editor.locator('textarea').fill('触摸修改后保存');
  await editor.getByRole('button',{name:'保存',exact:true}).click();
  await editor.waitFor({state:'detached'});
- await finish();await reopen();
+ await close();await reopen();
  const edited=await draft();
  assert.deepEqual(edited.annotations,[{...original.annotations[0],comment:'触摸修改后保存'}]);
  assert.deepEqual(edited.image,original.image);
@@ -323,11 +323,7 @@ async function verifyTouchAnnotation(page,fixture,files){
  await editor.getByRole('button',{name:'删除此批注'}).click();
  await editor.waitFor({state:'detached'});
  assert.equal(await page.locator('.image-region-number').count(),0);
- assert.deepEqual(await draft(),edited);
- await page.locator('.image-annotation-finish').click();
- await page.locator('.image-annotation-finish').waitFor({state:'detached'});
  assert.ok(await page.locator('#canvas-panel').isVisible());
- await page.waitForFunction(()=>document.querySelector('.image-annotation-toggle')===document.activeElement);
  assert.equal(await draft(),undefined);
  assert.equal(await page.locator('.composer-area .aui-attachment-root').count(),0);
  assert.equal(uploads.length-startUploads,1);
@@ -421,6 +417,67 @@ function imageFile(spec,index,bytes,revision=1){
   attachment:{id:JSON.stringify(['result-reply',assetId,revision]),title:spec.title,messageId:'result-reply',assetId,revision,sha256:createHash('sha256').update(bytes).digest('hex')}};
 }
 mkdirSync(destination,{recursive:true});
+async function verifyReread(page,fixture,file,native){
+ const threadId='composer-review',title=file.attachment.title;
+ const message={id:'result-reply',threadId,requestId:'result-request',role:'assistant',text:'图片重新读取夹具',status:'completed',createdAt:1700000000000};
+ fixture.reset({messages:[message],artifacts:[file.attachment],features:{draftUpload:true,taskOverview:false,previewReferenceCollections:2}});
+ await page.addInitScript(({bytes,sha256,title,threadId,native})=>{
+  const stats=window.syntheticImageReads={reads:0,reloads:0};
+  let show,changed;
+  let sourcePage={id:'native-image',threadId,document:1,title,url:'file:///tmp/synthetic-image.png',
+   source:{kind:'message-file',messageId:'result-reply',destination:'/tmp/synthetic-image.png',title},
+   fileReader:true,directFile:true,loading:false,control:'user'};
+  window.showSyntheticImage=()=>show(sourcePage);
+  window.homerBrowserPreview={
+   list:async()=>native?[sourcePage]:[],
+   onShow:callback=>{show=callback;return ()=>{};},
+   onChanged:callback=>{changed=callback;return ()=>{};},
+   file:async()=>{
+    stats.reads++;
+    return {bytes:Uint8Array.from(atob(bytes),ch=>ch.charCodeAt(0)),sha256,filename:title,mime:'image/png'};
+   },
+   control:async({action})=>{
+    if(action!=='reload')throw Error('Unexpected synthetic preview action: '+action);
+    stats.reloads++;
+    sourcePage={...sourcePage,document:sourcePage.document+1};
+    changed();
+    return sourcePage;
+   },
+  };
+ },{bytes:file.bytes.toString('base64'),sha256:file.attachment.sha256,title,threadId,native});
+ await page.goto(fixture.url);
+ if(native){
+  await page.waitForFunction(()=>document.querySelector('.canvas-tab')||document.querySelector('.composer-input[contenteditable=true],.composer-input [contenteditable=true]'));
+  await page.evaluate(()=>window.showSyntheticImage());
+ }else await page.getByRole('button',{name:'预览 '+title,exact:true}).click();
+ const preview=page.locator('#canvas-panel');
+ await preview.getByRole('button',{name:'批注',exact:true}).click();
+ const viewport=preview.locator('.image-annotation img');
+ await page.waitForFunction(()=>document.querySelector('.image-annotation img')?.naturalWidth>0);
+ const box=await viewport.boundingBox(),x=box.x+box.width*.17,y=box.y+box.height*.22;
+ await page.mouse.move(x,y);await page.mouse.down();
+ await page.mouse.move(x+box.width*.23,y+box.height*.25,{steps:8});await page.mouse.up();
+ const editor=preview.locator('.annotation-comment-form');
+ const text=editor.locator('textarea');
+ const handles=()=>preview.locator('.a9s-handle-buffer').evaluateAll(nodes=>nodes.map(node=>[node.getAttribute('cx'),node.getAttribute('cy')]));
+ await text.fill('重新读取前的未保存批注');
+ const region=await handles();
+ assert.ok(region.length>=4);
+ const reread=async()=>{
+  await preview.getByRole('button',{name:'更多',exact:true}).click();
+  await page.getByRole('menuitem',{name:'重新读取',exact:true}).click();
+ };
+ await reread();
+ await editor.getByText('请先保存或取消正在编辑的批注。',{exact:true}).waitFor();
+ assert.equal(await text.inputValue(),'重新读取前的未保存批注');
+ assert.deepEqual(await handles(),region);
+ assert.deepEqual(await page.evaluate(()=>window.syntheticImageReads),{reads:1,reloads:0});
+ await editor.getByRole('button',{name:'取消',exact:true}).click();
+ await reread();
+ await page.waitForFunction(()=>window.syntheticImageReads.reads===2);
+ assert.deepEqual(await page.evaluate(()=>window.syntheticImageReads),{reads:2,reloads:native?1:0});
+ checks.push({rereadWithUnsavedAnnotation:true,nativeReload:native});
+}
 const files=[],errors=[],blocked=[];
 const fixture=await composerFixture({webDir,beforeDir:webDir,branding:resolve('assets/branding/odysseus-20261030/homer-odysseus-256.png'),resource:async(_req,res,url)=>{
  requests.push(url.pathname);
@@ -473,6 +530,13 @@ try{
  try{await verifyTouchAnnotation(touchPage,fixture,files);}
  catch(error){await touchPage.screenshot({path:join(destination,'touch-failure.png'),timeout:10000});throw error;}
  finally{await touchPage.close();}
+ for(const native of [false,true]){
+  const page=await context.newPage();page.setDefaultTimeout(10000);
+  page.on('pageerror',error=>errors.push({native,error:String(error)}));
+  try{await verifyReread(page,fixture,files[2],native);}
+  catch(error){await page.screenshot({path:join(destination,'reread-failure-'+native+'.png')});throw error;}
+  finally{await page.close();}
+ }
  assert.deepEqual(errors,[]);assert.deepEqual(blocked,[]);passed=true;
 }catch(error){result.failure=String(error.stack??error);}
 finally{

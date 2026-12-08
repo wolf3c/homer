@@ -324,11 +324,12 @@ try{
     await insert(comment,'只写入事项草稿的图片批注');
     await key('Enter',13);
     await exists('#canvas-panel .image-region-number');
-    await click('#canvas-panel .image-annotation-finish');
-    await focused(draft);
+    check(await page.evaluate(()=>document.activeElement?.matches('.image-annotation')), 'saving keeps focus in the image preview');
+    await click('#canvas-panel .canvas-tab-close[aria-label="关闭事项图片.png"]');
+    await exists(draft);
     check((await text('.task-conversation .composer-context')).includes('只写入事项草稿的图片批注')&&
      !(await text('.preview-main-panel .composer-context'))?.includes('只写入事项草稿的图片批注'),
-     'completing a task draft image reuses and focuses the same task draft');
+     'saving a task draft image updates only that draft');
     check(uploaded.length===1,'task image annotation does not prepare another original');
     check(await text(primary)==='主对话合成草稿'&&await text(draft)==='事项 A 草稿','both existing input bodies stay intact');
     await page.screenshot('task-image-draft-'+width+'.png');

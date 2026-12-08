@@ -238,7 +238,7 @@ try{
    assert.ok(await preview.isVisible(),'first Escape closes only the comment');
    await preview.getByRole('button',{name:'批注',exact:true}).click();
    assert.equal(await preview.locator('.image-region-number').count(),0);
-   await preview.getByRole('button',{name:'完成',exact:true}).click();
+   await preview.getByRole('button',{name:'退出图片批注',exact:true}).click();
    assert.ok(await preview.isVisible());
    assert.equal(await preview.locator('.image-region-number').textContent(),'2');
    assert.equal(await page.locator('.composer-area .aui-attachment-root').count(),0);

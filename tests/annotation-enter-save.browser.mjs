@@ -101,6 +101,11 @@ async function consumers(chrome){
  let uploads=0;
  for(const width of process.env.HOMER_TEST_WIDTHS?.split(',').map(Number)??[1440,390,320]){
   const f=await fixture(4,'after');
+  f.bridge.submit=async input=>{
+   const receipt=f.inputs.accept(input);
+   f.submitted.push(input.requestId);
+   return receipt;
+  };
   f.attach('Synthetic Enter',files.map(({title,mime,bytes})=>({filename:title,mime,content:bytes})));
   let releaseUpload;
   f.bridge.media.upload=async input=>{
@@ -148,26 +153,25 @@ async function consumers(chrome){
    const savedRegion=async expected=>{
     await until(()=>!document.querySelector('.annotation-comment-form'));
     assert.equal(await ev(()=>document.querySelectorAll('.image-region-number').length),expected);
-    assert.equal(await count(),beforeImage);
+    assert.equal(await count(),beforeImage+expected);
    };
-   await draw(.1,.35);await fill('图片第一注');await key();await savedRegion(1);
-   const first=await ev(()=>document.querySelector('.image-region-number').dataset.annotationId);
-   const edit=async()=>{await click('.a9s-annotation[data-id="'+first+'"] .a9s-inner');await until(()=>!!document.querySelector('.annotation-comment-form'));};
-   await edit();await fill('图片两行');await key('Enter',8);assert.equal(await ev(()=>document.querySelector('.annotation-comment-form textarea').value),'图片两行\n');await ime();await invalid(beforeImage);await fill('图片已修改');await key();await savedRegion(1);
-   await draw(.6,.9);await fill('图片第二注');await key();await savedRegion(2);
-   await edit();await fill('鼠标更新图片');await click('.annotation-comment-form button[type=submit]');await savedRegion(2);
-   await edit();await fill('图片取消');await p.screenshot('image-'+width+'.png');await click('.annotation-comment-form .quiet:not([aria-label])');await savedRegion(2);
-   await click('.image-annotation-finish');
+   await draw(.1,.35);await fill('图片第一注');await key();
    if(width===1440){
     for(let i=0;i<200&&!releaseUpload;i++)await new Promise(resolve=>setTimeout(resolve,10));
     assert.ok(releaseUpload);
     await click('.conversation-panel .thread-viewport');
     await ev(()=>document.querySelector('.conversation-panel .thread-viewport').focus());
     releaseUpload();
-    await until(()=>!document.querySelector('.composer-upload-status'));
+    await savedRegion(1);
     assert.equal(await ev(()=>document.activeElement?.matches('.thread-viewport')),true);
-    record('image',width,'a newer focus wins while Finish waits for the original');
-   }else await saved(beforeImage+2);
+    record('image',width,'a newer focus wins while Save waits for the original');
+   }else await savedRegion(1);
+   const first=await ev(()=>document.querySelector('.image-region-number').dataset.annotationId);
+   const edit=async()=>{await click('.a9s-annotation[data-id="'+first+'"] .a9s-inner');await until(()=>!!document.querySelector('.annotation-comment-form'));};
+   await edit();await fill('图片两行');await key('Enter',8);assert.equal(await ev(()=>document.querySelector('.annotation-comment-form textarea').value),'图片两行\n');await ime();await invalid(beforeImage+1);await fill('图片已修改');await key();await savedRegion(1);
+   await draw(.6,.9);await fill('图片第二注');await key();await savedRegion(2);
+   await edit();await fill('鼠标更新图片');await click('.annotation-comment-form button[type=submit]');await savedRegion(2);
+   await edit();await fill('图片取消');await p.screenshot('image-'+width+'.png');await click('.annotation-comment-form .quiet:not([aria-label])');await savedRegion(2);
    await until("document.querySelectorAll('.annotation-chip').length==="+String(beforeImage+2));
    const image=(await draft()).resourceReferences.find(r=>r.kind==='image');
    assert.equal(image.annotations[0].id,first);
@@ -178,7 +182,7 @@ async function consumers(chrome){
     assert.equal(confirmed.length,34);assert.equal(confirmed[33].assetId,image.image.assetId);
     record('image',width,'33 restored attachments keep their order when a single original is prepared');
    }
-   record('image',width,'Enter and mouse save notes locally, Shift+Enter/IME/invalid retain input, and Finish alone commits the batch');
+   record('image',width,'Enter and mouse save each note into the draft, Shift+Enter/IME/invalid retain input');
    assert.equal(f.submitted.length,0);assert.equal(f.fakeEngine.invocations,0);assert.equal(p.requests.filter(x=>x.path==='/api/messages').length,0);assert.deepEqual(p.errors,[]);assert.deepEqual(p.blocked,[]);assert.equal(await ev(()=>document.documentElement.scrollWidth>innerWidth),false);
    record('owners',width,'saving did not send a message or call a model, request external resources or cause horizontal overflow');
    await open(2);
@@ -201,27 +205,31 @@ async function consumers(chrome){
    await saved(beforeSubmit);
    record('html',width,'isolated HTML acknowledges the commit and returns keyboard focus');
    await open(1);await click('.image-annotation-toggle');
-   await edit();await fill('按键交接');await key();await until(()=>!document.querySelector('.annotation-comment-form'));
-   await ev(()=>document.querySelector('.image-annotation-finish').focus());
+   await edit();await fill('按键交接');
    const enter={key:'Enter',code:'Enter',windowsVirtualKeyCode:13};
    await p.command('Input.dispatchKeyEvent',{type:'keyDown',...enter,text:'\r'});
-   await saved(beforeSubmit);
+   await until(()=>!document.querySelector('.annotation-comment-form'));
+   assert.equal(await count(),beforeSubmit);
+   assert.equal(await ev(()=>document.activeElement?.matches('.image-annotation')),true);
    await p.command('Input.dispatchKeyEvent',{type:'keyDown',...enter,text:'\r',autoRepeat:true});
    assert.equal(p.requests.filter(x=>x.path==='/api/messages').length,0);
    await p.command('Input.dispatchKeyEvent',{type:'keyUp',...enter});
+   await click('.canvas-collapse');
+   await ev(()=>document.querySelector('.composer-input [contenteditable=true], .composer-input[contenteditable=true]').focus());
    const sends=f.submitted.length;
    await key();
    await until(()=>!document.querySelector('.annotation-chip'));
+   for(let i=0;i<200&&f.submitted.length===sends;i++)await new Promise(resolve=>setTimeout(resolve,10));
    assert.equal(f.submitted.length,sends+1);
    assert.equal(p.requests.filter(x=>x.path==='/api/messages').length,1);
-   record('owners',width,'Finish hands off focus; repeated Enter never sends; a fresh press submits once');
+   record('owners',width,'Save retains image focus; repeated Enter never sends; a composer press submits once');
   }catch(error){await p.screenshot('failure-'+width+'.png');writeFileSync(join(destination,'failure.json'),JSON.stringify({width,error:String(error)},null,2));throw error;}
   finally{await p.close();await f.close();}
  }
  assert.equal(uploads,(process.env.HOMER_TEST_WIDTHS?.split(',')??[1440,390,320]).length,'one original-image upload per page');
 }
 
-const chrome=await isolatedChrome(destination);
+const chrome=await isolatedChrome(destination,{mockKeychain:true});
 try{
  if(mode!=='owners'){await sharedForm(chrome);await screenshotReturnFocus(chrome);}
  if(mode!=='shared')await consumers(chrome);
