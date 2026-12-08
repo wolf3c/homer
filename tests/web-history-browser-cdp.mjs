@@ -53,6 +53,11 @@ export const probeScript=`(()=>{
 })()`;
 
 export async function clickMessageCopy(page,row){
+ const direct=row+' .message-actions [aria-label="复制"]';
+ if(await page.evaluate(`!!document.querySelector(${JSON.stringify(direct)})`)){
+  await page.evaluate(`document.querySelector(${JSON.stringify(direct)}).click()`);
+  return;
+ }
  const trigger=row+' [aria-label="更多"]';
  await page.evaluate(`document.querySelector(${JSON.stringify(trigger)}).click()`);
  await page.until(()=>[...document.querySelectorAll('[role="menu"]:not([data-ending-style]) [role="menuitem"]')]
