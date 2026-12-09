@@ -25,7 +25,7 @@ try{
   try{
    await page.command('Page.addScriptToEvaluateOnNewDocument',{source:'window.__urls={created:0,revoked:0};const create=URL.createObjectURL.bind(URL),revoke=URL.revokeObjectURL.bind(URL);URL.createObjectURL=file=>{window.__urls.created++;return create(file);};URL.revokeObjectURL=url=>{window.__urls.revoked++;revoke(url);};'});
    await page.navigate();await wait(()=>!!document.querySelector('.attach-button:not(:disabled)'));
-   await select(page,[image,file]);await wait(()=>document.querySelectorAll('.aui-attachment-root').length===2&&!document.querySelector('.composer-upload-status'));
+   await select(page,[image,file]);await wait(()=>document.querySelectorAll('.aui-attachment-root').length===2&&!document.querySelector('.attach-button[aria-busy=true]'));
    await wait(()=>document.querySelector('.aui-attachment-tile-image')?.naturalWidth===4);
    await check('file and image retain their official tiles inside the shared 56px cards',()=>{
     const cards=[...document.querySelectorAll('.context-attachment-item[data-slot="reference-card"]')];
@@ -78,13 +78,13 @@ try{
    assert.equal(fixture.received.discards.length,2);checks.push({width,label:'send cleanup never discards the handed-off asset'});
    await page.until(`!JSON.parse(sessionStorage.getItem('homer-unconfirmed:composer-review')??'[]').some(item=>item.input.requestId===${JSON.stringify(acceptedId)})`,10000);
    assert.equal(fixture.received.messages.length,sentBefore+1);assert.equal(fixture.received.messages[sentBefore].requestId,acceptedId);
-   fixture.configure({uploadFailAt:3});await select(page,[image]);await wait(()=>!!document.querySelector('.aui-attachment-tile-error')&&!document.querySelector('.composer-upload-status'));
+   fixture.configure({uploadFailAt:3});await select(page,[image]);await wait(()=>!!document.querySelector('.aui-attachment-tile-error')&&!document.querySelector('.attach-button[aria-busy=true]'));
    await check('official upload error overlay and accessible state are present',()=>document.querySelector('.aui-attachment-tile').getAttribute('aria-label').includes('准备未确认，上传失败')&&!document.querySelector('.send-button:not(:disabled)'));
-   fixture.configure({uploadFailAt:0});await page.evaluate(()=>[...document.querySelectorAll('button')].find(b=>b.textContent==='重试上传').click());await wait(()=>!document.querySelector('.aui-attachment-tile-error')&&!document.querySelector('.composer-upload-status'));
+   fixture.configure({uploadFailAt:0});await page.evaluate(()=>[...document.querySelectorAll('button')].find(b=>b.textContent==='重试上传').click());await wait(()=>!document.querySelector('.aui-attachment-tile-error')&&!document.querySelector('.attach-button[aria-busy=true]'));
    assert.deepEqual(fixture.received.uploads[2],fixture.received.uploads[3]);checks.push({width,label:'upload retry retains the original thread/request/upload identity'});
    await press(page,'.aui-attachment-tile-remove');await wait(()=>!document.querySelector('.aui-attachment-root'));
    await page.command('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
-   await select(page,tenFiles);await wait(()=>document.querySelectorAll('.aui-attachment-root').length===10&&!document.querySelector('.composer-upload-status'));
+   await select(page,tenFiles);await wait(()=>document.querySelectorAll('.aui-attachment-root').length===10&&!document.querySelector('.attach-button[aria-busy=true]'));
    await check('ten official tiles scroll inside the composer without page overflow',()=>{const e=document.querySelector('.composer-reference-strip');e.scrollLeft=e.scrollWidth;return document.documentElement.scrollWidth<=innerWidth&&e.scrollWidth>e.clientWidth&&e.scrollLeft>0&&getComputedStyle(document.querySelector('.aui-attachment-root')).animationName==='none';});
    for(let remaining=9;remaining>=0;remaining--){await press(page,'.aui-attachment-tile-remove');await page.until('document.querySelectorAll(".aui-attachment-root").length==='+remaining,10000);}
    fixture.configure({uploadHold:true});await select(page,[image]);await wait(()=>!!document.querySelector('.aui-attachment-tile-uploading'));

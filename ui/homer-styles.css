@@ -163,11 +163,12 @@ html[data-theme-pending] #homer-root{visibility:hidden}
 @keyframes homer-spin{to{transform:rotate(360deg)}}
 .composer-context{display:flex;flex-direction:column;gap:8px;max-height:120px;overflow:auto;scrollbar-width:thin;min-width:0;margin-bottom:8px;overscroll-behavior:contain;scroll-padding:4px}
 .composer-context>.annotation-chips:empty{display:none}
-.composer-upload-status{width:100%;font-size:12px;color:var(--muted);line-height:1.6}
 .composer-upload-actions{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px}
 .composer-upload-actions button{min-width:44px;min-height:44px;padding:8px;font-size:12px;color:var(--ink);background:var(--soft)}
 .composer-upload-actions button:hover:not(:disabled){background:var(--soft-hover)}
-.composer-area .draft-notice{max-width:760px;margin:8px auto 0;padding:0 3px;font-size:12px;line-height:1.6;color:var(--muted);overflow-wrap:anywhere}
+.composer-notices{max-width:760px;max-height:min(120px,20dvh);overflow:auto;margin:0 auto 6px;color:var(--muted);font-size:12px;line-height:1.6;overflow-wrap:anywhere}
+.composer-notices .draft-notice,.composer-notices .queue-draft-recovery{margin:0;padding:3px;border:0}
+.composer-upload-actions [role=status]{align-self:center;font-size:12px;color:var(--muted)}
 @media(max-height:600px){
  .composer-context{max-height:88px}
  .composer .composer-input{max-height:min(96px,18dvh)}

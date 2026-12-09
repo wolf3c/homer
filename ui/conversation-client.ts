@@ -67,6 +67,13 @@ export function prepareMessage(text: string, quote: MessageQuote | AnnotatedQuot
   return structuredClone({ requestId: newId(), text,...(taskReference?{taskReference}:{}),...(resourceReference?{resourceReference}:{}),...(resourceReferences?.length?{resourceReferences}:{}), ...(attachments.length?{attachments:attachments.map(({assetId,revision})=>({assetId,revision}))}:{}),...(quotes?.length ? { quotes: quotes.map(item => ({ ...item })) } : quote && !Array.isArray(quote) ? { quote: protocolQuote(quote) } : {}) });
 }
 
+// Question responses use the direct interaction endpoint. Service refusal
+// happens before submission; an interrupted request has no such evidence.
+export function isInteractionRefusal(code:string,question=true){
+ return ['interaction_answer_scope','invalid_message','interaction_response_kind','interaction_not_live','interaction_not_waiting_user','interaction_already_resolved'].includes(code)||
+   question&&['service_upgrading','desktop_chat_not_ready','main_engine_unavailable'].includes(code);
+}
+
 export function prepareInteractionResponse(text: string, interactionId: string, pending: ConversationInput | undefined, newId: () => string,questionAnswers?:ConversationInput['questionAnswers']): ConversationInput {
   const canonical=(answers:ConversationInput['questionAnswers'])=>answers?Object.fromEntries(Object.entries(answers).sort(([a],[b])=>a<b?-1:a>b?1:0)):undefined;
   if (pending?.text === text && pending.interactionId === interactionId && !pending.quote && !pending.quotes?.length&&JSON.stringify(canonical(pending.questionAnswers))===JSON.stringify(canonical(questionAnswers))) return pending;

@@ -50,7 +50,7 @@ export function createHomerAttachmentAdapter(context:()=>DraftContext,request:ty
    if(deferred.delete(file)){yield pending({type:'incomplete',reason:'upload-paused'});return;}
    if(!c.enabled){c.notice('暂时无法添加附件，请等待连接恢复后重试。');throw Error('upload_unavailable');}
    yield pending({type:'running',reason:'uploading',progress:0});
-   c.notice('正在准备附件：'+file.name);identity.attempted=true;
+   identity.attempted=true;
    try{
     let result:MediaView;
     if(c.pairedUpload&&file.size>8*1024*1024){

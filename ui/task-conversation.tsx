@@ -377,8 +377,8 @@ export function TaskConversation({cache,threadId,readEpoch,revision,connected,ho
    </div>}
    {historyNotice&&<div className="task-history-notice" role="status">{historyNotice} {failedRead.current&&<button type="button" ref={bindHistoryAction} disabled={busy||!connected} onClick={()=>{if(failedRead.current)scan(failedRead.current.mode,failedRead.current.target);}}>重试</button>}</div>}
    {paging&&!!messages.length&&<p className="task-history-notice" role="status">{reading==='before'?'正在读取更早消息…':'正在读取较新消息…'}</p>}
-   {render({messages,artifacts:[...artifactMap.values()]},view,locate,task,refreshTask,onScroll,positionRows)}
    {!messages.length&&<p className="task-history-empty" role="status">{busy?'正在读取事项消息…':cache.before?'这段历史暂无匹配。':connected?'暂无可确认归属的消息。':'连接恢复后可读取事项消息。'}</p>}
+   {render({messages,artifacts:[...artifactMap.values()]},view,locate,task,refreshTask,onScroll,positionRows)}
   </>}
  </section>;
 }

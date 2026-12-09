@@ -16,7 +16,7 @@ const webDir=process.env.HOMER_COMPONENT_BUILD??await buildApprovalUI(join(desti
 const results=[],browser=process.argv.includes('--serve')?null:await isolatedChrome(destination,{mockKeychain:true});
 async function scene(name,width){
  const database=join(mkdtempSync(join(destination,'data-'+name+'-'+width+'-')),'history.sqlite');let store=historyFixture(0,160,false,database),approvals=new MainNativeApprovals(store.interactions,store.history),unknown=['allow','business'].includes(name),submissions=0;
- const payloads=[];
+ const payloads=[];let settleUnknown;
  const business=name.startsWith('business'),openAnswer=name==='free'||business;
  const thread='synthetic-history',scope={threadId:thread,turnId:'turn',generationId:name+'-'+width,sourceRequestId:'original',userText:'合成请求',isCurrent:()=>true};
  store.history.accept(thread,{requestId:'original',text:business?'请整理并核对桌面固定版本的验收计划。':name==='free'?'请整理一份问题说明。':name==='question'?'关于页面中加上版本信息。':'请检查隔离浏览器截图是否可用。'});
@@ -27,8 +27,7 @@ async function scene(name,width){
  if(openAnswer)store.interactions.escalate(opened.id,business?'Intel Mac 和 Windows 尚缺实机验收。你希望如何继续？':'你希望问题说明重点包含哪些内容？',business?'需要你决定是否豁免本轮设备验收。':'需要确认说明范围',business?options:undefined);
  new WebHistoryPages(store.history,store.processes,store.inputs);
  const state=()=>{const item=store.interactions.inspect(opened.id);return {threadId:thread,messages:withInteractionResponses(store.store.db,store.history.list(thread).filter(m=>m.role==='user'||m.text.trim()),thread),interactions:item.responseUserMessageId?[]:[{id:item.id,kind:item.kind,runId:item.runId,question:item.userQuestion,reason:item.escalationReason,sourceRequestId:'original',workTitle:business?'桌面发布验收':undefined,approval:item.details.approval,options:item.details.userOptions,questions:projectQuestions(item.kind,item.details)}],acceptedRequestIds:item.responseUserMessageId?[item.responseUserMessageId]:[],features:{taskOverview:true,nativeQuestionAnswers:true}};};
- const f=await composerFixture({webDir,branding:resolve('assets/branding/odysseus-20261030/homer-odysseus-64.png'),interaction({body,json}){
-  submissions++;payloads.push(body);if(unknown){unknown=false;return json({error:'synthetic_unconfirmed'},503);}
+ const complete=body=>{
   if(openAnswer){
    const option=options.find(option=>option.id===body.optionId);
    const text=option?option.label+'\n'+option.description:body.text;
@@ -36,9 +35,14 @@ async function scene(name,width){
    store.interactions.respond(opened.id,{action:'answer',reason:'合成用户答复',answer:'Worker 转述，不展示'},{userMessageId:body.requestId,userText:text});
   }
   else approvals.respond(opened.id,body);
-  f.update(state());return json({fresh:true});
+  f.update(state());
+ };
+ const f=await composerFixture({webDir,branding:resolve('assets/branding/odysseus-20261030/homer-odysseus-64.png'),interaction({body,json}){
+  submissions++;payloads.push(body);
+  if(unknown){unknown=false;if(business)settleUnknown=()=>complete(body);return json({error:'synthetic_unconfirmed'},503);}
+  complete(body);return json({fresh:true});
  }});f.reset(state());
- return {...f,state,payloads,get submissions(){return submissions;},restart(){store.close();store=historyFixture(0,160,false,database);approvals=new MainNativeApprovals(store.interactions,store.history);new WebHistoryPages(store.history,store.processes,store.inputs);f.update(state());},close:async()=>{await f.close();store.close();}};
+ return {...f,state,payloads,settleUnknown(){settleUnknown?.();},get submissions(){return submissions;},restart(){store.close();store=historyFixture(0,160,false,database);approvals=new MainNativeApprovals(store.interactions,store.history);new WebHistoryPages(store.history,store.processes,store.inputs);f.update(state());},close:async()=>{await f.close();store.close();}};
 }
 if(process.argv.includes('--serve')){
  const f=await scene('question',0);console.log('Product interaction completion preview: '+f.url);
@@ -74,11 +78,11 @@ if(process.argv.includes('--serve')){
      await p.command('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:point.x,y:point.y,id:1}]});
      await p.command('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
     }
-    try{await p.until(()=>document.body.textContent.includes('上次答复尚未确认'),5000);}
+    try{await p.until(()=>document.body.textContent.includes('暂时无法确认这次答复是否送达。'),5000);}
     catch(error){throw Error(JSON.stringify({width,payloads:f.payloads,body:await p.evaluate(()=>document.body.innerText.slice(-1600))}),{cause:error});}
-    await click('核对并重试原答复');
-    assert.deepEqual(f.payloads[0],f.payloads[1]);
-    assert.deepEqual(Object.keys(f.payloads[1]).sort(),['optionId','requestId']);
+    assert.equal(await p.evaluate(()=>document.body.textContent.includes('核对并重试原答复')),false);
+    assert.deepEqual(Object.keys(f.payloads[0]).sort(),['optionId','requestId']);
+    f.settleUnknown();
    }else{
     await click('回答此问题');await p.evaluate(()=>document.querySelector('[contenteditable=true]').focus());await p.command('Input.insertText',{text:'重点说明已确认的原因。\n验证结果和剩余限制。'});
     await p.evaluate(()=>document.querySelector('button[aria-label="提交答复"]').click());
@@ -100,7 +104,7 @@ if(process.argv.includes('--serve')){
    f.restart();await p.command('Page.reload');await p.until(()=>!!document.querySelector('.interaction-message > [role="group"]'));
    assert.equal(await p.evaluate(()=>document.querySelector('.interaction-message > [role="group"]').innerText),before.text);
    await p.evaluate(()=>document.querySelector('.interaction-message > [role="group"]').scrollIntoView({block:'center'}));await p.screenshot(name+'-'+width+'.png');
-   assert.deepEqual(p.errors,[]);assert.deepEqual(p.blocked,[]);assert.equal(f.submissions,['allow','business'].includes(name)?2:1);
+   assert.deepEqual(p.errors,[]);assert.deepEqual(p.blocked,[]);assert.equal(f.submissions,name==='allow'?2:1);
    results.push({width,name,passed:true,unknownReceipt:['allow','business'].includes(name),refresh:true,reopenedDatabase:true});
   }finally{await p.close();await f.close();}
  }

@@ -17,6 +17,8 @@ try{for(const width of [1440,390,320]){
  f=await composerFixture({webDir,branding:resolve('assets/branding/odysseus-20261030/homer-odysseus-64.png'),interaction({body,json}){
   submissions.push(body);if(mode==='hold'){held.push(()=>{f.accept(body);json({fresh:true,replyId:'synthetic-reply'});});return;}
   if(mode==='unknown')return json({error:'synthetic_unknown'},503);
+  if(mode==='service_upgrading')return json({error:mode},503);
+  if(mode==='hold-refusal'){held.push(()=>json({error:'service_upgrading'},503));return;}
   f.accept(body);json({fresh:true,replyId:'synthetic-reply'});
  }});
  const p=await browser.page(f.url,width),checks=[];
@@ -30,11 +32,46 @@ try{for(const width of [1440,390,320]){
  const geometry=async()=>{assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);const sizes=await p.evaluate(()=>[...document.querySelectorAll('.interaction-question button,.composer-answer-target button')].map(b=>({width:b.getBoundingClientRect().width,height:b.getBoundingClientRect().height})));assert.ok(sizes.every(r=>r.width>0&&r.height>0));};
  try{
   await scene(closed);await p.evaluate(()=>[...document.querySelectorAll('[data-slot=question-flow] button')].find(b=>b.textContent.trim()==='Markdown').focus());await p.command('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',text:'\r',windowsVirtualKeyCode:13});await p.command('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});assert.equal(submissions.length,0);await wait(()=>document.querySelector('[data-slot=question-flow]')?.textContent.includes('面向谁'));
-  await click('上一题');await click('Markdown');mode='unknown';await click('团队');await wait(()=>document.querySelector('.interaction-question')?.textContent.includes('核对并重试原答复'));
+  await click('上一题');await click('Markdown');mode='unknown';await click('团队');await wait(()=>document.body.textContent.includes('暂时无法确认这次答复是否送达。'));
   assert.equal(submissions.length,1);assert.deepEqual(submissions[0].questionAnswers,{format:['Markdown'],audience:['团队']});assert.doesNotMatch(submissions[0].text,/^\{/);
-  const original=submissions[0];await p.command('Page.reload');await loaded();await wait(()=>document.querySelector('.interaction-question')?.textContent.includes('核对并重试原答复'));
-  mode='success';await click('核对并重试原答复');await wait(()=>document.querySelector('[data-slot=question-flow]')?.dataset.state==='receipt');assert.deepEqual(submissions[1],original);checks.push('closed choices, Back, immediate last submission, unknown receipt, refresh and exact retry');
+  const original=submissions[0];await p.command('Page.reload');await loaded();
+  assert.equal(await p.evaluate(()=>document.querySelector('.interaction-controls fieldset, .interaction-controls')?.disabled),true);
+  assert.equal(await p.evaluate(()=>document.body.textContent.includes('核对并重试原答复')),false);
+  f.accept(original);await wait(()=>document.querySelector('[data-slot=question-flow]')?.dataset.state==='receipt');
+  assert.equal(submissions.length,1);checks.push('closed choices, Back, immediate last submission, unknown receipt and delayed acceptance without replay');
   await geometry();await p.screenshot('closed-'+width+'.png');
+
+  await p.evaluate(()=>{sessionStorage.clear();localStorage.clear();});await scene(closed);
+  mode='service_upgrading';await click('Markdown');await click('团队');
+  await wait(()=>document.body.textContent.includes('原问题未接收这次答复，选择已保留。')&&!document.querySelector('.interaction-controls')?.disabled);
+  const rejected=submissions[0];assert.equal(submissions.length,1);
+  assert.equal(await p.evaluate(()=>Object.keys(sessionStorage).some(key=>key.endsWith(':closed:pending'))),false);
+  assert.deepEqual(await p.evaluate(()=>JSON.parse(Object.entries(sessionStorage).find(([key])=>key.endsWith(':closed:draft'))?.[1]??'{}').answers),
+    {format:'Markdown',audience:'团队'});
+  await p.command('Page.reload');await loaded();await click('Markdown');
+  mode='hold';await click('所有人');
+  for(let n=0;submissions.length<2&&n<150;n++)await new Promise(done=>setTimeout(done,20));
+  assert.equal(submissions.length,2);
+  const next=submissions[1];assert.notEqual(next.requestId,rejected.requestId);
+  assert.deepEqual(next.questionAnswers,{format:['Markdown'],audience:['所有人']});
+  f.accept(rejected);await wait(()=>document.querySelector('.interaction-controls')?.disabled);
+  assert.equal(await p.evaluate(()=>JSON.parse(Object.entries(sessionStorage).find(([key])=>key.endsWith(':closed:pending'))?.[1]??'{}').requestId),next.requestId);
+  for(const release of held.splice(0))release();
+  await wait(()=>document.querySelector('[data-slot=question-flow]')?.dataset.state==='receipt');
+  assert.equal(submissions.length,2);checks.push('proven pre-dispatch refusal unlocks choices and late earlier receipt leaves newer response intact');
+
+  await p.evaluate(()=>{sessionStorage.clear();localStorage.clear();});await scene(closed);
+  mode='hold-refusal';await click('Markdown');await click('团队');
+  for(let n=0;submissions.length===0&&n<150;n++)await new Promise(done=>setTimeout(done,20));
+  assert.equal(submissions.length,1);
+  f.update({history:{readEpoch:'composer-next-epoch'}});
+  const readNewEpoch=()=>f.received.receipts.some(read=>read.readEpoch==='composer-next-epoch'&&read.requestIds.includes(submissions[0].requestId));
+  for(let n=0;!readNewEpoch()&&n<150;n++)await new Promise(done=>setTimeout(done,20));
+  assert.equal(readNewEpoch(),true);
+  for(const release of held.splice(0))release();
+  await wait(()=>document.querySelector('.interaction-controls')?.disabled===false&&document.querySelector('.interaction-question')?.getAttribute('aria-busy')==='false');
+  assert.equal(await p.evaluate(()=>Object.keys(sessionStorage).some(key=>key.endsWith(':closed:pending'))),false);
+  assert.equal(submissions.length,1);checks.push('late proven refusal across read epoch clears the original card busy state');
 
   await p.evaluate(()=>{sessionStorage.clear();localStorage.clear();});await scene(mixed);
   await click('Markdown');await p.evaluate(()=>{const t=document.querySelector('[data-slot=elicitation-form] textarea');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(t,'第一行\n第二行');t.dispatchEvent(new Event('input',{bubbles:true}));});

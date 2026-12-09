@@ -88,12 +88,12 @@ try{
    assert.deepEqual(fixture.received.uploads.at(-1),unknown);
    // Retry can replace the row after the old image has loaded. Observe the
    // settled current preview and its resource count together, after upload ends.
-   await wait(()=>!document.querySelector('.composer-upload-status')&&document.querySelector('.aui-attachment-tile-image')?.naturalWidth===4&&window.__createdUrls.length-window.__revokedUrls.length===1);
+   await wait(()=>!document.querySelector('.attach-button[aria-busy=true]')&&document.querySelector('.aui-attachment-tile-image')?.naturalWidth===4&&window.__createdUrls.length-window.__revokedUrls.length===1);
    await check('image preview retains one active object URL across retry',()=>window.__createdUrls.length-window.__revokedUrls.length===1&&!!document.querySelector('.aui-attachment-tile-image'));
    await page.screenshot('attachment-preview-'+width+'.png');
    const dropPoint=await page.evaluate(()=>{const r=document.querySelector('[contenteditable=true]').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};});
    for(const type of ['dragEnter','dragOver','drop'])await page.command('Input.dispatchDragEvent',{type,...dropPoint,data:{items:[],files:[file],dragOperationsMask:1}});
-   await wait(()=>document.querySelectorAll('.aui-attachment-root').length===2&&!document.querySelector('.composer-upload-status'));
+   await wait(()=>document.querySelectorAll('.aui-attachment-root').length===2&&!document.querySelector('.attach-button[aria-busy=true]'));
    assert.equal(fixture.received.uploads.length,4,'selection + one failed paste + retry + one drop');
    await press(page,'.aui-attachment-root button');await wait(()=>document.querySelectorAll('.aui-attachment-root').length===1);
    await check('removed image releases its preview URL',()=>window.__createdUrls.length>0&&window.__revokedUrls.length===window.__createdUrls.length&&window.__createdUrls.every(url=>window.__revokedUrls.includes(url)));

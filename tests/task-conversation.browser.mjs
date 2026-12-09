@@ -309,7 +309,7 @@ try{
     for(let attempt=0;!releaseUpload&&attempt<70;attempt++)await new Promise(resolve=>setTimeout(resolve,30));
     assert.ok(releaseUpload);releaseUpload();
     const taskImage='.task-conversation button.aui-attachment-tile[aria-label*="事项图片.png"]';
-    await page.until(()=>!document.querySelector('.task-conversation .composer-upload-status'),7000);
+    await page.until(()=>!document.querySelector('.task-conversation .attach-button[aria-busy=true]'),7000);
     await exists(taskImage);
     await focus(taskImage);await key('Enter',13);
     await page.until(()=>document.querySelector('#canvas-panel .image-annotation img')?.naturalWidth===240,7000);
@@ -864,7 +864,7 @@ try{
    await page.until(()=>!document.querySelector('#task-message-node-60'),7000);
    check(await text(draft)==='事项 A 草稿','withdrawal refresh leaves draft untouched');
    await click('.task-conversation .send-button');
-   await page.until(()=>document.querySelector('.task-conversation .draft-notice')?.textContent.includes('事项引用已变化'),7000);
+   await page.until(()=>document.querySelector('.task-conversation .draft-notice')?.textContent.includes('事项已变化'),7000);
    check(await text(draft)==='事项 A 草稿','explicit stale rejection retains draft');
    await page.until(()=>!document.querySelector('.task-conversation .send-button')?.disabled,7000);
    await click('.task-conversation .send-button');
@@ -912,13 +912,10 @@ try{
    check(await text(draft)==='事项 B 草稿','narrow task editor accepts input');
    disposition='unknown';
    await click('.task-conversation .send-button');
-   await page.until(()=>Array.from(document.querySelectorAll('.task-conversation .draft-notice button')).some(b=>b.textContent==='另写一条'),7000);
-   const uncertain=submitted.at(-1).requestId;
-   await page.evaluate(()=>Array.from(document.querySelectorAll('.task-conversation .draft-notice button')).find(b=>b.textContent==='核对接收').click());
-   await page.until(()=>document.querySelector('.task-conversation .draft-notice')?.textContent.includes('待核对'),7000);
-   check(submitted.length===3,'checking an unknown receipt performs no second submission');
-   await page.evaluate(()=>Array.from(document.querySelectorAll('.task-conversation .draft-notice button')).find(b=>b.textContent==='另写一条').click());
    await page.until(()=>document.querySelector('.task-conversation [contenteditable=true]')?.textContent==='',7000);
+   const uncertain=submitted.at(-1).requestId;
+   check(submitted.length===3,'an unknown receipt performs no second submission');
+   check(await page.evaluate(()=>!document.querySelector('.task-conversation .draft-notice button')),'receipt checking needs no manual action');
    check(await page.evaluate(`JSON.parse(sessionStorage.getItem('homer-unconfirmed:synthetic-history')).some(item=>item.input.requestId===${JSON.stringify(uncertain)}&&item.input.text==='事项 B 草稿')`),'an unknown submission remains available for reconciliation');
    if(width===1440){
     releaseUpload=undefined;

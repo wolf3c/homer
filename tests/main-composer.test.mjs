@@ -37,20 +37,22 @@ const ReferenceCard=productionFunction(new URL('../ui/reference-card.tsx',import
 function nodes(tree){if(tree?.type===ReferenceCard)return nodes(ReferenceCard(tree.props));return !tree||typeof tree!=='object'?[]:Array.isArray(tree)?tree.flatMap(nodes):[tree,...nodes(tree.props?.children)];}
 const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return {promise,resolve,reject};};
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
-function fixture({text='draft',draft,queueEditor,request,queueRead,collections=2,capture=false,acceptCapture=async()=>true,staleAttachmentSnapshot=false,connected=true,running=true,upgrade={phase:'running'},pending=[],desktopDraft,legacyQuestions=new Map(),composerProps={},onSend,completeQuote=async value=>value.quote}={}){
-  const state={threadId:'synthetic-composer',conversationView:CONVERSATION_VIEW,messages:[],isRunning:running,activeMessageId:running?'active':null,generation:running?{messageId:'active',generationId:'generation'}:null,work:[],interactions:[],features:{draftUpload:true,previewReferenceCollections:collections},upgrade};
+function fixture({text='draft',draft,queueEditor,request,queueRead,collections=2,capture=false,acceptCapture=async()=>true,staleAttachmentSnapshot=false,holdAttachmentPresentation=false,connected=true,running=true,upgrade={phase:'running'},pending=[],legacyPending,acceptedRequestIds=[],desktopDraft,legacyQuestions=new Map(),canWrite=()=>true,mobileView=false,pairedUploadReceipt=async()=>undefined,composerProps={},onSend,completeQuote=async value=>value.quote}={}){
+  const state={threadId:'synthetic-composer',conversationView:CONVERSATION_VIEW,messages:[],acceptedRequestIds,isRunning:running,activeMessageId:running?'active':null,generation:running?{messageId:'active',generationId:'generation'}:null,work:[],interactions:[],features:{draftUpload:true,previewReferenceCollections:collections},upgrade};
   const cache=new Map(),calls=[],sends=[],hooks=[],effects=[],revoked=[];let cursor=0,dirty=false,tree,focuses=0,preview,startFeedback;
   if(draft)cache.set('homer-draft:'+state.threadId,draft);
   if(queueEditor)cache.set('homer-queue-editor:'+state.threadId,queueEditor);
   if(pending.length)cache.set('homer-unconfirmed:'+state.threadId,pending);
-  let previousAttachments;
+  if(legacyPending)cache.set('homer-pending:'+state.threadId,legacyPending);
+  let previousAttachments,presentAttachments=!holdAttachmentPresentation;
+  const hiddenAttachments=[];
   const listeners=new Set();
   const runtime={get text(){return text;},set text(value){text=value;for(const listener of listeners)listener();},quote:undefined,attachments:[]};const composer={setText(value){runtime.text=value;dirty=true;},setQuote(value){runtime.quote=value;dirty=true;},getState:()=>previousAttachments?{...runtime,attachments:previousAttachments}:runtime};
   const useState=initial=>{const i=cursor++;if(!hooks[i])hooks[i]={value:typeof initial==='function'?initial():initial};return [hooks[i].value,value=>{hooks[i].value=typeof value==='function'?value(hooks[i].value):value;dirty=true;}];};
   const useRef=initial=>{const i=cursor++;return hooks[i]??(hooks[i]={current:initial});};
   const useMemo=(factory,deps)=>{const i=cursor++,previous=hooks[i];if(!previous||deps.some((d,n)=>!Object.is(d,previous.deps[n])))hooks[i]={deps,value:factory()};return hooks[i].value;};
   const useEffect=(effect,deps)=>{const i=cursor++,previous=hooks[i];if(!previous||!deps||deps.some((d,n)=>!Object.is(d,previous.deps[n]))){hooks[i]={deps,cleanup:previous?.cleanup};effects.push(()=>{hooks[i].cleanup?.();hooks[i].cleanup=effect();});}};
-  const storage={read:key=>cache.get(key),write:(key,value)=>{if(value===undefined)cache.delete(key);else cache.set(key,structuredClone(value));return true;}};
+  const storage={read:key=>cache.get(key),write:(key,value)=>{if(!canWrite(key,value))return false;if(value===undefined)cache.delete(key);else cache.set(key,structuredClone(value));return true;}};
   const fetch=async(path,options)=>{calls.push({path,...options});return request?request(path,options):{ok:true,json:async()=>({})};};
   const post=async(path,value)=>{const response=await fetch(path,{method:'POST',body:JSON.stringify(value)});const data=await response.json();if(!response.ok)throw Error(data.error);return data;};
   let attachmentRead=()=>({threadId:state.threadId,requestId:'initial',enabled:true,attachments:runtime.attachments,notice:()=>{}});
@@ -63,7 +65,7 @@ function fixture({text='draft',draft,queueEditor,request,queueRead,collections=2
   const annotationDraft=createAnnotationDraft();annotationDraft.subscribe(()=>{dirty=true;});
   const ArtifactsContext={},BrowserPreviewContext={};const ComposerInputFocusContext={},inputRef={current:()=>{focuses++;}},useContext=context=>{if(context===ArtifactsContext)return {open(){}};if(context===BrowserPreviewContext)return {openLink:()=>false,openReference(){}};assert.equal(context,ComposerInputFocusContext);return inputRef;};
   const useComposerInputFocus=productionFunction(new URL('../ui/homer-composer-input.tsx',import.meta.url),'useComposerInputFocus',{useContext,ComposerInputFocusContext,useCallback:(callback,deps)=>useMemo(()=>callback,deps)});
-  const MainComposer=productionFunction(appPath,'MainComposer',{ListTodoIcon:'task-icon',LoaderCircle:'spinner',Play:'play',sourceQuoteBody,withoutDraftImage,taskDraftKey:productionFunction(appPath,'taskDraftKey',{}),rejectedFileSource:productionFunction(appPath,'rejectedFileSource',{}),flushSync:callback=>callback(),...client,...references,CONVERSATION_VIEW,ReferenceCard,ScheduleChip:'schedule-chip',ScreenshotDialog:'screenshot-dialog',mobileView:false,ContextOrder,contextKey,previewIntentTooLong,annotationValidationReferences,Popover:{Root:'popover',Portal:'portal',Positioner:'positioner',Popup:'popup'},AnnotationCommentForm:'quote-form',QuoteBlock:{Root:'quote-block',Text:'quote-text'},completeSourceQuote:completeQuote,locateSourceQuote:async()=>undefined,AnnotationChips:'annotation-chips',MessageCirclePlus:'quote-icon',ExecutionUsage:'usage',QueueDraftRecovery:'legacy-panel',useAnnotationDraft:owner=>owner.read(),ArtifactsContext,BrowserPreviewContext,useState,useRef,useEffect,useLayoutEffect:useEffect,useMemo,useCallback:(callback,deps)=>useMemo(()=>callback,deps),useContext,interactionDraft:productionFunction(appPath,'interactionDraft',{storage,localStorage:{getItem:key=>legacyQuestions.get(key)??null,removeItem:key=>legacyQuestions.delete(key),setItem:(key,value)=>legacyQuestions.set(key,value)}}),ComposerInputFocusContext,useComposerInputFocus,useAui:()=>({composer:()=>composer}),useAuiState:selector=>selector({composer:runtime}),attachmentAsset,HomerAttachmentByIndex:'attachment',ComposerSkillPicker:'skill-picker',SkillDraftSources:{Provider:'skill-draft-sources'},ComposerPrimitive:{Root:'form',TriggerPopoverRoot:'trigger-popover-root'},ComposerQuotePreview:{Root:'quote-root',Icon:'quote-icon',Text:'quote-text',Dismiss:'quote-dismiss'},requestAnimationFrame:fn=>fn(),cancelAnimationFrame:()=>{},Node:class {static [Symbol.hasInstance](node){return !!node&&typeof node==='object';}},document:{querySelector:()=>null},CSS:{escape:value=>value},HomerComposerInput:'editor',Square:'square',ComposerIcon:()=>null,storage,fetch,post,window:{homerDesktopCapture,addEventListener(){},removeEventListener(){}},URL:{createObjectURL:()=> 'blob:synthetic',revokeObjectURL:url=>revoked.push(url)}});
+  const MainComposer=productionFunction(appPath,'MainComposer',{ListTodoIcon:'task-icon',LoaderCircle:'spinner',Play:'play',sourceQuoteBody,withoutDraftImage,taskDraftKey:productionFunction(appPath,'taskDraftKey',{}),rejectedFileSource:productionFunction(appPath,'rejectedFileSource',{}),flushSync:callback=>callback(),...client,...references,CONVERSATION_VIEW,ReferenceCard,ScheduleChip:'schedule-chip',ScreenshotDialog:'screenshot-dialog',mobileView,pairedBridgeReady:()=>true,pairedUploadReceipt,PAIRED_UPLOAD_BYTES:50*1024*1024,ContextOrder,contextKey,previewIntentTooLong,annotationValidationReferences,Popover:{Root:'popover',Portal:'portal',Positioner:'positioner',Popup:'popup'},AnnotationCommentForm:'quote-form',QuoteBlock:{Root:'quote-block',Text:'quote-text'},completeSourceQuote:completeQuote,locateSourceQuote:async()=>undefined,AnnotationChips:'annotation-chips',MessageCirclePlus:'quote-icon',QueueDraftRecovery:'legacy-panel',MessageQuotes:'message-quotes',ResourceReferenceBlock:'resource-reference',useAnnotationDraft:owner=>owner.read(),ArtifactsContext,BrowserPreviewContext,useState,useRef,useEffect,useLayoutEffect:useEffect,useMemo,useCallback:(callback,deps)=>useMemo(()=>callback,deps),useContext,interactionDraft:productionFunction(appPath,'interactionDraft',{storage,localStorage:{getItem:key=>legacyQuestions.get(key)??null,removeItem:key=>legacyQuestions.delete(key),setItem:(key,value)=>legacyQuestions.set(key,value)}}),ComposerInputFocusContext,useComposerInputFocus,useAui:()=>({composer:()=>composer}),useAuiState:selector=>selector({composer:presentAttachments?runtime:{...runtime,attachments:hiddenAttachments}}),attachmentAsset,HomerAttachmentByIndex:'attachment',ComposerSkillPicker:'skill-picker',SkillDraftSources:{Provider:'skill-draft-sources'},ComposerPrimitive:{Root:'form',TriggerPopoverRoot:'trigger-popover-root'},ComposerQuotePreview:{Root:'quote-root',Icon:'quote-icon',Text:'quote-text',Dismiss:'quote-dismiss'},requestAnimationFrame:fn=>fn(),cancelAnimationFrame:()=>{},Node:class {static [Symbol.hasInstance](node){return !!node&&typeof node==='object';}},document:{querySelector:()=>null},CSS:{escape:value=>value},HomerComposerInput:'editor',Square:'square',ComposerIcon:()=>null,storage,fetch,post,window:{homerDesktopCapture,addEventListener(){},removeEventListener(){}},URL:{createObjectURL:()=> 'blob:synthetic',revokeObjectURL:url=>revoked.push(url)}});
   const composerRuntime={...composer,subscribe:listener=>{listeners.add(listener);return ()=>listeners.delete(listener);},getState:()=>runtime,getAttachmentByIndex:index=>composer.attachment({id:runtime.attachments[index].id})};
   const props={state,connected,desktopDraft,annotationDraft,bindPreview(value){preview=value;},bindFeedback(value){startFeedback=value;},interactionsVerified:true,onAnswerTarget:item=>{props.answerTarget=item;dirty=true;},attachmentOwner,composerRuntime,bindAttachments:read=>{attachmentRead=read;},onSend:async(...args)=>{sends.push(args);return onSend?.(...args);},...composerProps};
   const queueEvents=new EventTarget();
@@ -79,7 +81,7 @@ function fixture({text='draft',draft,queueEditor,request,queueRead,collections=2
   const button=label=>find(node=>node.type==='button'&&(node.props['aria-label']===label||node.props.children===label));
   const editor=()=>find(node=>node.type==='editor');
   const form=()=>find(node=>node.type==='form');
-  render();return {state,props,runtime,cache,calls,sends,revoked,annotationDraft,capture(result){assert.ok(captureScope);captureResult(captureScope,result);render();},refreshQueue:()=>queueEvents.dispatchEvent(new Event('homer-queue-updated')),preview:()=>preview,startFeedback:close=>startFeedback?.(close),remove:name=>composer.attachment({id:runtime.attachments.find(a=>a.name===name).id}).remove(),render,find,button,editor,form,get captureReady(){return !!captureScope;},get focuses(){return focuses;},close(){for(const hook of hooks)hook?.cleanup?.();}};
+  render();return {state,props,runtime,cache,calls,sends,revoked,annotationDraft,capture(result){assert.ok(captureScope);captureResult(captureScope,result);render();},refreshQueue:()=>queueEvents.dispatchEvent(new Event('homer-queue-updated')),preview:()=>preview,startFeedback:close=>startFeedback?.(close),remove:name=>composer.attachment({id:runtime.attachments.find(a=>a.name===name).id}).remove(),render,find,button,editor,form,showAttachments(){presentAttachments=true;render();},get captureReady(){return !!captureScope;},get focuses(){return focuses;},close(){for(const hook of hooks)hook?.cleanup?.();}};
 }
 function submit(f){f.form().props.onSubmit({preventDefault(){}});f.render();}
 const asset={assetId:'asset-synthetic',revision:1,filename:'image.png',size:24,state:'ready',kind:'image'};
@@ -111,7 +113,7 @@ for(const error of [undefined,'quote_source_mismatch','web_request_failed'])test
  t.after(()=>f.close());
  await tick();f.render();assert.equal(f.runtime.text,body);assert.equal(f.sends.length,0);
  submit(f);
- assert.equal(f.runtime.text,'');assert.equal(f.sends.length,0);
+ assert.equal(f.runtime.text,body);assert.equal(f.editor().props.disabled,true);assert.equal(f.sends.length,0);
  assert.equal(disk.records.has('main'),false);
  assert.equal(disk.records.get('pending')[0].draft.snapshot.text,body);
  assert.equal(disk.records.get('pending')[0].input.requestId,requestId);
@@ -119,7 +121,7 @@ for(const error of [undefined,'quote_source_mismatch','web_request_failed'])test
  reopened.state.history={page:{revision:1}};await tick();reopened.render();
  assert.equal(reopened.sends.length,0);
  assert.deepEqual(JSON.parse(reopened.calls.find(call=>call.path==='/api/history/receipts').body),{threadId:'synthetic-composer',requestIds:[requestId]});
- reopened.find(node=>node.type==='summary'&&node.props.children==='已保留的原消息');
+ reopened.find(node=>node.type==='summary'&&node.props.children==='查看送达情况未确认的消息');
  gate.resolve(true);await tick();f.render();await tick();f.render();
  assert.equal(f.sends.length,1);
  assert.equal(f.runtime.text,error==='quote_source_mismatch'?body:'');
@@ -144,51 +146,431 @@ for(const newer of [false,true])test('desktop submission write failure preserves
  await tick();f.render();
  assert.equal(f.sends.length,0);
  assert.equal(f.runtime.text,newer?'newer':body);
- if(newer)assert.equal(f.props.desktopDraft.read('pending')[0].draft.snapshot.text,body);
- else assert.equal(disk.records.get('main').text,body);
+ assert.equal(disk.records.has('pending'),false);
+ assert.equal(disk.records.get('main').text,newer?'newer':body);
 });
 
-for(const resume of [false,true])test('desktop retry waits for durable pending after write failure: '+resume,async t=>{
+for(const resume of [false,true])test('desktop save failure leaves the original editable and needs another user submit: '+resume,async t=>{
  let writable=false;
  const original='original',disk=draftDisk({main:{text:'first draft',requestId:original}},changes=>
    writable||!changes.some(([key,value])=>key==='pending'&&value));
  const f=fixture({desktopDraft:await disk.open(),onSend:()=>{assert.equal(disk.records.get('pending')[0].input.requestId,original);}});t.after(()=>f.close());
- if(resume){f.state.mainPause={phase:'paused',id:'pause'};f.state.history={readEpoch:'epoch',page:{revision:1}};}
- submit(f);f.runtime.text='new draft';f.render();await tick();f.render();
- assert.equal(f.sends.length,0);
- f.button('核对并重试原消息').props.onClick();await tick();f.render();
+ if(resume){f.state.mainPause={phase:'paused',id:'pause'};f.state.history={readEpoch:'epoch',page:{revision:1}};f.render();}
+ submit(f);await tick();f.render();
  assert.equal(f.sends.length,0);assert.equal(disk.records.has('pending'),false);
- writable=true;
- f.button('核对并重试原消息').props.onClick();await tick();f.render();
+ assert.equal(f.runtime.text,'first draft');
+ writable=true;f.render();await tick();assert.equal(f.sends.length,0);
+ submit(f);await tick();f.render();
  assert.equal(f.sends.length,1);assert.equal(f.sends[0][0].requestId,original);
- assert.equal(f.runtime.text,'new draft');assert.equal(disk.records.get('main').text,'new draft');
+ assert.equal(f.sends[0][4]?.pauseId,resume?'pause':undefined);
 });
 
-test('desktop task keeps displaced original and restores it in its own empty composer',async t=>{
- const id='initial-task-draft',text='  task\n original  ',scope='homer-draft:task:'+JSON.stringify(['synthetic-composer','a']);
+test('desktop task unlocks only after saving, then late receipt leaves the new draft intact',async t=>{
+ const id='initial-task-draft',text='  task\n original  ',gate=deferred(),receipt=deferred();
  const quote={messageId:'original-message',text:'quote',annotation:'note',draftId:'quote-id'};
- const snapshot={text,requestId:id,quotes:[quote],contextOrder:[contextKey('quote',quote.draftId)],htmlMetadata:{test:{}}};
+ const snapshot={text,requestId:id,quotes:[quote],contextOrder:[contextKey('quote',quote.draftId)]};
  const target={taskId:'a',version:2,title:'A'};
- const disk=draftDisk({'task:a':snapshot});
+ const disk=draftDisk({'task:a':snapshot},changes=>changes.some(([key,value])=>key==='pending'&&value)?gate.promise:true);
  const store=await disk.open();let owner;
- const main=fixture({desktopDraft:store,onSend:()=>new Promise(()=>{}),composerProps:{bindScopedSend:value=>{owner=value;}}});t.after(()=>main.close());
+ const task=fixture({desktopDraft:store,composerProps:{boundTask:target,submitScoped:(...args)=>owner(...args)}});t.after(()=>task.close());
+ task.state.features.taskReference=true;
+ const main=fixture({desktopDraft:store,onSend:()=>new Promise(()=>{}),request:()=>receipt.promise,composerProps:{
+   bindScopedSend:value=>{owner=value;},onScopedReceipt(result){task.props.scopeReceipts=new Map([[result.input.requestId,result]]);},
+ }});t.after(()=>main.close());
  main.state.history={readEpoch:'epoch',page:{revision:1}};main.render();
- owner.send({requestId:id,text,taskReference:target},scope,snapshot);
- await tick();
- assert.deepEqual(disk.records.get('pending')[0].draft.snapshot,snapshot);
- main.close();
- const reopened=fixture({desktopDraft:await disk.open(),composerProps:{boundTask:target}});t.after(()=>reopened.close());
+ await tick();task.render();submit(task);
+ assert.equal(task.runtime.text,text);assert.equal(task.editor().props.disabled,true);
+ assert.equal(main.sends.length,0);
+ assert.equal(disk.records.get('pending')[0].draft.snapshot.quotes[0].draftId,quote.draftId);
+ gate.resolve(true);await tick();task.render();
+ assert.equal(task.runtime.text,'');assert.equal(task.editor().props.disabled,false);
+ assert.equal(main.sends.length,1);
+ task.runtime.text='new draft';task.render();
+ assert.notEqual(disk.records.get('task:a').requestId,id);
+ main.state.acceptedRequestIds=[id];main.render();task.render();
+ assert.equal(task.runtime.text,'new draft');assert.equal(disk.records.get('task:a').text,'new draft');
+ assert.equal(disk.records.has('pending'),false);
+});
+
+test('web storage failure keeps text and attachment in the active composer',async t=>{
+ const f=fixture({draft:{text:'original',requestId:'original',attachments:[asset]},canWrite:key=>!key.startsWith('homer-unconfirmed:')});t.after(()=>f.close());
+ await tick();f.render();submit(f);await tick();f.render();
+ assert.equal(f.sends.length,0);assert.equal(f.runtime.text,'original');
+ assert.equal(attachmentAsset(f.runtime.attachments[0]).assetId,asset.assetId);
+});
+
+test('unrestored attachment blocks a text-only send until explicitly removed',async t=>{
+ const f=fixture({draft:{text:'original',requestId:'original',unconfirmedUploads:true}});t.after(()=>f.close());
+ await tick();f.render();
+ assert.equal(f.button('排队发送').props.disabled,true);
+ submit(f);assert.equal(f.sends.length,0);
+ await f.button('移除未恢复的附件').props.onClick();f.render();
+ assert.equal(f.button('排队发送').props.disabled,false);
+ submit(f);await tick();
+ assert.equal(f.sends.length,1);assert.equal(f.sends[0][0].requestId,'original');
+});
+
+test('paired attachment recovery keeps unknown upload identity and releases sending after ready receipt',async t=>{
+ const uploadId=crypto.randomUUID(),requestId='paired-draft',seen=[];
+ let ready=false;
+ const f=fixture({mobileView:true,draft:{text:'board',requestId,unconfirmedUploads:true,pendingUploadIds:[uploadId]},
+   pairedUploadReceipt:async scope=>{seen.push(scope);return ready?asset:undefined;}});
+ t.after(()=>f.close());
+ f.state.features.pairedTransfer=1;f.render();await tick();f.render();
+ assert.equal(f.button('排队发送').props.disabled,true);
+ assert.deepEqual(f.cache.get('homer-draft:'+f.state.threadId).pendingUploadIds,[uploadId]);
+ assert.ok(f.button('移除未确认的附件'));
+ assert.equal(nodes(f.render()).some(node=>node.props?.children==='有附件未能恢复，请移除后按需重新选择。'),false);
+ ready=true;f.props.connected=false;f.render();f.props.connected=true;f.render();
+ await tick();f.render();
+ assert.equal(f.button('排队发送').props.disabled,false);
+ assert.equal(f.runtime.attachments.length,1);
+ assert.deepEqual(seen,[{threadId:f.state.threadId,requestId,uploadId},{threadId:f.state.threadId,requestId,uploadId}]);
+ submit(f);await tick();
+ assert.equal(f.sends.length,1);assert.equal(f.sends[0][0].requestId,requestId);
+ assert.deepEqual(f.sends[0][0].attachments,[{assetId:asset.assetId,revision:asset.revision}]);
+});
+
+test('paired answer switching and reload preserve unresolved ordinary draft attachments',async t=>{
+ const uploadId=crypto.randomUUID(),requestId='paired-answer-draft',key='homer-draft:synthetic-composer';
+ const question={id:'question',question:'First question?',kind:'question'};
+ const second={id:'second',question:'Second question?',kind:'question'};
+ const ready={...asset,revision:2},existing={...asset,assetId:'existing-attachment',revision:3};
+ const receipt=deferred(),seen=[],original={text:'ordinary draft',requestId,attachments:[existing],unconfirmedUploads:true,pendingUploadIds:[uploadId]};
+ const f=fixture({mobileView:true,draft:original,pairedUploadReceipt:scope=>{seen.push(scope);return receipt.promise;}});
+ t.after(()=>f.close());
+ await tick();f.state.features.pairedTransfer=1;f.state.interactions=[question,second];f.render();
+ assert.equal(f.button('排队发送').props.disabled,true);
+ f.props.answerTarget=question;f.render();
+ f.props.answerTarget=second;f.render();assert.equal(f.props.answerTarget.id,question.id);
+ receipt.resolve(ready);await tick();f.render();
+ assert.equal(f.runtime.attachments.length,1);
+ assert.deepEqual(f.cache.get(key).pendingUploadIds,[uploadId]);
+ f.button('退出答复').props.onClick();f.render();
+ assert.equal(f.button('排队发送').props.disabled,true);
+ submit(f);assert.equal(f.sends.length,0);
+ f.props.answerTarget=second;f.render();
+ const saved=f.cache.get(key);
+ assert.equal(saved.answerItem.id,second.id);
+ assert.deepEqual({text:saved.text,requestId:saved.requestId,attachments:saved.attachments,pendingUploadIds:saved.pendingUploadIds},
+   {text:original.text,requestId,attachments:[existing],pendingUploadIds:[uploadId]});
+ const reopened=fixture({mobileView:true,draft:saved,pairedUploadReceipt:async scope=>{seen.push(scope);return ready;}});
+ t.after(()=>reopened.close());await tick();
+ reopened.state.features.pairedTransfer=1;reopened.state.interactions=[question,second];reopened.render();
+ assert.equal(reopened.props.answerTarget.id,second.id);
+ reopened.button('退出答复').props.onClick();reopened.render();
  await tick();reopened.render();
- reopened.button('另写一条').props.onClick();reopened.render();
- reopened.runtime.text='new draft';reopened.render();
- assert.equal(reopened.button('恢复事项草稿').props.disabled,true);
- assert.deepEqual(disk.records.get('pending')[0].draft.snapshot,snapshot);
- reopened.runtime.text='';reopened.render();
- reopened.button('恢复事项草稿').props.onClick();await tick();reopened.render();
- assert.equal(reopened.runtime.text,text);
- assert.equal(disk.records.get('task:a').quotes[0].draftId,quote.draftId);
- assert.equal(reopened.editor().props.disabled,true,'an unresolved original still requires a receipt');
- assert.equal(reopened.sends.length,0);
+ assert.equal(reopened.runtime.text,original.text);
+ assert.equal(reopened.button('排队发送').props.disabled,false);
+ assert.ok(seen.length>=2);
+ assert.deepEqual(seen,seen.map(()=>({threadId:reopened.state.threadId,requestId,uploadId})));
+ submit(reopened);await tick();
+ assert.equal(reopened.sends.length,1);
+ const [input]=reopened.sends[0];
+ assert.equal(input.requestId,requestId);
+ assert.deepEqual(input.attachments,[{assetId:existing.assetId,revision:existing.revision},{assetId:ready.assetId,revision:ready.revision}]);
+});
+
+test('local preflight refusal restores text without transport after the read epoch changes',async t=>{
+ const gate=deferred(),f=fixture({draft:{text:'original',requestId:'preflight'},onSend:()=>gate.promise});t.after(()=>f.close());
+ f.state.history={readEpoch:'old',page:{revision:1}};f.render();submit(f);
+ f.state.history={readEpoch:'new',page:{revision:1}};f.render();
+ gate.reject(new Error('history_epoch_changed',{cause:'before_transport'}));await tick();f.render();
+ assert.equal(f.runtime.text,'original');
+ assert.equal(f.sends.length,1);
+ assert.equal(f.cache.has('homer-unconfirmed:'+f.state.threadId),false);
+});
+
+for(const code of ['service_not_ready','service_generation_changed','web_receipt_unconfirmed',undefined])
+test('scoped submit restores only proven pre-journal refusal and retains other requests read-only: '+code,async t=>{
+ const text='original task',requestId='task-request',taskRef={taskId:'a',version:1,title:'A'},disk=draftDisk({'task:a':{text,requestId}});
+ const store=await disk.open();let send;
+ const task=fixture({desktopDraft:store,composerProps:{boundTask:taskRef,submitScoped:(...args)=>send(...args)}});t.after(()=>task.close());
+ task.state.features.taskReference=true;
+ const main=fixture({desktopDraft:store,request:async()=>ok({acceptedRequestIds:[],statuses:[{requestId,state:'gateway_stored'}]}),
+   onSend:()=>{if(code)throw Error(code);},composerProps:{bindScopedSend:value=>{send=value;},
+    onScopedReceipt(result){task.props.scopeReceipts=new Map([[result.input.requestId,result]]);}}});t.after(()=>main.close());
+ main.state.history={readEpoch:'epoch',page:{revision:1}};main.render();await tick();task.render();
+ submit(task);await tick();main.render();task.render();await tick();task.render();
+ const rejected=['service_not_ready','service_generation_changed'].includes(code);
+ assert.equal(task.runtime.text,rejected?text:'');
+ assert.equal(main.sends.length,1);
+ if(!rejected){
+  assert.ok(task.find(node=>node.type==='summary'&&node.props.children==='查看送达情况未确认的消息'));
+  assert.equal(nodes(task.render()).some(node=>node.props?.children==='放回输入框'),false);
+ }
+});
+
+for(const state of ['gateway_stored','unconfirmed'])test('successful HTTP handoff with '+state+' exposes the original read-only',async t=>{
+ const requestId='ordinary-pending',quote={messageId:'original-id',text:'quoted text',annotation:''};
+ const f=fixture({draft:{text:'original',requestId,quotes:[quote],attachments:[asset]},
+   request:async()=>ok({acceptedRequestIds:[],statuses:[{requestId,state}]})});t.after(()=>f.close());
+ f.state.history={readEpoch:'epoch',page:{revision:1}};await tick();f.render();submit(f);await tick();f.render();
+ assert.ok(f.find(node=>node.type==='summary'&&node.props.children==='查看送达情况未确认的消息'));
+ assert.equal(f.find(node=>node.type==='message-quotes').props.quotes[0].text,quote.text);
+ assert.equal(f.find(node=>node.type==='li').props.children,asset.filename);
+ assert.equal(nodes(f.render()).some(node=>node.props?.children==='放回输入框'),false);
+ assert.equal(f.sends.length,1);
+ f.state.acceptedRequestIds=[requestId];f.render();
+ assert.equal(nodes(f.render()).some(node=>node.type==='summary'&&node.props.children==='查看送达情况未确认的消息'),false);
+});
+
+test('a rejected original stays visible and can be restored after a recovery write fails',async t=>{
+ let writable=false;
+ const text='original',requestId='source-rejected',disk=draftDisk({main:{text,requestId}},changes=>
+   writable||!changes.some(([key,value])=>key==='pending'&&value===null)||!changes.some(([key,value])=>key==='main'&&value?.text===text));
+ const f=fixture({desktopDraft:await disk.open(),onSend:()=>{throw Error('quote_source_mismatch');}});t.after(()=>f.close());
+ await tick();f.render();submit(f);await tick();f.render();
+ assert.equal(f.runtime.text,'');assert.equal(f.sends.length,1);
+ assert.equal(disk.records.get('pending')[0].rejected,true);
+ assert.ok(f.find(node=>node.type==='summary'&&node.props.children==='查看未发送的消息'));
+ assert.ok(f.find(node=>String(node.props?.children).includes('原稿未能保存到输入框')));
+ writable=true;
+ f.button('放回输入框').props.onClick();await tick();f.render();
+ assert.equal(f.runtime.text,text);assert.equal(disk.records.has('pending'),false);
+ assert.equal(f.sends.length,1);
+});
+
+test('failed automatic task recovery does not repeatedly write or submit',async t=>{
+ const text='original task',requestId='rejected-task',taskRef={taskId:'a',version:1,title:'A'};
+ const item={input:{text,requestId,taskReference:taskRef},taskScope:'homer-draft:task:'+JSON.stringify(['synthetic-composer','a']),rejected:true,
+  draft:{snapshot:{text,requestId,quotes:[],contextOrder:[]},clearedRequestId:'new-task'}};
+ let writable=false;
+ const disk=draftDisk({pending:[item]},changes=>writable||!changes.some(([key,value])=>key==='task:a'&&value?.text===text));
+ const task=fixture({text:'',desktopDraft:await disk.open(),composerProps:{boundTask:taskRef}});
+ t.after(()=>task.close());await tick();task.render();
+ for(let i=0;i<4;i++){await tick();task.render();}
+ assert.equal(task.sends.length,0);
+ assert.equal(task.runtime.text,'');
+ const writes=()=>disk.writes.filter(changes=>changes.some(([key,value])=>key==='task:a'&&value?.text===text)).length;
+ assert.equal(writes(),1);
+ assert.equal(disk.records.get('pending')[0].rejected,true);
+ assert.ok(task.find(node=>node.type==='summary'&&node.props.children==='查看未发送的消息'));
+ writable=true;task.button('放回输入框').props.onClick();await tick();task.render();
+ assert.equal(task.runtime.text,text);
+ assert.equal(disk.records.get('task:a').requestId,requestId);
+ const restoredWrites=writes();
+ await tick();task.render();assert.equal(writes(),restoredWrites);
+ assert.equal(task.sends.length,0);
+});
+
+for(const [route,code,restored] of [
+ ['message','service_not_ready',true],['message','desktop_chat_not_ready',true],
+ ['message','service_upgrading',false],['message','service_generation_changed',false],
+ ['resume','service_upgrading',true],['resume','desktop_chat_not_ready',true],['resume','history_epoch_changed',true],['resume','web_request_failed',false],
+])test('explicit refusal is recognized by submission route: '+route+' '+code,async t=>{
+ const gate=deferred(),requestId='route-request',text='original';
+ const f=fixture({draft:{text,requestId},onSend:()=>gate.promise});t.after(()=>f.close());
+ f.state.history={readEpoch:'epoch',page:{revision:1}};
+ if(route==='resume')f.state.mainPause={id:'original-pause',phase:'paused'};
+ await tick();f.render();submit(f);await tick();f.render();
+ assert.equal(f.sends.length,1);
+ assert.equal(f.sends[0][4]?.pauseId,route==='resume'?'original-pause':undefined);
+ assert.equal(f.runtime.text,'');
+ if(code==='history_epoch_changed'){f.state.history={readEpoch:'newer',page:{revision:1}};f.render();}
+ gate.reject(Error(code));await tick();f.render();
+ assert.equal(f.runtime.text,restored?text:'');
+ assert.equal(f.sends.length,1);
+ if(restored){
+  assert.equal(f.cache.has('homer-unconfirmed:'+f.state.threadId),false);
+  assert.equal(f.button(route==='resume'?'发送并继续':'排队发送').props.disabled,false);
+ }else{
+  assert.equal(f.cache.get('homer-unconfirmed:'+f.state.threadId)[0].input.requestId,requestId);
+  assert.ok(f.find(node=>node.type==='summary'&&node.props.children==='查看送达情况未确认的消息'));
+ }
+});
+
+for(const code of ['service_upgrading','desktop_chat_not_ready','main_engine_unavailable','web_request_failed'])
+test('question transport refusal handles only its original reply: '+code,async t=>{
+ const gate=deferred(),f=fixture({text:'ordinary',onSend:()=>gate.promise});t.after(()=>f.close());
+ const item={id:'question',question:'Question?',kind:'question'},key='homer-interaction:'+f.state.threadId+':question';
+ f.state.history={readEpoch:'original',page:{revision:1}};
+ f.state.interactions=[item];f.props.answerTarget=item;f.render();
+ f.runtime.text='original answer';f.render();submit(f);await tick();
+ const originalId=f.cache.get(key+':pending').requestId;
+ f.state.history={readEpoch:'newer',page:{revision:1}};
+ f.runtime.text='new answer revision';f.render();
+ gate.reject(Error(code));await tick();f.render();
+ assert.equal(f.runtime.text,'new answer revision');
+ assert.equal(f.cache.get(key+':draft').text,'new answer revision');
+ assert.equal(f.button('提交答复').props.disabled,code==='web_request_failed');
+ assert.equal(f.cache.get(key+':pending')?.requestId,code==='web_request_failed'?originalId:undefined);
+ assert.equal(f.sends.length,1);
+ if(code!=='web_request_failed'){
+  f.state.acceptedRequestIds=[originalId];f.render();
+  assert.equal(f.runtime.text,'new answer revision');
+ }
+});
+
+for(const [receipt,draft] of [
+ ['unconfirmed',undefined],['unconfirmed',{text:'original',requestId:'old-request'}],
+ ['unconfirmed',{text:'new draft',requestId:'new-request'}],['accepted',{text:'new draft',requestId:'new-request'}],
+ ['rejected',undefined],['rejected',{text:'new draft',requestId:'new-request'}],
+])test('legacy session request stays read-only until an exact decision: '+receipt+' '+draft?.requestId,async t=>{
+ const requestId='old-request',old={text:'original',requestId};
+ const f=fixture({text:'',draft,legacyPending:old,
+   request:async()=>ok({acceptedRequestIds:receipt==='accepted'?[requestId]:[],statuses:[{requestId,state:receipt}]})});
+ t.after(()=>f.close());await tick();f.render();
+ assert.equal(f.runtime.text,draft?.requestId==='new-request'?'new draft':'');
+ assert.ok(f.find(node=>node.type==='summary'&&node.props.children==='查看送达情况未确认的消息'));
+ f.state.history={readEpoch:'epoch',page:{revision:1}};f.render();await tick();f.render();
+ if(receipt==='accepted')assert.equal(f.cache.has('homer-unconfirmed:'+f.state.threadId),false);
+ if(receipt==='unconfirmed')assert.equal(f.cache.get('homer-unconfirmed:'+f.state.threadId)[0].input.requestId,requestId);
+ if(receipt==='rejected'&&draft)assert.ok(f.find(node=>node.type==='summary'&&node.props.children==='查看未发送的消息'));
+ assert.equal(f.runtime.text,draft?.requestId==='new-request'?'new draft':receipt==='rejected'?'original':'');
+ assert.equal(f.sends.length,0);
+});
+
+test('legacy session attachment identities remain visible when the wire payload lacks file metadata',async t=>{
+ const requestId='legacy-file',old={text:'original file',requestId,attachments:[{assetId:asset.assetId,revision:asset.revision}]};
+ const f=fixture({text:'',legacyPending:old,request:async()=>ok({acceptedRequestIds:[],statuses:[{requestId,state:'rejected'}]})});
+ t.after(()=>f.close());await tick();f.render();
+ assert.equal(f.runtime.text,'');
+ assert.ok(f.find(node=>Array.isArray(node.props?.children)&&node.props.children.join('')==='原消息含 1 个附件。'));
+ f.state.history={readEpoch:'epoch',page:{revision:1}};f.render();await tick();f.render();
+ assert.ok(f.find(node=>node.type==='summary'&&node.props.children==='查看未发送的消息'));
+ assert.deepEqual(f.cache.get('homer-unconfirmed:'+f.state.threadId)[0].input.attachments,old.attachments);
+ assert.equal(nodes(f.render()).some(node=>node.props?.children==='放回输入框'),false);
+ assert.equal(f.sends.length,0);
+});
+
+test('legacy session migration keeps the original marker if the new storage write fails',async t=>{
+ const old={text:'original',requestId:'old-request'};
+ const f=fixture({text:'',legacyPending:old,canWrite:key=>!key.startsWith('homer-unconfirmed:')});
+ t.after(()=>f.close());await tick();f.render();
+ assert.deepEqual(f.cache.get('homer-pending:'+f.state.threadId),old);
+ assert.equal(f.runtime.text,'');
+ assert.ok(f.find(node=>node.type==='summary'&&node.props.children==='查看送达情况未确认的消息'));
+ assert.equal(f.sends.length,0);
+});
+
+for(const resolution of ['accepted','rejected'])
+test('legacy storage failure preserves matching file metadata until exact '+resolution,async t=>{
+ const requestId='old-with-file',key='homer-draft:synthetic-composer',legacyKey='homer-pending:synthetic-composer';
+ const old={text:'legacy file',requestId,attachments:[{assetId:asset.assetId,revision:asset.revision}]};
+ const draft={...old,attachments:[asset],contextOrder:['attachment:'+asset.assetId]};
+ const f=fixture({text:'',draft,legacyPending:old,canWrite:key=>!key.startsWith('homer-unconfirmed:'),
+   request:async()=>ok({acceptedRequestIds:resolution==='accepted'?[requestId]:[],statuses:[{requestId,state:resolution}]})});
+ t.after(()=>f.close());await tick();f.render();f.render();
+ assert.deepEqual(f.cache.get(key),draft);
+ assert.equal(f.runtime.text,'');assert.equal(f.button('排队发送').props.disabled,true);
+ assert.deepEqual(f.cache.get(legacyKey),old);
+ f.state.history={readEpoch:'epoch',page:{revision:1}};f.render();await tick();f.render();
+ assert.equal(f.cache.has(legacyKey),false);
+ assert.equal(f.runtime.text,resolution==='accepted'?'':old.text);
+ assert.equal(f.runtime.attachments.length,resolution==='accepted'?0:1);
+ assert.equal(f.sends.length,0);
+});
+
+test('legacy request ID is reserved when an edited draft has the same persisted ID',async t=>{
+ const requestId='old-id',old={text:'original',requestId};
+ const f=fixture({legacyPending:old,draft:{text:'edited draft',requestId}});t.after(()=>f.close());
+ await tick();f.render();assert.equal(f.runtime.text,'edited draft');
+ submit(f);await tick();f.render();
+ assert.equal(f.sends.length,1);
+ assert.notEqual(f.sends[0][0].requestId,requestId);
+ const entries=f.cache.get('homer-unconfirmed:'+f.state.threadId);
+ assert.deepEqual(entries.find(item=>item.input.requestId===requestId).input,old);
+});
+
+test('fresh legacy edit cannot use the original ready asset or paired upload identity',async t=>{
+ const requestId='old-file-request',uploadId=crypto.randomUUID(),key='homer-draft:synthetic-composer',reads=[];
+ const old={text:'original',requestId,attachments:[{assetId:asset.assetId,revision:asset.revision}]};
+ const draft={...old,text:'edited draft',attachments:[asset],pendingUploadIds:[uploadId],unconfirmedUploads:false};
+ const f=fixture({mobileView:true,draft,legacyPending:old,holdAttachmentPresentation:true,pairedUploadReceipt:async scope=>{reads.push(scope);}});
+ t.after(()=>f.close());await tick();f.state.features.pairedTransfer=1;f.render();await tick();f.render();
+ const saved=f.cache.get(key);
+ assert.notEqual(saved.requestId,requestId);
+ assert.deepEqual(saved.legacyMedia,{requestId,assetIds:[asset.assetId],uploadIds:[uploadId]});
+ assert.deepEqual(saved.attachments,[asset]);
+ assert.equal(f.runtime.attachments.length,1);
+ assert.equal(nodes(f.render()).some(node=>node.type==='attachment'),false);
+ assert.equal(f.button('排队发送').props.disabled,true);
+ f.showAttachments();
+ assert.equal(f.find(node=>node.type==='attachment').props.check,'unavailable');
+ assert.equal(f.button('排队发送').props.disabled,true);
+ submit(f);assert.equal(f.sends.length,0);assert.deepEqual(reads,[]);
+ const reopened=fixture({mobileView:true,draft:saved,pending:f.cache.get('homer-unconfirmed:'+f.state.threadId),
+   pairedUploadReceipt:async scope=>{reads.push(scope);}});
+ t.after(()=>reopened.close());await tick();reopened.state.features.pairedTransfer=1;reopened.render();await tick();reopened.render();
+ assert.deepEqual(reads,[]);
+ assert.equal(reopened.button('排队发送').props.disabled,true);
+ await reopened.remove(asset.filename);reopened.render();
+ assert.equal(reopened.calls.some(call=>call.path==='/api/uploads/discard'),false);
+ reopened.button('移除未恢复的附件').props.onClick();await tick();reopened.render();
+ assert.equal(reopened.button('排队发送').props.disabled,false);
+ submit(reopened);await tick();reopened.render();
+ assert.equal(reopened.sends.length,1);
+ assert.equal(reopened.sends[0][0].requestId,saved.requestId);
+ assert.equal(reopened.sends[0][0].attachments,undefined);
+ assert.deepEqual(reopened.cache.get('homer-unconfirmed:'+f.state.threadId).find(item=>item.input.requestId===requestId).input,old);
+});
+
+test('late rejection cannot overwrite a newer paired draft with only a pending upload',async t=>{
+ const uploadId=crypto.randomUUID(),requestId='new-upload-draft',oldId='rejected-earlier';
+ const original={input:{requestId:oldId,text:'old text'},draft:{clearedRequestId:requestId,
+   snapshot:{requestId:oldId,text:'old text',quotes:[],contextOrder:[]}}};
+ const f=fixture({text:'',mobileView:true,draft:{text:'',requestId,unconfirmedUploads:true,pendingUploadIds:[uploadId]},pending:[original],
+   request:async()=>ok({acceptedRequestIds:[],statuses:[{requestId:oldId,state:'rejected'}]})});
+ t.after(()=>f.close());await tick();f.state.features.pairedTransfer=1;
+ f.state.history={readEpoch:'epoch',page:{revision:1}};f.render();await tick();f.render();
+ const saved=f.cache.get('homer-draft:'+f.state.threadId);
+ assert.equal(saved.requestId,requestId);assert.deepEqual(saved.pendingUploadIds,[uploadId]);
+ assert.equal(f.runtime.text,'');assert.equal(f.button('排队发送').props.disabled,true);
+ assert.ok(f.find(node=>node.type==='summary'&&node.props.children==='查看未发送的消息'));
+ assert.equal(f.sends.length,0);
+});
+
+test('scoped gateway refusal from the old read epoch releases the original task draft',async t=>{
+ const gate=deferred(),text='original task',requestId='task-request',taskRef={taskId:'a',version:1,title:'A'},disk=draftDisk({'task:a':{text,requestId}});
+ const store=await disk.open();let send;
+ const task=fixture({desktopDraft:store,composerProps:{boundTask:taskRef,submitScoped:(...args)=>send(...args)}});t.after(()=>task.close());
+ task.state.features.taskReference=true;
+ const main=fixture({desktopDraft:store,onSend:()=>gate.promise,composerProps:{bindScopedSend:value=>{send=value;},
+   onScopedReceipt(result){task.props.scopeReceipts=new Map([[result.input.requestId,result]]);}}});
+ t.after(()=>main.close());
+ main.state.history={readEpoch:'original',page:{revision:1}};main.render();await tick();task.render();
+ submit(task);await tick();main.render();task.render();assert.equal(task.runtime.text,'');
+ main.state.history={readEpoch:'newer',page:{revision:1}};main.render();
+ gate.reject(Error('history_epoch_changed'));await tick();main.render();task.render();await tick();task.render();
+ assert.equal(task.runtime.text,text);assert.equal(main.sends.length,1);
+});
+
+test('old read epoch receipt cannot remove a pending request; new epoch does not replay it',async t=>{
+ const first=deferred(),next=deferred(),item={input:{requestId:'original',text:'original'}};
+ const f=fixture({pending:[item],request:(_path,options)=>JSON.parse(options.body).readEpoch==='old'?first.promise:next.promise});t.after(()=>f.close());
+ f.state.history={readEpoch:'old',page:{revision:1}};f.render();await tick();
+ f.state.history={readEpoch:'new',page:{revision:1}};f.render();await tick();
+ first.resolve(ok({acceptedRequestIds:['original']}));await tick();f.render();
+ assert.deepEqual(f.cache.get('homer-unconfirmed:'+f.state.threadId),[item]);
+ next.resolve(ok({acceptedRequestIds:['original'],statuses:[{requestId:'original',state:'cancelled'}]}));await tick();f.render();
+ assert.equal(f.cache.has('homer-unconfirmed:'+f.state.threadId),false);
+ assert.equal(f.sends.length,0);
+});
+
+for(const newer of [false,true])test('session answer receipt clears its own pending marker and only its original revision: '+newer,async t=>{
+ const gate=deferred(),f=fixture({text:'ordinary',onSend:()=>gate.promise});t.after(()=>f.close());
+ const item={id:'question',question:'Question?',kind:'question'};
+ f.state.interactions=[item];f.props.answerTarget=item;f.render();
+ const key='homer-interaction:'+f.state.threadId+':question';
+ f.runtime.text='original reply';f.render();submit(f);await tick();f.render();
+ const id=f.cache.get(key+':pending').requestId;
+ if(newer){f.runtime.text='new reply';f.render();f.button('退出答复').props.onClick();f.render();}
+ f.state.acceptedRequestIds=[id];f.render();
+ assert.equal(f.cache.has(key+':pending'),false);
+ assert.equal(f.cache.get(key+':draft')?.text,newer?'new reply':undefined);
+ assert.equal(f.runtime.text,'ordinary');
+ gate.resolve();await tick();f.render();
+ assert.equal(f.sends.length,1);
+});
+
+test('composer stops below the toolbar and retains only the usage stop reason',t=>{
+ const f=fixture();t.after(()=>f.close());
+ f.state.usage={execution:{inputTokens:444,stopReason:'engine_cost_limit_reached'}};
+ const tree=f.render(),children=tree.props.children.flat(Infinity).filter(Boolean);
+ assert.equal(children.at(-1).type,'trigger-popover-root');
+ assert.ok(nodes(tree).some(node=>node.props?.children==='已请求停止：达到本轮费用阈值'));
+ assert.ok(!nodes(tree).some(node=>node.type==='usage'||node.props?.children==='本轮用量'));
 });
 
 for(const changed of [false,true])test('desktop migration consumes only the original session answer after persistence: '+changed,async t=>{
@@ -264,7 +646,7 @@ for(const newer of [false,true])test('desktop cold receipt clears only its match
  assert.equal(disk.records.get('main').text,'Main');assert.equal(disk.records.get('task:b').attachments[0].assetId,asset.assetId);
 });
 
-test('desktop task stays locked after reopening until the original request is acknowledged',async t=>{
+test('legacy desktop task snapshot is detached without sending and old receipt leaves newer text',async t=>{
  const original='original-task-request',receipt=deferred();
  const boundTask={taskId:'a',version:2,title:'Current title'};
  const item={input:{text:'task draft',requestId:original,taskReference:{...boundTask,version:1}},
@@ -278,11 +660,14 @@ test('desktop task stays locked after reopening until the original request is ac
   onScopedReceipt(result){task.props.scopeReceipts=new Map([[result.input.requestId,result]]);},
  }});t.after(()=>main.close());
  main.state.history={page:{revision:1}};main.render();
- assert.equal(task.runtime.text,'task draft');assert.equal(task.editor().props.disabled,true);
- assert.equal(task.sends.length+main.sends.length,0);
- receipt.resolve(ok({acceptedRequestIds:[original]}));await tick();main.render();task.render();
+ await tick();task.render();await tick();task.render();
  assert.equal(task.runtime.text,'');assert.equal(task.editor().props.disabled,false);
- assert.equal(disk.records.has('task:a'),false);assert.equal(disk.records.has('pending'),false);
+ assert.equal(task.sends.length+main.sends.length,0);
+ assert.equal(disk.records.get('pending')[0].draft.snapshot.text,'task draft');
+ task.runtime.text='newer';task.render();
+ receipt.resolve(ok({acceptedRequestIds:[original]}));await tick();main.render();task.render();
+ assert.equal(task.runtime.text,'newer');assert.equal(task.editor().props.disabled,false);
+ assert.equal(disk.records.get('task:a').text,'newer');assert.equal(disk.records.has('pending'),false);
 });
 
 for(const replaced of [false,true])test('late desktop task upload only updates the originating request: '+replaced,async t=>{

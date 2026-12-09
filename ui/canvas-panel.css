@@ -208,7 +208,6 @@ button.web-annotation-index:focus-visible{outline:2px solid var(--focus);outline
 .reference-card{min-width:0;max-width:100%}
 .composer:has(.composer-context){padding-top:5px}
 .composer .composer-context{gap:6px;max-height:min(180px,30dvh);margin-inline:-12px;padding:2px 0 6px}
-.composer .composer-context .composer-upload-status{padding-inline:12px}
 :is(.composer-reference-strip,.message-reference-strip){display:flex;align-items:center;gap:6px;min-width:0;max-width:100%;overflow-x:auto;overflow-y:hidden;overscroll-behavior-x:contain;scrollbar-width:thin;padding:3px 12px 5px;scroll-padding-inline:12px}
 :is(.composer-reference-strip,.message-reference-strip):focus-visible{outline:1px solid var(--focus);outline-offset:-1px;border-radius:7px}
 .composer-reference-strip{scrollbar-width:none}
