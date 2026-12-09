@@ -211,14 +211,21 @@ export function ComposerSkillPicker({scope,anchor,popover,editorRef,composing,on
       const names=[...new Set([candidate.name,candidate.displayName??candidate.name].map(searchText))];
       return {
         item:itemFor(candidate),names,compact:names.map(withoutSeparators),prepared:names.map(name=>fuzzysort.prepare(name)),
+        project:withoutSeparators(searchText(candidate.projectName??'')),
         source:searchText(candidate.source),description:searchText(candidate.description??''),
       };
     });
     const items=entries.map(entry=>entry.item);
+    const maxMixedLength=Math.max(0,...entries.map(({project,compact})=>
+      project?project.length+Math.max(...compact.map(name=>name.length)):0));
     return {categories:()=>[],categoryItems:()=>[],search:value=>{
       const query=searchText(value);
       if(!query)return items;
       const compact=withoutSeparators(query);
+      const letters=query.length<=maxMixedLength&&/^[\p{L}\p{N}]{4,}$/u.test(query)?[...query]:[];
+      const splits=letters.slice(2,-1).map((_,index)=>[
+        letters.slice(0,index+2).join(''),letters.slice(index+2).join(''),
+      ] as const);
       const results:{item:SkillItem;rank:number;score:number}[]=[];
       const scores=new Map<string,number>();
       for(const entry of entries){
@@ -229,6 +236,10 @@ export function ComposerSkillPicker({scope,anchor,popover,editorRef,composing,on
         else if(entry.names.some(name=>name.includes(query)))rank=2;
         else if(compact&&entry.compact.some(name=>name.startsWith(compact)))rank=3;
         else if(compact&&entry.compact.some(name=>name.includes(compact)))rank=4;
+        else if(entry.project&&splits.some(([left,right])=>
+          entry.project.includes(left)&&entry.compact.some(name=>name.includes(right))||
+          entry.project.includes(right)&&entry.compact.some(name=>name.includes(left))
+        ))rank=5;
         else{
           for(const name of entry.prepared){
             let match=scores.get(name.target);
@@ -238,14 +249,14 @@ export function ComposerSkillPicker({scope,anchor,popover,editorRef,composing,on
             }
             score=Math.max(score,match);
           }
-          if(score>=0.20)rank=5;
-          else if(entry.source.includes(query))rank=6;
-          else if(entry.description.includes(query))rank=7;
+          if(score>=0.20)rank=6;
+          else if(entry.source.includes(query))rank=7;
+          else if(entry.description.includes(query))rank=8;
           else continue;
         }
         results.push({item:entry.item,rank,score});
       }
-      return results.sort((a,b)=>a.rank-b.rank||(a.rank===5?b.score-a.score:0)).map(result=>result.item);
+      return results.sort((a,b)=>a.rank-b.rank||(a.rank===6?b.score-a.score:0)).map(result=>result.item);
     }};
   },[catalog]);
   const matcher=useCallback((text:string,char:string,offset:number)=>{

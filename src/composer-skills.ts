@@ -7,7 +7,7 @@ import {isWorkDirectoryChild,type WorkDirectoryFacts} from './work-directories.j
 import {indexedSkillFiles} from './composer-skill-index.js';
 import type {SkillReference} from './web-history.js';
 
-export type ComposerSkill = {id:string;name:string;displayName?:string;source:string;description?:string};
+export type ComposerSkill = {id:string;name:string;displayName?:string;source:string;description?:string;projectName?:string};
 export type ComposerSkillChoice = ComposerSkill & Pick<SkillReference,'path'>;
 export type ComposerSkillList = {items:ComposerSkill[];limited:boolean};
 type Root = {base:string;layout:string[];source:string;nativeOnly?:true;recursive?:true};
@@ -101,13 +101,13 @@ export class ComposerSkills {
     });
     const pluginsById=new Map<string,{folder:string;namespace:string}>();
     const knownProjects=[...new Set([cwd,this.workspace,...known])].filter(root=>root!==home).sort((a,b)=>b.length-a.length);
-    const projectSource=(path:string)=>{
+    const projectNameFor=(path:string)=>{
       const root=knownProjects.find(root=>{
         if(!inside(root,path))return false;
         const [layout,kind]=relative(root,path).split(sep);
         return (layout==='.agents'||layout==='.codex')&&kind==='skills';
       });
-      return root?'项目 · '+basename(root):undefined;
+      return root?basename(root):undefined;
     };
     const group=Array.isArray(native)?native.find(group=>group?.cwd===cwd):undefined;
     for(const skill of (Array.isArray(group?.skills)?group.skills:[]) as NativeSkill[]){
@@ -134,7 +134,8 @@ export class ComposerSkills {
       byFile.delete(path);
       if(skill.enabled!==true)continue;
       const id=skillId(skill.name,path);
-      let source=skill.scope==='repo'?projectSource(path)??'项目'
+      const projectName=skill.scope==='repo'&&!skill.pluginId?projectNameFor(path):undefined;
+      let source=skill.scope==='repo'?(projectName?'项目 · '+projectName:'项目')
         :skill.scope==='user'?'个人':skill.scope==='admin'?'管理员':skill.scope==='system'?'系统':file?.source??'文件发现';
       let displayName:string|undefined;
       if(skill.pluginId){
@@ -154,6 +155,7 @@ export class ComposerSkills {
         }
       }
       listed.push({id,name:skill.name,path:skill.path,source,...(displayName?{displayName}:{}),
+        ...(projectName?{projectName}:{}),
         ...(typeof skill.description==='string'?{description:skill.description.slice(0,280)}:{})});
     }
     const pluginNames=new Map<string,string|undefined>();
@@ -165,10 +167,11 @@ export class ComposerSkills {
       if(!pluginNames.has(folder))pluginNames.set(folder,await pluginDisplayName(folder,namespace,metadataDeadline));
       item.source=pluginNames.get(folder)??item.source;
     }
-    const discovered=[...byFile.values()].map(item=>({...item,
-      source:!item.source.startsWith('文件发现')||/ · (Claude Code|Gemini CLI)$/.test(item.source)
-        ?item.source:projectSource(item.path)??'文件发现'
-    }));
+    const discovered=[...byFile.values()].map(item=>{
+      if(!item.source.startsWith('文件发现')||/ · (Claude Code|Gemini CLI)$/.test(item.source))return item;
+      const projectName=projectNameFor(item.path);
+      return projectName?{...item,projectName,source:'项目 · '+projectName}:{...item,source:'文件发现'};
+    });
     const all=[...new Map([...listed,...discovered].map(item=>[item.id,item])).values()].slice(0,limit);
     const shortName=(item:ComposerSkillChoice)=>item.displayName??item.name;
     const duplicates=new Map<string,string[]>();

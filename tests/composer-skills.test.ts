@@ -30,7 +30,7 @@ test('configured layouts, unopened projects and native metadata stay within the 
   const plugin=await put('codex','plugins','cache','market','slides','1','skills','planning');
   await mkdir(join(profile,'plugins','cache','market','slides','1','.codex-plugin'));
   await writeFile(join(profile,'plugins','cache','market','slides','1','.codex-plugin','plugin.json'),
-    JSON.stringify({name:'slides',interface:{displayName:'Synthetic Slides'}}));
+    JSON.stringify({name:'slides',interface:{displayName:'项目 · project-a'}}));
   const secondPlugin=await put('codex','plugins','cache','market','slides','2','skills','planning');
   await writeFile(join(profile,'plugins','cache','market','slides','2','plugin.json'),
     JSON.stringify({name:'slides',extensions:{'com.openai':{interface:{displayName:'Synthetic Slides Advanced'}}}}));
@@ -44,12 +44,15 @@ test('configured layouts, unopened projects and native metadata stay within the 
     {base:profile,layout:['plugins','cache'],source:'插件',nativeOnly:true},
     {base:profile,layout:['skills','.system'],source:'系统'},
   ],{index:async()=>[]});
-  const cold=await picker.list(workspace);
+  const known=[join(workspace,'project-a')];
+  const cold=await picker.list(workspace,undefined,known);
+  assert.equal(cold.items.find(row=>row.name==='check+extra')?.projectName,'project-a');
+  assert.ok(cold.items.filter(row=>row.name==='review').some(row=>row.projectName===undefined));
   assert.equal(cold.limited,true);
-  assert.deepEqual(cold.items.filter(row=>row.name==='review').map(row=>picker.select(workspace,row.id).path).sort(),[first,second]);
+  assert.deepEqual(cold.items.filter(row=>row.name==='review').map(row=>picker.select(workspace,row.id,known).path).sort(),[first,second]);
   const plusSkill=cold.items.find(row=>row.name==='check+extra');
   assert.ok(plusSkill);
-  assert.equal(picker.select(workspace,plusSkill.id).path,plus);
+  assert.equal(picker.select(workspace,plusSkill.id,known).path,plus);
   assert.ok(cold.items.some(row=>row.name==='skill-creator'));
   assert.ok(!cold.items.some(row=>['escaped','linked','planning'].includes(row.name)));
   const hot=await picker.list(workspace,{cwd:workspace,data:[{cwd:workspace,skills:[
@@ -60,16 +63,18 @@ test('configured layouts, unopened projects and native metadata stay within the 
     {name:'disabled',path:disabled,enabled:false,scope:'repo'},
     {name:'escaped',path:outside,enabled:true,scope:'repo'},
     {name:'private-skill',path:privateSkill,enabled:true,scope:'repo'},
-  ]}]});
+  ]}]},known);
   assert.ok(hot.items.every(item=>!Object.hasOwn(item,'path')));
   assert.equal(hot.items.find(row=>row.name==='review-native')?.description,'Native description');
-  const pluginRow=hot.items.find(row=>row.name==='slides:planning');
-  assert.match(pluginRow?.source??'',/^[①②] · Synthetic Slides$/u);
+  assert.equal(hot.items.find(row=>row.name==='review-native')?.projectName,'project-a');
+  const pluginRow=hot.items.find(row=>row.source.endsWith('项目 · project-a')&&row.name==='slides:planning');
+  assert.match(pluginRow?.source??'',/^[①②] · 项目 · project-a$/u);
+  assert.equal(pluginRow?.projectName,undefined);
   assert.equal(pluginRow?.displayName,'planning');
-  assert.equal(picker.select(workspace,pluginRow!.id).path,plugin);
+  assert.equal(picker.select(workspace,pluginRow!.id,known).path,plugin);
   const secondRow=hot.items.find(row=>row.source.endsWith('Synthetic Slides Advanced'));
   assert.ok(secondRow&&secondRow.source[0]!==pluginRow!.source[0]);
-  assert.equal(picker.select(workspace,secondRow.id).path,secondPlugin);
+  assert.equal(picker.select(workspace,secondRow.id,known).path,secondPlugin);
   assert.equal(hot.items.filter(row=>row.name==='review').length,1);
   assert.ok(!hot.items.some(row=>['escaped','disabled','private-skill'].includes(row.name)));
   assert.throws(()=>picker.select(join(workspace,'project-a'),hot.items[0]!.id),/skill_candidate_unavailable/);
@@ -84,6 +89,7 @@ test('the home directory itself is not disclosed as a project name',async t=>{
   const picker=new ComposerSkills(home,[],{facts:async()=>({home,folders:[]}),index:async()=>[]});
   const cold=await picker.list(home);
   assert.equal(cold.items.find(item=>item.name==='review')?.source,'文件发现');
+  assert.equal(cold.items.find(item=>item.name==='review')?.projectName,undefined);
 });
 
 test('queued Skill choice survives text edit, same-name replacement, service restart and Worker dispatch',async t=>{
