@@ -18,3 +18,11 @@
   gap: .5rem;
   padding: .35rem;
 }
+
+.office-annotation-positioner {
+  z-index: 1;
+}
+
+.office-annotation-positioner .annotation-comment-form {
+  max-height: var(--available-height);
+}

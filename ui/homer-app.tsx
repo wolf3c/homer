@@ -2514,7 +2514,7 @@ function HomerApp() {
         &&![...document.querySelectorAll('[role="dialog"],[role="alertdialog"]')].some(dialog=>!dialog.closest('#canvas-panel')&&dialog.getClientRects().length>0);
     };
     return {current,focus:()=>requestAnimationFrame(()=>{
-      if(!document.hasFocus()||!current())return;
+      if(!document.hasFocus()||!current()||document.activeElement?.matches('.office-preview iframe'))return;
       if(document.querySelector('#canvas-panel[aria-modal="true"]')){
         canvasTrigger.current=null;
         flushSync(closeCanvas);

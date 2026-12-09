@@ -335,7 +335,7 @@ export function CanvasPanel({tabs,activeId,scheduleContent,favoriteContent,taskC
   const statusBar=!showHome&&!nativeBrowser&&<PreviewToolbar moreRef={setMoreActions} title={activeTitle} detail={webSource?new URL(webSource.url).host:undefined}><div ref={setActions} className="canvas-tab-actions"/></PreviewToolbar>;
   return <div ref={host} className="canvas-host" data-narrow-preview={narrow||undefined}><Dialog.Root open modal={narrow} disablePointerDismissal onOpenChange={(open,details)=>{
     if(details.reason==='escape-key'&&imageControl.current?.escape()){details.cancel();return;}
-    if(details.reason==='escape-key'&&panel.current?.querySelector('.preview-selection-positioner')){details.cancel();details.allowPropagation();return;}
+    if(details.reason==='escape-key'&&(panel.current?.querySelector('.preview-selection-positioner')||document.activeElement?.closest('.office-annotation-positioner'))){details.cancel();details.allowPropagation();return;}
     if(!open)onClose();
   }}><Dialog.Portal container={host}>
     {narrow&&<Dialog.Backdrop className="canvas-backdrop"/>}
@@ -997,7 +997,7 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
         focus={officeChanged?undefined:focusedText} focusRequest={annotationFocus?.nonce} changed={officeChanged}
         historyNumber={historyText&&annotationFocus?.history?.kind==='text'
           ?(annotationFocus.history.annotations?.indexOf(historyText)??-1)+1:undefined}
-        onSave={async reference=>{(await onReference(reference,undefined,()=>!officeConnection||officeConnection.current()))?.focus();}}
+        onSave={reference=>onReference(reference,undefined,()=>!officeConnection||officeConnection.current())}
         onRemove={id=>annotationDraft.remove(referenceKey({kind:'text',source}),id)}/>:pairedHtml&&!showSource?<>{pairedSelection&&pairedHtmlSource&&file.htmlConnection&&file.htmlReadEpoch&&file.htmlReadEpoch===pairedHtmlReadEpoch&&pairedHtmlAvailable
         ?<PairedHtmlPreview source={pairedHtmlSource} title={file.name} blob={file.blob} connection={file.htmlConnection} readEpoch={file.htmlReadEpoch} onReopen={()=>setRetry(value=>value+1)}/>
         :pairedHtmlAvailable&&pairedHtmlReadEpoch&&file.htmlReadEpoch!==pairedHtmlReadEpoch
