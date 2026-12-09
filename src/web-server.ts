@@ -74,7 +74,7 @@ export async function createWebServer({ bridge, port = 4780, uiDirectory, logoPa
     response.setHeader("X-Content-Type-Options", "nosniff");
     response.setHeader("Referrer-Policy", "no-referrer");
     response.setHeader("Cross-Origin-Resource-Policy", "same-origin");
-    response.setHeader("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' blob: data: https: http:; media-src 'self' blob:; connect-src 'self'; frame-src 'self' blob: https: http: homer-preview://office; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+    response.setHeader("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' blob: data: https: http:; media-src 'self' blob:; connect-src 'self'; frame-src 'self' blob: https: http: homer-preview://office homer-preview://pdf; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
     const requestOrigin=url;
     const expected = new URL(requestOrigin);
     if (!["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(request.socket.remoteAddress ?? "") || request.headers.host !== expected.host ||
@@ -224,6 +224,10 @@ export async function createWebServer({ bridge, port = 4780, uiDirectory, logoPa
         if(!input||Array.isArray(input)||typeof input!=='object'||Object.keys(input).length)throw Error('artifact_reveal_invalid');
         if(!bridge.media?.reveal)throw Error('artifact_reveal_unsupported');
         return json(response,200,await bridge.media.reveal(media.attachment));
+      }
+      if(path==='/api/preview/pdf-annotation'){
+        if(!desktopAccess||!bridge.savePdfReference)return json(response,403,{error:'media_scope_denied'});
+        return json(response,200,await bridge.savePdfReference(input));
       }
       if(path==='/api/uploads/local'){
         if(!desktopAccess||!bridge.media?.selectLocal)return json(response,403,{error:'media_scope_denied'});

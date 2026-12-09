@@ -22,3 +22,4 @@ mkdirSync(browserOutput,{recursive:true});writeFileSync(browserOutput+'/automati
 
 const {buildOfficePreview}=await import('./build-office-preview.mjs');
 await buildOfficePreview('dist/office-preview');
+await import('./build-pdf-preview.mjs');

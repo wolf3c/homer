@@ -11,8 +11,8 @@ import {verifyBuild} from "./trusted-build.mjs";
 import {StateRefreshTimings} from "./state-refresh-timings.mjs";
 import { IngressJournal } from "./dev-ingress.mjs";
 
-const hasOfficeNotes=input=>(input?.resourceReferences??(input?.resourceReference?[input.resourceReference]:[]))
-  .some(reference=>reference.kind==='text'&&!reference.source.draftAttachment&&reference.annotations?.some(note=>note.anchor?.representation==='office'));
+const hasDocumentNotes=input=>(input?.resourceReferences??(input?.resourceReference?[input.resourceReference]:[]))
+  .some(reference=>reference.kind==='text'&&reference.annotations?.some(note=>note.pdf||!reference.source.draftAttachment&&note.anchor?.representation==='office'));
 
 export async function runDev({ root, configPath, json = false, webPort, mobileSignalOrigin = process.env.HOMER_MOBILE_SIGNAL_ORIGIN, mobileTurnAccount, pollMs = 300, debounceMs = 600, input = process.stdin, output = process.stdout, fixedBuild, desktop }) {
   if(desktop&&!fixedBuild)throw Error("desktop_fixed_build_required");
@@ -94,10 +94,10 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
     const owner=child;
     const abort=()=>{if(owner.connected)owner.send({kind:'web_cancel',id},()=>{});};
     const detachAbort=()=>signal?.removeEventListener('abort',abort);
-    const verifiesOffice=method==='submit.office'||(method==='main.control'||method==='queue.interrupt')&&hasOfficeNotes(request.input);
+    const verifiesDocument=method==='submit.office'||method==='preview.pdf-annotation'||method==='media.selectLocal'&&!!request.pdf||(method==='main.control'||method==='queue.interrupt')&&hasDocumentNotes(request.input);
     const timeout = setTimeout(() => expireWebRequest(id,method==='history.state'
       ? child?.connected?'state_refresh_delayed':'service_disconnected'
-      : 'web_receipt_unconfirmed'), method==='media.upload'?180000:verifiesOffice||signal?35000:5000);
+      : 'web_receipt_unconfirmed'), method==='media.upload'?180000:verifiesDocument||signal?35000:5000);
     if(refresh)refreshTimings.sent(refresh);
     webRequests.set(id, { accept, reject, timeout, cleanup:detachAbort, method,commit:method==='media.transfer'&&request.input?.action==='finish' });
     signal?.addEventListener('abort',abort,{once:true});
@@ -208,6 +208,7 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
       getAssets: version => ({ uiDirectory: version ? uiBuilds.has(version) ? join(uiBuilds.get(version).directory, "dist/web") : undefined : join(uiCurrent.directory, "dist/web"), logoPath: join(current.directory, "assets/branding/odysseus-20261030/homer-odysseus-256.png") }),
       bridge: {mainControl:(input,paired)=>invokeWeb('main.control',input,undefined,undefined,paired),pairedTransfer,closePairedTransfers,readPairedFile:input=>invokeWeb('media.file',input),schedules:input=>invokeWeb('schedules.read',input),composerSkills:input=>invokeWeb('composer.skills',input),
         favorites:{status:input=>invokeWeb('favorites.status',input),page:(input,desktopHistory)=>invokeWeb('favorites.page',input,undefined,undefined,undefined,desktopHistory),set:input=>invokeWeb('favorites.set',input)},...(desktop?{
+        savePdfReference:input=>invokeWeb('preview.pdf-annotation',input),
         openPreview:input=>invokeWeb('preview.open',input),
         messageFileInfo:(source,operation)=>invokeWeb(operation==='open'?'preview.openMessageFile':operation?'preview.revealMessageFile':'preview.messageFileInfo',source),
         readMessageFile:input=>readPreviewFile('preview.messageFile',input),
@@ -217,7 +218,7 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
         return {...value,statuses:value.statuses.map(item=>value.acceptedRequestIds.includes(item.requestId)?item:transport.find(row=>row.requestId===item.requestId)??item)};
       }},taskOverview:{archiveRequest:input=>invokeWeb("taskOverview.archiveRequest",input),archive:input=>invokeWeb("taskOverview.archive",input),progress:id=>invokeWeb("taskOverview.progress",{id}),summary:id=>invokeWeb("taskOverview.summary",{id}),origin:(id,messageId)=>invokeWeb("taskOverview.origin",{id,messageId}),list:page=>invokeWeb("taskOverview.list",page),detail:(id,query)=>invokeWeb("taskOverview.detail",{id,...query})},media:{read:input=>invokeWeb('media.read',input),origin:input=>invokeWeb('media.origin',input),reveal:input=>invokeWeb('media.reveal',input),upload:input=>invokeWeb('media.upload',input),previewDraft:input=>invokeWeb('media.preview',input),discard:input=>invokeWeb('media.discard',input),...(desktop?{selectLocal:input=>invokeWeb('media.selectLocal',input),checkDraft:input=>invokeWeb('media.checkDraft',input),useLocalAnnotationImage:input=>invokeWeb('media.useLocalAnnotationImage',input)}:{})}, submit: async (input,scope,paired) => {
         // Office validation must finish before reporting an accepted receipt.
-        if(hasOfficeNotes(input))
+        if(hasDocumentNotes(input))
           return invokeWeb('submit.office',{input,scope},undefined,undefined,paired);
         paired?.signal.throwIfAborted();
         if(scope){

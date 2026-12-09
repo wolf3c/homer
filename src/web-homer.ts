@@ -845,7 +845,7 @@ export function homerWebBridge(app: Homer,{draftUpload=true,reportTaskSource}:{d
         }
         return {...current,threadId,messages:recent.messages,queue:queue.items,artifacts,inactiveInteractions,work:[],interactions,elicitationInteractions,elicitationReceipt,conversationView:CONVERSATION_VIEW,acceptedRequestIds:[],processNodes:[],taskOverviewRevision:pageReader().taskOverviewRevision,
         composerSkillContext:createHash('sha256').update(app.store.meta('mainWorkingDirectory')??'').digest('hex'),
-        favoriteVisibilityRevision:pageReader().favoriteVisibilityRevision,queueDispatch:app.inputs.dispatchSummary(),runningTaskIds:app.runningTaskIds?.(),features:{composerSkills:1,messageFavorites:1,pairedFile:1,pairedHtml:1,pairedOffice:1,pairedTransfer:1,draftUpload,taskOverview:true,taskRecentOrder:1,taskConversation:1,taskArchive:2,taskReference:1,scheduleReference:1,workerEventCards:1,queueDispatch:1,queueSources:1,nativeQuestionAnswers:1,previewReferences:1,previewReferenceCollections:2},upgrade:{phase:'running'},
+        favoriteVisibilityRevision:pageReader().favoriteVisibilityRevision,queueDispatch:app.inputs.dispatchSummary(),runningTaskIds:app.runningTaskIds?.(),features:{composerSkills:1,messageFavorites:1,pairedFile:1,pairedHtml:1,pairedOffice:1,pdfAnnotations:1,pairedTransfer:1,draftUpload,taskOverview:true,taskRecentOrder:1,taskConversation:1,taskArchive:2,taskReference:1,scheduleReference:1,workerEventCards:1,queueDispatch:1,queueSources:1,nativeQuestionAnswers:1,previewReferences:1,previewReferenceCollections:2},upgrade:{phase:'running'},
         history:{protocol:3,readEpoch:app.webReadEpoch,page:pageInfo,moreQueue:queue.after,moreInteractions:pending.after}};
         };
         return app.receptionTimings?app.receptionTimings.measure('state_history',build):build();
@@ -905,8 +905,9 @@ export function homerWebBridge(app: Homer,{draftUpload=true,reportTaskSource}:{d
         return {message,files:files([message])};
       }
     },
+    savePdfReference:input=>app.savePdfReference(input),
     readPreviewOriginal:input=>app.readPreviewOriginal(input),
-    media:{read:async input=>app.readAttachment(input),origin,reveal:input=>revealAttachmentFile(app.revealAttachment(input)),...(draftUpload?{upload:(input:import('./web-upload.js').WebUpload)=>app.uploadAttachment(input),discard:async(input:unknown)=>app.discardAttachment(input),selectLocal:async(input:unknown)=>app.selectLocalAttachments(input),useLocalAnnotationImage:async(input:unknown)=>app.useLocalAnnotationImage(input),previewDraft:async(input:unknown,desktop?:boolean)=>app.readDraftImage(input,desktop),checkDraft:async(input:unknown)=>app.checkDraftAttachment(input)}:{})},
+    media:{read:async input=>app.readAttachment(input),origin,reveal:input=>revealAttachmentFile(app.revealAttachment(input)),...(draftUpload?{upload:(input:import('./web-upload.js').WebUpload)=>app.uploadAttachment(input),discard:async(input:unknown)=>app.discardAttachment(input),selectLocal:async(input:unknown)=>input&&typeof input==='object'&&'pdf'in input?app.selectLocalPdfAttachment(input):app.selectLocalAttachments(input),useLocalAnnotationImage:async(input:unknown)=>app.useLocalAnnotationImage(input),previewDraft:async(input:unknown,desktop?:boolean)=>app.readDraftImage(input,desktop),checkDraft:async(input:unknown)=>app.checkDraftAttachment(input)}:{})},
     composerSkills:async input=>{
       epoch(input.readEpoch);
       if(input.threadId!==app.store.meta('mainThread'))throw Error('queue_thread_conflict');

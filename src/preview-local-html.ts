@@ -118,7 +118,7 @@ export async function readLocalFile(destination:string,check:(path:string)=>void
     else if(!markup&&mime.startsWith('text/html'))mime='text/plain';
   }
   if(!infoOnly&&(mime==='application/octet-stream'||mime==='application/zip'))throw Error('file_preview_unsupported');
-  return {...file,mime,sourceLine,sha256:!infoOnly&&(mime===officeMime(file.filename)||isPatchFile(file.filename,mime))?createHash('sha256').update(file.bytes).digest('hex'):undefined};
+  return {...file,mime,sourceLine,sha256:!infoOnly&&(mime==='application/pdf'||mime===officeMime(file.filename)||isPatchFile(file.filename,mime))?createHash('sha256').update(file.bytes).digest('hex'):undefined};
 }
 
 export async function readLocalFileResource(original:string,resource:string,check:(path:string)=>void=()=>{},signal?:AbortSignal,onInfo?:(info:LocalFileInfo)=>void,infoOnly=false){

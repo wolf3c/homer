@@ -20,7 +20,9 @@ export type PreviewAnnotation={id:string;element:string;elementPath:string;comme
 // Offsets count UTF-16 code units in the renderer's versioned logical text flow.
 export type PreviewTextAnchor={format:'preview-text-v1';representation:'plain'|'markdown'|'source'|'patch';start:number;end:number;exact:string;prefix:string;suffix:string};
 type DiffAnchor=DiffPosition&{format:'preview-diff-v1';representation:'diff';oldPath?:string;newPath?:string;oldLine?:number;newLine?:number};
-export type PreviewTextAnnotation={id:string;text:string;comment:string;anchor?:PreviewTextAnchor|DiffAnchor|PreviewOfficeAnchor};
+export type PreviewPdfPosition={format:'preview-pdf-v1';page:number}&({start:number;end:number;region?:never}|{region:PreviewRegion;start?:never;end?:never});
+export type PreviewTextAnnotation={id:string;text:string;comment:string;anchor?:PreviewTextAnchor|DiffAnchor|PreviewOfficeAnchor;pdf?:PreviewPdfPosition};
+export const pdfRegionExcerpt=(page:number)=>`第 ${page+1} 页 · 区域`;
 export type PreviewImageAnnotation={id:string;region:PreviewRegion;comment:string};
 export type WindowAXNode={role:string;name?:string;value?:string};
 type PreviewReference =
@@ -82,10 +84,28 @@ function region(value:unknown,signed=false):PreviewRegion{
  const v=object(value),r={x:coordinate(v.x),y:coordinate(v.y),width:number(v.width),height:number(v.height)};
  if(!r.width||!r.height)invalid();return r;
 }
+function pdfPosition(value:unknown,excerpt:string):PreviewPdfPosition{
+ const position=object(value),page=number(position.page);
+ if(position.format!=='preview-pdf-v1'||!Number.isSafeInteger(page)||page>=Number.MAX_SAFE_INTEGER)return invalid();
+ const base={format:position.format,page} as const;
+ if(position.region!==undefined){
+  const bounds=region(position.region);
+  if(position.start!==undefined||position.end!==undefined||bounds.x+bounds.width>1||bounds.y+bounds.height>1||excerpt!==pdfRegionExcerpt(page))return invalid();
+  return {...base,region:bounds};
+ }
+ const start=number(position.start),end=number(position.end);
+ if(!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||end-start!==excerpt.length)return invalid();
+ return {...base,start,end};
+}
 // Same bounds as message excerpt annotations; no new storage or source owner.
 export function previewTextAnnotations(value:unknown):PreviewTextAnnotation[]{
  if(!Array.isArray(value)||!value.length||value.length>20)invalid();
- const notes=(value as unknown[]).map(item=>{const v=object(item),excerpt=text(v.text),anchor=v.anchor!==undefined?textAnchor(v.anchor):undefined;if(anchor?.format==='preview-text-v1'&&anchor.exact!==excerpt)invalid();return {id:text(v.id,100),text:excerpt,comment:text(v.comment),...(anchor?{anchor}:{})};});
+ const notes=(value as unknown[]).map(item=>{
+  const v=object(item),excerpt=text(v.text),anchor=v.anchor!==undefined?textAnchor(v.anchor):undefined;
+  const pdf=v.pdf===undefined?undefined:pdfPosition(v.pdf,excerpt);
+  if(anchor?.format==='preview-text-v1'&&anchor.exact!==excerpt||anchor&&pdf)invalid();
+  return {id:text(v.id,100),text:excerpt,comment:text(v.comment),...(anchor?{anchor}:{}),...(pdf?{pdf}:{})};
+ });
  if(new Set(notes.map(n=>n.id)).size!==notes.length||notes.reduce((size,n)=>size+n.text.length+n.comment.length,0)>48000)invalid();
  return notes;
 }
@@ -168,6 +188,9 @@ export function parseResourceReference(value:unknown):ResourceReference{
   if(v.annotations!==undefined){
    if(v.text!==undefined)invalid();
    const annotations=previewTextAnnotations(v.annotations);
+   if(annotations.some(note=>note.pdf)&&
+      (!(source.kind==='attachment'||source.kind==='message-file'&&source.sha256&&!source.resource&&!source.inlineImage)||
+       !annotations.every(note=>note.pdf)))return invalid();
    if(annotations.some(note=>note.anchor?.representation==='office')){
     if(!(source.kind==='attachment'||source.kind==='message-file'&&source.sha256&&!source.resource&&!source.inlineImage)||
        !annotations.every(note=>note.anchor?.representation==='office'&&note.anchor.office===officeFormat(source.title)))return invalid();

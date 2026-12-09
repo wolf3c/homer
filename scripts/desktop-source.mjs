@@ -6,6 +6,7 @@ import {createHash} from 'node:crypto';
 import {sourceSnapshot} from './dev-build.mjs';
 export const DESKTOP_CANDIDATE_PATHS=[
  'packaging/electron/main.mjs','packaging/electron/office-preview.mjs','scripts/build-office-preview.mjs','scripts/copy-media-readers.mjs',
+ 'scripts/build-pdf-preview.mjs','scripts/build-preview-annotation.mjs','src/preview-pdf-worker.mjs','ui/pdf-preview.tsx','ui/pdf-reader/index.html','ui/pdf-reader/entry.ts','ui/pdf-reader/reader.css',
  'src/preview-office.ts','src/preview-office-validation.ts','src/preview-office-worker.mjs','src/preview-office-word.mjs',
  'src/preview-office-word.d.mts','ui/office-preview.tsx','ui/office-preview.css',
  'ui/office-reader/index.html','ui/office-reader/entry.ts','ui/office-reader/review.tsx','ui/annotation-comment-form.tsx','ui/annotation-comment-form.css','ui/annotation-marker.css','ui/office-reader/NOTICES.txt','packaging/electron/preload.cjs','packaging/electron/forge.config.mjs','packaging/electron/node-entitlements.plist',

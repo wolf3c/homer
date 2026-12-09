@@ -104,7 +104,7 @@ type CaptureScope={threadId:string;requestId:string;epoch:number};
 type CaptureResult={kind:'image';png:Uint8Array<ArrayBuffer>;width:number;height:number;ax?:WindowAXNode[];
   draft?:{id:string;action:'add'|'send';annotations:PreviewImageAnnotation[]}}|{kind:'too-large'|'unavailable'};
 type ScreenshotEdit={scope:CaptureScope;file:File;width:number;height:number;ax?:WindowAXNode[];attachment?:HomerAttachment;reference?:DraftImageReference;focusAnnotation?:string;returnFocusTo?:HTMLElement;upload?:HomerAttachment;cancelled?:boolean;committing?:boolean;joining?:boolean;annotations?:PreviewImageAnnotation[];error?:string};
-declare global{interface Window{homerDesktopFiles?:{select(input:{threadId:string;requestId:string}):Promise<MediaView[]>;addPreview?(input:{threadId:string;requestId:string;reuse:string[]},page:import('../src/browser-preview').PreviewDocument):Promise<{asset:MediaView;sha256:string}>;drop?(files:File[],input:{threadId:string;requestId:string}):Promise<MediaView[]>|undefined};homerDesktopUpdate?:{
+declare global{interface Window{homerDesktopFiles?:{select(input:{threadId:string;requestId:string}):Promise<MediaView[]>;addPreview?(input:{threadId:string;requestId:string;reuse:string[];pdf?:{sha256:string;annotations:import('../src/preview-reference').PreviewTextAnnotation[];attachment?:AttachmentRef}},page:import('../src/browser-preview').PreviewDocument):Promise<{asset:MediaView;sha256:string}>;drop?(files:File[],input:{threadId:string;requestId:string}):Promise<MediaView[]>|undefined};homerDesktopUpdate?:{
   state():Promise<DesktopUpdateState>;check?():Promise<DesktopUpdateState>;dismiss():Promise<DesktopUpdateState>;restart():Promise<DesktopUpdateState>;
   onChange(callback:()=>void):()=>void;
 };homerDesktopCapture?:{setReady(scope:CaptureScope|null,panel?:true):Promise<boolean>;acceptDraft?(id:string):Promise<boolean>;onResult(callback:(scope:CaptureScope,result:CaptureResult)=>void):()=>void}&Partial<CaptureShortcutBridge>;}}
@@ -299,10 +299,12 @@ function MediaAttachments({media,messageId,references=[],hideScreenshotDetails}:
  return <>{references.map(saved=>{
   const source=saved.source;
   const local=source.kind==='message-file'?source.draftAttachment:undefined;
-  const reference:ResourceReference=local&&source.kind==='message-file'?{...saved,source:{
-   kind:'message-file',messageId,destination:'/api/media/'+[messageId,local.assetId,local.revision].map(encodeURIComponent).join('/'),
-   title:source.title,sha256:source.sha256
-  }}:saved;
+  const reference:ResourceReference=local&&source.kind==='message-file'?{...saved,source:
+   saved.kind==='text'&&saved.annotations?.[0]?.pdf&&source.sha256?
+    {kind:'attachment',messageId,...local,title:source.title,sha256:source.sha256}:
+    {kind:'message-file',messageId,destination:'/api/media/'+[messageId,local.assetId,local.revision].map(encodeURIComponent).join('/'),
+     title:source.title,sha256:source.sha256}
+  }:saved;
   const index=reference.kind==='image'&&(reference.annotations?.length??1)>0?media.findIndex((asset,index)=>(!paired.has(index)||!!local)&&asset.kind==='image'&&asset.state==='ready'&&asset.assetId===reference.image.assetId&&asset.revision===reference.image.revision):-1;
   if(index>=0)paired.add(index);
   const webScreenshots=new Map<string,string>();
@@ -1676,6 +1678,7 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
     });}
     if(reference.kind==='web'&&(uploading||uploadingRef.current))throw Error('附件正在处理，请稍后重试。');
     const local=reference.source.kind==='message-file'&&reference.source.messageId==='local-preview'?reference.source:undefined;
+    const pdf=reference.kind==='text'&&reference.annotations?.[0]?.pdf?reference.annotations:undefined;
     if(local&&reference.annotations?.length){
       const add=window.homerDesktopFiles?.addPreview;
       const composer=aui.composer();
@@ -1683,7 +1686,7 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
       const saved=referencesOf(annotationDraft.read()).find(ref=>referenceKey(ref)===key)?.source;
       const reuse=saved?.kind==='message-file'&&saved.draftAttachment;
       const attached=reuse&&assets.find(item=>item.assetId===reuse.assetId&&item.revision===reuse.revision);
-      if(attached&&local.sha256){
+      if(attached&&local.sha256&&!pdf){
         const next=parseResourceReference({...reference,source:{...local,draftAttachment:reuse},
           ...(reference.kind==='image'?{image:reuse}:{})});
         checkCandidate(merged(next,true));
@@ -1694,7 +1697,7 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
       uploadingRef.current=true;setUploading(true);
       let added:MediaView|undefined;
       try{
-        const {asset,sha256}=await add({threadId:state.threadId,requestId,reuse:assets.map(item=>item.assetId)},preview);
+        const {asset,sha256}=await add({threadId:state.threadId,requestId,reuse:assets.map(item=>item.assetId),...(pdf&&local.sha256?{pdf:{sha256:local.sha256,annotations:pdf,...(attached&&reuse?{attachment:reuse}:{})}}:{})},preview);
         if(!assets.some(item=>item.assetId===asset.assetId&&item.revision===asset.revision))added=asset;
         const binding={assetId:asset.assetId,revision:asset.revision};
         const next=parseResourceReference({...reference,source:{...local,sha256,draftAttachment:binding},
@@ -1713,6 +1716,10 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
         }
         throw error;
       }finally{uploadingRef.current=false;if(composerMounted.current)setUploading(false);}
+    }
+    if(pdf){
+      checkCandidate(merged(parseResourceReference(reference),true));
+      await post('/api/preview/pdf-annotation',{threadId:state.threadId,reference});
     }
     if(reference.kind==='web'&&capture&&file){
       const commit=(value:PreviewRequest,failed=false)=>{
@@ -3733,7 +3740,7 @@ function HomerApp() {
         const composer=previewComposer.current;
         if(!composer)return '暂时无法输入，请稍后重试。';
         return composer.insertScheduleExample(example,narrowPreview?()=>{canvasTrigger.current=null;closeCanvas();}:undefined);
-      }} onReference={value=>{if(previewComposer.current?.selectSchedule(value)&&narrowPreview){canvasTrigger.current=null;closeCanvas();}}}/>:<p role="status" className="schedule-note">{connectionError||"正在连接荷马…"}</p>} notice={taskOpenFailure&&taskOpenFailure===activePreviewTab?.id?'暂时无法打开事项，请重试。':undefined} artifact={canvasArtifact} onSelectArtifact={selectArtifact} onCloseArtifact={closeArtifact} isCurrent={isCurrentPreview} onOpenLink={openDocumentLink} onSourceView={openBrowserSource} onNativeFile={page=>showBrowser(page,annotationFocus,false,activePreviewTab?.returnTo,activePreviewTab?.trigger)} annotationFocus={annotationFocus} onLocationApproval={id=>{if(narrowPreview)closeCanvas();void readActivePage('interactions',activePages.current.interactions.cursor,id).then(found=>{if(found===true)setInteractionFocus(id);else setPageNotice('原请求已处理或失效。');});}} onClose={closeCanvas} imageControl={imagePreviewControl} captureImageDraft={captureImageDraft} returnFocusTo={()=>canvasTrigger.current??false} onReference={addPreviewReference} referencesEnabled={!!state.features?.previewReferenceCollections}/></Panel></>}</Group>
+      }} onReference={value=>{if(previewComposer.current?.selectSchedule(value)&&narrowPreview){canvasTrigger.current=null;closeCanvas();}}}/>:<p role="status" className="schedule-note">{connectionError||"正在连接荷马…"}</p>} notice={taskOpenFailure&&taskOpenFailure===activePreviewTab?.id?'暂时无法打开事项，请重试。':undefined} artifact={canvasArtifact} onSelectArtifact={selectArtifact} onCloseArtifact={closeArtifact} isCurrent={isCurrentPreview} onOpenLink={openDocumentLink} onSourceView={openBrowserSource} onNativeFile={page=>showBrowser(page,annotationFocus,false,activePreviewTab?.returnTo,activePreviewTab?.trigger)} annotationFocus={annotationFocus} onLocationApproval={id=>{if(narrowPreview)closeCanvas();void readActivePage('interactions',activePages.current.interactions.cursor,id).then(found=>{if(found===true)setInteractionFocus(id);else setPageNotice('原请求已处理或失效。');});}} onClose={closeCanvas} imageControl={imagePreviewControl} captureImageDraft={captureImageDraft} returnFocusTo={()=>canvasTrigger.current??false} onReference={addPreviewReference} referencesEnabled={!!state.features?.previewReferenceCollections} pdfAnnotations={!!state.features?.pdfAnnotations}/></Panel></>}</Group>
     </div>
     {connected&&state.history&&<ScheduleDetail threadId={state.threadId} readEpoch={state.history.readEpoch} refreshKey={hostStateFrame.current} scheduleId={scheduleSelection?.readEpoch===state.history.readEpoch?scheduleSelection?.id:undefined} onClose={()=>setScheduleSelection(undefined)} finalFocus={()=>scheduleTrigger.current?.isConnected?scheduleTrigger.current:document.querySelector<HTMLElement>('.canvas-tab[aria-selected=true], .header-actions button[aria-label="定时任务"]')}/>}
   </PreviewActionsContext.Provider></AssistantRuntimeProvider></ArtifactsContext.Provider></ScheduleNavigationContext.Provider></QuoteNavigationContext.Provider></BrowserPreviewContext.Provider></FavoritesProvider>;

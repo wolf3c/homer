@@ -8,7 +8,7 @@ import {execFileSync,execFile,spawn} from 'node:child_process';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {randomUUID,createHash} from 'node:crypto';
 import {types} from 'node:util';
-import{registerOfficePreview,officePreviewAddress}from'./office-preview.mjs';
+import{registerOfficePreview,officePreviewAddress,pdfPreviewAddress}from'./office-preview.mjs';
 import{registerPreviewScheme,createBrowserPreview}from'./preview-pages.mjs';
 registerPreviewScheme();
 // This entry is copied to Resources/app.asar/main.mjs by Forge.
@@ -1267,8 +1267,10 @@ ipcMain.handle('homer:files:select',async(event,input,dropped,preview)=>{
  const picked=selected?{filePaths:[selected.path],canceled:false}:dropped===undefined?await dialog.showOpenDialog(window,{properties:['openFile','multiSelections']}):{filePaths:dropped,canceled:false};
  if(picked.canceled)return [];
  if(navigation!==permissionNavigation||!permissionCaller(event,frame))throw Error('media_scope_denied');
+ const pdf=selected?input.pdf:undefined;
+ if(pdf&&pdf.sha256!==selected.sha256)throw Error('preview_source_mismatch');
  const response=await fetch(origin+'/api/uploads/local',{method:'POST',headers:{'X-Homer-Desktop-Access':desktopAccessToken,Origin:origin,'Content-Type':'application/json'},
-  body:JSON.stringify({threadId:input.threadId,requestId:input.requestId,paths:picked.filePaths,...(selected?{reuse:input.reuse}:{})})});
+  body:JSON.stringify({threadId:input.threadId,requestId:input.requestId,paths:picked.filePaths,...(selected?{reuse:input.reuse,pdf}:{})})});
  const result=await response.json();
  if(!response.ok)throw Error(result.error??'web_upload_failed');
  return selected?{asset:result[0],sha256:selected.sha256}:result;
@@ -1284,7 +1286,7 @@ function createWindow(){
  });
  window.on('close',event=>{if(!allowQuit){event.preventDefault();if(process.platform==='win32'){if(windowsRecovery())void recoverUpdateExit();else app.quit();}else window.hide();}});
  const contents=window.webContents;
- registerOfficePreview(contents.session,join(resources,'homer/dist/office-preview'));
+ registerOfficePreview(contents.session,join(resources,'homer/dist/office-preview'),join(resources,'homer/dist/pdf-preview'));
  if(!browserPreview)browserPreview=createBrowserPreview({window:()=>window,runtimeDirectory:join(resources,'homer/dist/browser-preview'),preload:join(fileURLToPath(new URL('.',import.meta.url)),'preview-content-preload.cjs'),ipcMain,uiCaller:event=>permissionCaller(event,event.senderFrame),
  pickPreviewFile:async event=>{
   const frame=event.senderFrame,navigation=permissionNavigation;
@@ -1339,7 +1341,7 @@ function createWindow(){
  contents.on('will-frame-navigate',event=>{
   const { url } = event;
   if (owned(url) || ['about:blank', 'about:srcdoc'].includes(url)) return;
-  if(url===officePreviewAddress&&!event.isMainFrame&&event.frame?.parent===contents.mainFrame&&owned(contents.mainFrame.url))return;
+  if((url===officePreviewAddress||url===pdfPreviewAddress)&&!event.isMainFrame&&event.frame?.parent===contents.mainFrame&&owned(contents.mainFrame.url))return;
   const viewerOrigin = 'chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai';
   if (event.isMainFrame === false && url.startsWith(viewerOrigin + '/') &&
       /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(url.slice(viewerOrigin.length + 1))) {

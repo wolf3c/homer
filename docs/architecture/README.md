@@ -6,7 +6,7 @@
 
 2026-12-06 [Office 文件预览与批注](preview-architecture.md#office-文件预览与批注)已接入 DOCX、XLSX、PPTX。隔离 Electron 已通过真实 Composer 保存、发送和历史定位，覆盖 Word 段内换行和跨段、Excel 合并格及 PPT 形状和表格。iOS 18.1 模拟器已通过内联阅读资源和许可读回。配对真机、Intel Mac 和 Windows 安装版待验。
 
-[Office 与 PDF 批注交互优化方案](preview-architecture.md#office-与-pdf-批注交互优化方案)已接入桌面 Excel 选区旁和 PPT 对象旁批注。PPT 表格边缘的悬停与点击命中存在差异，标题栏转用区域备选。PDF 受控渲染及页坐标通过隔离组件探针。PPT 区域与 PDF 批注仍待旧端历史兼容。
+[Office 与 PDF 批注交互优化方案](preview-architecture.md#office-与-pdf-批注交互优化方案)已接入桌面 Excel 选区旁和 PPT 对象旁批注。PPT 表格边缘的悬停与点击命中存在差异，标题栏转用区域备选。PPT 区域仍沿 Office 方案验证旧端兼容。桌面 PDF 批注候选已通过隔离 Electron 保存、发送、历史回跳、静态外观、固定附件恢复及 0.2.10 读回。已通过独立复审，正式安装包与真机待验。
 
 2026-12-06 [Preview 弹层与原生网页叠放优化](preview-architecture.md#preview-弹层与原生网页叠放优化)已接入隔离源码候选。局部浮层按实际交叠让位，全窗模态沿用原有遮罩，恢复同一个原生页。macOS Electron 验证了局部浮层过渡和关键帧中间交叠、取消、卸载及静止测量。「更多」复跑通过，完整专项与平台待验范围见正文。
 

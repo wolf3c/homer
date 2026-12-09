@@ -14,8 +14,8 @@ import {decodePreviewText,isPatchFile,markdownPreview,MAX_PATCH_BYTES,PATCH_PREF
 import {parsePreviewDiff,previewDiffExcerpt} from './preview-diff.js';
 import {isUtf8} from 'node:buffer';
 import {officeFormat,officeMime,type PreviewOfficeAnchor} from './preview-office.js';
-import {officeValidationTimeoutMs,validateOfficeNotes} from './preview-office-validation.js';
-import {isDraftImageReference,resourceReferenceText,referencesOf,referenceKey,type ResourceReference,type PreviewTextAnnotation} from './preview-reference.js';
+import {officeValidationTimeoutMs,validateOfficeNotes,validatePdfNotes} from './preview-office-validation.js';
+import {isDraftImageReference,parseResourceReference,previewTextAnnotations,resourceReferenceText,referencesOf,referenceKey,type ResourceReference,type PreviewPdfPosition,type PreviewTextAnnotation} from './preview-reference.js';
 import {nativeAnswerItems} from './conversation-projection.js';
 import {previewQuoteText} from './message-quote.js';
 import {externalFileMessage,isMessageFileLink,matchesMessageWebLink,messageAttachmentDestination,messageFileDestination,messageFileDestinations,messageFileLineSuffix,messageImageDestinations,messageLinks,notificationPreviewText} from './message-links.js';
@@ -199,6 +199,13 @@ class ScheduledSourceDenied extends Error {
 
 function isOfficeReference(reference:ResourceReference):reference is Extract<ResourceReference,{kind:'text'}>&{annotations:(PreviewTextAnnotation&{anchor:PreviewOfficeAnchor})[]}{
   return reference.kind==='text'&&reference.annotations?.[0]?.anchor?.representation==='office';
+}
+type PdfReference=Extract<ResourceReference,{kind:'text'}>&{annotations:(PreviewTextAnnotation&{pdf:PreviewPdfPosition})[]};
+function isPdfReference(reference:ResourceReference):reference is PdfReference{
+  return reference.kind==='text'&&!!reference.annotations?.[0]?.pdf;
+}
+function requiresDocumentProof(reference:ResourceReference){
+  return isPdfReference(reference)||isOfficeReference(reference)&&!(reference.source.kind==='message-file'&&reference.source.draftAttachment);
 }
 
 export class Homer {
@@ -1674,19 +1681,30 @@ export class Homer {
     // existing acceptance transaction still verifies its payload identity.
     if(this.history.inputs(threadId,[input.requestId]).has(input.requestId))return proof;
     for(const reference of referencesOf(input)){
-      if(!isOfficeReference(reference)||reference.source.kind==='message-file'&&reference.source.draftAttachment)continue;
+      if(!requiresDocumentProof(reference))continue;
       signal.throwIfAborted();
-      const file=this.readOfficeReference(threadId,reference,paired),format=officeFormat(file.filename);
-      if(!format||file.filename!==reference.source.title||file.mime!==officeMime(file.filename)||file.sha256!==('sha256' in reference.source&&reference.source.sha256))
-        throw Error('preview_source_mismatch');
-      await validateOfficeNotes(file.bytes,format,reference.annotations,signal);
+      if(isPdfReference(reference)){
+        const source=reference.source;
+        const binding=source.kind==='message-file'?source.draftAttachment:undefined;
+        if(binding&&source.kind==='message-file'){
+          const asset=this.validateLocalReference(threadId,input,reference,binding);
+          if(paired||asset.mime!=='application/pdf'||asset.hash!==source.sha256)throw Error('preview_source_mismatch');
+          const {bytes}=this.media.readAttachment(binding);
+          await validatePdfNotes(bytes,reference.annotations,signal);
+        }else await this.validatePdfReference(threadId,reference,paired,signal);
+      }else if(isOfficeReference(reference)){
+        const file=this.readOfficeReference(threadId,reference,paired),format=officeFormat(file.filename);
+        if(!format||file.filename!==reference.source.title||file.mime!==officeMime(file.filename)||file.sha256!==('sha256' in reference.source&&reference.source.sha256))
+          throw Error('preview_source_mismatch');
+        await validateOfficeNotes(file.bytes,format,reference.annotations,signal);
+      }
       proof.add(referenceKey(reference));
     }
     return proof;
   }
   private withOfficeProof<T>(input:ConversationInput,submit:()=>T,paired?:WebPairedRequest):T|Promise<T>{
     paired?.signal.throwIfAborted();
-    if(!referencesOf(input).some(reference=>isOfficeReference(reference)&&!(reference.source.kind==='message-file'&&reference.source.draftAttachment)))return submit();
+    if(!referencesOf(input).some(requiresDocumentProof))return submit();
     // All Office sources in the message share the same verification deadline.
     const deadline=new AbortController(),expires=performance.now()+officeValidationTimeoutMs;
     const timeout=setTimeout(()=>deadline.abort(Error('preview_office_timeout')),officeValidationTimeoutMs);
@@ -1711,15 +1729,42 @@ export class Homer {
     return request.action==='resume'&&request.input?
       this.withOfficeProof(request.input,()=>this.controlMain(request),paired):this.controlMain(request);
   }
+  private validateLocalReference(threadId:string,input:ConversationInput,reference:ResourceReference,ref:AttachmentRef){
+    const asset=this.media.asset(ref);
+    if(!input.attachments?.some(item=>item.assetId===ref.assetId&&item.revision===ref.revision)||
+       asset.requestId!==input.requestId||asset.bindingId!=='web:'+threadId||
+       !('title' in reference.source)||reference.source.title!==asset.filename||
+       reference.kind==='image'&&(reference.image.assetId!==ref.assetId||reference.image.revision!==ref.revision)||
+       reference.kind==='web'&&reference.annotations.some(note=>note.screenshot))throw Error('media_scope_denied');
+    if(isPdfReference(reference)?asset.sourcePath!==null:!asset.sourcePath)throw Error('media_scope_denied');
+    return asset;
+  }
+  async savePdfReference(value:unknown){
+    const input=object(value),threadId=string(input.threadId,100),reference=parseResourceReference(input.reference);
+    if(threadId!==this.store.meta('mainThread')||!isPdfReference(reference)||
+       reference.source.kind==='message-file'&&(reference.source.draftAttachment||reference.source.messageId==='local-preview'))throw Error('preview_source_mismatch');
+    await this.validatePdfReference(threadId,reference);
+    this.assertPdfSource(this.readOfficeReference(threadId,reference),reference);
+    return {saved:true};
+  }
+  private assertPdfSource(file:{filename:string;mime:string;sha256?:string},reference:PdfReference){
+    if(file.filename!==reference.source.title||file.mime!=='application/pdf'||file.sha256!==('sha256' in reference.source&&reference.source.sha256))
+      throw Error('preview_source_mismatch');
+  }
+  private async validatePdfReference(threadId:string,reference:PdfReference,paired=false,signal?:AbortSignal){
+    const file=this.readOfficeReference(threadId,reference,paired);
+    this.assertPdfSource(file,reference);
+    await validatePdfNotes(file.bytes,reference.annotations,signal);
+  }
   private validateResourceReference(threadId:string,input:ConversationInput,reference:ResourceReference,dispatch=false){
     const source=reference.source;
     if(source.kind==='message-file'&&source.draftAttachment){
-      const ref=source.draftAttachment,asset=this.media.asset(ref);
-      if(!input.attachments?.some(item=>item.assetId===ref.assetId&&item.revision===ref.revision)||
-         asset.requestId!==input.requestId||asset.bindingId!=='web:'+threadId||!asset.sourcePath||
-         source.title!==asset.filename||
-         reference.kind==='image'&&(reference.image.assetId!==ref.assetId||reference.image.revision!==ref.revision)||
-         reference.kind==='web'&&reference.annotations.some(note=>note.screenshot))throw Error('media_scope_denied');
+      const asset=this.validateLocalReference(threadId,input,reference,source.draftAttachment);
+      if(isPdfReference(reference)){
+        if(asset.mime!=='application/pdf'||asset.hash!==source.sha256||!dispatch&&!this.officeProof?.keys.has(referenceKey(reference)))
+          throw Error('preview_source_mismatch');
+        this.media.readAttachment(source.draftAttachment);
+      }
       return;
     }
     if(isDraftImageReference(reference)){
@@ -1728,10 +1773,10 @@ export class Homer {
       this.validateAnnotationOriginal(image,this.assertDraftImage(threadId,input.requestId,image),dispatch);
       return;
     }
-    if(isOfficeReference(reference)){
+    if(isPdfReference(reference)||isOfficeReference(reference)){
       this.officeProof?.paired?.signal.throwIfAborted();
       const file=this.readOfficeReference(threadId,reference,!!this.officeProof?.paired);
-      if(file.filename!==reference.source.title||file.mime!==officeMime(file.filename)||file.sha256!==('sha256' in reference.source&&reference.source.sha256)||
+      if(file.filename!==reference.source.title||file.mime!==(isPdfReference(reference)?'application/pdf':officeMime(file.filename))||file.sha256!==('sha256' in reference.source&&reference.source.sha256)||
          !dispatch&&!this.officeProof?.keys.has(referenceKey(reference)))throw Error('preview_source_mismatch');
       return;
     }
@@ -1774,18 +1819,20 @@ export class Homer {
       this.validateAnnotationOriginal(ref,image,dispatch);
     }else if(!/\.html?$/i.test(file.filename)&&!file.mime.startsWith('text/html'))throw Error('preview_source_mismatch');
   }
-  private previewDispatch(threadId:string,input:ConversationInput,pairedOffice=false){
+  private previewDispatch(threadId:string,input:ConversationInput,attachmentUrl:(ref:AttachmentRef)=>string|undefined,pairedOffice=false){
     const omitted=new Set<string>(),retained=new Set<string>();
     const describe=referencesOf(input).map(reference=>{
-      const ids=reference.kind==='image'?[reference.image.assetId]:reference.kind==='web'
+      const pdfAttachment=isPdfReference(reference)&&reference.source.kind==='message-file'?reference.source.draftAttachment:undefined;
+      const ids=pdfAttachment?[pdfAttachment.assetId]:reference.kind==='image'?[reference.image.assetId]:reference.kind==='web'
         ?reference.annotations.flatMap(note=>note.screenshot?[note.screenshot.assetId]:[]):[];
       try{
-        if(reference.source.kind==='message-file'&&reference.source.draftAttachment)this.validateResourceReference(threadId,input,reference,true);
-        else if(isOfficeReference(reference)){
+        if(reference.source.kind==='message-file'&&reference.source.draftAttachment){
+          this.validateResourceReference(threadId,input,reference,true);
+        }else if(isPdfReference(reference)||isOfficeReference(reference)){
           const current=this.readOfficeReference(threadId,reference,pairedOffice);
           if(current.sha256!==('sha256' in reference.source&&reference.source.sha256))
             return (label:(image:AttachmentRef)=>string)=>'文件已换版，以下为批注时所见。\n'+resourceReferenceText(reference,label);
-          if(current.filename!==reference.source.title||current.mime!==officeMime(current.filename))throw Error('preview_source_mismatch');
+          if(current.filename!==reference.source.title||current.mime!==(isPdfReference(reference)?'application/pdf':officeMime(current.filename)))throw Error('preview_source_mismatch');
         }else if(reference.source.kind==='message-file'){
           this.resolveMessageFile({threadId,...reference.source},reference.source.inlineImage===true);
           if(reference.kind==='image')this.validateAnnotationOriginal(reference.image,this.media.asset(reference.image),true);
@@ -1806,8 +1853,10 @@ export class Homer {
             }
           })};
         }else for(const id of ids)retained.add(id);
+        const pdfUrl=pdfAttachment&&attachmentUrl(pdfAttachment);
         return (label:(image:AttachmentRef)=>string)=>
-          (reference.source.kind==='message-file'?'本地文件引用，以下为批注时所见，当前定位需核对。\n':'')+
+          (pdfAttachment?(pdfUrl?'PDF 批注附件（按 markdownUrl 匹配）：'+pdfUrl:'PDF 批注附件（按 path 匹配）：'+this.media.originalPath(pdfAttachment))+'\n':
+            reference.source.kind==='message-file'?'本地文件引用，以下为批注时所见，当前定位需核对。\n':'')+
           (missingScreenshot?'批注截图不可用，已保留备注。\n':'')+resourceReferenceText(verified,label);
       }catch{
         for(const id of ids)omitted.add(id);
@@ -2309,17 +2358,18 @@ export class Homer {
       const groupState=channelRequest?this.channels?.channelInputState(channelRequest):undefined;
       if(groupState==='preparing')throw Error('channel_input_preparing');
       if(groupState&&groupState!=='ready')throw Error('channel_binding_denied');
-      const preview=context.queuedInput&&this.previewDispatch(this.store.meta('mainThread')!,context.queuedInput.input,context.queuedInput.pairedOffice);
       const images:{path:string}[]=[];
       const imageNumbers=new Map<string,number>();
       const files=[];
       const messageId=context.requestId?this.history.inputs(this.store.meta('mainThread')!,[context.requestId]).get(context.requestId)?.id:undefined;
+      const attachmentUrl=({assetId,revision}:AttachmentRef)=>messageId?`/api/media/${messageId}/${assetId}/${revision}`:undefined;
+      const preview=context.queuedInput&&this.previewDispatch(this.store.meta('mainThread')!,context.queuedInput.input,attachmentUrl,context.queuedInput.pairedOffice);
       for(const ref of preview?.attachments??[]){
         const asset=this.media.asset(ref),path=this.media.originalPath(ref);
         if(asset.kind==='image'){
           images.push({path});
           imageNumbers.set(ref.assetId,images.length);
-        }else files.push({filename:asset.filename,mime:asset.mime,path,...(messageId?{markdownUrl:`/api/media/${messageId}/${ref.assetId}/${ref.revision}`}:{})});
+        }else files.push({filename:asset.filename,mime:asset.mime,path,markdownUrl:attachmentUrl(ref)});
       }
       if(preview?.describe.length){
         const references=preview.describe.map(describe=>describe(ref=>`Image #${imageNumbers.get(ref.assetId)}`));
@@ -2611,6 +2661,34 @@ export class Homer {
         this.media.asset(ref).bindingId==='web:'+threadId);
       return reused?this.media.view(reused):this.addLocalDraftFile(threadId,requestId,path);
     }));
+  }
+  async selectLocalPdfAttachment(value:unknown){
+    const input=object(value),{threadId,requestId}=this.localDraftScope(input);
+    if(!Array.isArray(input.paths)||input.paths.length!==1)throw Error('invalid_attachments');
+    const path=realpathSync.native(string(input.paths[0],4096));
+    const pdf=object(input.pdf),notes=previewTextAnnotations(pdf.annotations);
+    const sha256=string(pdf.sha256,64),file=this.readLocalAttachment(path);
+    if(file.mime!=='application/pdf'||!notes.every(note=>note.pdf)||createHash('sha256').update(file.bytes).digest('hex')!==sha256)
+      throw Error('preview_source_mismatch');
+    await validatePdfNotes(file.bytes,notes);
+    this.localDraftScope({threadId,requestId});
+    const current=this.readDraftLocalOriginal(path,sha256);
+    return this.store.transaction(()=>{
+      if(this.history.inputs(threadId,[requestId]).has(requestId))throw Error('media_scope_denied');
+      if(pdf.attachment!==undefined){
+        const attachment=object(pdf.attachment),revision=attachment.revision;
+        if(typeof revision!=='number'||!Number.isSafeInteger(revision)||revision<1)throw Error('media_scope_denied');
+        const ref={assetId:string(attachment.assetId,50),revision};
+        this.media.validate(requestId,[ref]);
+        const {asset}=this.media.readAttachment(ref);
+        if(asset.bindingId!=='web:'+threadId||asset.filename!==file.filename||asset.mime!==file.mime||asset.hash!==sha256)
+          throw Error('preview_source_mismatch');
+        return [this.media.view(ref)];
+      }
+      const ref=this.media.webIntent({threadId,requestId,uploadId:randomUUID(),filename:file.filename,kind:'file',hash:sha256});
+      this.media.store(ref,current.bytes,file.mime);
+      return [this.media.view(ref)];
+    });
   }
   useLocalAnnotationImage(value:unknown){
     const input=object(value),{threadId,requestId}=this.localDraftScope(input),source=parsePreviewSource(input.source);
@@ -3169,7 +3247,7 @@ export class Homer {
         sourceLine:inlineImage?undefined:previewSourceLine(suffix??(process.platform==='win32'?source.target?.suffix:undefined))};
     });
     if(inlineImage&&(!inlineImageMimes.has(result.mime)||this.nativeGeneratedImagePath(source.path!)&&result.mime!=='image/png'))throw Error('file_preview_unsupported');
-    if(inlineImage||result.mime===officeMime(result.filename)||isPatchFile(result.filename,result.mime.split(';')[0]!))
+    if(inlineImage||result.mime==='application/pdf'||result.mime===officeMime(result.filename)||isPatchFile(result.filename,result.mime.split(';')[0]!))
       return {...result,sha256:createHash('sha256').update(result.bytes).digest('hex')};
     return result;
   }
