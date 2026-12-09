@@ -200,14 +200,14 @@ export class ConversationHistory {
     return this.db.prepare('SELECT requestId FROM conversation_inputs WHERE threadId=? ORDER BY rowid').all(threadId).map(row=>String(row.requestId));
   }
   // Exact scoped read; associations are fetched only for the requested identities.
-  byIds(threadId:string, ids:readonly string[]):ConversationMessage[]{
+  byIds(threadId:string, ids:readonly string[], includeSkills=false):ConversationMessage[]{
     if(!ids.length)return [];
     if(ids.length>HISTORY_ID_BATCH_LIMIT)throw Error('history_ids_limit');
     const rows=this.db.prepare(`SELECT m.*,d.taskId,d.deliveryTaskVersion AS taskVersion,a.refsJson FROM json_each(?) wanted CROSS JOIN conversation_messages m ON m.id=wanted.value
       LEFT JOIN conversation_message_tasks d ON d.messageId=m.id AND d.deliveryTaskVersion IS NOT NULL
       LEFT JOIN conversation_attachments a ON a.messageId=m.id
       WHERE m.threadId=? ORDER BY m.rowid`).all(JSON.stringify([...new Set(ids)]),threadId) as unknown as (Row&{refsJson:string|null})[];
-    return rows.map(({refsJson,...row})=>({...parse(row),...(refsJson?{attachments:JSON.parse(refsJson)}:{}),...(row.role==='assistant'?{sources:messageLinks(row.text)}:{})}));
+    return rows.map(({refsJson,...row})=>({...parse(row,includeSkills&&row.role==='user'&&row.audience==='user'&&row.revokedAt==null&&row.status!=='cancelled'),...(refsJson?{attachments:JSON.parse(refsJson)}:{}),...(row.role==='assistant'?{sources:messageLinks(row.text)}:{})}));
   }
   // Internal exact identity lookup. Public callers must scope the message first.
   message(id: string): ConversationMessage | undefined {

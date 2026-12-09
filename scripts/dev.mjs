@@ -26,7 +26,8 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
   let performanceLog, performanceLoad, desktopFaultLog;
   const refreshTimings=webPort===undefined?undefined:new StateRefreshTimings(row=>performanceLog?.write(row));
   const stateTraceIds=new WeakMap();
-  let web, cachedHistoryState, webHistoryProtocol=0, finishing = false, desktopStoppedConfirmed=false,desktopChatError,desktopHostStarted=false,desktopStartupError;
+  const cachedHistoryStates=new Map();
+  let web, webHistoryProtocol=0, finishing = false, desktopStoppedConfirmed=false,desktopChatError,desktopHostStarted=false,desktopStartupError;
   let review, approvedSourceHash, acceptedSnapshot, pendingUi, drainingReads=false, updateStopId, updateStopWork=false, updateStopped=false;
   let recoveryCode;
   let journal, unlockGateway, uiCurrent, observedHash, rejectedUiHash;
@@ -71,7 +72,7 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
   const prepareWhenDrained=()=>{
     if(drainingReads&&phase==='preparing'&&!webRequests.size){drainingReads=false;send(updateStopWork?{kind:'prepare',stopWork:true}:{kind:'prepare'});}
   };
-  const invokeWeb = async (method, request = {}, pinnedChild, refresh, paired) => {
+  const invokeWeb = async (method, request = {}, pinnedChild, refresh, paired, desktopHistory=false) => {
     const signal=paired?.signal;
     signal?.throwIfAborted();
     if(method.startsWith('history.')&&webHistoryProtocol!==3)throw Error('history_protocol_required');
@@ -100,7 +101,7 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
     if(refresh)refreshTimings.sent(refresh);
     webRequests.set(id, { accept, reject, timeout, cleanup:detachAbort, method,commit:method==='media.transfer'&&request.input?.action==='finish' });
     signal?.addEventListener('abort',abort,{once:true});
-    if (!send({ kind: "web", id, method, input: request,...(paired?{pairedDeviceId:paired.deviceId}:{}) })) {
+    if (!send({ kind: "web", id, method, input: request,...(paired?{pairedDeviceId:paired.deviceId}:{}),...(desktopHistory?{desktopHistory:true}:{}) })) {
       detachAbort();clearTimeout(timeout); webRequests.delete(id); reject(new Error("web_receipt_unconfirmed"));prepareWhenDrained();
     }
     });
@@ -177,14 +178,17 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
     const { createWebServer } = await import(pathToFileURL(join(build.directory, "dist/web-server.js")).href);
     const createServer = mobileSignalOrigin ? (await import(pathToFileURL(join(build.directory, 'dist/mobile-gateway.js')).href)).createMobileGateway : createWebServer;
     await performanceLoad;
-    const historyState=async()=>{
+    const historyState=async(desktopHistory=false)=>{
       const trace=refreshTimings.start();
       try{
         if(desktop&&phase==='recovery_required'&&recoveryCode==='dev_child_exit_unconfirmed')throw Error('service_disconnected');
         if(phase==='running'||desktop&&phase==='management'){
           if(!child?.connected)throw Error('service_disconnected');
-          const owner=child,value=await invokeWeb('history.state',{},undefined,trace);if(owner!==child)throw Error('service_generation_changed');cachedHistoryState=value;
+          const owner=child,value=await invokeWeb('history.state',{},undefined,trace,undefined,desktopHistory);
+          if(owner!==child)throw Error('service_generation_changed');
+          cachedHistoryStates.set(desktopHistory,value);
         }
+        const cachedHistoryState=cachedHistoryStates.get(desktopHistory);
         if(!cachedHistoryState)throw Error('service_not_ready');
         const state={...cachedHistoryState,features:{...cachedHistoryState.features,pairedHtml:phase==='running'?cachedHistoryState.features?.pairedHtml:undefined,pairedFile:phase==='running'?cachedHistoryState.features?.pairedFile:undefined,pairedTransfer:phase==='running'?cachedHistoryState.features?.pairedTransfer:undefined},upgrade:{reviewRequired:!!review,phase,...(phase==='recovery_required'&&recoveryCode?{code:recoveryCode}:desktop&&desktopChatError?{code:desktopChatError}:{}),version:current?.version,uiVersion:uiCurrent?.uiHash,accepting:!!journal&&!stopped&&(!desktop||phase==='running')}};
         stateTraceIds.set(state,trace.id);
@@ -203,12 +207,12 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
       }}}:{}),
       getAssets: version => ({ uiDirectory: version ? uiBuilds.has(version) ? join(uiBuilds.get(version).directory, "dist/web") : undefined : join(uiCurrent.directory, "dist/web"), logoPath: join(current.directory, "assets/branding/odysseus-20261030/homer-odysseus-256.png") }),
       bridge: {mainControl:(input,paired)=>invokeWeb('main.control',input,undefined,undefined,paired),pairedTransfer,closePairedTransfers,readPairedFile:input=>invokeWeb('media.file',input),schedules:input=>invokeWeb('schedules.read',input),composerSkills:input=>invokeWeb('composer.skills',input),
-        favorites:{status:input=>invokeWeb('favorites.status',input),page:input=>invokeWeb('favorites.page',input),set:input=>invokeWeb('favorites.set',input)},...(desktop?{
+        favorites:{status:input=>invokeWeb('favorites.status',input),page:(input,desktopHistory)=>invokeWeb('favorites.page',input,undefined,undefined,undefined,desktopHistory),set:input=>invokeWeb('favorites.set',input)},...(desktop?{
         openPreview:input=>invokeWeb('preview.open',input),
         messageFileInfo:(source,operation)=>invokeWeb(operation==='open'?'preview.openMessageFile':operation?'preview.revealMessageFile':'preview.messageFileInfo',source),
         readMessageFile:input=>readPreviewFile('preview.messageFile',input),
         readPreviewOriginal:input=>readPreviewFile('preview.readPreviewOriginal',input),
-      }:{}),history:{state:historyState,page:input=>invokeWeb('history.page',input),process:input=>invokeWeb('history.process',input),resolve:input=>invokeWeb('history.resolve',input),queue:(after,readEpoch)=>invokeWeb('history.queue',{after,readEpoch}),dispatchQueue:input=>invokeWeb('history.dispatchQueue',input),interactions:(after,readEpoch,id)=>invokeWeb('history.interactions',{after,readEpoch,id}),receipts:async input=>{
+      }:{}),history:{state:historyState,page:(input,desktopHistory)=>invokeWeb('history.page',input,undefined,undefined,undefined,desktopHistory),process:input=>invokeWeb('history.process',input),resolve:input=>invokeWeb('history.resolve',input),queue:(after,readEpoch)=>invokeWeb('history.queue',{after,readEpoch}),dispatchQueue:input=>invokeWeb('history.dispatchQueue',input),interactions:(after,readEpoch,id)=>invokeWeb('history.interactions',{after,readEpoch,id}),receipts:async input=>{
         const value=await invokeWeb('history.receipts',input),transport=journal?.receipts(input.requestIds)??[];
         return {...value,statuses:value.statuses.map(item=>value.acceptedRequestIds.includes(item.requestId)?item:transport.find(row=>row.requestId===item.requestId)??item)};
       }},taskOverview:{archiveRequest:input=>invokeWeb("taskOverview.archiveRequest",input),archive:input=>invokeWeb("taskOverview.archive",input),progress:id=>invokeWeb("taskOverview.progress",{id}),summary:id=>invokeWeb("taskOverview.summary",{id}),origin:(id,messageId)=>invokeWeb("taskOverview.origin",{id,messageId}),list:page=>invokeWeb("taskOverview.list",page),detail:(id,query)=>invokeWeb("taskOverview.detail",{id,...query})},media:{read:input=>invokeWeb('media.read',input),origin:input=>invokeWeb('media.origin',input),reveal:input=>invokeWeb('media.reveal',input),upload:input=>invokeWeb('media.upload',input),previewDraft:input=>invokeWeb('media.preview',input),discard:input=>invokeWeb('media.discard',input),...(desktop?{selectLocal:input=>invokeWeb('media.selectLocal',input),checkDraft:input=>invokeWeb('media.checkDraft',input),useLocalAnnotationImage:input=>invokeWeb('media.useLocalAnnotationImage',input)}:{})}, submit: async (input,scope,paired) => {
@@ -341,7 +345,7 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
       if(desktop&&m.kind==='management_ready'){
         if(m.stateInvalidationProtocol!==1)throw Error('state_invalidation_protocol_required');
         webHistoryProtocol=m.webHistoryProtocol??0;
-        clearTimeout(readyTimer);current=build;phase='management';cachedHistoryState=undefined;
+        clearTimeout(readyTimer);current=build;phase='management';cachedHistoryStates.clear();
         await startWeb(build);publish();return;
       }
       if(desktop&&['account_usage_dirty','native-account-changed','native-account-disconnected','member-models-changed'].includes(m.kind)){desktop.onEvent?.({kind:m.kind});return;}
@@ -379,7 +383,7 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
         webHistoryProtocol=m.webHistoryProtocol??0;
         clearTimeout(readyTimer);
         if(webPort!==undefined&&m.stateInvalidationProtocol!==1){await recoveryRequired("state_invalidation_protocol_required");return;}
-        cachedHistoryState=undefined;web?.reset();
+        cachedHistoryStates.clear();web?.reset();
         if (expectedThread && m.thread !== expectedThread) { signal(); return; }
         journal.bindThread(m.thread);
         expectedThread = m.thread;

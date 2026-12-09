@@ -5,6 +5,41 @@ import {WebHistoryPages} from '../src/web-history-pages.js';
 import {homerWebBridge} from '../src/web-homer.js';
 import {createWebServer} from '../src/web-server.js';
 import type {Homer} from '../src/service.js';
+import {createWebChat} from '../src/web-chat.js';
+
+test('Skill paths are projected only for authenticated desktop history',async()=>{
+ const f=historyFixture(2),threadId='synthetic-history',readEpoch='skill-history-epoch';
+ const skills=[{name:'check',path:'/synthetic/skills/check/SKILL.md'}];
+ f.history.accept(threadId,{requestId:'skill-selection',text:'先用 $check',skills});
+ const reader=new WebHistoryPages(f.history,f.processes,f.inputs);
+ const bridge=homerWebBridge({...f,webReadEpoch:readEpoch,webHistoryPages:()=>reader,registerWebSurface(){},
+  onStateChange:()=>()=>{},conversationControlState:()=>({isRunning:false,activeMessageId:null})} as unknown as Homer);
+ const token='a'.repeat(64),desktop=await createWebServer({bridge,port:0,desktopAccessToken:token});
+ const plain=await createWebServer({bridge,port:0});
+ const state='/api/history/state',page='/api/history/page';
+ const headers={'X-Homer-Desktop-Access':token};
+ const request={readEpoch,request:{}};
+ const post=(origin:string,withToken=false)=>fetch(origin+page,{method:'POST',headers:{
+  Origin:origin,'Content-Type':'application/json',...(withToken?headers:{}),
+ },body:JSON.stringify({...request,desktop:true})});
+ const included=(data:{messages:{requestId?:string;role:string;skills?:unknown}[]})=>
+  data.messages.find(message=>message.requestId==='skill-selection'&&message.role==='user')?.skills;
+ const controller=new AbortController();
+ try{
+  assert.equal((await fetch(desktop.url+state)).status,401);
+  assert.deepEqual(included(await (await fetch(desktop.url+state,{headers})).json()),skills);
+  assert.deepEqual(included(await (await post(desktop.url,true)).json()),skills);
+  const events=await fetch(desktop.url+'/api/history/events',{headers,signal:controller.signal});
+  const first=await events.body!.getReader().read();
+  const payload=new TextDecoder().decode(first.value).split('\n').find(line=>line.startsWith('data: '));
+  assert.deepEqual(included(JSON.parse(payload!.slice(6))),skills);
+  assert.equal(included(await (await fetch(plain.url+state,{headers})).json()),undefined);
+  assert.equal(included(await (await post(plain.url,true)).json()),undefined);
+  const chat=createWebChat(bridge),paired={deviceId:'paired-synthetic',signal:controller.signal};
+  assert.doesNotMatch(JSON.stringify(await chat('history.state',{desktop:true},paired)),/SKILL\.md/);
+  assert.doesNotMatch(JSON.stringify(await chat('history.page',{...request,desktop:true},paired)),/SKILL\.md/);
+ }finally{controller.abort();await Promise.all([desktop.close(),plain.close()]);f.close();}
+});
 
 test('versioned HTTP reads enforce Origin, epoch, bounds, exact identity and shared finite SSE',async()=>{
  const f=historyFixture(100),reader=new WebHistoryPages(f.history,f.processes,f.inputs);let submits=0,builds=0;

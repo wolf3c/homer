@@ -19,7 +19,8 @@ const require=createRequire(import.meta.url);
 const ui=process.env.HOMER_PREVIEW_UI,runtime=process.env.HOMER_PREVIEW_RUNTIME,evidence=process.env.HOMER_PREVIEW_EVIDENCE;
 const revealLabel=/^在(?: Finder |文件资源管理器|文件夹)中显示$/;
 if(!ui||!runtime||!evidence)throw Error('preview_electron_requires_explicit_ui_runtime_evidence');
-test('desktop files and web open and refresh without their gateway',{timeout:60000},runLocalOfflinePreview);
+test('desktop files and web open and refresh without their gateway',{timeout:60000},()=>runLocalOfflinePreview());
+test('desktop history renders selectable Skill cards and opens their saved original',{timeout:60000},()=>runLocalOfflinePreview(true));
 test('desktop Preview opens explicit document links and preserves foreground ownership', {timeout:60000},()=>runPreview('links'));
 test('native HTML modal annotation preserves its draft and uses the real Composer', {timeout:60000},()=>runPreview('modal'));
 test('native webpage history displays a read-only annotation with the page still visible',{timeout:60000},()=>runPreview('history-view'));
@@ -2184,7 +2185,7 @@ async function runPreview(mode='.'){
  finally{clearTimeout(watchdog);claimRelease?.();if(electron&&!electronClosed)await electron.close();if(web)await web.close();await f.close();if(site)await new Promise(r=>site.close(r));await rm(scratch,{recursive:true,force:true});}
 }
 
-async function runLocalOfflinePreview(){
+async function runLocalOfflinePreview(skillCards=false){
  const scratch=await realpath(await mkdtemp(join(tmpdir(),'homer-preview-local-')));
  const privateFolder=join(scratch,'inaccessible');
  const f=fixture();
@@ -2201,6 +2202,24 @@ async function runLocalOfflinePreview(){
   await new Promise(resolve=>oldFrame.listen(0,'127.0.0.1',resolve));
   await f.app.start();
   const threadId=f.app.store.meta('mainThread'),file=join(scratch,'direct.html'),css=join(scratch,'style.css');
+  const skillName='local-test:check.test';
+  const skillSuffix=' 核对记录。';
+  const skillText='请先用 $'+skillName+skillSuffix;
+  const skillFile=join(scratch,'Skill 文档 #1','SKILL.md');
+  const skill={name:skillName,path:skillFile};
+  if(skillCards){
+   await mkdir(resolve(skillFile,'..'));
+   await writeFile(skillFile,'# 合成 Skill 原件\n\n只读核对内容。');
+   for(const [requestId,text,skills] of [
+    ['skill-prefix','仅保存短名：$'+skillName,[{...skill,name:'local-test:check'}]],
+    ['skill-selected',skillText,[skill]],
+    ['skill-plain',skillText,undefined],
+    ['skill-repeat','$'+skillName+' 再用 $'+skillName,[skill]],
+    ['skill-conflict',skillText,[skill,{...skill,path:join(scratch,'SKILL.md')}]],
+    ['skill-code','先读 `$'+skillName+'`',[skill]],
+    ['skill-math','计算 $'+skillName+'$',[skill]],
+   ])f.app.history.accept(threadId,{requestId,text,skills});
+  }
   const homeFile=join(scratch,'home.md');
   await writeFile(homeFile,'# 首页选件原文\n\n![相邻图片](relative.png)');
   await mkdir(join(scratch,'nested'));
@@ -2252,7 +2271,7 @@ async function runLocalOfflinePreview(){
    await symlink(file,htmlAlias);
   }else await writeFile(htmlAlias,html('Keyboard original'));
   await writeFile(otherHtml,html('Retargeted HTML'));
-  f.app.history.record('direct-html-fixture',threadId,[
+  if(!skillCards)f.app.history.record('direct-html-fixture',threadId,[
    '[离线原件]('+pathToFileURL(file).href+')',
    '[离线 HTML 源码]('+pathToFileURL(file).href+':1)',
    '[离线 Markdown]('+pathToFileURL(text).href+')',
@@ -2359,10 +2378,63 @@ app.setPath('userData',${JSON.stringify(join(scratch,'profile'))});
   console.log('PASS Windows Python Launcher associations never reach the system open stub');
   const host=await electron.firstWindow(),link=host.getByRole('link',{name:'离线原件',exact:true});
   const pages=()=>host.evaluate(thread=>window.homerBrowserPreview.list(thread),threadId);
-  await link.waitFor();
   await host.waitForFunction(async id=>{const response=await fetch('/api/history/state');return response.ok&&(await response.json()).threadId===id;},threadId);
   const openPreview=host.getByRole('button',{name:'预览',exact:true});
   const home=host.locator('#canvas-panel');
+  if(skillCards){
+   const errors=[];
+   host.on('pageerror',error=>errors.push(error.message));
+   const chip=host.getByRole('link',{name:'$'+skillName,exact:true});
+   await chip.waitFor({timeout:5000});
+   await host.getByText('仅保存短名：$'+skillName,{exact:true}).waitFor({timeout:5000});
+   assert.equal(await host.locator('.message-skill-chip').count(),1);
+   assert.equal(await chip.locator('svg[aria-hidden=true]').count(),1);
+   assert.equal(await chip.getAttribute('data-preview-target'),pathToFileURL(skillFile).href);
+   await chip.scrollIntoViewIfNeeded();
+   const drag=await chip.evaluate(el=>{
+    const range=document.createRange();
+    range.setStart(el.lastChild,0);
+    range.setEnd(el.lastChild,1);
+    const start=range.getBoundingClientRect();
+    const tail=el.nextSibling;
+    range.setStart(tail,tail.length-1);
+    range.setEnd(tail,tail.length);
+    const end=range.getBoundingClientRect();
+    return {from:{x:start.left+1,y:start.top+start.height/2},to:{x:end.right,y:end.top+end.height/2}};
+   });
+   await host.mouse.move(drag.from.x,drag.from.y);
+   await host.mouse.down();
+   await host.mouse.move(drag.to.x,drag.to.y,{steps:12});
+   await host.mouse.up();
+   const selected='$'+skillName+skillSuffix;
+   assert.equal(await host.evaluate(()=>window.getSelection().toString()),selected);
+   assert.equal(await home.isVisible(),false);
+   await host.keyboard.press(process.platform==='darwin'?'Meta+c':'Control+c');
+   await until(async()=>await electron.evaluate(({clipboard})=>clipboard.readText())===selected);
+   await host.screenshot({path:join(evidence,'message-skill-selection.png')});
+   await host.evaluate(()=>window.getSelection().removeAllRanges());
+   await chip.evaluate(el=>{
+    el.click();
+    el.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));
+   });
+   assert.equal(await home.isVisible(),false);
+   await host.screenshot({path:join(evidence,'message-skill-card.png')});
+   await chip.click();
+   await home.getByRole('heading',{name:'合成 Skill 原件'}).waitFor();
+   await host.screenshot({path:join(evidence,'message-skill-preview.png')});
+   await home.getByRole('button',{name:'关闭SKILL.md',exact:true}).click();
+   await home.waitFor({state:'hidden'});
+   await host.waitForFunction(()=>document.activeElement?.matches('.message-skill-chip'));
+   await host.keyboard.press('Enter');
+   await home.getByRole('heading',{name:'合成 Skill 原件'}).waitFor();
+   assert.deepEqual(errors,[]);
+   await electron.close();electron=undefined;
+   assert.deepEqual(await exit,{code:0,signal:null});
+   assert.equal(watchdogFired,false);
+   await writeFile(join(evidence,'message-skill-report.json'),JSON.stringify({exit:{code:0,signal:null},watchdog:watchdogFired}));
+   return;
+  }
+  await link.waitFor();
   const newTab=home.getByRole('button',{name:'新建标签页',exact:true});
   const homeTab=home.getByRole('tab',{name:'打开内容',exact:true});
   const addressButton=home.getByRole('button',{name:/^打开网页/});

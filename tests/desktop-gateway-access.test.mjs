@@ -27,6 +27,7 @@ test('desktop gateway authenticates Preview and privately supplies a fresh key o
   if(m.kind==='init')process.send({kind:'ready',thread:state.threadId,stateInvalidationProtocol:1,webHistoryProtocol:3});
   if(m.kind==='web'){
    let value={...state,credentialPassedToHost};
+   if(['history.state','history.page','favorites.page'].includes(m.method))value.desktopHistory=m.desktopHistory===true;
    if(m.method==='preview.messageFile')value={filename:'预览.md',mime:'text/markdown',data:Buffer.from('# Preview').toString('base64'),sourceLine:'37:5',sha256:'d'.repeat(64)};
    if(m.method==='preview.readPreviewOriginal'){
     const {path,resource}=m.input;
@@ -63,7 +64,16 @@ test('desktop gateway authenticates Preview and privately supplies a fresh key o
    assert.equal((await request()).status,401);
    if(previous){assert.equal(previous===event.desktopAccessToken,false,'desktop credential must change between launches');assert.equal((await request(previous)).status,401);}
    const authenticated=await request(event.desktopAccessToken);assert.equal(authenticated.status,200);assert.equal(authenticated.value.credentialPassedToHost,false);
+   assert.equal(authenticated.value.desktopHistory,true);
    const headers={'X-Homer-Desktop-Access':event.desktopAccessToken};
+   for(const [path,body] of [
+    ['/api/history/page',{readEpoch:'synthetic',request:{}}],
+    ['/api/favorites/page',{threadId:'synthetic-gateway',readEpoch:'synthetic'}],
+   ]){
+    const response=await fetch(event.url+path,{method:'POST',headers:{...headers,Origin:event.url,'Content-Type':'application/json'},body:JSON.stringify(body)});
+    assert.equal(response.status,200);
+    assert.equal((await response.json()).desktopHistory,true);
+   }
    const stream=await fetch(event.url+'/api/history/events',{headers});
    assert.equal(stream.headers.get('X-Homer-Performance-Trace'),'1');
    const reader=stream.body.pipeThrough(new TextDecoderStream()).getReader();let frame='';

@@ -626,6 +626,14 @@ export function homerWebBridge(app: Homer,{draftUpload=true}:{draftUpload?:boole
   const withMedia=(message:DisplayMessage)=>({...message,
     ...(message.attachments?{media:message.attachments.map(ref=>app.media.view(ref))}:{}),
     ...(message.source?.attachments?{source:{...message.source,media:message.source.attachments.map(ref=>app.media.view(ref))}}:{})});
+  const withMessageSkills=(messages:DisplayMessage[],threadId:string,desktop:boolean)=>{
+    if(!desktop)return messages;
+    const visibleUsers=messages.filter(message=>message.role==='user'&&!message.interaction&&message.audience==='user'&&
+      message.revokedAt==null&&message.status!=='cancelled'&&message.text.includes('$'));
+    const references=new Map(app.history.byIds(threadId,visibleUsers.map(message=>message.id),true)
+      .filter(message=>message.skills?.length).map(message=>[message.id,message.skills!]));
+    return messages.map(message=>references.has(message.id)?{...message,skills:references.get(message.id)}:message);
+  };
   const mainMessages=(messages:DisplayMessage[],thread:string)=>{
     const db=app.store.db;
     const projected=withInteractionResponses(db,addReceipts(withFollowupTaskSources(db,withTaskSources(db,messages,thread),thread),thread),thread);
@@ -652,7 +660,7 @@ export function homerWebBridge(app: Homer,{draftUpload=true}:{draftUpload?:boole
     favoriteMessages(threadId,pageReader().favoriteCandidates(threadId,{ids:[...new Set(ids)]}))
       .flatMap(row=>row.message?[[row.messageId,Boolean(row.favorite)]]:[]));
   // Worker events already contain their immutable, explicitly public snapshot.
-  const page=(request:import('./web-history-pages.js').HistoryPageRequest={})=>{
+  const page=(request:import('./web-history-pages.js').HistoryPageRequest={},desktop=false)=>{
     const result=pageReader().read(app.store.meta('mainThread')!,request);
     const artifacts=files(result.messages);
     const requests=[...new Set(result.messages.flatMap(m=>m.requestId?[m.requestId]:[]))];
@@ -667,7 +675,8 @@ export function homerWebBridge(app: Homer,{draftUpload=true}:{draftUpload?:boole
       if(!process&&!user)return [];
       return [{id:item.id,kind:item.kind,state:item.state as 'cancelled'|'expired',...(item.code?{code:item.code}:{}),sourceRequestId:item.authority.sourceRequestId,...(process?{processId:process.id}:{messageId:user!.id})}];
     });
-    return {...result,artifacts,inactiveInteractions,inactiveMore,messages:mainMessages(result.messages,result.threadId).map(withMedia)};
+    const messages=mainMessages(result.messages,result.threadId).map(withMedia);
+    return {...result,artifacts,inactiveInteractions,inactiveMore,messages:withMessageSkills(messages,result.threadId,desktop)};
   };
   const queuePage=(after=0)=>{const page=pageReader().queuePage(after);return {...page,items:page.items.map(item=>({...item,user:{...item.user,...(item.user.attachments?{media:item.user.attachments.map(ref=>app.media.view(ref))}:{})}}))};};
   const interactionPage=(after=0)=>{
@@ -680,13 +689,13 @@ export function homerWebBridge(app: Homer,{draftUpload=true}:{draftUpload?:boole
   return {
     favorites:{
       status:async input=>favoriteStatus(favoriteScope(input),input.ids),
-      page:async input=>{
+      page:async (input,desktop=false)=>{
         const threadId=favoriteScope(input),rows=pageReader().favoriteCandidates(threadId,{after:input.after,before:input.before});
         const candidates=rows.slice(0,40),edge=candidates.at(-1),backwards=input.before!==undefined;
         const cursor=rows.length>40&&edge?{position:edge.position,role:edge.role,messageId:edge.messageId}:null;
         if(backwards)candidates.reverse();
         const visible=favoriteMessages(threadId,candidates),messages=mainMessages(visible.flatMap(row=>row.message?[row.message]:[]),threadId);
-        const byId=new Map(messages.map(message=>[message.id,withMedia(message)]));
+        const byId=new Map(withMessageSkills(messages,threadId,desktop).map(message=>[message.id,withMedia(message)]));
         return {
           items:visible.map(({messageId})=>({messageId,...(byId.has(messageId)?{message:byId.get(messageId)!}:{})})),
           artifacts:files(messages),
@@ -710,13 +719,13 @@ export function homerWebBridge(app: Homer,{draftUpload=true}:{draftUpload?:boole
       },
     },
     history:{
-      page:async input=>{
+      page:async (input,desktop=false)=>{
         epoch(input.readEpoch);
         if(!input.request.taskId){
           const {favoriteOrigin,around}=input.request;
           if(favoriteOrigin&&(!around||!Object.hasOwn(favoriteStatus(app.store.meta('mainThread')!,[around]),around)))
             throw Error('favorite_message_unavailable');
-          return page(input.request);
+          return page(input.request,desktop);
         }
         const db=app.store.db,thread=app.store.meta('mainThread')!;
         const result=readTaskConversation(db,pageReader(),thread,input.readEpoch,input.request,{
@@ -728,7 +737,7 @@ export function homerWebBridge(app: Homer,{draftUpload=true}:{draftUpload?:boole
           ...(message.attachments?{media:message.attachments.map(ref=>app.media.view(ref))}:{}),
           ...(message.source?.attachments?{source:{...message.source,media:message.source.attachments.map(ref=>app.media.view(ref))}}:{})}));
         if(input.request.around&&!messages.some(message=>message.id===input.request.around))throw Error('history_message_not_found');
-        return {...result,messages,artifacts:files(messages)};
+        return {...result,messages:withMessageSkills(messages,thread,desktop),artifacts:files(messages)};
       },
       process:async input=>{
         epoch(input.readEpoch);const thread=app.store.meta('mainThread')!,node=pageReader().process(input.id,thread);
@@ -783,9 +792,9 @@ export function homerWebBridge(app: Homer,{draftUpload=true}:{draftUpload?:boole
           return {...op,committed:!!result,...(result?{result}:{})};
         })}:{})};
       },
-      state:async()=>{
+      state:async (desktop=false)=>{
         const build=():Awaited<ReturnType<NonNullable<WebBridge['history']>['state']>>=>{
-        const recent=page(),threadId=recent.threadId,queue=queuePage();
+        const recent=page({},desktop),threadId=recent.threadId,queue=queuePage();
         const {messages:_messages,queue:_queue,artifacts,inactiveInteractions,...pageInfo}=recent;
         const pending=interactionPage(),interactions=pending.items;
         const elicitationInteractions:WebInteraction[]=app.store.db.prepare(`SELECT w.id,w.runId,t.title FROM worker_interactions w

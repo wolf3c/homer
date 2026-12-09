@@ -23,6 +23,7 @@ test('configured layouts, unopened projects and native metadata stay within the 
     return path;
   };
   const first=await put('workspace','project-a','.agents','skills','review');
+  const plus=await put('workspace','project-a','.agents','skills','check+extra');
   const second=await put('workspace','project-b','arbitrary','review');
   const outside=await put('outside','escaped');
   const privateSkill=await put('workspace','project-b','.codex','private','private-skill');
@@ -46,6 +47,9 @@ test('configured layouts, unopened projects and native metadata stay within the 
   const cold=await picker.list(workspace);
   assert.equal(cold.limited,true);
   assert.deepEqual(cold.items.filter(row=>row.name==='review').map(row=>picker.select(workspace,row.id).path).sort(),[first,second]);
+  const plusSkill=cold.items.find(row=>row.name==='check+extra');
+  assert.ok(plusSkill);
+  assert.equal(picker.select(workspace,plusSkill.id).path,plus);
   assert.ok(cold.items.some(row=>row.name==='skill-creator'));
   assert.ok(!cold.items.some(row=>['escaped','linked','planning'].includes(row.name)));
   const hot=await picker.list(workspace,{cwd:workspace,data:[{cwd:workspace,skills:[

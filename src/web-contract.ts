@@ -110,13 +110,13 @@ export type WebBridge = {
   messageFileInfo?(input:unknown,operation:import('./browser-preview.js').MessageFileOperation):Promise<unknown>;
   favorites?:{
     status(input:WebSendScope&{ids:string[]}):Promise<FavoriteStatus>;
-    page(input:WebSendScope&FavoritePageQuery):Promise<FavoritePage>;
+    page(input:WebSendScope&FavoritePageQuery, desktop?:boolean):Promise<FavoritePage>;
     set(input:WebSendScope&{messageId:string;favorite:boolean}):Promise<{favorite:boolean}>;
   };
   schedules?(input:import('./schedule-display.js').ScheduleReadRequest):Promise<import('./schedule-display.js').ScheduleReadResult>;
   history?:{
-    state():Promise<WebState>;
-    page(input:{readEpoch:string;request:import('./web-history-pages.js').HistoryPageRequest}):Promise<import('./web-history-pages.js').HistoryPage>;
+    state(desktop?:boolean):Promise<WebState>;
+    page(input:{readEpoch:string;request:import('./web-history-pages.js').HistoryPageRequest}, desktop?:boolean):Promise<import('./web-history-pages.js').HistoryPage>;
     process(input:{readEpoch:string;id:string;itemId?:string}):Promise<WebProcessNode>;
     resolve(input:{readEpoch:string;id:string}):Promise<{messageId:string;sourceMessageId?:string}>;
     receipts(input:QueueReceiptsRequest):Promise<QueueReceipts>;

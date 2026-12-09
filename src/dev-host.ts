@@ -167,7 +167,7 @@ process.on("message", (raw: unknown) => {
 });
 const pairedWebCalls=new Map<string,AbortController>();
 async function receive(raw: unknown) {
-  const m = raw as { desktop?:boolean; stopWork?:boolean; kind: string; pairedDeviceId?:string; config: Config; buildHash?:string; terminalDeltas?:boolean;webUploadProtocol?:number;diagnosticSession?:string;thread?: string; id: string; text: string; method: string; input: any };
+  const m = raw as { desktop?:boolean; desktopHistory?:true; stopWork?:boolean; kind: string; pairedDeviceId?:string; config: Config; buildHash?:string; terminalDeltas?:boolean;webUploadProtocol?:number;diagnosticSession?:string;thread?: string; id: string; text: string; method: string; input: any };
   if(m.kind==='web_cancel'){
     pairedWebCalls.get(m.id)?.abort(Error('mobile_device_denied'));
   } else if (m.kind === "written") {
@@ -339,15 +339,16 @@ async function receive(raw: unknown) {
         return;
       }
       const bridge = homerWebBridge(app,{draftUpload:webUploadProtocol});
+      const desktopHistory=desktop&&m.desktopHistory===true&&!paired;
       let value: unknown;
-      if(m.method==='history.state')value=await bridge.history!.state();
+      if(m.method==='history.state')value=await bridge.history!.state(desktopHistory);
       else if(m.method==='main.control')value=await bridge.mainControl!(m.input,paired);
       else if(m.method==='favorites.status')value=await bridge.favorites!.status(m.input);
-      else if(m.method==='favorites.page')value=await bridge.favorites!.page(m.input);
+      else if(m.method==='favorites.page')value=await bridge.favorites!.page(m.input,desktopHistory);
       else if(m.method==='favorites.set')value=await bridge.favorites!.set(m.input);
       else if(m.method==='composer.skills')value=await bridge.composerSkills!(m.input);
       else if(m.method==='schedules.read')value=await bridge.schedules!(m.input);
-      else if(m.method==='history.page')value=await bridge.history!.page(m.input);
+      else if(m.method==='history.page')value=await bridge.history!.page(m.input,desktopHistory);
       else if(m.method==='history.process')value=await bridge.history!.process(m.input);
       else if(m.method==='history.resolve')value=await bridge.history!.resolve(m.input);
       else if(m.method==='history.receipts')value=await bridge.history!.receipts(m.input);

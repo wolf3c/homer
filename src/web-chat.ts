@@ -3,7 +3,7 @@ import {webUpload} from './web-upload.js';
 import {WEB_CHAT_POST,type WebBridge,type WebPairedRequest} from './web-contract.js';
 
 // Shared chat operations. Device access is checked by its transport before entry.
-export function createWebChat(bridge:WebBridge){
+export function createWebChat(bridge:WebBridge,desktop=false){
  let reading=0,uploading=0;
  const boundedRead=async<T,>(read:()=>Promise<T>)=>{if(reading>=4)throw Error('history_read_busy');reading++;try{return await read();}finally{reading--;}};
  const id=(value:unknown)=>typeof value==='string'&&/^[\w:-]{1,100}$/.test(value);
@@ -26,13 +26,13 @@ export function createWebChat(bridge:WebBridge){
      const {after,before}=input;
      const cursor=(value:typeof after)=>value&&Number.isSafeInteger(value.position)&&value.position>=1&&['user','assistant'].includes(value.role)&&id(value.messageId);
      if(before===undefined?(after===undefined||cursor(after)):(after===undefined&&(before===null||cursor(before))))
-       return boundedRead(()=>bridge.favorites!.page(input));
+       return boundedRead(()=>bridge.favorites!.page(input,desktop));
    }
    if(op==='favorites.set'&&id(input.messageId)&&typeof input.favorite==='boolean')return bridge.favorites.set(input);
    throw Error('favorite_request_invalid');
   }
   if(op==='schedules.read'){if(!bridge.schedules)throw Error('schedule_unavailable');return boundedRead(()=>bridge.schedules!(input));}
-  if(op==='history.state'){if(!bridge.history)throw Error('history_protocol_required');return boundedRead(()=>bridge.history!.state());}
+  if(op==='history.state'){if(!bridge.history)throw Error('history_protocol_required');return boundedRead(()=>bridge.history!.state(desktop));}
   if(op==='media.upload'){
    if(!bridge.media?.upload)throw Error('web_upload_unavailable');if(uploading>=2)throw Error('web_upload_busy');
    webUpload(input);uploading++;try{return await bridge.media.upload(input);}finally{uploading--;}
@@ -112,7 +112,7 @@ export function createWebChat(bridge:WebBridge){
     if(path==='/api/history/page'){
       const r=input.request;
       if(typeof input.readEpoch!=='string'||input.readEpoch.length>100||!r||typeof r!=='object'||Array.isArray(r)||Object.keys(r).some(key=>!['limit','before','after','around','taskId','range','favoriteOrigin'].includes(key))||r.favoriteOrigin!==undefined&&(r.favoriteOrigin!==true||!r.around||r.taskId!==undefined)||r.taskId!==undefined&&!id(r.taskId)||r.range!==undefined&&(!r.taskId||typeof r.range!=='string'||r.range.length>600)||['before','after','around'].some(key=>r[key]!==undefined&&(typeof r[key]!=='string'||r[key].length>600)))throw Error('history_request_invalid');
-      return (await boundedRead(()=>bridge.history!.page(input)));
+      return (await boundedRead(()=>bridge.history!.page(input,desktop)));
     }
     if(path==='/api/history/process'||path==='/api/history/resolve'){
       if(typeof input.readEpoch!=='string'||input.readEpoch.length>100||typeof input.id!=='string'||!/^[\w:-]{1,100}$/.test(input.id))throw Error('history_request_invalid');

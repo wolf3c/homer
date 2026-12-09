@@ -66,6 +66,15 @@
 }
 .composer-skill-chip small { color: var(--muted); font-size: .82em }
 .composer-skill-chip svg { flex-shrink: 0 }
+.markdown a.message-skill-chip {
+  display: inline;
+  color: inherit;
+  cursor: pointer;
+  text-decoration: none;
+  user-select: text;
+}
+.message-skill-chip svg { vertical-align: -.14em; margin-inline-end: 4px }
+.markdown a.message-skill-chip:hover { background: var(--strong-line) }
 @media (pointer: coarse) {
   .composer-skill-heading span + span { display: none }
 }

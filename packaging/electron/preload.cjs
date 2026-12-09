@@ -2,10 +2,10 @@ const {contextBridge,ipcRenderer,webUtils}=require('electron');
 
 if(process.isMainFrame===true){
  let activatedTarget;
- document.addEventListener('click',event=>{
-  if(!event.isTrusted||event.button!==0||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;
+ function recordPreviewTarget(event,selector){
+  if(!event.isTrusted||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;
   activatedTarget=undefined;
-  const trigger=event.target instanceof Element?event.target.closest('[data-preview-target]'):null;
+  const trigger=event.target instanceof Element?event.target.closest(selector):null;
   if(!trigger)return;
   const messageId=trigger.dataset.previewMessage??trigger.closest('[data-conversation-message]')?.dataset.conversationMessage;
   const raw=trigger.dataset.previewTarget;
@@ -13,6 +13,12 @@ if(process.isMainFrame===true){
   const target={messageId,destination};
   activatedTarget=target;
   setTimeout(()=>{if(activatedTarget===target)activatedTarget=undefined;},5000);
+ }
+ document.addEventListener('click',event=>{
+  if(event.button===0)recordPreviewTarget(event,'[data-preview-target]');
+ },true);
+ document.addEventListener('keydown',event=>{
+  if(event.key==='Enter'&&!event.repeat)recordPreviewTarget(event,'[data-message-skill][data-preview-target]');
  },true);
  function userTarget(source,target){
   return navigator.userActivation.isActive&&!!activatedTarget&&

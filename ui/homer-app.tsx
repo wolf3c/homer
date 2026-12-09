@@ -20,7 +20,7 @@ import {AnnotationCommentForm,AnnotationReadPopover} from './annotation-comment-
 import {createAnnotationDraft,useAnnotationDraft,annotationValidationReferences,withoutDraftImage,type AnnotationDraft,type AnnotationDraftState} from './annotation-draft';
 import {previewIntentTooLong} from '../src/user-intent';
 import {Group,Panel,Separator} from 'react-resizable-panels';
-import {Bookmark,Clock3,CornerDownRight,ListTodoIcon,LoaderCircle,MessageCirclePlus,PanelRightIcon,Play,Square} from 'lucide-react';
+import {BookOpen,Bookmark,Clock3,CornerDownRight,ListTodoIcon,LoaderCircle,MessageCirclePlus,PanelRightIcon,Play,Square} from 'lucide-react';
 import {isDraftImageReference,parseResourceReference,parseResourceReferences,referenceKey,referencesOf,webScreenshotIds,type DraftImageReference,type PreviewImageAnnotation,type ResourceReference,type WindowAXNode} from '../src/preview-reference';
 import {PreviewActionsContext,ResourceReferenceBlock,AnnotationCard,AnnotationChips,imageNotes,type PreviewComposer,type PreviewRequest,type SavePreviewReference} from './preview-reference';
 import {TaskStatusPopover} from './task-status';
@@ -55,7 +55,7 @@ import {
   ThreadPrimitive, useAui, useAuiState, useExternalStoreRuntime, type AppendMessage,
   type ThreadComposerRuntime, type ThreadMessageLike,
 } from "@assistant-ui/react";
-import { MarkdownTextPrimitive } from "@assistant-ui/react-markdown";
+import { MarkdownTextPrimitive, type MarkdownTextPrimitiveProps } from "@assistant-ui/react-markdown";
 import {defaultUrlTransform,type Components,type UrlTransform} from 'react-markdown';
 import {decodeMessageLink,isMessageFileLink,messageAttachmentDestination,messageFileDestinations,messageFileLineSuffix} from '../src/message-links';
 import remarkGfm from "remark-gfm";
@@ -82,6 +82,7 @@ import {isVisibleConversationMessage} from './chat-date';
 import {MessageTimestamps,MessageDaySeparator,MessageTimestamp} from './message-timestamps';
 import { Highlight } from "./markdown-code";
 import {CodeHeader} from './vendor/assistant-ui/code-header';
+import {remarkMessageSkills} from './message-skill-links';
 import { CONVERSATION_VIEW,type QueueReceipts,type WebState,type WebInteraction,type WebArtifact } from "../src/web-contract";
 import { QuestionFlow } from './vendor/assistant-ui/question-flow';
 import { McpElicitationCard } from './mcp-elicitation';
@@ -180,10 +181,29 @@ function rejectedFileSource(error:string){return ['preview_source_mismatch','art
 const MessageMarkdownLink:NonNullable<Components['a']>=({children,href,node})=>{
   const browser=useContext(BrowserPreviewContext);
   const destination=node?.properties.homerFileDestination;
-  if(typeof destination==='string')return <a href="#" data-preview-target={destination} onClick={event=>{
+  const skill=node?.properties.dataMessageSkill===true;
+  if(typeof destination==='string')return <a href={skill?undefined:'#'} data-preview-target={destination}
+    className={skill?'composer-skill-chip message-skill-chip':undefined}
+    data-message-skill={skill||undefined} role={skill?'link':undefined} tabIndex={skill?0:undefined}
+    draggable={skill?false:undefined}
+    onPointerDown={skill?event=>{
+      if(event.pointerType!=='mouse'||event.button!==0)return;
+      const link=event.currentTarget;
+      // Let Chromium start a text selection before restoring the Tab stop.
+      link.removeAttribute('tabindex');
+      requestAnimationFrame(()=>{link.tabIndex=0;});
+    }:undefined}
+    onKeyDown={skill?event=>{
+      if(event.key!=='Enter'||event.repeat||!event.isTrusted||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;
+      event.preventDefault();
+      browser.openLink(destination,event.currentTarget);
+    }:undefined}
+    title={skill?'预览 Skill 文件':undefined} onClick={event=>{
     event.preventDefault();
+    const selection=skill?window.getSelection():null;
+    if(selection&&!selection.isCollapsed&&selection.containsNode(event.currentTarget,true))return;
     if(event.isTrusted&&!event.metaKey&&!event.ctrlKey&&!event.shiftKey&&!event.altKey)browser.openLink(destination,event.currentTarget);
-  }}>{children}</a>;
+  }}>{skill&&<BookOpen size={13} aria-hidden/>}{children}</a>;
   return <a href={href} data-preview-target={href&&/^https?:/i.test(href)?href:undefined} target="_blank" rel="noreferrer noopener" onClick={event=>{if(event.isTrusted&&href&&!event.metaKey&&!event.ctrlKey&&!event.shiftKey&&!event.altKey&&browser.openLink(href,event.currentTarget))event.preventDefault();}}>{children}</a>;
 };
 const MessageMarkdownImage:NonNullable<Components['img']>=({src,alt,node})=>{
@@ -208,7 +228,13 @@ const MessageMarkdownImage:NonNullable<Components['img']>=({src,alt,node})=>{
   return <span role="status">{alt?alt+' · ':''}{mobileView?'图片无法在手机上显示，请在电脑端查看':'图片不可用'}</span>;
 };
 function Markdown() {
-  return <MarkdownTextPrimitive className="markdown" remarkPlugins={[remarkGfm,remarkMath,remarkPreviewMath]} rehypePlugins={[rehypeKatex]} urlTransform={messageUrlTransform} components={{img:MessageMarkdownImage,CodeHeader,SyntaxHighlighter:Highlight,a:MessageMarkdownLink}} />;
+  const isAssistant=useAuiState(state=>state.message.role==='assistant');
+  const original=useAuiState(state=>state.message.metadata.custom.original) as WebState['messages'][number]|undefined;
+  const skills=!isAssistant&&!mobileView&&window.homerBrowserPreview?.file?original?.skills:undefined;
+  const remarkPlugins=useMemo<MarkdownTextPrimitiveProps['remarkPlugins']>(()=>skills?.length
+    ?[remarkGfm,remarkMath,remarkPreviewMath,[remarkMessageSkills,skills]]
+    :[remarkGfm,remarkMath,remarkPreviewMath],[skills]);
+  return <MarkdownTextPrimitive className="markdown" remarkPlugins={remarkPlugins} rehypePlugins={[rehypeKatex]} urlTransform={messageUrlTransform} components={{img:MessageMarkdownImage,CodeHeader,SyntaxHighlighter:Highlight,a:MessageMarkdownLink}} />;
 }
 function ResourceDownload({path,filename,mimeType,size,downloadInPreview}:{path:string;filename:string;mimeType:string;size?:number;downloadInPreview?:boolean}){
  const [error,setError]=useState(''),[busy,setBusy]=useState(false);

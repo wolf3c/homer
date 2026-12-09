@@ -39,7 +39,7 @@ export async function createWebServer({ bridge, port = 4780, uiDirectory, logoPa
 }) {
   if(desktopAccessToken!==undefined&&(typeof desktopAccessToken!=='string'||!/^[a-f0-9]{64}$/.test(desktopAccessToken)))throw Error('desktop_access_invalid');
   const desktopAccess=desktopAccessToken===undefined?undefined:Buffer.from(desktopAccessToken,'hex');
-  const chat=createWebChat(bridge);
+  const chat=createWebChat(bridge,!!desktopAccess);
   const historyClients=new Set<ServerResponse>();
   let url = "", sequence = 0, uploading=0;
   const clock=()=>Number(process.hrtime.bigint())/1e6;
@@ -56,7 +56,7 @@ export async function createWebServer({ bridge, port = 4780, uiDirectory, logoPa
     diagnostics?.record('sse_state',{sequence:id,refreshId:diagnostics.traceId(state),clients:recipients,blocked,
       bytes:event.length,serializeStartedMs,serializedMs,writtenMs:clock()});
   }
-  const historyPublication=new StatePublication(async()=>{if(!bridge.history)throw Error('history_protocol_required');return bridge.history.state();},
+  const historyPublication=new StatePublication(async()=>{if(!bridge.history)throw Error('history_protocol_required');return bridge.history.state(!!desktopAccess);},
     state=>publishState(state,historyClients),()=>{
       for(const client of historyClients)client.write('event: unavailable\ndata: {}\n\n');
       diagnostics?.record('sse_unavailable',{clients:historyClients.size,monotonicMs:clock()});
