@@ -287,14 +287,14 @@ try{
     const middle=emptyWorker('boundary');
     const tail=taskReply('boundary-tail','继续核对。','one');
     const grouped=()=>document.querySelector('#message-boundary-tail')?.parentElement.hasAttribute('data-continues-task');
-    fixture.reset({messages:[lead,middle,tail]});
+    fixture.reset({messages:[lead,{...middle,taskSourceUnresolved:true},tail]});
     await page.command('Page.reload');
     await wait(grouped);
+    await check('legacy source diagnostics leave an empty anchor and preserve grouping',()=>document.querySelector('#message-boundary').parentElement.getBoundingClientRect().height===0);
     const artifact={id:'artifact',messageId:middle.id,assetId:'synthetic',revision:1,title:'合成成果.md',sha256:'synthetic'};
     for(const [label,record,extras,selector] of [
      ['body',{...middle,text:'新出现的正文'},{},'.markdown'],
      ['start failure',{...middle,process:{...middle.process,items:[{kind:'workerEvent',id:'failed',revision:1,seq:1,event:{eventKind:'start_failed',title:'启动失败',body:'合成说明'}}]}},{},'.process-record-note'],
-     ['unresolved task',{...middle,taskSourceUnresolved:true},{},'.process-record-note'],
      ['interaction note',middle,{inactiveInteractions:[{id:'expired',kind:'question',state:'expired',sourceRequestId:'request-boundary',processId:middle.process.id}]},'.message-state'],
      ['original request',{...middle,source:message('original-request','user','原请求')},{},'summary'],
      ['artifact',middle,{artifacts:[artifact]},'.file-list-open'],

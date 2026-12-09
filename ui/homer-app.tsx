@@ -444,7 +444,7 @@ const TaskPreviewNavigationContext=createContext<((id:string,trigger:HTMLElement
 const TaskReceiptNavigationContext=createContext<((id:string,trigger:HTMLElement)=>void)|undefined>(undefined);
 const ProcessMessagesContext=createContext<ReadonlyMap<string,WebState['messages'][number]>>(new Map());
 function singleReplyTask(message:WebState['messages'][number],hasBody:boolean){
-  if(message.role!=='assistant'||!hasBody||message.taskSourceUnresolved||message.source||
+  if(message.role!=='assistant'||!hasBody||message.source||
      message.process?.sourceKind==='scheduled'||!['running','completed'].includes(message.status))return;
   if(message.associatedTasks?.length===1)return message.associatedTasks[0];
 }
@@ -470,7 +470,7 @@ function emptyWorkerProcess({message,hasBody}:ReplyPosition,notes:WebState['inac
   return message.role==='assistant'&&message.audience==='internal'&&message.status==='completed'&&
     process?.sourceKind==='worker'&&process.threadId===message.threadId&&process.messageId===message.id&&
     confirmedTerminal(process)&&process.status==='completed'&&
-    !hasAssistantBubble(message,hasBody,hasFiles)&&!message.receipts?.length&&!message.taskSourceUnresolved&&
+    !hasAssistantBubble(message,hasBody,hasFiles)&&!message.receipts?.length&&
     !process.items.some(processStartFailure)&&!notes?.length&&!message.interaction&&
     !hasRuntimeMessageActions(message)&&!visibleMessageSources(message.sources).length;
 }
@@ -531,7 +531,7 @@ function AssistantMessage() {
       ?<button type="button" className="schedule-source" title={scheduleTitle} aria-haspopup="dialog" onClick={event=>openSchedule(scheduleId,event.currentTarget)}><Clock3 size={15} aria-hidden/><span>{scheduleTitle}</span></button>
       :<span className="schedule-source" title={scheduleTitle}><Clock3 size={15} aria-hidden/><span>{scheduleTitle}</span></span>}</p>:!!metadata.sourceLabel&&!internal&&<p className="message-source-label">{metadata.sourceMessageId?<a href={'#message-'+String(metadata.sourceMessageId)}>{String(metadata.sourceLabel)}</a>:String(metadata.sourceLabel)}</p>}
     {internal&&taskTitle}
-    <ProcessMessageContent taskSourceUnresolved={original?.taskSourceUnresolved} node={process}>
+    <ProcessMessageContent node={process}>
     {hasBubble&&!internal&&taskTitle}
     {(hasBubble||receiptRows)&&<MessageDetails runtime message={original} afterBubble={receiptRows}>{bubble}</MessageDetails>}
     {!!original&&!process&&status?.type === "running" && !content.some(part => part.type === "text" && part.text) && <p className="thinking" role="status">处理阶段待确认</p>}

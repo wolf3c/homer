@@ -183,7 +183,9 @@ function withFollowupTaskSources(db:DatabaseSync,messages:DisplayMessage[],threa
 
 // Read-only page enrichment. Inputs are the already-authorized persisted page,
 // never arbitrary caller IDs or an inbox listing. No inspect/ACK/file grants.
-export function withTaskSources(db:DatabaseSync,messages:readonly DisplayMessage[],threadId:string,includeCoveredSources=false):DisplayMessage[]{
+export type TaskSourceDiagnostic=(kind:'message'|'notice'|'activity',sourceId:string,reason:
+ 'task_version_unverified'|'run_mismatch'|'notice_unverified'|'compaction_unverified'|'operation_unverified')=>void;
+export function withTaskSources(db:DatabaseSync,messages:readonly DisplayMessage[],threadId:string,includeCoveredSources=false,report?:TaskSourceDiagnostic):DisplayMessage[]{
  const batch=(sql:string,keys:readonly string[])=>{
   const out:Record<string,any>[]=[];
   for(let at=0;at<keys.length;at+=200){const part=keys.slice(at,at+200);out.push(...db.prepare(sql.replace('$keys',part.map(()=>'?').join(','))).all(...part));}
@@ -223,12 +225,21 @@ export function withTaskSources(db:DatabaseSync,messages:readonly DisplayMessage
           AND io.operationId='interaction:'||json_extract(i.payloadJson,'$.interactionId'))
    END`;
  const sourceIds=[...new Set(eligible.flatMap(m=>m.process?.threadId===threadId&&m.process.sourceKind==='worker'&&m.process.turnIds.length?m.process.sourceMessageIds:[]))];
+ const compaction="(m.kind='worker_compaction_notice' OR o.kind='worker_compaction_notice')";
  const notices=new Map(batch(`SELECT m.id,m.taskId,m.taskVersion,m.senderAgentId,m.senderRunId,m.senderEpoch,m.kind,o.actorAgentId,o.kind AS operationKind,o.state AS operationState,o.scopeId,
    coalesce(ar.offeredTurnId,ar.processedBy) AS receivedTurnId,ar.state AS receiptState,
-   CASE WHEN o.kind='worker_return' THEN json_extract(o.responseJson,'$.messageId')=m.id
+   CASE WHEN ${compaction} AND json_valid(m.payloadJson) AND json_valid(o.responseJson) THEN
+     CASE WHEN json_extract(o.responseJson,'$.messageId')=m.id
+       AND json_extract(m.payloadJson,'$.runId')=m.senderRunId
+       AND json_type(m.payloadJson,'$.epoch')='integer' AND json_extract(m.payloadJson,'$.epoch')=m.senderEpoch AND m.senderEpoch>=0
+       AND json_type(m.payloadJson,'$.threadId')='text' AND json_extract(m.payloadJson,'$.threadId')<>''
+       AND json_type(m.payloadJson,'$.turnId')='text' AND json_extract(m.payloadJson,'$.turnId')<>''
+       AND o.operationId='worker-compaction:'||m.senderRunId||':'||m.senderEpoch||':'||json_extract(m.payloadJson,'$.turnId')
+     THEN json_extract(m.payloadJson,'$.workerId') END END AS compactionWorkerId,
+   CASE WHEN NOT ${compaction} AND o.kind='worker_return' THEN json_extract(o.responseJson,'$.messageId')=m.id
      AND json_extract(m.payloadJson,'$.runId')=m.senderRunId AND json_extract(m.payloadJson,'$.epoch')=m.senderEpoch END AS replyMatches,
-   CASE WHEN o.kind='archive_work' THEN json_extract(o.detailsJson,'$.threadId') END AS archiveThread,
-   CASE WHEN o.kind='archive_work' THEN
+   CASE WHEN NOT ${compaction} AND o.kind='archive_work' THEN json_extract(o.detailsJson,'$.threadId') END AS archiveThread,
+   CASE WHEN NOT ${compaction} AND o.kind='archive_work' THEN
      json_extract(o.responseJson,'$.operationKey')=o.id AND json_extract(o.responseJson,'$.taskId')=m.taskId
      AND json_extract(o.responseJson,'$.state')='archived' AND json_extract(m.payloadJson,'$.historyState')='archived'
      AND json_extract(o.responseJson,'$.version')=m.taskVersion
@@ -283,7 +294,7 @@ export function withTaskSources(db:DatabaseSync,messages:readonly DisplayMessage
    FROM operations o WHERE o.id IN ($keys)`,[...new Set([...actions.map(({target})=>target.operationKey),
     ...titleSnapshots.map(event=>event.operationKey)].filter((key):key is string=>!!key))]).map(o=>[o.id,o]));
  const runIds=[...new Set([...notices.values()].flatMap(n=>typeof n.senderRunId==='string'?[n.senderRunId]:[]).concat([...actions.map(({target})=>target.runId),...titleSnapshots.map(event=>event.runId)].filter((id):id is string=>!!id)))];
- const runs=new Map(batch('SELECT id,taskId,version,epoch FROM runs WHERE id IN ($keys)',runIds).map(r=>[r.id,r]));
+ const runs=new Map(batch('SELECT id,taskId,version,epoch,workerId FROM runs WHERE id IN ($keys)',runIds).map(r=>[r.id,r]));
  const targets=[...notices.values()].map(n=>[n.taskId,n.taskVersion]).concat(actions.map(({target})=>[target.taskId,target.version]),formal.map(m=>[m.taskId,m.taskVersion]),titleSnapshots.map(event=>[event.taskId,event.version]));
  const keys=[...new Set(targets.filter(([id,version])=>typeof id==='string'&&Number.isSafeInteger(version)).map(pair=>JSON.stringify(pair)))];
  const versions=new Map<string,Record<string,any>>();
@@ -303,11 +314,13 @@ export function withTaskSources(db:DatabaseSync,messages:readonly DisplayMessage
  const confirmedOpen=(operation:Record<string,any>,node:Node,{taskId,version,runId}:TaskMessageSource['target'])=>
   !!runId&&operation.kind==='worker_open'&&operationIn(operation,node)&&operation.scopeId===taskId&&
   operation.responseTaskId===taskId&&operation.responseVersion===version&&operation.responseRunId===runId;
- const out=new Map<string,TaskMessageSource[]>(),unresolved=new Set<string>(),seen=new Set<string>();
+ const out=new Map<string,TaskMessageSource[]>(),seen=new Set<string>();
  const push=(id:string,source:TaskMessageSource)=>{
-  const v=versions.get(JSON.stringify([source.target.taskId,source.target.version]));if(!v){unresolved.add(id);return;}
+  const kind=source.origin.kind==='activity'?'activity':source.origin.processId&&source.origin.messageId!==id?'notice':'message';
+  const sourceId=source.origin.kind==='activity'?source.target.operationKey??source.key:source.origin.messageId;
+  const v=versions.get(JSON.stringify([source.target.taskId,source.target.version]));if(!v){report?.(kind,sourceId,'task_version_unverified');return;}
   const run=source.target.runId?runs.get(source.target.runId):undefined;
-  if(source.target.runId&&(!run||run.taskId!==source.target.taskId||run.version!==source.target.version)){unresolved.add(id);return;}
+  if(source.target.runId&&(!run||run.taskId!==source.target.taskId||run.version!==source.target.version)){report?.(kind,sourceId,'run_mismatch');return;}
   if(seen.has(source.key))return;seen.add(source.key);
   const list=out.get(id)??[];list.push({...source,title:publicActivityName(v.title)??'',...(v.sourceMessageId?{originalRequestMessageId:v.sourceMessageId}:{})});out.set(id,list);
  };
@@ -320,11 +333,18 @@ export function withTaskSources(db:DatabaseSync,messages:readonly DisplayMessage
   const events=node?.items.flatMap(i=>i.kind==='workerEvent'&&i.event?[i.event]:[])??[];
   const eventMessages=new Set(events.map(e=>e.sourceMessageId)),eventOperations=new Set(events.map(e=>e.operationKey));
   if(node?.sourceKind==='worker'&&node.turnIds.length)for(const id of node.sourceMessageIds){
-   if(eventMessages.has(id)&&!includeCoveredSources)continue;
    const notice=notices.get(id),run=notice?.senderRunId?runs.get(notice.senderRunId):undefined;
+   const trusted=notice&&notice.senderAgentId==='host'&&notice.operationState==='confirmed'&&notice.scopeId===notice.taskId;
+   const runMatches=notice&&run&&run.taskId===notice.taskId&&run.version===notice.taskVersion&&notice.senderEpoch!=null&&notice.senderEpoch<=run.epoch;
+   if(notice?.kind==='worker_compaction_notice'||notice?.operationKind==='worker_compaction_notice'){
+    const verified=trusted&&notice.kind==='worker_compaction_notice'&&notice.operationKind==='worker_compaction_notice'&&notice.actorAgentId==='host'&&
+      runMatches&&notice.compactionWorkerId===run.workerId&&receivedIn(notice,node)&&versions.has(JSON.stringify([notice.taskId,notice.taskVersion]));
+    if(!verified)report?.('notice',id,'compaction_unverified');
+    continue;
+   }
+   if(eventMessages.has(id)&&!includeCoveredSources)continue;
    if(notice?.kind==='archive_request'&&notice.senderAgentId==='host')continue;
-   if(!notice||notice.senderAgentId!=='host'||notice.operationState!=='confirmed'||notice.scopeId!==notice.taskId){unresolved.add(message.id);continue;}
-   const runMatches=run&&run.taskId===notice.taskId&&run.version===notice.taskVersion&&notice.senderEpoch!=null&&notice.senderEpoch<=run.epoch;
+   if(!trusted){report?.('notice',id,'notice_unverified');continue;}
    const received=typeof notice.receivedTurnId==='string'&&node.turnIds.includes(notice.receivedTurnId);
    if(includeCoveredSources&&!received)continue;
    const interaction=interactions.get(id);
@@ -335,22 +355,23 @@ export function withTaskSources(db:DatabaseSync,messages:readonly DisplayMessage
      : notice.actorAgentId==='host'&&(notice.kind==='worker_reply'
        ? ['worker_return','notify'].includes(notice.operationKind)&&runMatches
        : notice.operationKind==='notify'&&notice.kind!=='task_archived'&&(notice.kind!=='interaction_required'||notice.senderRunId==null));
-   if(!verified){unresolved.add(message.id);continue;}
+   if(!verified){report?.('notice',id,'notice_unverified');continue;}
    const previewVerified=notice.kind==='worker_reply'?confirmedReply(notice,node):receivedIn(notice,node);
    push(message.id,{key:JSON.stringify([threadId,node.id,id]),target:{taskId:notice.taskId,version:notice.taskVersion,...(run?{runId:run.id}:{})},title:'',icon:notice.kind==='worker_reply'?'MessagesSquare':'Inbox',origin:{kind:'message',processId:node.id,messageId:id},phaseLabel:notice.kind==='worker_reply'?'收到 Worker 回复':notice.kind==='task_archived'?'事项已归档':'Homer 协作事项',owner:'main',...(previewVerified?{previewVerified:true}:{})});
   }
   if(!node)continue;
   for(const {item,activity,target} of taskActions(node)){
    const operation=operations.get(target.operationKey);
+   const sourceId=target.operationKey??JSON.stringify([node.id,item.id]);
    if(eventOperations.has(target.operationKey??null)&&!includeCoveredSources)continue;
-   if(!operation||includeCoveredSources&&operation.state!=='confirmed'||operation.actorAgentId!==main||!(operation.scopeId===target.taskId||['task_create','worker_open'].includes(operation.kind)&&operation.responseTaskId===target.taskId)){unresolved.add(message.id);continue;}
+   if(!operation||includeCoveredSources&&operation.state!=='confirmed'||operation.actorAgentId!==main||!(operation.scopeId===target.taskId||['task_create','worker_open'].includes(operation.kind)&&operation.responseTaskId===target.taskId)){report?.('activity',sourceId,'operation_unverified');continue;}
    const verified=operation.kind==='task_control'
     ? activity.action==='update_task'&&activity.outcome==='update_confirmed'&&item.status==='completed'&&operation.state==='confirmed'
       &&operation.responseTaskId===target.taskId&&operation.responseVersion===target.version&&!target.runId
       &&operation.threadId===threadId&&typeof operation.turnId==='string'&&node.turnIds.includes(operation.turnId)
       &&(!item.turnId||item.turnId===operation.turnId)&&node.sourceMessageIds.includes(operation.inputMessageId)&&operation.updateMatches
     : ({create_task:['task_create','worker_open'],update_task:['task_update'],stop_task:['worker_stop']} as Record<string,string[]>)[activity.action]?.includes(operation.kind);
-   if(!verified){unresolved.add(message.id);continue;}
+   if(!verified){report?.('activity',sourceId,'operation_unverified');continue;}
    const previewVerified=operation.kind==='worker_open'?confirmedOpen(operation,node,target)
     : operationIn(operation,node)&&(!item.turnId||item.turnId===operation.turnId)&&operation.responseTaskId===target.taskId&&
       (operation.kind==='worker_stop'||operation.responseVersion===target.version);
@@ -375,8 +396,7 @@ export function withTaskSources(db:DatabaseSync,messages:readonly DisplayMessage
    return [[id,{taskId,version,runId}]] as const;
   });
   return {...message,...(out.has(message.id)?{taskSources:out.get(message.id)}:{}),
-   ...(eventTargets?.length?{taskEventTargets:Object.fromEntries(eventTargets)}:{}),
-   ...(unresolved.has(message.id)?{taskSourceUnresolved:true as const}:{})};
+   ...(eventTargets?.length?{taskEventTargets:Object.fromEntries(eventTargets)}:{})};
  });
 }
 import {withMessageReceipts} from './message-receipts.js';
@@ -595,7 +615,7 @@ export function withInteractionResponses(db:DatabaseSync,messages:readonly Displ
  return messages.filter(m=>!hidden.has(m.id)).map(m=>cards.has(m.id)?{...m,interaction:cards.get(m.id)}:m);
 }
 
-export function homerWebBridge(app: Homer,{draftUpload=true}:{draftUpload?:boolean}={}): WebBridge {
+export function homerWebBridge(app: Homer,{draftUpload=true,reportTaskSource}:{draftUpload?:boolean;reportTaskSource?:TaskSourceDiagnostic}={}): WebBridge {
   app.registerWebSurface(draftUpload);
   const files=(messages:readonly import('./web-history.js').ConversationMessage[]):WebArtifact[]=>messages.flatMap(message=>{
     if(message.role!=='assistant'||message.audience!=='user'||message.revokedAt!=null||message.status!=='completed')return [];
@@ -636,7 +656,7 @@ export function homerWebBridge(app: Homer,{draftUpload=true}:{draftUpload?:boole
   };
   const mainMessages=(messages:DisplayMessage[],thread:string)=>{
     const db=app.store.db;
-    const projected=withInteractionResponses(db,addReceipts(withFollowupTaskSources(db,withTaskSources(db,messages,thread),thread),thread),thread);
+    const projected=withInteractionResponses(db,addReceipts(withFollowupTaskSources(db,withTaskSources(db,messages,thread,false,reportTaskSource),thread),thread),thread);
     return withAssociatedTasks(db,projected,thread);
   };
   const favoriteScope=({threadId,readEpoch}:WebSendScope)=>{
@@ -730,7 +750,7 @@ export function homerWebBridge(app: Homer,{draftUpload=true}:{draftUpload?:boole
         const db=app.store.db,thread=app.store.meta('mainThread')!;
         const result=readTaskConversation(db,pageReader(),thread,input.readEpoch,input.request,{
           responses:requests=>verifiedInteractionResponses(db,requests,thread).filter(row=>!['pending_user','pending_main'].includes(row.state)),
-          related:messages=>addReceipts(withTaskSources(db,messages,thread,true),thread,input.request.taskId),
+          related:messages=>addReceipts(withTaskSources(db,messages,thread,true,reportTaskSource),thread,input.request.taskId),
           message:id=>app.history.message(id),
         });
         const messages=withInteractionResponses(app.store.db,result.messages,result.threadId).map(message=>({...message,

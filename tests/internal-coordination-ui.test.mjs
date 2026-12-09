@@ -22,11 +22,11 @@ test('routine coordination stays out of main chat while startup failure keeps it
   assert.equal(d.all().filter(n=>n.tagName==='BUTTON').length,0);
  }
 }));
-test('an unresolved source warning and answer remain without a separate task source card',async()=>withDom(async d=>{
+test('a legacy unresolved source flag adds no notice or task source card',async()=>withDom(async d=>{
  const sources=['验收已接受','交付已准备'].map((phaseLabel,i)=>({key:'source-'+i,target:{taskId:'task',version:1},title:'合成任务',icon:'Check',origin:{kind:'activity',processId:'internal',itemId:'tool-'+i},phaseLabel,owner:'main'}));
  await d.render(h(ProcessMessageContent,{node:{...node,items:[]},taskSources:sources,taskSourceUnresolved:true,renderText:t=>t},h('p',null,'唯一结论正文')));
  assert.doesNotMatch(visibleText(d.container),/验收已接受|交付已准备/);
- assert.match(visibleText(d.container),/部分任务来源尚未核实/);assert.match(visibleText(d.container),/唯一结论正文/);
+ assert.doesNotMatch(visibleText(d.container),/部分任务来源尚未核实/);assert.match(visibleText(d.container),/唯一结论正文/);
  assert.equal(d.all().filter(n=>n.tagName==='BUTTON').length,0);
 }));
 

@@ -105,7 +105,7 @@ test('scheduled processing has its own source label, preserves host text and nev
   assert.equal(message.sourceLabel,'定时消息');assert.equal(message.text,'定时输入的原处理记录');assert.equal(message.requestId,null);assert.equal(message.source,undefined);
   assert.equal(message.process?.sourceKind,'scheduled');assert.equal(message.status,'interrupted');assert.equal(f.state().messages.filter(m=>m.role==='user').length,0);
   const enriched=withTaskSources(f.store.db,[message],'synthetic')[0]!;
-  assert.equal(enriched.taskSources,undefined);assert.equal(enriched.taskSourceUnresolved,undefined);
+  assert.equal(enriched.taskSources,undefined);assert.equal(Object.hasOwn(enriched,'taskSourceUnresolved'),false);
   const node=message.process!,native={id:'scheduled-turn:native-final',text:'非公开内部最终答复'};
   message=projectConversation([{...message,text:''}],[{...node,final:native,items:[{...native,kind:'commentary',phase:'final_answer',seq:1,revision:1,completed:true}]}],[]).messages[0]!;
   assert.equal(message.text,'');assert.equal(message.finalAnswers,undefined);assert.equal(message.process?.final,undefined);

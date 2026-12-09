@@ -157,7 +157,7 @@ test('Homer can report a blocker without exposing the internal archive request',
   const history=await bridge.history!.page({readEpoch:f.app.webReadEpoch,request:{limit:20}});
   const reply=history.messages.find(message=>message.text===explanation);
   assert.ok(reply);
-  assert.equal(reply.taskSourceUnresolved,undefined);
+  assert.equal(Object.hasOwn(reply,'taskSourceUnresolved'),false);
   assert.doesNotMatch(JSON.stringify(history),/请使用 \$homer-archive-task/);
  }finally{await f.close();}
 });

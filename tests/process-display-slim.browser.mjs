@@ -29,6 +29,8 @@ const silent={...message,id:'silent',finalAnswers:undefined,createdAt:1699900000
  {id:'legacy',kind:'worker',seq:2,revision:1,label:'旧后台工作记录'},
 ]}};
 const older={...silent,id:'older',status:'completed',createdAt:1699800000000,process:{...silent.process,id:'older',messageId:'older',state:'worked',status:'completed'}};
+const silentDiagnostics=['legacy-diagnostic-one','legacy-diagnostic-two'].map(id=>({...older,id,audience:'internal',taskSourceUnresolved:true,
+ process:{...older.process,id,messageId:id,sourceKind:'worker',endEventId:'turn:turn:terminal:completed',items:[]}}));
 const failed={...message,id:'failed',finalAnswers:undefined,status:'completed',taskSources:[],taskSourceUnresolved:true,process:{...processNode,id:'failed',messageId:'failed',state:'worked',status:'completed',items:[
  {id:'failure',kind:'workerEvent',seq:1,revision:1,eventKey:'failure',event:{eventKind:'start_failed',title:'核对合成附件',bodySource:'error',body:'认证失败，请检查模型连接。'}},
 ]}};
@@ -47,16 +49,17 @@ try{
    await route.fulfill({json:{taskId:deepTask.id,creationOrder:24,historyState:'archived',runs:[]}});
   });
   await page.route('**/api/tasks/list/archived/before/25',route=>route.fulfill({json:{tasks:[deepTask]}}));
-  state={features:{draftUpload:true,taskOverview:true,taskReference:1,taskConversation:1},runningTaskIds:['task','off-page'],messages:[silent,message,failed,quoted],artifacts:[artifact],inactiveInteractions:[{id:'expired',kind:'authorization',state:'expired',processId:'failed',sourceRequestId:'old-request'}],interactions:[{id:'approval',kind:'authorization',runId:'run',question:'合成操作审批',reason:'确认原请求',approval:{title:'合成操作审批',scope:'仅隔离测试',details:'node synthetic-check.mjs'}}]};fixture.reset(state);
+  state={features:{draftUpload:true,taskOverview:true,taskReference:1,taskConversation:1},runningTaskIds:['task','off-page'],messages:[silent,message,...silentDiagnostics,failed,quoted],artifacts:[artifact],inactiveInteractions:[{id:'expired',kind:'authorization',state:'expired',processId:'failed',sourceRequestId:'old-request'}],interactions:[{id:'approval',kind:'authorization',runId:'run',question:'合成操作审批',reason:'确认原请求',approval:{title:'合成操作审批',scope:'仅隔离测试',details:'node synthetic-check.mjs'}}]};fixture.reset(state);
   await page.goto(fixture.url);await page.getByText('正式正文与事项标题保持。',{exact:true}).waitFor();assert.equal(new URL(page.url()).origin,new URL(fixture.url).origin);assert.ok(await page.title());assert.equal(await page.locator('vite-error-overlay').count(),0);
   assert.ok((await page.locator('.message-task-title').allTextContents()).includes('合成精简事项'));assert.doesNotMatch(await page.locator('body').innerText(),/PRIVATE_|当前对话 ·|过程耗时/);assert.equal(await page.locator('[data-tool-id]').count(),0);
   const hidden=page.locator('#message-silent');
   const rowHeight=(row=hidden)=>row.evaluate(node=>({anchor:node.getBoundingClientRect().height,row:node.parentElement.getBoundingClientRect().height}));
   assert.deepEqual(await rowHeight(),{anchor:0,row:0});
+  for(const record of silentDiagnostics)assert.deepEqual(await rowHeight(page.locator('#message-'+record.id)),{anchor:0,row:0});
   assert.equal(await page.locator('.process-node,[data-worker-event],.process-workers').count(),0);
   assert.doesNotMatch(await page.locator('body').innerText(),/协作记录|回传预览|Worker 原始反馈预览|隐藏的交办|旧后台工作记录/);
   assert.ok(await page.getByText('核对合成附件 · 认证失败，请检查模型连接。',{exact:true}).isVisible());
-  assert.ok(await page.getByText('部分任务来源尚未核实。',{exact:true}).isVisible());
+  assert.equal(await page.getByText('部分任务来源尚未核实。',{exact:true}).count(),0);
   assert.ok(await page.getByText('原授权请求已失效，旧决定不能恢复此回调。可在原事项对话核对当前状态。',{exact:true}).isVisible());
   assert.ok(await page.getByRole('button',{name:'预览 合成成果.txt',exact:true}).isVisible());
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
@@ -76,14 +79,25 @@ try{
   assert.ok(await page.locator('.thread-viewport').evaluate(node=>document.activeElement===node));
   const workStatus=page.getByRole('button',{name:'工作状态，2 项事项运行中',exact:true});
   assert.equal(await workStatus.locator('.status-entry-count').textContent(),'2');
-  await workStatus.click();
+  const panel=page.locator('#task-status-panel');
+  const setPanel=async open=>{
+   if((await workStatus.getAttribute('aria-expanded')==='true')!==open)await workStatus.click();
+   await panel.waitFor({state:open?'visible':'hidden'});
+  };
+  const closePanel=async()=>{
+   if(await workStatus.getAttribute('aria-haspopup')==='dialog'){
+    await page.keyboard.press('Escape');
+    await panel.waitFor({state:'hidden'});
+   }else await setPanel(false);
+  };
+  await setPanel(true);
   const taskRegion=page.locator('[data-todo-id="task"]');
-  const row=taskRegion.locator('[data-slot="task-status-row"]');await row.click();
+  const row=taskRegion.locator('[data-slot="task-status-row"]');await row.waitFor();
   assert.equal(await row.locator('.status-task-title').innerText(),'合成精简事项');assert.ok(await row.getByRole('img',{name:'1 个 Worker'}).isVisible());assert.equal(await row.getAttribute('aria-pressed'),null);
   assert.equal(await taskRegion.locator('.status-full-title').count(),0);
   assert.equal(await row.getByRole('img',{name:'运行中'}).count(),1);
   const input=page.getByRole('textbox',{name:'给荷马发消息'});
-  await workStatus.click();await input.fill('补上缺少的验证结果。');await workStatus.click();
+  await setPanel(false);await input.fill('补上缺少的验证结果。');await setPanel(true);
   const ref=page.getByRole('button',{name:'引用事项：合成精简事项'});
   const noWorkerRow=page.locator('[data-todo-id="no-workers"]');
   const longRef=noWorkerRow.getByRole('button',{name:'引用事项：'+noWorkers.title});
@@ -101,35 +115,33 @@ try{
   assert.equal(await input.innerText(),'补上缺少的验证结果。');
   await page.locator('.composer-context').screenshot({path:join(destination,'task-reference-draft-'+width+'.png'),animations:'disabled'});
   await page.getByRole('button',{name:'发送消息',exact:true}).click();
-  const sent=page.getByRole('link',{name:'查看引用事项：合成精简事项'});
+  const sent=page.getByRole('button',{name:'查看引用事项：合成精简事项'});
   await sent.waitFor();
   assert.deepEqual(fixture.received.messages.at(-1)?.taskReference,{taskId:'task',version:1,title:task.title});
   assert.equal(fixture.received.messages.at(-1)?.text,'补上缺少的验证结果。');
   await sent.click();
   await row.waitFor();await page.waitForFunction(()=>document.activeElement?.getAttribute('data-todo-id')==='task');
   await page.screenshot({path:join(destination,'work-status-'+width+'.png'),animations:'disabled'});
-  await page.keyboard.press('Escape');
-  await page.locator('#task-status-panel').waitFor({state:'hidden'});
-  await page.getByRole('link',{name:'查看引用事项：未加载的已归档事项'}).press('Enter');
+  await closePanel();
+  await page.getByRole('button',{name:'查看引用事项：未加载的已归档事项'}).press('Enter');
   const target=page.locator('#task-status-panel [data-todo-id="deep"]');
   await target.waitFor();
   await page.waitForFunction(()=>document.activeElement?.getAttribute('data-todo-id')==='deep');
   assert.deepEqual(requests.filter(path=>path.includes('/api/tasks/deep/')||path.includes('/api/tasks/list/archived/before/')),['/api/tasks/deep/summary','/api/tasks/list/archived/before/25']);
   await page.getByRole('button',{name:'返回事项列表'}).click();
   await row.waitFor();
-  await page.keyboard.press('Escape');
-  await page.locator('#task-status-panel').waitFor({state:'hidden'});
+  await closePanel();
   let releaseSummary;
   summaryHold=new Promise(resolve=>{releaseSummary=resolve;});
   const firstLookup=page.waitForRequest('**/api/tasks/deep/summary');
-  await page.getByRole('link',{name:'查看引用事项：未加载的已归档事项'}).press('Enter');
+  await page.getByRole('button',{name:'查看引用事项：未加载的已归档事项'}).press('Enter');
   const pendingLookup=await firstLookup;
   const cancelled=page.waitForEvent('requestfailed',request=>request===pendingLookup);
-  await page.keyboard.press('Escape');
+  await closePanel();
   await cancelled;
   releaseSummary();summaryHold=undefined;
   await page.locator('#task-status-panel').waitFor({state:'hidden'});
-  await workStatus.click();await row.waitFor();
+  await setPanel(true);await row.waitFor();
   assert.equal(requests.filter(path=>path==='/api/tasks/deep/summary').length,2);
   assert.equal(await target.count(),0);
   assert.ok(!requests.some(path=>/^\/api\/tasks\/task(?:\/|$)|\/execution\/|\/history\/process/.test(path)),requests.join('\n'));
@@ -143,7 +155,18 @@ try{
   assert.equal(await row.getByRole('img',{name:'运行中'}).count(),0);
   // Resetting the viewport reloads the same persisted synthetic scene with the panel closed.
   await page.reload();await page.getByRole('button',{name:'拒绝本次操作',exact:true}).click();await page.getByText('你已拒绝本次操作',{exact:true}).waitFor();assert.equal(decisions.at(-1)?.text,'拒绝本次操作');
-  await page.screenshot({path:join(destination,'message-approval-'+width+'.png')});assert.deepEqual(errors,[],JSON.stringify({errors,failedResponses}));checks.push({width,title:true,formalAnswer:true,noToolParts:true,noProgressReads:true,noCoordinationRows:true,silentAnchor:true,approvalFocusPreserved:true,failureNotice:true,inactiveNotice:true,artifact:true,staticTaskRow:true,approvalDecision:true,taskReference:true,taskLocation:true,runningTaskCount:true,consoleErrors:errors});await context.close();
+  await page.screenshot({path:join(destination,'message-approval-'+width+'.png')});
+  const lead={...message,process:undefined,finalAnswers:undefined,status:'completed',text:'事项首条答复'};
+  const tail={...lead,id:'same-task-tail',text:'同一事项的后一条答复',taskSourceUnresolved:true};
+  fixture.reset({...state,messages:[lead,...silentDiagnostics,tail],artifacts:[],interactions:[]});
+  await page.reload();
+  await page.getByText(tail.text,{exact:true}).waitFor();
+  const tailRow=page.locator('[data-index]').filter({has:page.locator('#message-'+tail.id)});
+  assert.notEqual(await tailRow.getAttribute('data-continues-task'),null);
+  for(const record of silentDiagnostics)assert.deepEqual(await rowHeight(page.locator('#message-'+record.id)),{anchor:0,row:0});
+  assert.equal(await page.getByText('部分任务来源尚未核实。',{exact:true}).count(),0);
+  await page.screenshot({path:join(destination,'task-source-grouping-'+width+'.png')});
+  assert.deepEqual(errors,[],JSON.stringify({errors,failedResponses}));checks.push({width,title:true,formalAnswer:true,noToolParts:true,noProgressReads:true,noCoordinationRows:true,silentAnchor:true,approvalFocusPreserved:true,failureNotice:true,inactiveNotice:true,artifact:true,staticTaskRow:true,approvalDecision:true,taskReference:true,taskLocation:true,runningTaskCount:true,sourceDiagnosticsFolded:true,consoleErrors:errors});await context.close();
  }
 }catch(error){failure=error;const page=chrome.browser.contexts().flatMap(c=>c.pages()).at(-1);if(page){await page.screenshot({path:join(destination,'failure.png')}).catch(()=>{});writeFileSync(join(destination,'failure.txt'),await page.locator('body').innerText().catch(()=>''));}}finally{exit=await chrome.finish();await fixture.close();writeFileSync(join(destination,'result.json'),JSON.stringify({checks,exit,failure:failure?String(failure):null},null,2));}
 if(failure)throw failure;assert.equal(exit.code,0);assert.equal(exit.watchdog,false);assert.equal(exit.forced,false);console.log(JSON.stringify({checks,exit}));

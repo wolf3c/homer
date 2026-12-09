@@ -40,8 +40,33 @@ test('real host IPC: dedicated notifications survive filtered output; GET is pur
   assert.equal(state.queue.length,0);assert.equal(process.state,'worked');assert.equal(process.status,'completed');
   const detail=await rpc('history.process',{id:process.id,readEpoch:state.history.readEpoch});
   assert.deepEqual(detail.items.filter((item:any)=>item.phase==='final_answer').map((item:any)=>item.text),['Synthetic final answer']);
+  const db=new DatabaseSync(join(base,'runtime','homer.sqlite'));
+  const processId=process.messageId;
+  try{
+   // The synthetic node is already indexed by the host. Replace its source
+   // facts without adding a second connection's rows to the TEMP page index.
+   assert.equal(db.prepare(`UPDATE meta SET value=json_set(value,'$.sourceKind','worker',
+    '$.sourceMessageIds',json_array('synthetic-private-missing-source')) WHERE key=?`).run('publicMainNode:v1:'+process.id).changes,1);
+  }finally{db.close();}
+  const read=await rpc('history.state');
+  const page=await rpc('history.page',{readEpoch:state.history.readEpoch,request:{around:processId}});
+  for(const result of [read,page]){
+   const projected=result.messages.find((item:any)=>item.id===processId);
+   assert.ok(projected);
+   assert.equal(Object.hasOwn(projected,'taskSourceUnresolved'),false);
+   assert.equal(projected.taskSources,undefined);
+  }
+  const sourceDiagnostics=()=>diagnostics().filter(row=>row.event==='task_source_unresolved');
+  await until(()=>sourceDiagnostics().length>0);
+  const [diagnostic]=sourceDiagnostics();
+  assert.deepEqual(Object.keys(diagnostic).sort(),['at','event','hostSequence','kind','pid','reason','session','v']);
+  assert.equal(diagnostic.kind,'notice');
+  assert.equal(diagnostic.reason,'notice_unverified');
+  assert.doesNotMatch(JSON.stringify(diagnostic),/synthetic-private-missing-source/);
+  assert.ok(!JSON.stringify(diagnostic).includes(processId));
   await new Promise(r=>setTimeout(r,100));const before=messages.filter(message=>message.kind==='state_invalidated').length;
   await Promise.all([rpc('history.state'),rpc('history.state')]);await new Promise(r=>setTimeout(r,180));assert.equal(messages.filter(message=>message.kind==='state_invalidated').length,before);
+  assert.equal(sourceDiagnostics().length,1);
   await assert.rejects(rpc('feedback',{messageId:process.messageId,value:'up'}),/web_method_denied/);
  }finally{if(child.connected)child.send({kind:'stop'});await exited;rmSync(base,{recursive:true,force:true});}
 });

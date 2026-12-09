@@ -5,7 +5,7 @@ import {syncDesktopBundledSkills} from './first-launch.js';
 import type { Config } from "./config.js";
 import { effectiveEffort } from "./model-config.js";
 import { engineError, codexVersion } from "./engine.js";
-import { homerWebBridge } from "./web-homer.js";
+import { homerWebBridge, type TaskSourceDiagnostic } from "./web-homer.js";
 import {desktopManagementAllowed} from './desktop-management.js';
 import {configureDesktopImageDecoder} from './media-decode.js';
 import {saveDesktopMemberConfig,saveDesktopModelSource} from '../scripts/desktop-profile.mjs';
@@ -15,7 +15,7 @@ import {wechatChannel} from './wechat-channel.js';
 import {DesktopChannels} from './desktop-channels.js';
 import type {PowerFacts} from './desktop-power.js';
 
-import {hostWorkStart, recordHostWork, startHostStateTiming, hostTraceSequence} from './host-state-timing.js';
+import {hostWorkStart, recordHostWork, recordHostTrace, startHostStateTiming, hostTraceSequence} from './host-state-timing.js';
 
 const monotonicMs=()=>Number(process.hrtime.bigint()/1000000n);
 const send = (value: unknown) => new Promise<void>((resolve, reject) => {
@@ -25,6 +25,7 @@ const send = (value: unknown) => new Promise<void>((resolve, reject) => {
 let app: Homer | undefined;
 let desktopChannels:DesktopChannels|undefined;
 let performanceTrace:import('./diagnostic-log.js').DiagnosticBatch|undefined;
+let reportTaskSource:TaskSourceDiagnostic|undefined;
 let frozen = true;
 let stopping = false;
 let starting: Promise<void> | undefined;
@@ -195,6 +196,14 @@ async function receive(raw: unknown) {
           void send({kind:'diagnostic_batch',data}).then(()=>done(true),()=>done(false));
         });
         startHostStateTiming(row=>trace.write({v:1,session,...row}));
+        const reported=new Set<string>();
+        reportTaskSource=(kind,sourceId,reason)=>{
+          const key=JSON.stringify([kind,sourceId,reason]);
+          if(reported.has(key))return;
+          if(reported.size===512)reported.delete(reported.values().next().value!);
+          reported.add(key);
+          recordHostTrace('task_source_unresolved',{kind,reason});
+        };
       }
     }
     // Only an explicit plain-terminal opt-out skips IPC. Legacy/private host
@@ -338,7 +347,7 @@ async function receive(raw: unknown) {
         await reply({value:{...app.conversationControlState(),threadId:'',messages:[],queue:[],work:[],interactions:[],upgrade:{phase:'management',accepting:false}}});
         return;
       }
-      const bridge = homerWebBridge(app,{draftUpload:webUploadProtocol});
+      const bridge = homerWebBridge(app,{draftUpload:webUploadProtocol,reportTaskSource});
       const desktopHistory=desktop&&m.desktopHistory===true&&!paired;
       let value: unknown;
       if(m.method==='history.state')value=await bridge.history!.state(desktopHistory);

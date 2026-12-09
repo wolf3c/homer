@@ -211,7 +211,7 @@ Function('require', 'exports', 'useMemo', 'useAuiState', 'MessagePrimitive', 'Ho
 const referenceExports: any = {};
 Function('require', 'exports', 'XIcon', declarations('../ui/reference-card.tsx', ['ReferenceCard']))(
   require, referenceExports, require('lucide-react').XIcon);
-const wrapperJs = 'const Fragment = require("react").Fragment;\n'+declarations('../ui/homer-app.tsx', ['UserMessage', 'AssistantMessage','QuoteSource','messageTaskTitles','singleReplyTask','replyPosition','continuesReplyTask','isStandaloneArtifact','hasAssistantBubble']);
+const wrapperJs = 'const Fragment = require("react").Fragment;\n'+declarations('../ui/homer-app.tsx', ['UserMessage', 'AssistantMessage','QuoteSource','singleReplyTask','replyPosition','continuesReplyTask','isStandaloneArtifact','hasAssistantBubble']);
 // Keep the current production quote renderer in this rich-content boundary.
 // Only its stylesheet is omitted; installed primitives and icons stay real.
 const quotePath = new URL('../ui/vendor/assistant-ui/quote.tsx', import.meta.url);
@@ -390,8 +390,8 @@ test('bubbles own the only time, while tool-only and invalid messages retain the
 });
 
 test('grouping uses projected answers on both rows and one verified task and title', () => {
-  const task = (taskId: string, title = '同名事项') => ({ target: { taskId }, title });
-  const first = { ...m('a', 1700000000000), role: 'assistant', status: 'completed', threadId: 'thread', taskSources: [task('one')] };
+  const task = (taskId: string, title = '同名事项') => ({ taskId, title });
+  const first = { ...m('a', 1700000000000), role: 'assistant', status: 'completed', threadId: 'thread', associatedTasks: [task('one')] };
   const second = { ...first, id: 'b', status: 'running', text: '流式回复' };
   const continues = (previous: typeof first | undefined, current: typeof second & {taskSourceUnresolved?: true}, hasBody = !!current.text.trim(), priorHasBody = !!previous?.text.trim()) =>
     wrappers.continuesReplyTask(previous && wrappers.replyPosition(previous, priorHasBody), wrappers.replyPosition(current, hasBody), false, false);
@@ -405,10 +405,10 @@ test('grouping uses projected answers on both rows and one verified task and tit
   assert.equal(continues(first, second, true, false), false);
   assert.equal(continues({ ...first, role: 'user' }, second), false);
   assert.equal(continues(first, { ...second, createdAt: 1700000000000 + 86_400_000 }), false);
-  for (const taskSources of [[], [task('two')], [task('one', '新标题')], [task('one'), task('two')], [task('one'), task('two', '')]]) {
-    assert.equal(continues(first, { ...second, taskSources }), false);
+  for (const associatedTasks of [[], [task('two')], [task('one', '新标题')], [task('one'), task('two')], [task('one'), task('two', '')]]) {
+    assert.equal(continues(first, { ...second, associatedTasks }), false);
   }
-  assert.equal(continues(first, { ...second, taskSourceUnresolved: true }), false);
+  assert.equal(continues(first, { ...second, taskSourceUnresolved: true }), true);
 });
 
 test('React reconciliation retains message, date and time DOM nodes across text deltas and appends', async () => withDom(async (d: any) => {

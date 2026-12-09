@@ -1,10 +1,64 @@
 import {test} from 'node:test';import assert from 'node:assert/strict';
-import {backfillWorkerHistoryRelations,homerWebBridge,withCreatedTasks,withTaskSources} from '../src/web-homer.js';import {MainProcessHistory,type ProcessNode} from '../src/main-process.js';import {chatFixture} from './task-chat-fixture.js';import type {DisplayMessage} from '../src/conversation-projection.js';
+import {backfillWorkerHistoryRelations,homerWebBridge,recordWorkerHistoryRelations,withCreatedTasks,withTaskSources,type TaskSourceDiagnostic} from '../src/web-homer.js';import {MainProcessHistory,type ProcessNode} from '../src/main-process.js';import {chatFixture} from './task-chat-fixture.js';import type {DisplayMessage} from '../src/conversation-projection.js';
 import type {Homer} from '../src/service.js';
 import {WorkerInteractions} from '../src/worker-interactions.js';
 import {WebHistoryPages} from '../src/web-history-pages.js';
 const node=(ids:string[],items:ProcessNode['items']=[]):ProcessNode=>({id:'process',threadId:'thread:main',seq:1,revision:1,sourceKind:'worker',sourceMessageIds:ids,messageId:'public',state:'worked',status:'completed',turnIds:['turn'],items});
 const message=(process:ProcessNode,text='Public conclusion'):DisplayMessage=>({id:'public',threadId:'thread:main',requestId:null,role:'assistant',text,status:'completed',createdAt:2,process});
+function observe(db:Parameters<typeof withTaskSources>[0],input:DisplayMessage,thread='thread:main',covered=false){
+ const diagnostics:Parameters<TaskSourceDiagnostic>[]=[];
+ const reply=withTaskSources(db,[input],thread,covered,(...entry)=>diagnostics.push(entry))[0]!;
+ assert.equal(Object.hasOwn(reply,'taskSourceUnresolved'),false);
+ return {...reply,diagnostics};
+}
+
+test('compaction verifies the original receipt and never adds an association',()=>{
+ const f=chatFixture();try{
+  const task=f.create(),worker=f.tasks.workerOpen(f.actor,{operationId:'open',taskId:task.taskId}),run=f.start(worker.workerId);
+  const notice=f.tasks.notifyWorkerCompaction(run,'PRIVATE_COMPACTION')!;
+  f.consumeMain(notice);
+  const other=f.create('Other proven task','other'),second=f.tasks.workerOpen(f.actor,{operationId:'open-other',taskId:other.taskId}),secondRun=f.start(second.workerId);
+  const reply=f.tasks.endSegment(secondRun.id,secondRun.epoch,{status:'completed',text:'PRIVATE_REPLY'},true)!;
+  f.consumeMain(reply.messageId);
+  const db=f.store.db,history=new MainProcessHistory(db),process=history.headers(['consumer:'+notice])[0]!;
+  const otherTurn=history.headers(['consumer:'+reply.messageId])[0]!.turnIds[0]!;
+  const alone=message(process,'');
+  const mixed={...message({...process,sourceMessageIds:[notice,reply.messageId],turnIds:[...process.turnIds,otherTurn]}),audience:'user' as const};
+  const key=String(db.prepare('SELECT operationKey FROM agent_messages WHERE id=?').get(notice)!.operationKey);
+  db.prepare("UPDATE runs SET epoch=epoch+1,turnId='later' WHERE id=?").run(run.id);
+  const check=(expected:Parameters<TaskSourceDiagnostic>[]=[])=>{
+   for(const covered of [false,true]){
+    const result=observe(db,alone,f.actor.threadId!,covered);
+    assert.equal(result.taskSources,undefined);
+    assert.deepEqual(result.diagnostics,expected);
+    const combined=observe(db,mixed,f.actor.threadId!,covered);
+    assert.deepEqual(combined.taskSources?.map(source=>source.target.taskId),[other.taskId]);
+    assert.deepEqual(combined.diagnostics,expected);
+   }
+  };
+  check();
+  db.prepare("INSERT INTO conversation_messages(id,threadId,role,text,status,createdAt) VALUES(?,?,?,?,?,?)").run(mixed.id,mixed.threadId,mixed.role,mixed.text,mixed.status,mixed.createdAt);
+  recordWorkerHistoryRelations(db,f.actor.threadId!,[mixed]);
+  assert.deepEqual(db.prepare('SELECT taskId FROM conversation_message_tasks WHERE messageId=?').all(mixed.id).map(row=>row.taskId),[other.taskId]);
+  for(const [sql,id,reason] of [
+   ["UPDATE operations SET responseJson='{' WHERE id=?",key],
+   ["UPDATE operations SET responseJson=json_object('messageId','wrong') WHERE id=?",key],
+   ["UPDATE operations SET kind='archive_work', detailsJson='{' WHERE id=?",key],
+   ["UPDATE agent_messages SET kind='archive_request' WHERE id=?",notice],
+   ["UPDATE agent_messages SET payloadJson='{' WHERE id=?",notice],
+   ["UPDATE agent_messages SET payloadJson=json_set(payloadJson,'$.workerId','wrong') WHERE id=?",notice],
+   ["UPDATE agent_messages SET taskVersion=999 WHERE id=?",notice],
+   ["UPDATE agent_messages SET senderRunId=NULL WHERE id=?",notice],
+   ["UPDATE agent_receipts SET offeredTurnId='wrong' WHERE messageId=?",notice],
+   ["DELETE FROM agent_receipts WHERE messageId=?",notice,'notice_unverified'],
+  ] as const){
+   db.exec('SAVEPOINT bad_compaction');
+   db.prepare(sql).run(id);
+   check([['notice',notice,reason??'compaction_unverified']]);
+   db.exec('ROLLBACK TO bad_compaction; RELEASE bad_compaction');
+  }
+ }finally{f.close();}
+});
 function setup(){const f=chatFixture(),task=f.create('Inspect synthetic evidence');const worker=f.tasks.workerOpen(f.actor,{operationId:'open',taskId:task.taskId,text:'PRIVATE_INSTRUCTION'}),run=f.start(worker.workerId),reply=f.tasks.endSegment(run.id,run.epoch,{status:'completed',text:'PRIVATE_REPLY'},true)!;return {...f,task,worker,run,reply,project:(m:DisplayMessage,thread='thread:main')=>withTaskSources(f.store.db,[m],thread)[0]!};}
 test('only consumed authenticated scoped replies become sources, with immutable version and no raw body',()=>{
  const f=setup();try{
@@ -284,7 +338,7 @@ test('formal text and attachment replies keep their stored task version without 
    assert.deepEqual(result.taskSources![0]!.target,{taskId:task.taskId,version:1});
    assert.deepEqual(result.taskSources![0]!.origin,{kind:'message',messageId:originals[index]!.id});
    assert.equal(result.text,originals[index]!.text);assert.deepEqual(result.attachments,originals[index]!.attachments);
-   assert.equal(result.process,undefined);assert.equal(result.taskSourceUnresolved,undefined);
+   assert.equal(result.process,undefined);assert.equal(Object.hasOwn(result,'taskSourceUnresolved'),false);
   }
   assert.equal(JSON.stringify(originals),before);
  }finally{f.close();}
@@ -329,11 +383,11 @@ test('interaction notices require the persisted interaction, execution and recei
   const key='interaction:'+id,notice=String(db.prepare('SELECT id FROM agent_messages WHERE operationKey=?').get(key)!.id);
   f.consumeMain(notice);
   const process=new MainProcessHistory(db).headers(['consumer:'+notice])[0]!;
-  const project=(n=process)=>withTaskSources(db,[message(n,'')],f.actor.threadId!)[0]!;
+  const project=(n=process)=>observe(db,message(n,''),f.actor.threadId!);
   assert.deepEqual(project().taskSources?.[0]?.target,{taskId:task.taskId,version:run.version,runId:run.id});
-  assert.equal(project().taskSourceUnresolved,undefined);
+  assert.equal(project().diagnostics.length,0);
   assert.doesNotMatch(JSON.stringify(project()),/PRIVATE_QUESTION/);
-  const rejected=()=>{assert.equal(project().taskSources,undefined);assert.equal(project().taskSourceUnresolved,true);};
+  const rejected=()=>{assert.equal(project().taskSources,undefined);assert.equal(project().diagnostics.length,1);};
   for(const sql of [
    "UPDATE operations SET operationId='other' WHERE id=?",
    "UPDATE operations SET kind='notify' WHERE id=?",
@@ -352,8 +406,8 @@ test('interaction notices require the persisted interaction, execution and recei
    db.exec('SAVEPOINT bad_source');db.prepare(sql).run(key);rejected();db.exec('ROLLBACK TO bad_source; RELEASE bad_source');
   }
   db.prepare("UPDATE agent_receipts SET processedBy=offeredTurnId,offeredTurnId=NULL,state='processed' WHERE messageId=?").run(notice);
-  assert.equal(project().taskSourceUnresolved,undefined);
-  assert.equal(project({...process,sourceMessageIds:['missing']}).taskSourceUnresolved,true);
+  assert.equal(project().diagnostics.length,0);
+  assert.equal(project({...process,sourceMessageIds:['missing']}).diagnostics.length,1);
  }finally{f.close();}
 });
 
@@ -365,10 +419,10 @@ test('archive notices bind the committed revision and the original user trigger,
   const db=f.store.db,key=archived.operationKey,notice=String(db.prepare('SELECT id FROM agent_messages WHERE operationKey=?').get(key)!.id);
   f.consumeMain(notice);
   const process=new MainProcessHistory(db).headers(['consumer:'+notice])[0]!;
-  const project=()=>withTaskSources(db,[message(process,'')],f.actor.threadId!)[0]!;
+  const project=()=>observe(db,message(process,''),f.actor.threadId!);
   const source=project().taskSources?.[0];
   assert.equal(source?.phaseLabel,'事项已归档');
-  assert.equal(project().taskSourceUnresolved,undefined);
+  assert.equal(project().diagnostics.length,0);
   f.tasks.archiveHistory(actor,{operationId:'restore',taskId:task.taskId,expectedRevision:f.tasks.task(task.taskId).revision},false);
   assert.deepEqual(project().taskSources?.[0],source);
   for(const sql of [
@@ -381,13 +435,13 @@ test('archive notices bind the committed revision and the original user trigger,
    "UPDATE agent_receipts SET offeredTurnId='other' WHERE messageId=(SELECT id FROM agent_messages WHERE operationKey=?)",
   ]){
    db.exec('SAVEPOINT bad_source');db.prepare(sql).run(key);
-   assert.equal(project().taskSources,undefined,sql);assert.equal(project().taskSourceUnresolved,true,sql);
+   assert.equal(project().taskSources,undefined,sql);assert.equal(project().diagnostics.length,1,sql);
    db.exec('ROLLBACK TO bad_source; RELEASE bad_source');
   }
   db.prepare("UPDATE operations SET actorAgentId='host',kind='notify',detailsJson='{}',responseJson=NULL WHERE id=?").run(key);
   db.prepare("UPDATE agent_receipts SET offeredTurnId=NULL WHERE messageId=?").run(notice);
   assert.equal(project().taskSources,undefined);
-  assert.equal(project().taskSourceUnresolved,true);
+  assert.equal(project().diagnostics.length,1);
  }finally{f.close();}
 });
 
@@ -410,14 +464,14 @@ test('pause and resume use exact confirmed operation and input identities from t
    const item={id:'activity',kind:'tool' as const,seq:1,revision:1,status:'completed' as const,label:'调整任务',turnId:source.turnId,activity};
    f.store.setMeta('publicMainNode:v1:process',JSON.stringify({...process,items:[item]}));
    const header=processes.headers(['process'])[0]!;
-   const project=(n=header)=>withTaskSources(db,[message(n)],actor.threadId!)[0]!;
+   const project=(n=header)=>observe(db,message(n),actor.threadId!);
    assert.deepEqual(project().taskSources?.[0]?.target,activity.target);
-   assert.equal(project().taskSourceUnresolved,undefined);
+   assert.equal(project().diagnostics.length,0);
    assert.doesNotMatch(JSON.stringify(project()),/PRIVATE_NOTES/);
-   assert.equal(project({...header,turnIds:['other']}).taskSourceUnresolved,true);
-   assert.equal(project({...header,sourceMessageIds:['other']}).taskSourceUnresolved,true);
+   assert.equal(project({...header,turnIds:['other']}).diagnostics.length,1);
+   assert.equal(project({...header,sourceMessageIds:['other']}).diagnostics.length,1);
    const target={...activity.target!,version:activity.target!.version===1?2:1};
-   assert.equal(project({...header,items:[{...item,activity:{...activity,target}}]}).taskSourceUnresolved,true);
+   assert.equal(project({...header,items:[{...item,activity:{...activity,target}}]}).diagnostics.length,1);
    for(const sql of [
     "UPDATE operations SET state='uncertain' WHERE id=?",
     "UPDATE operations SET actorAgentId='host' WHERE id=?",
@@ -426,7 +480,7 @@ test('pause and resume use exact confirmed operation and input identities from t
     "UPDATE conversation_inputs SET threadId='other' WHERE requestId=json_extract((SELECT detailsJson FROM operations WHERE id=?),'$.sourceRequestId')",
    ]){
     db.exec('SAVEPOINT bad_source');db.prepare(sql).run(activity.target!.operationKey!);
-    assert.equal(project().taskSources,undefined,sql);assert.equal(project().taskSourceUnresolved,true,sql);
+    assert.equal(project().taskSources,undefined,sql);assert.equal(project().diagnostics.length,1,sql);
     db.exec('ROLLBACK TO bad_source; RELEASE bad_source');
    }
   }
@@ -446,18 +500,18 @@ test('an archive on a Worker reply keeps its source across restore and rejects u
   assert.equal(archive.state,'archived');
   const notice=String(db.prepare('SELECT id FROM agent_messages WHERE operationKey=?').get(archive.operationKey)!.id);f.consumeMain(notice);
   const process=new MainProcessHistory(db).headers(['consumer:'+notice])[0]!;
-  const project=()=>f.project(message(process));assert.equal(project().taskSources?.[0]?.phaseLabel,'事项已归档');assert.equal(project().taskSources?.[0]?.target.version,2);
+  const project=()=>observe(db,message(process));assert.equal(project().taskSources?.[0]?.phaseLabel,'事项已归档');assert.equal(project().taskSources?.[0]?.target.version,2);
   const restore=f.source('restore-source');
   f.tasks.archiveHistory({...f.actor,sourceRequestId:'restore-source',inputMessageId:restore.messageId,turnId:'turn:restore-source'},{operationId:'restore',taskId:f.task.taskId,expectedRevision:f.tasks.task(f.task.taskId).revision},false);
   assert.equal(project().taskSources?.[0]?.phaseLabel,'事项已归档');
   for(const sql of ["UPDATE conversation_inputs SET threadId='other' WHERE requestId=?", "DELETE FROM conversation_inputs WHERE requestId=?"]){
    db.exec('SAVEPOINT bad_source');db.prepare(sql).run(f.authority.sourceRequestId);
    assert.equal(project().taskSources?.[0]?.phaseLabel,'事项已归档');
-   assert.equal(project().taskSourceUnresolved,undefined);
+   assert.equal(project().diagnostics.length,0);
    db.exec('ROLLBACK TO bad_source; RELEASE bad_source');
   }
   for(const sql of ["UPDATE agent_receipts SET offeredTurnId='other' WHERE messageId=?","UPDATE agent_messages SET senderRunId=NULL WHERE id=?","UPDATE agent_messages SET taskVersion=999 WHERE id=?"]){
-   db.exec('SAVEPOINT bad');db.prepare(sql).run(input);assert.equal(project().taskSources,undefined);assert.equal(project().taskSourceUnresolved,true);db.exec('ROLLBACK TO bad; RELEASE bad');
+   db.exec('SAVEPOINT bad');db.prepare(sql).run(input);assert.equal(project().taskSources,undefined);assert.equal(project().diagnostics.length,1);db.exec('ROLLBACK TO bad; RELEASE bad');
   }
  }finally{f.close();}
 });
@@ -473,12 +527,12 @@ test('a scheduled round binds task control to its delivery receipt',()=>{
   const result=f.tasks.controlTask(actor,{operationId:'pause',taskId:task.taskId,expectedRevision:1,action:'pause'});
   const activity=f.tasks.captureActivity(actor,'task_update',{taskId:task.taskId},result)!;
   process.items.push({id:'pause',kind:'tool',seq:1,revision:1,status:'completed',label:'调整任务',activity});
-  const project=()=>withTaskSources(db,[message(process)],actor.threadId!)[0]!;
+  const project=()=>observe(db,message(process),actor.threadId!);
   assert.deepEqual(project().taskSources?.[0]?.target,activity.target);
-  assert.equal(project().taskSourceUnresolved,undefined);
+  assert.equal(project().diagnostics.length,0);
   db.prepare("UPDATE agent_messages SET payloadJson=json_set(payloadJson,'$.threadId','other') WHERE id=?").run(notice);
   assert.equal(project().taskSources,undefined);
-  assert.equal(project().taskSourceUnresolved,true);
+  assert.equal(project().diagnostics.length,1);
  }finally{f.close();}
 });
 
@@ -494,12 +548,14 @@ test('an archive review can project task control bound to the Main archive opera
   const result=f.tasks.controlTask(actor,{operationId:'pause',taskId:target.taskId,expectedRevision:1,action:'pause'});
   const activity=f.tasks.captureActivity(actor,'task_update',{taskId:target.taskId},result)!;
   process.items.push({id:'pause',kind:'tool',seq:1,revision:1,status:'completed',label:'调整任务',activity});
-  const project=()=>withTaskSources(db,[message(process)],actor.threadId!)[0]!;
+  const project=()=>observe(db,message(process),actor.threadId!);
   assert.ok(project().taskSources?.some(source=>source.target.taskId===target.taskId));
-  assert.equal(project().taskSourceUnresolved,undefined);
+  assert.equal(project().diagnostics.length,0);
   db.prepare("UPDATE operations SET actorAgentId='host' WHERE id=?").run(archive.operationKey);
   assert.equal(project().taskSources,undefined);
-  assert.equal(project().taskSourceUnresolved,true);
+  assert.deepEqual(project().diagnostics,[
+   ['notice',notice,'notice_unverified'],['activity',result.operationKey,'operation_unverified'],
+  ]);
  }finally{f.close();}
 });
 
