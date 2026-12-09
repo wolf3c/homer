@@ -506,7 +506,7 @@ function AssistantMessage() {
   </div>;
   const receipts=[
     ...(original?.createdTasks??[]).map(({taskId,title})=>({key:taskId,kind:'task' as const,status:'已新建',title,targetId:taskId})),
-    ...(original?.receipts??[]).filter(receipt=>receipt.kind!=='task'||receipt.status!=='已更新'),
+    ...(original?.receipts??[]),
   ];
   const receiptRows=receipts.length>0&&<div className="message-created-tasks">
     {receipts.map(({key,kind,status,title,targetId})=>{

@@ -46,8 +46,8 @@ try{
   const assistant=page.locator('#message-synthetic-reply');
   const receipt=assistant.getByRole('button',{name:/已更新，查看定时任务详情/});
   await receipt.waitFor();
-  assert.deepEqual(await assistant.locator('.message-created-task-label').allTextContents(),['已新建','调整已受理','已更新']);
-  assert.equal(await assistant.getByText('合成已更新事项',{exact:true}).count(),0);
+  assert.deepEqual(await assistant.locator('.message-created-task-label').allTextContents(),['已新建','已更新','调整已受理','已更新']);
+  assert.equal(await assistant.getByText('合成已更新事项',{exact:true}).count(),1);
   assert.match(await receipt.innerText(),/改名前的定时简报/);
   assert.ok(await receipt.locator('.lucide-corner-down-right').isVisible());
   assert.ok(await receipt.locator('.lucide-clock3').isVisible());
@@ -58,6 +58,10 @@ try{
   await page.getByRole('dialog').waitFor({state:'hidden'});
   assert.ok(await receipt.evaluate(button=>document.activeElement===button));
   await page.screenshot({path:join(dest,'schedule-receipt-'+width+'.png')});
+  await page.reload();
+  await receipt.waitFor();
+  assert.equal(await assistant.getByText('合成已更新事项',{exact:true}).count(),1);
+  await editor.fill('把这个改到每天上午十点。');
   reads=0;listReads=0;detailReads=0;
 
   assert.equal(await assistant.locator('.file-list-open').locator('..').getAttribute('data-slot'),'reference-card');
