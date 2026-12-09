@@ -1,54 +1,32 @@
-import {tmpdir} from 'node:os';
-
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdir, mkdtemp, readFile, rm, stat, writeFile} from 'node:fs/promises';
-import {join, resolve} from 'node:path';
 import {StateRefreshTimings} from '../scripts/state-refresh-timings.mjs';
 
-test('state deadline remains visible alongside a correlated late receipt without business data', async t=>{
-  const parent=resolve('.codex/scratch/state-refresh-timing-tests');
-  await mkdir(parent,{recursive:true});
-  const dir=await mkdtemp(join(parent,'gateway-'));
-  t.after(()=>rm(dir,{recursive:true,force:true}));
-  const file=join(dir,'state-refresh.jsonl');
-  await writeFile(file,' '.repeat(1024*1024),{mode:0o600});
-  const trace=new StateRefreshTimings(dir);
-  const request=trace.start();
-  trace.sent(request);
-  trace.failure(request,'web_receipt_unconfirmed',true);
-  trace.received(request.id,{value:{messages:['sensitive']},error:'sensitive',hostReceivedMs:request.sentMs+2,hostFinishedMs:request.sentMs+4},request.sentMs+5);
-  await trace.drain();
-  assert.equal((await stat(file+'.1')).size,1024*1024);
-  const raw=await readFile(file,'utf8');
-  assert.ok(!raw.includes('sensitive'));
-  const [deadline,late]=raw.trim().split('\n').map(JSON.parse);
-  assert.deepEqual(Object.keys(late).sort(),['event','session','at','id','gatewaySentMs','hostReceivedMs','hostFinishedMs','gatewayReceivedMs','failedAfterMs','error','hostError','hostSendReturnedMs','hostSendCallbackMs'].sort());
-  assert.equal(deadline.id,late.id);
-  assert.equal(deadline.error,'web_receipt_unconfirmed');
-  assert.equal(deadline.gatewayReceivedMs,null);
-  assert.equal(late.hostError,'state_refresh_failed');
-  assert.deepEqual([late.hostReceivedMs,late.hostFinishedMs,late.gatewayReceivedMs],[2,4,5]);
+test('deadline and late receipt preserve raw times with one request ID',()=>{
+  const rows=[];
+  const timings=new StateRefreshTimings(row=>rows.push(row));
+  const request=timings.start();
+  timings.sent(request);
+  timings.failure(request,'state_refresh_delayed');
+  timings.hostReceived(request.id,123_002);
+  timings.received(request.id,{value:{messages:['PRIVATE']},error:'PRIVATE',hostFinishedMs:123_004},123_005);
+  timings.hostSend(request.id,{returnedMs:123_006,callbackMs:123_008,secret:'PRIVATE'});
+  assert.deepEqual(rows.map(row=>row.phase),['start','dispatch','failed','host_received','reply','host_sent']);
+  assert.ok(rows.every(row=>row.event==='state_refresh'&&row.id===request.id&&row.session===timings.session));
+  assert.equal(rows[2].error,'state_refresh_delayed');
+  assert.equal(rows[4].error,'state_refresh_failed');
+  assert.equal(rows[4].hostFinishedMs,123_004);
+  assert.equal(rows[4].monotonicMs,123_005);
+  assert.equal(rows[5].callbackMs,123_008);
+  assert.doesNotMatch(JSON.stringify(rows),/PRIVATE/);
 });
 
-test('only slow state work is retained and send timings join the original state record',async t=>{
- const dir=await mkdtemp(join(tmpdir(),'homer-state-timing-'));
- t.after(()=>rm(dir,{recursive:true,force:true}));
- const trace=new StateRefreshTimings(dir);
- for(const elapsed of [20,350]){
-  const request=trace.start();
-  trace.sent(request);
-  trace.received(request.id,{hostReceivedMs:request.sentMs+5,hostFinishedMs:request.sentMs+10,hostSendExpected:true,
-    hostWork:{windowMs:345,cpuMs:200,category:'main_text',decodeMs:2,handleMs:155,maxMs:12,count:25,secret:'PRIVATE'}},request.sentMs+elapsed);
-  trace.success(request);
-  trace.hostSend(request.id,{returnedMs:request.sentMs+15,callbackMs:request.sentMs+18,secret:'PRIVATE'});
- }
- await trace.drain();
- const raw=await readFile(join(dir,'state-refresh.jsonl'),'utf8');
- assert.ok(!raw.includes('PRIVATE'));
- const rows=raw.trim().split('\n').map(JSON.parse);
- assert.equal(rows.length,1);
- assert.equal(rows[0].event,'state_refresh');
- assert.deepEqual([rows[0].hostSendReturnedMs,rows[0].hostSendCallbackMs,rows[0].gatewayReceivedMs],[15,18,350]);
- assert.deepEqual(rows[0].hostWork,{windowMs:345,cpuMs:200,category:'main_text',decodeMs:2,handleMs:155,maxMs:12,count:25});
+test('fast receipts stay visible and ordinary RPCs stay outside the trace',()=>{
+  const rows=[];
+  const timings=new StateRefreshTimings(row=>rows.push(row));
+  const request=timings.start();
+  timings.received(request.id,{hostFinishedMs:111,hostCpu:{user:233,system:344,secret:'PRIVATE'}},112);
+  timings.received('not-a-state', {value:{secret:'PRIVATE'}});
+  assert.equal(rows.length,2);
+  assert.deepEqual(rows[1].hostCpu,{user:233,system:344});
 });

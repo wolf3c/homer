@@ -23,7 +23,9 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
   let building = false, lastHash, changedAt = 0, rejectedHash, checking = false;
   let expectedThread, handoffThread, timer, readyTimer, initial = true, upgradeProbe = false;
   let buildController;
-  let refreshTimings, desktopFaultLog;
+  let performanceLog, performanceLoad, desktopFaultLog;
+  const refreshTimings=webPort===undefined?undefined:new StateRefreshTimings(row=>performanceLog?.write(row));
+  const stateTraceIds=new WeakMap();
   let web, cachedHistoryState, webHistoryProtocol=0, finishing = false, desktopStoppedConfirmed=false,desktopChatError,desktopHostStarted=false,desktopStartupError;
   let review, approvedSourceHash, acceptedSnapshot, pendingUi, drainingReads=false, updateStopId, updateStopWork=false, updateStopped=false;
   let recoveryCode;
@@ -57,7 +59,6 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
   const expireWebRequest=(id,error)=>{
     const request=webRequests.get(id);
     if(!request)return;
-    if(request.refresh&&error==='state_refresh_delayed')request.refresh.expired=true;
     request.reject(Error(error));
     // The caller deadline does not settle a write in the host.
     if(!isWebMutation(request))webRequests.delete(id);
@@ -97,7 +98,7 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
       ? child?.connected?'state_refresh_delayed':'service_disconnected'
       : 'web_receipt_unconfirmed'), method==='media.upload'?180000:verifiesOffice||signal?35000:5000);
     if(refresh)refreshTimings.sent(refresh);
-    webRequests.set(id, { accept, reject, timeout, cleanup:detachAbort, method,refresh,commit:method==='media.transfer'&&request.input?.action==='finish' });
+    webRequests.set(id, { accept, reject, timeout, cleanup:detachAbort, method,commit:method==='media.transfer'&&request.input?.action==='finish' });
     signal?.addEventListener('abort',abort,{once:true});
     if (!send({ kind: "web", id, method, input: request,...(paired?{pairedDeviceId:paired.deviceId}:{}) })) {
       detachAbort();clearTimeout(timeout); webRequests.delete(id); reject(new Error("web_receipt_unconfirmed"));prepareWhenDrained();
@@ -175,7 +176,7 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
     if (webPort === undefined || web) return;
     const { createWebServer } = await import(pathToFileURL(join(build.directory, "dist/web-server.js")).href);
     const createServer = mobileSignalOrigin ? (await import(pathToFileURL(join(build.directory, 'dist/mobile-gateway.js')).href)).createMobileGateway : createWebServer;
-    refreshTimings=new StateRefreshTimings(join(build.config.runtime,"gateway"));
+    await performanceLoad;
     const historyState=async()=>{
       const trace=refreshTimings.start();
       try{
@@ -186,12 +187,14 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
         }
         if(!cachedHistoryState)throw Error('service_not_ready');
         const state={...cachedHistoryState,features:{...cachedHistoryState.features,pairedHtml:phase==='running'?cachedHistoryState.features?.pairedHtml:undefined,pairedFile:phase==='running'?cachedHistoryState.features?.pairedFile:undefined,pairedTransfer:phase==='running'?cachedHistoryState.features?.pairedTransfer:undefined},upgrade:{reviewRequired:!!review,phase,...(phase==='recovery_required'&&recoveryCode?{code:recoveryCode}:desktop&&desktopChatError?{code:desktopChatError}:{}),version:current?.version,uiVersion:uiCurrent?.uiHash,accepting:!!journal&&!stopped&&(!desktop||phase==='running')}};
-        if(trace.sentMs!==undefined)refreshTimings.success(trace);
+        stateTraceIds.set(state,trace.id);
+        refreshTimings.complete(trace);
         return state;
-      }catch(error){refreshTimings.failure(trace,error.message,trace.expired);throw error;}
+      }catch(error){refreshTimings.failure(trace,error.message);throw error;}
     };
     web = await createServer({ port: webPort,
       ...(desktop?{desktopAccessToken}:{}),
+      ...(performanceLog?{diagnostics:{traceId:state=>stateTraceIds.get(state),record:(event,fields)=>refreshTimings.event(event,fields)}}:{}),
       ...(mobileSignalOrigin?{signalOrigin:mobileSignalOrigin,turnAccount:mobileTurnAccount,databasePath:join(build.config.runtime,'homer.sqlite'),
         ...(desktop?{onPairing:id=>desktop.onEvent?.({kind:'desktop_notification',notice:{kind:'pairing',id,threadId:''}})}:{})} : {}),
       ...(development?{updateReview:{read:()=>review?{hash:review.hash,files:review.files}:null,approve:hash=>{
@@ -246,6 +249,7 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
   const finish = () => {
     if (finishing) return;
     finishing = true;
+    performanceLog?.close();
     clearInterval(timer); clearTimeout(readyTimer);
 
     for (const request of webRequests.values()) { clearTimeout(request.timeout); request.cleanup?.(); request.reject(new Error("web_receipt_unconfirmed")); }
@@ -288,6 +292,8 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
       else void recoveryRequired("dev_trusted_build_changed");
       return;
     }
+    if(refreshTimings&&!performanceLoad)performanceLoad=import(pathToFileURL(join(build.directory,'dist/diagnostic-log.js')).href)
+      .then(({createPerformanceLog})=>{if(!finishing)performanceLog=createPerformanceLog(build.config.runtime,refreshTimings.session);}).catch(()=>{});
     phase = rollback ? "rollback" : "starting";web?.reset();
     handoffThread = undefined;
     const startedAt = Date.now();
@@ -322,7 +328,7 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
       desktop?.onEvent?.({kind:'native-account-disconnected'});
       void exited(code, exitSignal);
     });
-    own.send({ kind: "init", desktop:!!desktop, config: build.config, buildHash:build.hash,terminalDeltas:json,webUploadProtocol:webPort===undefined?0:1, thread: expectedThread });
+    own.send({ kind: "init", desktop:!!desktop, config: build.config, buildHash:build.hash,terminalDeltas:json,webUploadProtocol:webPort===undefined?0:1, diagnosticSession:refreshTimings?.session,thread: expectedThread });
     async function receive(m) {
       if(own!==child)return;
       if(desktop&&m.kind==='desktop_notification'){desktop.onEvent?.(m);return;}
@@ -355,6 +361,7 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
       else if(m.kind==="timings"){await notice(JSON.stringify(m.diagnostics?{...m.diagnostics,gatewayOutput:outputTimings.map(record=>({...record}))}:null));}
       else if(m.kind==="history_state_received"){refreshTimings?.hostReceived(m.id,m.hostReceivedMs);}
       else if(m.kind==="history_state_sent"){refreshTimings?.hostSend(m.id,m);}
+      else if(m.kind==='diagnostic_batch'){performanceLog?.forward(m.data);}
       else if (m.kind === "web_result") {
         refreshTimings?.received(m.id,m);
         const request = webRequests.get(m.id);

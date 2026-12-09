@@ -28,7 +28,7 @@ async function fixture(schedules={start(){}},stopDuringDiagnostics=false){
   './web-homer.js':{homerWebBridge:()=>({})},'./desktop-management.js':{desktopManagementAllowed:()=>false},'./media-decode.js':{configureDesktopImageDecoder:()=>{}},'../scripts/desktop-profile.mjs':{saveDesktopModelSource:()=>{},saveDesktopMemberConfig:()=>{}},
   './desktop-channels.js':{DesktopChannels:class{async close(){}}},
   './first-launch.js':{syncDesktopBundledSkills(){}},
-  './host-state-timing.js':{hostWorkStart:()=>0,recordHostWork(){},startHostStateTiming(){},takeHostWork(){}},
+  './host-state-timing.js':{hostWorkStart:()=>0,recordHostWork(){},startHostStateTiming(){},hostTraceSequence:()=>0},
   ...Object.fromEntries(['telegram','wechat','dingtalk'].map(id=>['./'+id+'-channel.js',{[id+'Channel']:()=>undefined}])),
  };
  const context=vm.createContext({process:proc,Buffer,console,queueMicrotask,setTimeout,clearTimeout,

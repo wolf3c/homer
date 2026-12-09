@@ -6,7 +6,7 @@ import {HTML_PREVIEW_POLICY,htmlPreviewShell} from './html-preview.js';
 import { createServer, type ServerResponse, type IncomingMessage } from "node:http";
 import { readFile, realpath } from "node:fs/promises";
 import { extname, resolve, sep } from "node:path";
-import {webChatPost,webMediaRoute,webTaskListRoute,type WebBridge} from "./web-contract.js";
+import {webChatPost,webMediaRoute,webTaskListRoute,type WebBridge,type WebState} from "./web-contract.js";
 import {createWebChat} from "./web-chat.js";
 import {WEB_UPLOAD_BYTES,webUpload} from './web-upload.js';
 import {timingSafeEqual} from 'node:crypto';
@@ -17,13 +17,13 @@ const json = (response: ServerResponse, status: number, value: unknown) => {
   response.end(JSON.stringify(value === undefined ? {} : value));
 };
 const code = (error: unknown) => error instanceof Error && /^[a-z][a-z0-9_]{1,70}$/.test(error.message) ? error.message : "web_request_failed";
-async function body(request: IncomingMessage) {
+async function body(request: IncomingMessage, limit=96*1024) {
   if (request.headers["content-type"]?.split(";")[0] !== "application/json") throw new Error("json_required");
   let size = 0;
   const chunks: Buffer[] = [];
   for await (const chunk of request) {
     size += chunk.length;
-    if (size > 96 * 1024) throw new Error("request_too_large");
+    if (size > limit) throw new Error("request_too_large");
     chunks.push(chunk);
   }
   try { return JSON.parse(Buffer.concat(chunks).toString("utf8")); }
@@ -31,8 +31,9 @@ async function body(request: IncomingMessage) {
 }
 
 // Transport only: ownership and authorization stay in the existing Homer service.
-export async function createWebServer({ bridge, port = 4780, uiDirectory, logoPath, getAssets, updateReview, deviceManagement, desktopAccessToken }: {
+export async function createWebServer({ bridge, port = 4780, uiDirectory, logoPath, getAssets, updateReview, deviceManagement, desktopAccessToken, diagnostics }: {
   desktopAccessToken?:string;
+  diagnostics?:{traceId(state:WebState):string|undefined; record(event:string,fields:object):void};
   deviceManagement?:{devices:MobileDevices;invitationUrl:string;turnStatus?:()=>MobileTurnStatus};
   updateReview?:{read():unknown;approve(hash:unknown):unknown}; bridge: WebBridge; port?: number; uiDirectory?: string; logoPath?: string; getAssets?: (version?: string) => { uiDirectory?: string; logoPath?: string };
 }) {
@@ -41,10 +42,25 @@ export async function createWebServer({ bridge, port = 4780, uiDirectory, logoPa
   const chat=createWebChat(bridge);
   const historyClients=new Set<ServerResponse>();
   let url = "", sequence = 0, uploading=0;
-  const historyPublication=new StatePublication(async()=>{if(!bridge.history)throw Error('history_protocol_required');return bridge.history.state();},state=>{
-    const event=`id: ${++sequence}\nevent: state\ndata: ${JSON.stringify(state)}\n\n`;
-    for(const client of historyClients){if(client.writableLength>2*1024*1024){historyClients.delete(client);client.end();}else client.write(event);}
-  },()=>{for(const client of historyClients)client.write('event: unavailable\ndata: {}\n\n');},()=>historyClients.size>0);
+  const clock=()=>Number(process.hrtime.bigint())/1e6;
+  function publishState(state:WebState,clients:Iterable<ServerResponse>){
+    const id=++sequence,serializeStartedMs=diagnostics&&clock();
+    const event=Buffer.from(`id: ${id}\nevent: state\ndata: ${JSON.stringify(state)}\n\n`);
+    const serializedMs=diagnostics&&clock();
+    let recipients=0,blocked=0;
+    for(const client of clients){
+      recipients++;
+      if(client.writableLength>2*1024*1024){blocked++;historyClients.delete(client);client.end();}
+      else if(!client.write(event))blocked++;
+    }
+    diagnostics?.record('sse_state',{sequence:id,refreshId:diagnostics.traceId(state),clients:recipients,blocked,
+      bytes:event.length,serializeStartedMs,serializedMs,writtenMs:clock()});
+  }
+  const historyPublication=new StatePublication(async()=>{if(!bridge.history)throw Error('history_protocol_required');return bridge.history.state();},
+    state=>publishState(state,historyClients),()=>{
+      for(const client of historyClients)client.write('event: unavailable\ndata: {}\n\n');
+      diagnostics?.record('sse_unavailable',{clients:historyClients.size,monotonicMs:clock()});
+    },()=>historyClients.size>0);
   const unsubscribe=bridge.onStateChange?.(()=>historyPublication.invalidate());
   const server = createServer((request, response) => {
     void handle(request, response).catch(error => {
@@ -155,11 +171,23 @@ export async function createWebServer({ bridge, port = 4780, uiDirectory, logoPa
       return json(response,200,overviewDetail?await bridge.taskOverview.detail(overviewDetail[1]!):await bridge.taskOverview.list());
     }
     if(request.method==='GET'&&path==='/api/history/state')return json(response,200,await historyPublication.read());
+    if(request.method==='POST'&&path==='/api/history/diagnostics'&&desktopAccess&&diagnostics){
+      if(request.headers.origin!==requestOrigin)return json(response,403,{error:'local_origin_required'});
+      const {frames,dropped}=await body(request,8192)??{};
+      if(!Number.isSafeInteger(dropped)||dropped<0||!Array.isArray(frames)||frames.length>32||!frames.every(row=>Array.isArray(row)&&row.length===4&&
+        Number.isSafeInteger(row[0])&&row[0]>0&&row[0]<=sequence&&row.every(n=>typeof n==='number'&&Number.isFinite(n)&&n>=0)&&row[2]<=row[3]))
+        return json(response,400,{error:'invalid_browser_diagnostics'});
+      if(dropped)diagnostics.record('diagnostic_gap',{source:'browser',dropped});
+      for(const [id,timeOrigin,receiveMs,frameMs] of frames)
+        diagnostics.record('browser_frame',{sequence:id,timeOrigin,receiveMs,frameMs});
+      response.writeHead(204);response.end();return;
+    }
     if(request.method==='GET'&&path==='/api/history/events'){
       const initial=await historyPublication.read();if(response.destroyed||response.writableEnded)return;
       if(!server.listening){response.writeHead(503,{Connection:'close'});response.end();return;}
-      response.writeHead(200,{'Content-Type':'text/event-stream',Connection:'keep-alive','X-Accel-Buffering':'no'});historyClients.add(response);
-      request.on('close',()=>historyClients.delete(response));response.write(`event: state\ndata: ${JSON.stringify(initial)}\n\n`);historyPublication.afterInitialDelivery();return;
+      response.writeHead(200,{'Content-Type':'text/event-stream',Connection:'keep-alive','X-Accel-Buffering':'no',
+        ...(desktopAccess&&diagnostics?{'X-Homer-Performance-Trace':'1'}:{})});historyClients.add(response);
+      request.on('close',()=>historyClients.delete(response));publishState(initial,[response]);historyPublication.afterInitialDelivery();return;
     }
     if(request.method==='GET'&&media){
       const {attachment,action,preview,resource}=media;

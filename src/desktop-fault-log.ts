@@ -18,7 +18,6 @@ const errorNames = new Set(['Error','TypeError','RangeError','ReferenceError','S
 const file = log.transports.file;
 file.setAppName('Homer');
 file.sync = true;
-file.maxSize = 63 * 1024;
 file.writeOptions = {...file.writeOptions, mode: 0o600};
 file.format = ({data}) => data;
 file.resolvePathFn = (_variables, message) => message?.variables?.faultPath;
@@ -29,15 +28,26 @@ export function safeDesktopFatalCode(code: unknown) {
   return typeof code === 'string' && fatalCodes.has(code) ? code : 'other';
 }
 
-export function writeDesktopFault(runtime: string, name: 'host-exit' | 'host-fatal', record: object) {
+function writeLog(runtime:string,name:'host-exit'|'host-fatal'|'performance',data:()=>string){
   try {
-    const line = JSON.stringify(record);
-    if (Buffer.byteLength(line + EOL) > 1024) return;
+    const performance=name==='performance';
+    const size=(performance?32:1)*1024;
+    const lines=data();
+    if(Buffer.byteLength(lines+EOL)>size)return;
+    file.maxSize=(performance?1024:64)*1024-size;
     log.processMessage({
-      data: [line], date: new Date(), level: 'error',
+      data: [lines], date: new Date(), level: performance?'info':'error',
       variables: {processType: 'node', faultPath: join(runtime, 'gateway', name+'.log')},
     }, {transports: ['file']});
-  } catch { /* Diagnostics must not change the outcome of the exit. */ }
+  } catch { /* Diagnostics are best effort. */ }
+}
+
+export function writeDesktopFault(runtime: string, name: 'host-exit' | 'host-fatal', record: object) {
+  writeLog(runtime,name,()=>JSON.stringify(record));
+}
+
+export function writePerformanceBatch(runtime:string,batch:string){
+  writeLog(runtime,'performance',()=>batch);
 }
 
 function faultLocation(error: Error) {

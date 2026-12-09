@@ -1,7 +1,8 @@
 // Real fixed desktop gateway, real loopback HTTP; synthetic IPC host, no engine.
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {copyFileSync,mkdirSync,mkdtempSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
+import {copyFileSync,mkdirSync,mkdtempSync,readFileSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
+import {setTimeout as delay} from 'node:timers/promises';
 import {resolve,join} from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
@@ -62,6 +63,32 @@ test('desktop gateway authenticates Preview and privately supplies a fresh key o
    assert.equal((await request()).status,401);
    if(previous){assert.equal(previous===event.desktopAccessToken,false,'desktop credential must change between launches');assert.equal((await request(previous)).status,401);}
    const authenticated=await request(event.desktopAccessToken);assert.equal(authenticated.status,200);assert.equal(authenticated.value.credentialPassedToHost,false);
+   const headers={'X-Homer-Desktop-Access':event.desktopAccessToken};
+   const stream=await fetch(event.url+'/api/history/events',{headers});
+   assert.equal(stream.headers.get('X-Homer-Performance-Trace'),'1');
+   const reader=stream.body.pipeThrough(new TextDecoderStream()).getReader();let frame='';
+   try{while(!frame.includes('\n\n')){const next=await reader.read();assert.equal(next.done,false);frame+=next.value;}}
+   finally{await reader.cancel();}
+   const sequence=Number(frame.match(/^id: (\d+)$/m)?.[1]);assert.ok(sequence>0);
+   const diagnostics=(credentials,origin,sample)=>fetch(event.url+'/api/history/diagnostics',{method:'POST',
+    headers:{...credentials,Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({frames:[sample],dropped:0})});
+   const timeOrigin=Date.now();
+   assert.equal((await diagnostics({},event.url,[sequence,timeOrigin,2,6])).status,401);
+   assert.equal((await diagnostics(headers,'http://127.0.0.1:1',[sequence,timeOrigin,2,6])).status,403);
+   assert.equal((await diagnostics(headers,event.url,[sequence,timeOrigin,2,'PRIVATE-BROWSER-CONTENT'])).status,400);
+   assert.equal((await diagnostics(headers,event.url,[sequence,timeOrigin,2,6])).status,204);
+   let log='',record;
+   for(let attempt=0;attempt<50&&!record;attempt++){
+    await delay(25);
+    try{log=readFileSync(join(directory,'runtime/gateway/performance.log'),'utf8');}catch{continue;}
+    record=log.trim().split('\n').map(line=>JSON.parse(line)).find(row=>row.event==='browser_frame'&&row.timeOrigin===timeOrigin);
+   }
+   assert.equal(record?.sequence,sequence);
+   const rows=log.trim().split('\n').map(line=>JSON.parse(line));
+   const sse=rows.find(row=>row.event==='sse_state'&&row.session===record.session&&row.sequence===sequence);
+   assert.ok(sse?.refreshId);
+   assert.ok(rows.some(row=>row.event==='state_refresh'&&row.id===sse.refreshId&&row.phase==='dispatch'));
+   assert.doesNotMatch(log,/PRIVATE-BROWSER-CONTENT|synthetic-gateway|desktopAccessToken/);
    const post=path=>fetch(event.url+path,{method:'POST',headers:{Connection:'close',Origin:event.url,'Content-Type':'application/json','X-Homer-Desktop-Access':event.desktopAccessToken},body:'{}'});
    const file=await post('/api/preview/message-file');
    assert.equal(file.status,200);assert.equal(file.headers.get('Content-Type'),'text/markdown');assert.match(file.headers.get('Content-Disposition'),/%E9%A2%84%E8%A7%88\.md/);assert.equal(await file.text(),'# Preview');

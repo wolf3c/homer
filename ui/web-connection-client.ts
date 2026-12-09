@@ -7,6 +7,46 @@ export const connectionFetch:typeof globalThis.fetch=(input,init)=>{
  if(address.origin!==location.origin)throw Error('web_connection_origin_denied');
  return mobileView?mobileFetch(new Request(input instanceof Request?input:address,init)):globalThis.fetch(input,{...init,credentials:'omit'});
 };
+
+type FrameSample=[sequence:number,timeOrigin:number,receiveMs:number,frameMs:number];
+
+function desktopFrameTiming(signal:AbortSignal){
+ const limit=32;
+ const waiting:FrameSample[]=[],ready:FrameSample[]=[];
+ let dropped=0,frame:number|undefined,timer:ReturnType<typeof setTimeout>|undefined,sending=false;
+ const push=(queue:FrameSample[],sample:FrameSample)=>{
+  if(queue.length===limit){queue.shift();dropped++;}
+  queue.push(sample);
+ };
+ const schedule=()=>{
+  if(signal.aborted||sending||timer!==undefined||!ready.length)return;
+  timer=setTimeout(async()=>{
+   timer=undefined;sending=true;
+   const frames=ready.splice(0),lost=dropped;dropped=0;
+   try{
+    const response=await connectionFetch('/api/history/diagnostics',{method:'POST',signal,
+     headers:{'Content-Type':'application/json'},body:JSON.stringify({frames,dropped:lost})});
+    if(!response.ok)dropped+=frames.length+lost;
+   }catch{dropped+=frames.length+lost;}
+   finally{sending=false;schedule();}
+  },200);
+ };
+ signal.addEventListener('abort',()=>{
+  if(frame!==undefined)cancelAnimationFrame(frame);
+  clearTimeout(timer);
+ },{once:true});
+ return (sequence:number)=>{
+  if(signal.aborted||document.visibilityState!=='visible'||!Number.isSafeInteger(sequence)||sequence<=0)return;
+  push(waiting,[sequence,performance.timeOrigin,performance.now(),0]);
+  frame??=requestAnimationFrame(()=>{
+   frame=undefined;
+   const frameMs=performance.now();
+   for(const sample of waiting.splice(0)){sample[3]=frameMs;push(ready,sample);}
+   schedule();
+  });
+ };
+}
+
 export class ConnectionEvents extends EventTarget {
  private controller=new AbortController();
  private onStateApplied?:()=>void;
@@ -71,6 +111,7 @@ export class ConnectionEvents extends EventTarget {
   queueMicrotask(connection);
  }
  private async read(path:string){
+  const timing=new AbortController();
   try{
    const response=await connectionFetch(path,{signal:this.controller.signal});
    if(!response.ok){
@@ -78,14 +119,20 @@ export class ConnectionEvents extends EventTarget {
     throw Error(typeof value?.error==='string'&&/^[a-z][a-z0-9_]{1,70}$/.test(value.error)?value.error:'web_state_unavailable');
    }
    if(!response.body)throw Error('web_state_unavailable');
+   const sampleFrame=response.headers.get('X-Homer-Performance-Trace')==='1'?
+    desktopFrameTiming(AbortSignal.any([this.controller.signal,timing.signal])):undefined;
    const reader=response.body.pipeThrough(new TextDecoderStream()).getReader();let buffer='';
    while(true){const {done,value}=await reader.read();if(done)throw Error('web_events_closed');buffer+=value;
     let boundary;while((boundary=buffer.indexOf('\n\n'))>=0){const frame=buffer.slice(0,boundary);buffer=buffer.slice(boundary+2);
      const lines=frame.split('\n'),name=lines.find(line=>line.startsWith('event:'))?.slice(6).trim()??'message';
      const data=lines.filter(line=>line.startsWith('data:')).map(line=>line.slice(5).trimStart()).join('\n');
-     if(data)this.dispatchEvent(new MessageEvent(name,{data}));
+     if(data){
+      if(name==='state'&&sampleFrame)sampleFrame(Number(lines.find(line=>line.startsWith('id:'))?.slice(3)));
+      this.dispatchEvent(new MessageEvent(name,{data}));
+     }
     }
    }
   }catch(error){if(!this.controller.signal.aborted)this.onerror?.(error instanceof Error?error.message:'web_state_unavailable');}
+  finally{timing.abort();}
  }
 }

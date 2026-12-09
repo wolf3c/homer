@@ -15,7 +15,7 @@ import {wechatChannel} from './wechat-channel.js';
 import {DesktopChannels} from './desktop-channels.js';
 import type {PowerFacts} from './desktop-power.js';
 
-import {hostWorkStart, recordHostWork, startHostStateTiming, takeHostWork} from './host-state-timing.js';
+import {hostWorkStart, recordHostWork, startHostStateTiming, hostTraceSequence} from './host-state-timing.js';
 
 const monotonicMs=()=>Number(process.hrtime.bigint()/1000000n);
 const send = (value: unknown) => new Promise<void>((resolve, reject) => {
@@ -24,6 +24,7 @@ const send = (value: unknown) => new Promise<void>((resolve, reject) => {
 });
 let app: Homer | undefined;
 let desktopChannels:DesktopChannels|undefined;
+let performanceTrace:import('./diagnostic-log.js').DiagnosticBatch|undefined;
 let frozen = true;
 let stopping = false;
 let starting: Promise<void> | undefined;
@@ -143,6 +144,7 @@ async function stop(stopWork=false, signal?: 'SIGINT' | 'SIGTERM') {
   }
   catch { process.exitCode = 1; }
   if(confirmed){powerRuntimeAvailable=false;publishPower();}
+  performanceTrace?.close();
   if(desktop){try{await send({kind:'desktop_stopped',confirmed,signal});}catch{process.exitCode=1;}}
   process.disconnect?.();
 }
@@ -165,7 +167,7 @@ process.on("message", (raw: unknown) => {
 });
 const pairedWebCalls=new Map<string,AbortController>();
 async function receive(raw: unknown) {
-  const m = raw as { desktop?:boolean; stopWork?:boolean; kind: string; pairedDeviceId?:string; config: Config; buildHash?:string; terminalDeltas?:boolean;webUploadProtocol?:number;thread?: string; id: string; text: string; method: string; input: any };
+  const m = raw as { desktop?:boolean; stopWork?:boolean; kind: string; pairedDeviceId?:string; config: Config; buildHash?:string; terminalDeltas?:boolean;webUploadProtocol?:number;diagnosticSession?:string;thread?: string; id: string; text: string; method: string; input: any };
   if(m.kind==='web_cancel'){
     pairedWebCalls.get(m.id)?.abort(Error('mobile_device_denied'));
   } else if (m.kind === "written") {
@@ -184,7 +186,17 @@ async function receive(raw: unknown) {
       configureDesktopImageDecoder(m.config.desktopResources);
     }
     webUploadProtocol=m.webUploadProtocol===1;
-    if(webUploadProtocol)startHostStateTiming();
+    if(webUploadProtocol&&typeof m.diagnosticSession==='string'){
+      const diagnostics=await import('./diagnostic-log.js').catch(()=>undefined);
+      if(stopping||!process.connected)return;
+      if(diagnostics){
+        const session=m.diagnosticSession;
+        const trace=performanceTrace=new diagnostics.DiagnosticBatch(session,(data,done)=>{
+          void send({kind:'diagnostic_batch',data}).then(()=>done(true),()=>done(false));
+        });
+        startHostStateTiming(row=>trace.write({v:1,session,...row}));
+      }
+    }
     // Only an explicit plain-terminal opt-out skips IPC. Legacy/private host
     // callers keep their existing stream until they declare otherwise.
     const terminalDeltas=m.terminalDeltas!==false;
@@ -306,10 +318,11 @@ async function receive(raw: unknown) {
     const reply=(result:{value?:unknown;error?:string;stateError?:string})=>{
       const response={kind:'web_result',id:m.id,...result};
       if(!stateRead)return send(response);
-      const hostFinishedMs=monotonicMs(),hostWork=takeHostWork();
+      const hostFinishedMs=monotonicMs(),hostCpu=process.cpuUsage();
+      const hostSequence=hostTraceSequence(),hostLoopMaxMs=app?.receptionTimings?.loopMaxMs?.();
       return new Promise<void>((resolve,reject)=>{
         if(!process.send)return reject(Error('dev_ipc_required'));
-        process.send({...response,hostReceivedMs,hostFinishedMs,hostWork,hostSendExpected:true},error=>{
+        process.send({...response,hostReceivedMs,hostFinishedMs,hostCpu,hostPid:process.pid,hostSequence,hostLoopMaxMs},error=>{
           const callbackMs=monotonicMs();
           if(error)return reject(error);
           void send({kind:'history_state_sent',id:m.id,returnedMs,callbackMs}).catch(()=>{});

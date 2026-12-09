@@ -13,7 +13,7 @@ test('real host IPC: dedicated notifications survive filtered output; GET is pur
  child.on('message',(message:any)=>{messages.push(message);if(message.kind==='output')child.send({kind:'written',id:message.id});});
  const rpc=async(method:string,input:unknown={})=>{const id='synthetic-ipc-'+ ++next;child.send({kind:'web',id,method,input});await until(()=>messages.some(message=>message.kind==='web_result'&&message.id===id));const response=messages.find(message=>message.kind==='web_result'&&message.id===id);if(response.error)throw Error(response.error);return response.value;};
  try{
-  child.send({kind:'init',config:{runtime:join(base,'runtime'),workspace:join(base,'workspace'),codexHome:join(base,'empty-home'),nativeCodexHome:join(base,'empty-home'),codexBin:resolve('tests/fixtures/reception-app-server.mjs'),model:'synthetic-only',requiresOpenaiAuth:false,stopGraceMs:100},webUploadProtocol:1});
+  child.send({kind:'init',config:{runtime:join(base,'runtime'),workspace:join(base,'workspace'),codexHome:join(base,'empty-home'),nativeCodexHome:join(base,'empty-home'),codexBin:resolve('tests/fixtures/reception-app-server.mjs'),model:'synthetic-only',requiresOpenaiAuth:false,stopGraceMs:100},webUploadProtocol:1,diagnosticSession:'synthetic-trace'});
   await until(()=>messages.some(message=>message.kind==='ready'||message.kind==='fatal'));assert.equal(messages.find(message=>message.kind==='ready')?.stateInvalidationProtocol,1);
   const receipt=await rpc('submit',{requestId:'synthetic-ipc-input',text:'Synthetic private input excluded from notifications'});
   let state:any;const end=Date.now()+4000;
@@ -24,6 +24,15 @@ test('real host IPC: dedicated notifications survive filtered output; GET is pur
   const receiptTiming=messages.find(message=>message.kind==='web_result'&&message.id===checkpoint.id);
   assert.equal(receiptTiming.hostReceivedMs,checkpoint.hostReceivedMs);
   assert.ok(Number.isSafeInteger(receiptTiming.hostFinishedMs)&&receiptTiming.hostFinishedMs>=checkpoint.hostReceivedMs);
+  assert.equal(receiptTiming.hostPid,child.pid);
+  const diagnostics=()=>messages.filter(message=>message.kind==='diagnostic_batch').flatMap(message=>message.data.split('\n').map(JSON.parse));
+  await until(()=>diagnostics().some(row=>row.event==='native_terminal'));
+  const rows=diagnostics(),terminal=rows.find(row=>row.event==='native_terminal');
+  const native=rows.filter(row=>row.event==='codex_turn_request'&&row.enginePid===terminal.enginePid&&row.turn===terminal.turn);
+  assert.deepEqual(native.map(row=>row.phase),['dispatch','accepted']);
+  assert.ok(native[0].monotonicMs<=native[1].monotonicMs&&native[1].monotonicMs<=terminal.monotonicMs);
+  assert.ok(rows.every(row=>row.session==='synthetic-trace'&&row.pid===child.pid));
+  assert.doesNotMatch(JSON.stringify(rows),/Synthetic private input|Synthetic final answer|synthetic-ipc-input/);
   const invalidations=messages.filter(message=>message.kind==='state_invalidated');assert.ok(invalidations.length>=3);
   for(const message of invalidations)assert.deepEqual(message,{kind:'state_invalidated',protocol:1});
   assert.ok(!messages.some(message=>message.kind==='output'&&['main_start','main_terminal','tool_progress'].includes(message.message.type)));
