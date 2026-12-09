@@ -228,51 +228,21 @@ export async function pinnedPreviewLayout(page,{destination}={}){
  ok(await trigger.getAttribute('aria-expanded')==='false'&&await trigger.getAttribute('aria-haspopup')===null,'窄幅临时打开后放宽仍保留用户手动关闭');
  const reference=page.getByRole('button',{name:'查看引用事项：九月供应商比较报告',exact:true});
  await drag(619);
- const locationPath='**/api/tasks/list/around/*';
  await reference.waitFor();
- const [located]=await Promise.all([page.waitForResponse(response=>response.url().includes('/api/tasks/list/around/')),reference.click()]);
- assert.ok(located.ok(),'目标事项定位请求成功');
- const location=await located.json();
- const target=location.tasks.find(task=>task.historyState==='archived'&&task.title==='九月供应商比较报告');
- ok(Boolean(target)&&Boolean(location.readEpoch)&&Number.isSafeInteger(location.revision),'事项定位收到符合契约的归档结果');
- const row=panel.locator('[data-todo-id="'+target.id+'"]');
- await row.waitFor();
- await page.waitForFunction(id=>document.activeElement?.id==='task-'+encodeURIComponent(id),target.id);
- ok(await row.evaluate(el=>el===document.activeElement),'窄幅点击引用打开事项浮层并聚焦目标行');
- await shot('preview-narrow-located-task');
- await page.keyboard.press('Escape');await panel.waitFor({state:'hidden'});
-
- const hold=Promise.withResolvers();
- const ready=Promise.withResolvers();
- let draining;
- const holdLocation=route=>draining=(async()=>{
-  try{
-   const response=await route.fetch();
-   assert.ok(response.ok(),'隔离宿主可读取目标事项');
-   ready.resolve();
-   await hold.promise;
-   await route.fulfill({response}).catch(error=>{
-    if(!error.message.includes('Route is already handled'))throw error;
-   });
-  }catch(error){ready.reject(error);throw error;}
- })();
- await page.route(locationPath,holdLocation);
- try{
-  await Promise.all([page.waitForRequest(locationPath),reference.click()]);
-  await ready.promise;
-  await panel.getByText('采购选型方案',{exact:true}).waitFor();
-  ok(!(await row.isVisible()),'定位响应暂缓期间，目标事项尚未展示');
-  const [canceled]=await Promise.all([page.waitForEvent('requestfailed',request=>request.url().includes('/api/tasks/list/around/')),
-   page.setViewportSize({width:1460,height:800})]);
-  ok(Boolean(canceled.failure()),'布局放宽时取消尚未完成的定位读取');
-  await panel.waitFor({state:'hidden'});
-  ok(await trigger.getAttribute('aria-expanded')==='false'&&await trigger.getAttribute('aria-haspopup')===null,'定位未完成时放宽，原停靠关闭选择保留');
- }finally{
-  hold.resolve();
-  await page.unroute(locationPath,holdLocation);
-  await draining;
- }
- ok(await trigger.getAttribute('aria-expanded')==='false'&&!(await panel.isVisible()),'晚到的定位结果不重新打开停靠列表');
+ const [opened]=await Promise.all([page.waitForResponse(response=>/\/api\/tasks\/[^/]+\/summary$/.test(response.url())),reference.click()]);
+ assert.ok(opened.ok(),'读取目标事项摘要成功');
+ const {overview:target}=await opened.json();
+ assert.equal(target.historyState,'archived');
+ const targetTab=canvas.getByRole('tab',{name:'九月供应商比较报告',exact:true});
+ await targetTab.waitFor();
+ ok(await targetTab.getAttribute('aria-selected')==='true','窄幅点击引用直接打开归档事项 Preview');
+ await panel.waitFor({state:'hidden'});
+ await shot('preview-narrow-task-reference');
+ await canvas.getByRole('button',{name:'关闭九月供应商比较报告',exact:true}).click();
+ await targetTab.waitFor({state:'hidden'});
+ await page.setViewportSize({width:1460,height:800});
+ await page.waitForFunction(()=>document.getElementById('task-status-trigger')?.getAttribute('aria-haspopup')===null);
+ ok(await trigger.getAttribute('aria-expanded')==='false'&&await trigger.getAttribute('aria-haspopup')===null,'关闭事项再放宽仍保留停靠关闭选择');
  await trigger.click();await panel.waitFor();
  await drag(1600);ok((await geometry()).preview>=180.5,'拖动到右侧181px下限');
  await separator.focus();await page.keyboard.press('ArrowLeft');

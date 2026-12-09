@@ -50,7 +50,7 @@ export function imageNotes(reference:Extract<ResourceReference|PreviewRequest,{k
 export function ImageReferenceRegions({width,height,notes}:{width:number;height:number;notes:readonly {id:string;number:number;region:PreviewImageAnnotation['region']}[]}){
  return <div className="image-reference-regions" aria-hidden="true">{notes.map(({id,number,region})=><div key={id} className="image-reference-region" style={{left:region.x/width*100+'%',top:region.y/height*100+'%',width:region.width/width*100+'%',height:region.height/height*100+'%'}}><span>{number}</span></div>)}</div>;
 }
-type AnnotationRow={key:string;excerpt?:ReactNode;comment?:string;thumbnail?:ReactNode;locate?:(trigger:HTMLElement)=>void};
+type AnnotationRow={key:string;excerpt?:ReactNode;comment?:string;thumbnail?:ReactNode;label?:string;locate?:(trigger:HTMLElement)=>void};
 
 export function AnnotationCard({title,icon,open,previewTarget,top,rows,className}:{title:string;icon:ReactNode;open?:(trigger:HTMLElement)=>void;previewTarget?:ReturnType<typeof previewTargetProps>;top?:ReactNode;rows:AnnotationRow[];className?:string}){
  return <ReferenceCard as="section" className={['preview-reference web-annotation-reference',className].filter(Boolean).join(' ')} aria-label={title}>
@@ -58,11 +58,12 @@ export function AnnotationCard({title,icon,open,previewTarget,top,rows,className
    {open?<button type="button" className="annotation-source-action" {...previewTarget} onClick={event=>open(event.currentTarget)}>{title}</button>:title}
   </div></header>
   {top}
-  {rows.length>0&&<ol role="list">{rows.map(({key,excerpt,comment,thumbnail,locate},i)=><li key={key}>
+  {rows.length>0&&<ol role="list">{rows.map(({key,excerpt,comment,thumbnail,label,locate},i)=><li key={key}>
    {rows.length>1&&(locate
     ?<button type="button" className="web-annotation-index" aria-label={'定位第 '+(i+1)+' 条批注'} aria-controls="canvas-panel" {...previewTarget} onClick={event=>locate(event.currentTarget)}>{i+1}</button>
     :<span className="web-annotation-index" aria-hidden="true">{i+1}</span>)}
    <div className="annotation-row">{thumbnail}<div className="annotation-row-text">
+    {label&&<small className="annotation-excerpt-label">{label}</small>}
     {excerpt&&<div className="web-annotation-element">{excerpt}</div>}
     {comment&&<p className="web-annotation-comment">{comment}</p>}
    </div></div>
@@ -123,7 +124,7 @@ export function ResourceReferenceBlock({reference,children,hideScreenshotDetails
    const anchor=note.anchor;
    const path=anchor?.representation==='diff'?(anchor.newPath??anchor.oldPath):undefined;
    return {key:note.id,comment:note.comment,excerpt:<>{path&&anchor?.representation==='diff'&&
-    <small>{path}{anchor.oldLine!==undefined?' · 旧 '+anchor.oldLine:''}{anchor.newLine!==undefined?' · 新 '+anchor.newLine:''}</small>}
+    <small>{path}{anchor.oldLine!==undefined||anchor.newLine!==undefined?' · '+[anchor.oldLine===undefined?null:'旧 '+anchor.oldLine,anchor.newLine===undefined?null:'新 '+anchor.newLine].filter(Boolean).join(' / ')+' 行':''}</small>}
     {canOpen?<button type="button" className="annotation-excerpt-action" {...target} onClick={event=>open(event.currentTarget,note.id)}>{content}</button>:content}</>};
-  }):[{key:'excerpt',excerpt:<><small>文件摘录</small><span className="annotation-clip">{reference.text}</span></>}]}/>;
+  }):[{key:'excerpt',label:'文件摘录',excerpt:<span className="annotation-clip">{reference.text}</span>}]}/>;
 }

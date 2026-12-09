@@ -165,7 +165,7 @@ const markdownComponents:Components={
  img:LazyMarkdownImage,
  a:({href,children})=><a href={href} target="_blank" rel="noopener noreferrer">{children}</a>,
 };
-type CanvasPanelProps={annotationDraft:AnnotationDraft;annotationFocus?:{key:string;id:string;nonce:string;history?:PreviewRequest};artifact:CanvasArtifact|null;webSource?:WebPreviewSource;onClose:()=>void;onLocationApproval?:(id:string)=>void;onSourceView?:(page:BrowserPage)=>void;onNativeFile?:(page:BrowserPage)=>void;returnFocusTo?:HTMLElement|null|(()=>HTMLElement|false|null);onReference:SavePreviewReference;referencesEnabled?:boolean;threadId?:string;tabs?:readonly (PreviewTab&{returnTo?:string})[];activeId?:string|null;scheduleContent?:ReactNode;favoriteContent?:ReactNode;taskContent?:(tab:Extract<PreviewTab,{kind:'task'}>)=>ReactNode;onSelectArtifact?:(id:string)=>void;onCloseArtifact?:(id:string)=>void;onOpenLink?:(source:PreviewSource,href?:string,sourceCurrent?:()=>Promise<boolean>)=>void;isCurrent?:PreviewImportGuard;captureImageDraft?:()=>PreviewImportGuard};
+type CanvasPanelProps={annotationDraft:AnnotationDraft;annotationFocus?:{key:string;id:string;nonce:string;history?:PreviewRequest};artifact:CanvasArtifact|null;webSource?:WebPreviewSource;onClose:()=>void;onLocationApproval?:(id:string)=>void;onSourceView?:(page:BrowserPage)=>void;onNativeFile?:(page:BrowserPage)=>void;returnFocusTo?:HTMLElement|null|(()=>HTMLElement|false|null);onReference:SavePreviewReference;referencesEnabled?:boolean;threadId?:string;tabs?:readonly (PreviewTab&{returnTo?:string;returnMessageId?:string})[];activeId?:string|null;scheduleContent?:ReactNode;favoriteContent?:ReactNode;taskContent?:(tab:Extract<PreviewTab,{kind:'task'}>)=>ReactNode;onSelectArtifact?:(id:string)=>void;onCloseArtifact?:(id:string)=>void;onOpenLink?:(source:PreviewSource,href?:string,sourceCurrent?:()=>Promise<boolean>)=>void;isCurrent?:PreviewImportGuard;captureImageDraft?:()=>PreviewImportGuard};
 
 type PreviewHomeActions={
   schedules?:(trigger:HTMLElement)=>void;
@@ -236,7 +236,7 @@ function PreviewHome({schedules,favorites,open}:PreviewHomeActions){
   </div></div>;
 }
 
-export function CanvasPanel({tabs,activeId,scheduleContent,favoriteContent,taskContent,threadId='',onSelectArtifact,onCloseArtifact,returnFocusTo,narrow,homeActions,onOpenHome,imageControl:sharedImageControl,...readerProps}:CanvasPanelProps&{narrow:boolean;imageControl?:RefObject<ImagePreviewControl|null>;homeActions?:PreviewHomeActions;onOpenHome?:(trigger:HTMLElement)=>void}) {
+export function CanvasPanel({tabs,activeId,scheduleContent,favoriteContent,taskContent,notice,threadId='',onSelectArtifact,onCloseArtifact,returnFocusTo,narrow,homeActions,onOpenHome,imageControl:sharedImageControl,...readerProps}:CanvasPanelProps&{narrow:boolean;notice?:string;imageControl?:RefObject<ImagePreviewControl|null>;homeActions?:PreviewHomeActions;onOpenHome?:(trigger:HTMLElement)=>void}) {
   const {artifact,webSource,onClose}=readerProps;
   const selected=activeId??artifact?.id??null;
   const host=useRef<HTMLDivElement>(null),panel=useRef<HTMLDivElement>(null),collapseButton=useRef<HTMLButtonElement>(null),rail=useRef<HTMLDivElement>(null);
@@ -245,6 +245,7 @@ export function CanvasPanel({tabs,activeId,scheduleContent,favoriteContent,taskC
   const focusNextView=useRef<string|true|undefined>(undefined);
   const localImageControl=useRef<ImagePreviewControl|null>(null),focusSelectedTab=useRef(false),visibleTab=useRef<Element|null>(null),pointerFocus=useRef(false);
   const imageControl=sharedImageControl??localImageControl;
+  const returnFocus=useRef<{tab:string;selector:string}|undefined>(undefined);
   const hasTabs=!!tabs?.length&&!webSource;
   const homeSelected=selected===previewHomeTab.id;
   const showHome=homeSelected||!!homeActions&&!hasTabs&&!artifact&&!webSource;
@@ -273,6 +274,24 @@ export function CanvasPanel({tabs,activeId,scheduleContent,favoriteContent,taskC
     const observer=new ResizeObserver(()=>ensureVisible(visibleTab.current?.isConnected?visibleTab.current:list.querySelector('[role=tab][aria-selected=true]')));
     observer.observe(list);return()=>observer.disconnect();
   },[selected,tabs,actions,showHome]);
+  useLayoutEffect(()=>{
+    const pending=returnFocus.current;
+    if(!pending||!panel.current)return;
+    if(pending.tab!==selected){returnFocus.current=undefined;return;}
+    const root=panel.current,selector=pending.selector,fallback=rail.current?.querySelector('[role=tab][aria-selected=true]');
+    const observer=new MutationObserver(restore);
+    function stop(){observer.disconnect();document.removeEventListener('focusin',changedFocus);if(returnFocus.current===pending)returnFocus.current=undefined;}
+    function changedFocus(event:FocusEvent){if(event.target!==fallback)stop();}
+    function restore(){
+      const visible=root.querySelector('.canvas-tab-panel:not([hidden])');
+      const button=visible?.querySelector<HTMLElement>(selector);
+      if(button?.getClientRects().length){stop();button.focus();}
+    }
+    document.addEventListener('focusin',changedFocus);
+    observer.observe(root,{childList:true,subtree:true});
+    restore();
+    return stop;
+  },[selected]);
   const title=showHome?'预览':'预览：'+(webSource?.title??tabs?.find(tab=>tab.id===selected)?.title??artifact?.title??'从对话中选择成果');
   const collapse=<button type="button" ref={collapseButton} className="canvas-collapse" aria-controls="canvas-panel" aria-expanded={true} aria-label="收起预览" title="收起预览" onClick={onClose}><PanelRight size={18} aria-hidden/></button>;
   const newTab=onOpenHome&&<button type="button" className="canvas-tab-new" aria-label="新建标签页" title="新建标签页" onClick={event=>{
@@ -311,6 +330,7 @@ export function CanvasPanel({tabs,activeId,scheduleContent,favoriteContent,taskC
     return()=>cancelAnimationFrame(frame);
   },[selected,loadingNative,nativeDocument]);
   const draftOwner=imageTab&&'kind'in imageTab&&imageTab.kind==='draft-image'?imageTab.returnTo:undefined;
+  const navigationNotice=notice&&<p className="canvas-note canvas-navigation-notice" role="status">{notice}</p>;
   const statusBar=!showHome&&!nativeBrowser&&<PreviewToolbar moreRef={setMoreActions} title={activeTitle} detail={webSource?new URL(webSource.url).host:undefined}><div ref={setActions} className="canvas-tab-actions"/></PreviewToolbar>;
   return <div ref={host} className="canvas-host" data-narrow-preview={narrow||undefined}><Dialog.Root open modal={narrow} disablePointerDismissal onOpenChange={(open,details)=>{
     if(details.reason==='escape-key'&&imageControl.current?.escape()){details.cancel();return;}
@@ -341,14 +361,21 @@ export function CanvasPanel({tabs,activeId,scheduleContent,favoriteContent,taskC
           }
           return <div key={tab.id} className="canvas-tab-item" role="presentation">
             <Tabs.Tab {...target} value={tab.id} className="canvas-tab" title={tab.title+' · '+tab.id} aria-label={label}><span>{label}</span></Tabs.Tab>
-            <button type="button" className="canvas-tab-close" {...closeTarget} aria-label={('kind' in tab?'关闭':'关闭文件：')+label} title={('kind' in tab?'关闭':'关闭文件：')+label} onKeyDown={event=>{if(['ArrowLeft','ArrowRight','Home','End'].includes(event.key))event.stopPropagation();}} onClick={event=>{if(imageControl.current?.canLeave()===false)return;focusSelectedTab.current=tab.id===selected||event.currentTarget===document.activeElement;onCloseArtifact?.(tab.id);}}><XIcon size={14} aria-hidden/></button>
+            <button type="button" className="canvas-tab-close" {...closeTarget} aria-label={('kind' in tab?'关闭':'关闭文件：')+label} title={('kind' in tab?'关闭':'关闭文件：')+label} onKeyDown={event=>{if(['ArrowLeft','ArrowRight','Home','End'].includes(event.key))event.stopPropagation();}} onClick={event=>{
+              if(imageControl.current?.canLeave()===false)return;
+              focusSelectedTab.current=tab.id===selected||event.currentTarget===document.activeElement;
+              if(tab.id===selected&&next&&tab.returnTo===next.id&&tab.returnMessageId&&'kind'in tab&&tab.kind==='task')
+                returnFocus.current={tab:next.id,selector:'[data-conversation-message='+CSS.escape(tab.returnMessageId)+'] [data-task-reference='+CSS.escape(tab.task.id)+'] button'};
+              onCloseArtifact?.(tab.id);
+            }}><XIcon size={14} aria-hidden/></button>
           </div>;
         })}
       </Tabs.List>
       {newTab}{collapse}</div>
+      {navigationNotice}
       {tabs.map(tab=><Tabs.Panel className="canvas-tab-panel" key={tab.id} value={tab.id} keepMounted hidden={tab.id!==selected}>{'kind'in tab&&tab.kind==='task'&&(tab.id===selected||tab.id===draftOwner)?taskContent?.(tab):
         tab.id===selected?<>{statusBar}{reader}</>:null}</Tabs.Panel>)}
-    </Tabs.Root>:<><div className="canvas-tab-bar"><span className="canvas-preview-label" title={webSource?.title??artifact?.title??'预览'}>{webSource?.title??artifact?.title??'预览'}</span>{newTab}{collapse}</div>{statusBar}{reader}</>}
+    </Tabs.Root>:<><div className="canvas-tab-bar"><span className="canvas-preview-label" title={webSource?.title??artifact?.title??'预览'}>{webSource?.title??artifact?.title??'预览'}</span>{newTab}{collapse}</div>{navigationNotice}{statusBar}{reader}</>}
     </Dialog.Popup>
   </Dialog.Portal></Dialog.Root></div>;
 }

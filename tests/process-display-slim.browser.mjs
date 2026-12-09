@@ -9,7 +9,8 @@ const decisions=[];let state;
 const pageReads=[];
 const fixture=await composerFixture({webDir,beforeDir:webDir,branding:resolve('assets/branding/odysseus-20261030/homer-odysseus-256.png'),historyPage:({body,json,revision})=>{
  const messages=[older,...state.messages];
- const {around,limit}=body.request;
+ const {around,limit,taskId}=body.request;
+ if(taskId)return json({protocol:3,threadId:older.threadId,revision,messages:[],units:[],before:null,after:null,artifacts:[],scope:{taskId,range:'synthetic-task-range',tail:'synthetic-task-tail'}});
  if(limit===undefined)pageReads.push(around);
  if(!messages.some(message=>message.id===around))return json({error:'history_message_not_found'},404);
  json({protocol:3,threadId:older.threadId,revision,messages,units:messages.map(m=>m.id),before:null,after:null,artifacts:state.artifacts});
@@ -43,12 +44,8 @@ try{
   const failedResponses=[];
   page.on('response',r=>{if(r.status()>=400)failedResponses.push(r.status()+' '+new URL(r.url()).pathname);});
   await page.route('**/api/tasks',route=>route.fulfill({json:{tasks:[task,noWorkers]}}));
-  let summaryHold;
-  await page.route('**/api/tasks/deep/summary',async route=>{
-   if(summaryHold)await summaryHold;
-   await route.fulfill({json:{taskId:deepTask.id,creationOrder:24,historyState:'archived',runs:[]}});
-  });
-  await page.route('**/api/tasks/list/archived/before/25',route=>route.fulfill({json:{tasks:[deepTask]}}));
+  for(const entry of [task,deepTask])await page.route('**/api/tasks/'+entry.id+'/summary',route=>
+   route.fulfill({json:{taskId:entry.id,overview:entry,runs:[]}}));
   state={features:{draftUpload:true,taskOverview:true,taskReference:1,taskConversation:1},runningTaskIds:['task','off-page'],messages:[silent,message,...silentDiagnostics,failed,quoted],artifacts:[artifact],inactiveInteractions:[{id:'expired',kind:'authorization',state:'expired',processId:'failed',sourceRequestId:'old-request'}],interactions:[{id:'approval',kind:'authorization',runId:'run',question:'合成操作审批',reason:'确认原请求',approval:{title:'合成操作审批',scope:'仅隔离测试',details:'node synthetic-check.mjs'}}]};fixture.reset(state);
   await page.goto(fixture.url);await page.getByText('正式正文与事项标题保持。',{exact:true}).waitFor();assert.equal(new URL(page.url()).origin,new URL(fixture.url).origin);assert.ok(await page.title());assert.equal(await page.locator('vite-error-overlay').count(),0);
   assert.ok((await page.locator('.message-task-title').allTextContents()).includes('合成精简事项'));assert.doesNotMatch(await page.locator('body').innerText(),/PRIVATE_|当前对话 ·|过程耗时/);assert.equal(await page.locator('[data-tool-id]').count(),0);
@@ -84,12 +81,6 @@ try{
    if((await workStatus.getAttribute('aria-expanded')==='true')!==open)await workStatus.click();
    await panel.waitFor({state:open?'visible':'hidden'});
   };
-  const closePanel=async()=>{
-   if(await workStatus.getAttribute('aria-haspopup')==='dialog'){
-    await page.keyboard.press('Escape');
-    await panel.waitFor({state:'hidden'});
-   }else await setPanel(false);
-  };
   await setPanel(true);
   const taskRegion=page.locator('[data-todo-id="task"]');
   const row=taskRegion.locator('[data-slot="task-status-row"]');await row.waitFor();
@@ -120,31 +111,30 @@ try{
   assert.deepEqual(fixture.received.messages.at(-1)?.taskReference,{taskId:'task',version:1,title:task.title});
   assert.equal(fixture.received.messages.at(-1)?.text,'补上缺少的验证结果。');
   await sent.click();
-  await row.waitFor();await page.waitForFunction(()=>document.activeElement?.getAttribute('data-todo-id')==='task');
-  await page.screenshot({path:join(destination,'work-status-'+width+'.png'),animations:'disabled'});
-  await closePanel();
-  await page.getByRole('button',{name:'查看引用事项：未加载的已归档事项'}).press('Enter');
-  const target=page.locator('#task-status-panel [data-todo-id="deep"]');
-  await target.waitFor();
-  await page.waitForFunction(()=>document.activeElement?.getAttribute('data-todo-id')==='deep');
-  assert.deepEqual(requests.filter(path=>path.includes('/api/tasks/deep/')||path.includes('/api/tasks/list/archived/before/')),['/api/tasks/deep/summary','/api/tasks/list/archived/before/25']);
-  await page.getByRole('button',{name:'返回事项列表'}).click();
-  await row.waitFor();
-  await closePanel();
-  let releaseSummary;
-  summaryHold=new Promise(resolve=>{releaseSummary=resolve;});
-  const firstLookup=page.waitForRequest('**/api/tasks/deep/summary');
-  await page.getByRole('button',{name:'查看引用事项：未加载的已归档事项'}).press('Enter');
-  const pendingLookup=await firstLookup;
-  const cancelled=page.waitForEvent('requestfailed',request=>request===pendingLookup);
-  await closePanel();
-  await cancelled;
-  releaseSummary();summaryHold=undefined;
-  await page.locator('#task-status-panel').waitFor({state:'hidden'});
-  await setPanel(true);await row.waitFor();
-  assert.equal(requests.filter(path=>path==='/api/tasks/deep/summary').length,2);
-  assert.equal(await target.count(),0);
-  assert.ok(!requests.some(path=>/^\/api\/tasks\/task(?:\/|$)|\/execution\/|\/history\/process/.test(path)),requests.join('\n'));
+  const preview=page.locator('#canvas-panel');
+  await preview.getByRole('tab',{name:task.title,exact:true}).waitFor();
+  await page.screenshot({path:join(destination,'task-reference-preview-'+width+'.png'),animations:'disabled'});
+  await preview.getByRole('button',{name:'收起预览'}).click();
+  await preview.waitFor({state:'hidden'});
+  const archivedReference=page.getByRole('button',{name:'查看引用事项：未加载的已归档事项'});
+  await archivedReference.press('Enter');
+  await preview.getByRole('tab',{name:deepTask.title,exact:true}).waitFor();
+  // Opening resolves the referenced task, then the mounted task reader refreshes its summary.
+  assert.deepEqual(requests.filter(path=>path.includes('/api/tasks/deep/')||path.includes('/api/tasks/list/archived/before/')),
+   ['/api/tasks/deep/summary','/api/tasks/deep/summary']);
+  const modal=await preview.getAttribute('aria-modal')==='true';
+  await preview.getByRole('button',{name:'关闭'+deepTask.title,exact:true}).click();
+  await page.waitForFunction(()=>document.activeElement?.getAttribute('aria-label')==='查看引用事项：未加载的已归档事项');
+  if(modal){
+   await preview.waitFor({state:'hidden'});
+   await page.locator('.conversation-header button[aria-controls="canvas-panel"]').click();
+  }
+  const keptTab=preview.getByRole('tab',{name:task.title,exact:true});
+  await keptTab.waitFor();
+  assert.equal(await keptTab.getAttribute('aria-selected'),'true');
+  await preview.getByRole('button',{name:'收起预览'}).click();
+  await preview.waitFor({state:'hidden'});
+  assert.ok(!requests.some(path=>/\/execution\/|\/history\/process/.test(path)),requests.join('\n'));
   fixture.update({runningTaskIds:[]});
   await page.getByRole('button',{name:'工作状态，无运行中事项'}).waitFor();
   assert.equal(await row.getByRole('img',{name:'运行中'}).count(),0);
@@ -166,7 +156,7 @@ try{
   for(const record of silentDiagnostics)assert.deepEqual(await rowHeight(page.locator('#message-'+record.id)),{anchor:0,row:0});
   assert.equal(await page.getByText('部分任务来源尚未核实。',{exact:true}).count(),0);
   await page.screenshot({path:join(destination,'task-source-grouping-'+width+'.png')});
-  assert.deepEqual(errors,[],JSON.stringify({errors,failedResponses}));checks.push({width,title:true,formalAnswer:true,noToolParts:true,noProgressReads:true,noCoordinationRows:true,silentAnchor:true,approvalFocusPreserved:true,failureNotice:true,inactiveNotice:true,artifact:true,staticTaskRow:true,approvalDecision:true,taskReference:true,taskLocation:true,runningTaskCount:true,sourceDiagnosticsFolded:true,consoleErrors:errors});await context.close();
+  assert.deepEqual(errors,[],JSON.stringify({errors,failedResponses}));checks.push({width,title:true,formalAnswer:true,noToolParts:true,noProgressReads:true,noCoordinationRows:true,silentAnchor:true,approvalFocusPreserved:true,failureNotice:true,inactiveNotice:true,artifact:true,staticTaskRow:true,approvalDecision:true,taskReference:true,taskPreview:true,runningTaskCount:true,sourceDiagnosticsFolded:true,consoleErrors:errors});await context.close();
  }
 }catch(error){failure=error;const page=chrome.browser.contexts().flatMap(c=>c.pages()).at(-1);if(page){await page.screenshot({path:join(destination,'failure.png')}).catch(()=>{});writeFileSync(join(destination,'failure.txt'),await page.locator('body').innerText().catch(()=>''));}}finally{exit=await chrome.finish();await fixture.close();writeFileSync(join(destination,'result.json'),JSON.stringify({checks,exit,failure:failure?String(failure):null},null,2));}
 if(failure)throw failure;assert.equal(exit.code,0);assert.equal(exit.watchdog,false);assert.equal(exit.forced,false);console.log(JSON.stringify({checks,exit}));

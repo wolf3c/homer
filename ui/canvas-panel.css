@@ -44,6 +44,7 @@
 .canvas-frame-exit{flex-shrink:0}
 .preview-selection-positioner{z-index:1}
 .preview-selection-positioner[data-anchor-hidden]{visibility:hidden;pointer-events:none}
+.canvas-navigation-notice{margin:0;padding:6px 10px;border-bottom:1px solid var(--line)}
 .canvas-note{font-size:13px;color:var(--muted);line-height:1.5}
 .preview-home-scroll{flex:1;min-height:0;overflow:auto}
 .preview-home{box-sizing:border-box;max-width:560px;margin:auto;padding:clamp(38px,12vh,106px) clamp(12px,5cqi,28px) 28px}
@@ -98,7 +99,7 @@ html[data-mobile] [data-narrow-preview] .canvas-panel{padding-top:0}
 .web-annotation-source>svg{flex:none;margin-top:2px;color:var(--muted)}
 .web-annotation-source>div,.web-annotation-reference li>div{flex:1;min-width:0}
 .web-annotation-title{font-weight:650}
-.web-annotation-element,.annotation-source-hint{font-size:12px;color:var(--muted)}
+.web-annotation-element,.annotation-excerpt-label,.annotation-source-hint{font-size:12px;color:var(--muted)}
 .web-annotation-reference ol{list-style:none;margin:0;padding:0 11px}
 .web-annotation-reference li{padding:9px 0 10px}
 .web-annotation-reference li+li{border-top:1px solid var(--line)}

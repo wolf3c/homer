@@ -94,7 +94,7 @@ test('a message bubble groups only adjacent whole references and keeps their act
 test('a leading task card shares the first whole-reference row and keeps both destinations',()=>{
  const navigations=[];
  const render=component('ui/homer-app.tsx','MessageQuotes',{Fragment,useContext:()=>q=>navigations.push(q),QuoteNavigationContext:{},ReferenceCard,QuoteSource:'quote-source',AnnotationCard:'annotation-card',MessageCirclePlus:'svg'});
- const task=component('ui/homer-app.tsx','TaskReferenceSource',{ReferenceCard,ListTodoIcon:'svg',useContext:()=>id=>navigations.push(id),TaskReferenceNavigationContext:{}});
+ const task=component('ui/homer-app.tsx','TaskReferenceSource',{ReferenceCard,ListTodoIcon:'svg',useContext:()=>((id,trigger)=>navigations.push({id,trigger})),TaskReceiptNavigationContext:{},TaskPreviewNavigationContext:{}});
  const leadingCard=createElement(task,{key:'task-reference',reference:{taskId:'target-task',title:'合成事项'}});
  const quote={messageId:'source',text:'整条原文',whole:true,annotation:'原文批注'};
  const row=nodes(render({quotes:[quote],inBubble:true,leadingCard})).find(n=>n.props?.role==='region');
@@ -103,6 +103,6 @@ test('a leading task card shares the first whole-reference row and keeps both de
  assert.equal(row.props.children[0],leadingCard);
  assert.deepEqual(buttons.map(n=>n.props['aria-label']),['查看引用事项：合成事项','查看引用 1 的原消息']);
  assert.equal(nodes(row.props.children[1]).find(n=>n.type==='p')?.props.children,quote.annotation);
- buttons.forEach(n=>n.props.onClick());
- assert.deepEqual(navigations,['target-task',quote]);
+ const trigger={};buttons.forEach(n=>n.props.onClick({currentTarget:trigger}));
+ assert.deepEqual(navigations,[{id:'target-task',trigger},quote]);
 });
