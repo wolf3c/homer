@@ -2,3 +2,7 @@
 .image-reference .image-reference-image [data-slot="image-preview"]{min-height:0}
 /* ImageRoot's existing one-pixel border is outside the image coordinate space. */
 .image-reference-image>.image-reference-regions{inset:1px}
+/* Message thumbnails use a blue outline and keep the underlying pixels visible. */
+.image-reference-image{--image-reference-ink:#0064d8}
+.image-reference-image .image-reference-region{border-color:var(--image-reference-ink)}
+.image-reference-image .image-reference-region>span{background:var(--image-reference-ink);color:#fff}

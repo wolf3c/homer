@@ -103,6 +103,9 @@ html[data-mobile] [data-narrow-preview] .canvas-panel{padding-top:0}
 .web-annotation-reference li{padding:9px 0 10px}
 .web-annotation-reference li+li{border-top:1px solid var(--line)}
 .web-annotation-index{flex:none;min-width:18px;padding:0 2px;background:var(--soft-hover);border-radius:4px;text-align:center;font-size:11px;line-height:18px}
+button.web-annotation-index{border:1px solid var(--strong-line);cursor:pointer;position:relative}
+button.web-annotation-index::before{content:"";position:absolute;inset:-4px}
+button.web-annotation-index:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
 .web-annotation-element{padding-left:7px;border-left:2px solid var(--strong-line)}
 .web-annotation-comment{margin:4px 0 0;font-size:14px;line-height:1.55}
 .web-annotation-element,.web-annotation-comment{white-space:pre-wrap}
@@ -119,8 +122,8 @@ html[data-mobile] [data-narrow-preview] .canvas-panel{padding-top:0}
 .annotation-web-frame{position:relative;border:1px solid var(--strong-line);border-radius:6px;overflow:hidden}
 .annotation-web-frame img{display:block;width:100%;height:auto}
 .annotation-web-frame>.image-reference-regions,.aui-image-zoom-framed>.image-reference-regions{display:block}
+.annotation-web-frame .image-reference-region{border-color:#1767c4;outline:1px solid #fff}
 .annotation-web-frame .image-reference-region>span{display:none}
-.image-history-highlight{position:absolute;pointer-events:none;outline:2px solid var(--focus);background:color-mix(in srgb,var(--focus) 18%,transparent);border-radius:2px}
 
 .text-annotation-editor{max-width:var(--available-width);max-height:var(--available-height);overflow:auto;overscroll-behavior:contain;border:0;border-radius:16px;padding:0;background:transparent}
 
@@ -207,6 +210,7 @@ html[data-mobile] [data-narrow-preview] .canvas-panel{padding-top:0}
 .composer .composer-context .composer-upload-status{padding-inline:12px}
 :is(.composer-reference-strip,.message-reference-strip){display:flex;align-items:center;gap:6px;min-width:0;max-width:100%;overflow-x:auto;overflow-y:hidden;overscroll-behavior-x:contain;scrollbar-width:thin;padding:3px 12px 5px;scroll-padding-inline:12px}
 :is(.composer-reference-strip,.message-reference-strip):focus-visible{outline:1px solid var(--focus);outline-offset:-1px;border-radius:7px}
+.composer-reference-strip{scrollbar-width:none}
 .composer-reference-strip>.annotation-chips{display:contents}
 :is(.composer-context,.user-message-bubble) .reference-card-compact,.message-reference-item{flex:0 0 auto;width:240px}
 :is(.composer-context,.user-message-bubble) .reference-card-compact{min-height:56px;border:1px solid var(--line);border-radius:7px;background:var(--surface);color:var(--ink);font-size:13px}
@@ -355,10 +359,5 @@ html[data-mobile] [data-narrow-preview] .canvas-panel{padding-top:0}
 }
 .canvas-image-stage .image-annotation .a9s-popup{max-width:calc(100cqw - 40px)}
 
-.preview-image-notes{list-style:none;margin:10px 0 0;padding:0}
-.preview-image-notes li+li{margin-top:4px}
-.preview-image-notes button{width:100%;text-align:start;white-space:pre-wrap;overflow-wrap:anywhere;padding:6px 8px}
-.preview-image-notes button[aria-pressed=true]{border-color:var(--annotation-active)}
-.preview-image-notes strong{margin-inline-end:4px;color:var(--annotation-active)}
 
 .image-preview-actions :has(>[data-slot="tooltip-content"]){pointer-events:none}

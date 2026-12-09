@@ -1,5 +1,6 @@
 import {forwardRef,useId,useRef} from 'react';
 import {Button} from '@base-ui/react/button';
+import {Popover} from '@base-ui/react/popover';
 import './annotation-comment-form.css';
 
 type Props={
@@ -54,3 +55,52 @@ export const AnnotationCommentForm=forwardRef<HTMLTextAreaElement,Props>(functio
   </div>
  </form>;
 });
+
+type ReadProps = {
+ title:string;
+ excerpt?:string;
+ comment:string;
+ onClose:()=>void;
+};
+
+export function AnnotationCommentView({title,excerpt,comment,onClose}:ReadProps){
+ return <section className="annotation-comment-form annotation-comment-read" aria-label={title}>
+  <header>
+   <h2 title={title}>{title}</h2>
+   <Button type="button" aria-label="关闭批注" onClick={onClose}>×</Button>
+  </header>
+  {excerpt&&<blockquote tabIndex={0} aria-label="选中文字">{excerpt}</blockquote>}
+  <div className="annotation-comment-text" tabIndex={0} aria-label="批注正文">{comment}</div>
+ </section>;
+}
+
+export function AnnotationReadPopover({anchor,container,boundary,returnFocus,initialFocus,side='top',onClose,...view}:ReadProps&{
+ anchor:HTMLElement|{getBoundingClientRect():DOMRect};
+ container?:HTMLElement|null;
+ boundary?:HTMLElement|null;
+ returnFocus?:HTMLElement|null;
+ initialFocus?:boolean;
+ side?:'top'|'right';
+}){
+ function close(restore:boolean){
+  onClose();
+  if(restore&&returnFocus)requestAnimationFrame(()=>{
+   if(returnFocus.isConnected)returnFocus.focus({preventScroll:true});
+  });
+ }
+ return <Popover.Root open onOpenChange={(open,details)=>{
+  if(!open)close(details.reason==='escape-key');
+ }}>
+  <Popover.Portal container={container??undefined}>
+   <Popover.Positioner className="annotation-read-positioner" anchor={anchor} positionMethod="fixed"
+    side={side} align="start" sideOffset={6} collisionBoundary={boundary??undefined} collisionPadding={8}
+    collisionAvoidance={{side:'flip',align:'shift'}} sticky>
+    <Popover.Popup aria-label={view.title} initialFocus={initialFocus} finalFocus={false} onKeyDown={event=>{
+     if(event.key==='Escape'){event.stopPropagation();close(true);}
+    }}>
+     <AnnotationCommentView {...view} onClose={()=>close(true)}/>
+    </Popover.Popup>
+   </Popover.Positioner>
+  </Popover.Portal>
+ </Popover.Root>;
+}

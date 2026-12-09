@@ -5,8 +5,13 @@ import type {Annotation} from './vendor/agentation-3.1.2/index.mjs';
 
 // The original composer draft's saved context, shared with its preview sibling.
 // Native selections, unsaved text and geometry never enter this owner.
+type DraftImageAsset=AttachmentRef&{capture?:true};
 type HtmlMetadata=Pick<Annotation,'isFixed'|'selectedText'|'isMultiSelect'|'elementBoundingBoxes'>;
-export type AnnotationDraftState=ResourceReferences&{revision:number;epoch:number;frozen?:boolean;htmlMetadata:Record<string,Record<string,HtmlMetadata>>;preparingImages?:Record<string,Extract<PreviewRequest,{kind:'image'}>>;imageAssets?:Record<string,AttachmentRef>};
+export type AnnotationDraftState=ResourceReferences&{revision:number;epoch:number;frozen?:boolean;htmlMetadata:Record<string,Record<string,HtmlMetadata>>;preparingImages?:Record<string,Extract<PreviewRequest,{kind:'image'}>>;imageAssets?:Record<string,DraftImageAsset>};
+function withCaptureAssets(refs:ResourceReference[],assets?:AnnotationDraftState['imageAssets']){
+ const captures=refs.flatMap(ref=>isDraftImageReference(ref)&&ref.source.capture?[[referenceKey(ref),{...ref.image,capture:true as const}]]:[]);
+ return captures.length?{...assets,...Object.fromEntries(captures)}:assets;
+}
 // A confirmed removal applies to the same attachment generation in either
 // the mounted editor or its saved draft while a different tab is visible.
 export function withoutDraftImage(draft:ResourceReferences&Pick<AnnotationDraftState,'imageAssets'|'preparingImages'>,asset?:AttachmentRef,keys:string[]=[]){
@@ -28,8 +33,12 @@ export function createAnnotationDraft(){
   freeze:(frozen:boolean)=>{if(!!state.frozen!==frozen)publish({...state,frozen});},
   imageFile:(key:string,file:File)=>{const previous=imageFiles.get(key);if(previous)return previous;imageFiles.set(key,file);return file;},
   subscribe:(fn:()=>void)=>{listeners.add(fn);return()=>{listeners.delete(fn);};},
-  restore:(value:ResourceReferences&{htmlMetadata?:Record<string,Record<string,HtmlMetadata>>;imageAssets?:Record<string,AttachmentRef>;preparingImages?:AnnotationDraftState['preparingImages']})=>publish({resourceReference:value.resourceReference,resourceReferences:value.resourceReferences,htmlMetadata:value.htmlMetadata??{},preparingImages:value.preparingImages,imageAssets:value.imageAssets??Object.fromEntries(referencesOf(value).flatMap(r=>r.kind==='image'?[[referenceKey(r),r.image]]:[])),epoch:state.epoch+1}),
-  replace:(refs:ResourceReference[],htmlMetadata=state.htmlMetadata)=>publish({...state,resourceReference:undefined,resourceReferences:refs.length?refs:undefined,htmlMetadata}),
+  restore:(value:ResourceReferences&{htmlMetadata?:Record<string,Record<string,HtmlMetadata>>;imageAssets?:Record<string,DraftImageAsset>;preparingImages?:AnnotationDraftState['preparingImages']})=>publish({resourceReference:value.resourceReference,resourceReferences:value.resourceReferences,htmlMetadata:value.htmlMetadata??{},preparingImages:value.preparingImages,imageAssets:withCaptureAssets(referencesOf(value),value.imageAssets??Object.fromEntries(referencesOf(value).flatMap(r=>r.kind==='image'?[[referenceKey(r),r.image]]:[]))),epoch:state.epoch+1}),
+  replace:(refs:ResourceReference[],htmlMetadata=state.htmlMetadata,capture?:AttachmentRef)=>{
+   const assets=capture?{...state.imageAssets,[referenceKey({kind:'image',source:{kind:'draft-image'},image:capture})]:{...capture,capture:true as const}}:state.imageAssets;
+   const imageAssets=withCaptureAssets(refs,assets);
+   publish({...state,resourceReference:undefined,resourceReferences:refs.length?refs:undefined,htmlMetadata,imageAssets});
+  },
   prepareImage:(reference:Extract<PreviewRequest,{kind:'image'}>)=>publish({...state,preparingImages:{...state.preparingImages,[referenceKey(reference)]:structuredClone(reference)}}),
   confirmImage:(key:string,asset:AttachmentRef,reference=state.preparingImages?.[key])=>{
    if(!reference)return;

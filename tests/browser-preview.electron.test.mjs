@@ -1,7 +1,8 @@
 import test from'node:test';
 import assert from'node:assert/strict';
-import{mkdtemp,mkdir,writeFile,readFile,readdir,rm,stat,truncate,realpath,utimes,chmod,rename,link as linkFile}from'node:fs/promises';
+import{mkdtemp,mkdir,writeFile,readFile,readdir,rm,stat,truncate,realpath,utimes,chmod,rename,symlink,link as linkFile}from'node:fs/promises';
 import{resolve,join}from'node:path';
+import{tmpdir}from'node:os';
 import{pathToFileURL}from'node:url';
 import{createRequire}from'node:module';
 import{createServer}from'node:http';
@@ -16,10 +17,12 @@ import{createWebServer}from'../src/web-server.ts';
 import{previewFileCanOpen}from'../src/browser-preview.ts';
 const require=createRequire(import.meta.url);
 const ui=process.env.HOMER_PREVIEW_UI,runtime=process.env.HOMER_PREVIEW_RUNTIME,evidence=process.env.HOMER_PREVIEW_EVIDENCE;
+const revealLabel=/^在(?: Finder |文件资源管理器|文件夹)中显示$/;
 if(!ui||!runtime||!evidence)throw Error('preview_electron_requires_explicit_ui_runtime_evidence');
 test('desktop files and web open and refresh without their gateway',{timeout:60000},runLocalOfflinePreview);
 test('desktop Preview opens explicit document links and preserves foreground ownership', {timeout:60000},()=>runPreview('links'));
 test('native HTML modal annotation preserves its draft and uses the real Composer', {timeout:60000},()=>runPreview('modal'));
+test('native webpage history displays a read-only annotation with the page still visible',{timeout:60000},()=>runPreview('history-view'));
 test('real Preview UI, service provenance, Worker MCP and native page content close the synthetic loop', {timeout:120000},()=>runPreview());
 test('desktop Preview locates linked source lines in Markdown and plain text', {timeout:60000},()=>runPreview('lines'));
 test('desktop Preview more actions follow the current document and real native viewport', {timeout:120000},()=>runPreview('more'));
@@ -32,6 +35,7 @@ async function choosePreviewAction(host,name){
 }
 async function runPreview(mode='.'){
  const linksOnly=mode==='links',modalOnly=mode==='modal',linesOnly=mode==='lines',moreOnly=mode==='more',lockOnly=mode==='lock';
+ const historyOnly=mode==='history-view';
  const scratch=await mkdtemp('/private/tmp/homer-preview-product-'),out=resolve(evidence,mode);await mkdir(out,{recursive:true});
  const openFilesDirectory=join(scratch,'exports'),oldExport=join(openFilesDirectory,'snapshot-staled');
  if(moreOnly){await mkdir(oldExport,{recursive:true});await writeFile(join(oldExport,'Preview.md'),'external edits');await utimes(oldExport,1,1);}
@@ -66,7 +70,7 @@ async function runPreview(mode='.'){
   shell.openExternal=async url=>{globalThis.browserRequests.push(url);if(globalThis.failOpen)throw Error('simulated system failure');};
   (async()=>{const{registerPreviewScheme,createBrowserPreview}=await import(${JSON.stringify(pathToFileURL(resolve('packaging/electron/preview-pages.mjs')).href)});registerPreviewScheme();await app.whenReady();
   const localReaders=${linksOnly||moreOnly}?await import(${JSON.stringify(pathToFileURL(resolve('dist/preview-local-html.js')).href)}):{};
-  const window=new BrowserWindow({width:1280,height:900,useContentSize:true,webPreferences:{preload:${JSON.stringify(join(scratch,'preload.cjs'))},contextIsolation:true,nodeIntegration:false,sandbox:true}});
+  const window=new BrowserWindow({width:1280,height:900,show:${!historyOnly},useContentSize:true,webPreferences:{preload:${JSON.stringify(join(scratch,'preload.cjs'))},contextIsolation:true,nodeIntegration:false,sandbox:true}});
   globalThis.previewPresentRevision=0;
   const register=ipcMain.handle.bind(ipcMain);
   ipcMain.handle=(channel,listener)=>register(channel,channel==='homer:preview:present'?async (...args)=>{
@@ -149,6 +153,16 @@ async function runPreview(mode='.'){
    f.app.history.record('desktop-line-fixture',f.app.store.meta('mainThread'),
     `[打开第 37 行](${md}:37:3) · [打开跨段范围](${md}:35-37) · [打开空行](${md}:36) · [打开文本末行](${pathToFileURL(plainPath).href}:2001) · [打开 HTML 源码](${html}:4) · [打开列表范围](${shapeLink}:1-2) · [打开表格与代码范围](${shapeLink}:7-10) · [打开公式段落](${shapeLink}:13-14) · [打开显示公式](${shapeLink}:17) · [打开项内范围](${shapeLink}:21-22) · [打开越界范围](${shapeLink}:9-30)`);
   }
+  if(historyOnly){
+   const threadId=f.app.store.meta('mainThread'),messageId='native-history-source';
+   f.app.history.record(messageId,threadId,`[合成历史网页](${url}/start)`);
+   f.app.history.accept(threadId,{requestId:'native-history-annotation',text:'打开已保存的网页批注',resourceReferences:[{
+    kind:'web',source:{kind:'browser',messageId,url:url+'/start',title:'合成历史网页'},annotations:[
+     {id:'target-history',element:'需要完善的结论',elementPath:'#target',comment:'只读网页历史备注',x:0,y:0},
+     {id:'lower-history',element:'页面下方的建议',elementPath:'#lower',comment:'第二条只读网页备注',x:0,y:0},
+    ],
+   }]});
+  }
   const desktopAccessToken='a'.repeat(64);
   web=await createWebServer({bridge:homerWebBridge(f.app),port:0,uiDirectory:resolve(ui),desktopAccessToken});
   const env={...process.env,TEST_ORIGIN:web.url,TEST_ACCESS:desktopAccessToken};delete env.ELECTRON_RUN_AS_NODE;
@@ -160,6 +174,43 @@ async function runPreview(mode='.'){
   const waitPage=async target=>{let p;await until(()=>!!(p=electron.context().pages().find(p=>p.url()===target)));return p;};
   async function annotationMode(active){const button=host.getByRole('button',{name:'批注',exact:true});await button.click();await host.waitForFunction(active=>document.querySelector('.preview-annotation-button')?.getAttribute('aria-pressed')===String(active),active);await host.waitForFunction(()=>document.querySelector('.preview-annotation-button')?.getAttribute('aria-busy')==='false');}
   async function hoverMatch(target,selector){await target.locator(selector).hover();await target.waitForFunction(selector=>{const h=document.querySelector('[data-homer-annotation]')?.shadowRoot?.querySelector('.annotation-hover-outline'),e=document.querySelector(selector);if(!h||!e)return false;const a=h.getBoundingClientRect(),b=e.getBoundingClientRect();return Math.abs(a.x-b.x)<1&&Math.abs(a.y-b.y)<1&&Math.abs(a.width-b.width)<1&&Math.abs(a.height-b.height)<1;},selector);}
+  if(historyOnly){
+   const card=host.getByRole('region',{name:'合成历史网页',exact:true});
+   await card.getByRole('button',{name:'需要完善的结论',exact:true}).click();
+   releaseSlowPage();
+   const page=await waitPage(url+'/start');
+   page.on('pageerror',error=>errors.push(error.message));
+   const remark=host.locator('.annotation-comment-read');
+   await remark.getByText('只读网页历史备注',{exact:true}).waitFor();
+   await page.locator('[data-homer-annotation] .annotation-outline').waitFor();
+   assert.equal(await page.locator('[data-homer-annotation] .annotation-marker').textContent(),'1');
+   assert.doesNotMatch(await page.locator('[data-homer-annotation]').evaluate(element=>element.shadowRoot?.textContent??''),/只读网页历史备注/);
+   const visible=()=>electron.evaluate((_,href)=>testWindow.contentView.children.some(view=>view.webContents?.getURL()===href&&view.getVisible()),page.url());
+   assert.equal(await visible(),true);
+   await host.screenshot({path:join(out,'history-host.png')});
+   await page.screenshot({path:join(out,'history-page.png')});
+   await remark.getByRole('button',{name:'关闭批注'}).click();
+   await remark.waitFor({state:'hidden'});
+   const marker=host.getByRole('button',{name:'查看批注 1',exact:true});
+   await marker.press('Enter');
+   await remark.waitFor();
+   await marker.press('Escape');
+   await remark.waitFor({state:'hidden'});
+   assert.equal(await marker.evaluate(element=>element===document.activeElement),true);
+   assert.equal(await visible(),true);
+   await card.getByRole('button',{name:'页面下方的建议',exact:true}).click();
+   await remark.getByText('第二条只读网页备注',{exact:true}).waitFor();
+   await page.waitForFunction(()=>document.querySelector('[data-homer-annotation]')?.shadowRoot?.querySelector('.annotation-marker')?.textContent==='2');
+   await card.getByRole('button',{name:'合成历史网页',exact:true}).click();
+   await remark.waitFor({state:'hidden'});
+   await page.locator('[data-homer-annotation] .annotation-outline').waitFor({state:'hidden'});
+   record('native annotation history uses host remark without covering native page or exposing remark to the website');
+   await electron.close();const exit=await electronExit;
+   clearTimeout(watchdog);electronClosed=true;
+   await writeFile(join(out,'history-report.json'),JSON.stringify({checks,errors,exit,watchdog:false},null,2));
+   assert.deepEqual(exit,{code:0,signal:null});assert.deepEqual(errors,[]);
+   return;
+  }
   if(mode==='overlays'){
    f.app.history.record('overlay-fixture',f.app.store.meta('mainThread'),`[打开浮层验收网页](${url}/overlays)`);
    await host.getByRole('link',{name:'打开浮层验收网页'}).click();
@@ -998,7 +1049,7 @@ async function runPreview(mode='.'){
    await writeFile(managedBinary,Buffer.from([0,1,2,3]));
    f.app.history.record('desktop-managed-binary',f.app.store.meta('mainThread'),`[打开管理目录二进制](${pathToFileURL(managedBinary).href})`);
    await host.getByRole('link',{name:'打开管理目录二进制',exact:true}).click();
-   const managedReveal=host.getByRole('button',{name:'在文件夹中显示',exact:true});
+   const managedReveal=host.getByRole('button',{name:revealLabel});
    await managedReveal.waitFor();
    await host.getByRole('button',{name:'用默认应用打开',exact:true}).click();
    await host.getByText('已向系统发送打开请求。',{exact:true}).waitFor();
@@ -1027,8 +1078,7 @@ async function runPreview(mode='.'){
      await host.getByRole('button',{name:'重新加载',exact:true}).click();
      await host.getByText('本地文件访问受限。',{exact:true}).waitFor();
      await host.screenshot({path:join(out,'managed-html-read-denied.png')});
-     await more.click();
-     await item('在 Finder 中显示').click();
+     await host.getByRole('button',{name:revealLabel}).click();
      await host.getByText('已请求在系统中显示文件。',{exact:true}).waitFor();
      assert.equal((await dispatches()).reveal.at(-1),await realpath(managed));
      await electron.evaluate(()=>{globalThis.revealRequests.pop();});
@@ -1041,7 +1091,7 @@ async function runPreview(mode='.'){
    await writeFile(zip,Buffer.from([80,75,3,4,0]));
    f.app.history.record('desktop-zip-fixture',f.app.store.meta('mainThread'),`[打开本地压缩包](${pathToFileURL(zip).href})`);
    await host.getByRole('link',{name:'打开本地压缩包',exact:true}).click();
-   const reveal=host.getByRole('button',{name:'在文件夹中显示',exact:true});
+   const reveal=host.getByRole('button',{name:revealLabel});
    await reveal.waitFor();
    assert.equal(await more.count(),0);
    assert.equal(await host.locator('#canvas-panel .preview-toolbar').isVisible(),false);
@@ -1414,8 +1464,7 @@ async function runPreview(mode='.'){
     try{
      await host.getByRole('link',{name:'交互 Demo',exact:true}).click();
      await host.getByText('本地文件访问受限。',{exact:true}).waitFor();
-     await host.locator('#canvas-panel').getByRole('button',{name:'更多',exact:true}).click();
-     await host.getByRole('menuitem',{name:/在(?: Finder |文件夹|文件资源管理器)中显示/}).click();
+     await host.getByRole('button',{name:revealLabel}).click();
      await host.getByText('已请求在系统中显示文件。',{exact:true}).waitFor();
      assert.equal(await electron.evaluate(()=>globalThis.revealRequests.at(-1)),await realpath(demoPath));
      await host.getByRole('button',{name:'关闭demo.html',exact:true}).click();
@@ -1556,7 +1605,7 @@ async function runPreview(mode='.'){
   await host.locator('.composer-area button[type="submit"]').click();
   await until(()=>f.inputs.some(text=>text.includes('测试本地图片批注')&&text.includes('批注时所见')));
   await host.getByRole('button',{name:'关闭local.png',exact:true}).click();
-  const reopenImage=host.locator('.image-reference').filter({hasText:'测试本地图片批注'}).getByRole('button',{name:'打开批注 1',exact:true});
+  const reopenImage=host.locator('.image-reference').filter({hasText:'测试本地图片批注'}).getByRole('button',{name:'定位第 1 条批注',exact:true});
   await reopenImage.click();await host.locator('.image-region-number').first().waitFor();
   const highlight=host.locator('.image-history-highlight');
   await highlight.waitFor();
@@ -1564,7 +1613,7 @@ async function runPreview(mode='.'){
   const second=f.app.history.list(f.app.store.meta('mainThread')).find(m=>m.resourceReferences?.some(ref=>ref.kind==='image'&&ref.annotations?.some(note=>note.comment==='同一张本地图片的第二条批注')));
   const secondId=second?.resourceReferences?.find(ref=>ref.kind==='image')?.annotations?.[1]?.id;
   assert(secondId&&secondId!==firstHighlight);
-  await host.locator('.image-reference').filter({hasText:'同一张本地图片的第二条批注'}).getByRole('button',{name:'打开批注 2',exact:true}).click();
+  await host.locator('.image-reference').filter({hasText:'同一张本地图片的第二条批注'}).getByRole('button',{name:'定位第 2 条批注',exact:true}).click();
   await host.locator('.image-history-highlight[data-annotation-id='+JSON.stringify(secondId)+']').waitFor();
   assert.equal(await host.locator('.image-annotation.is-annotating').count(),0);
   await host.getByRole('button',{name:'关闭local.png',exact:true}).click();
@@ -1578,7 +1627,7 @@ async function runPreview(mode='.'){
   await host.reload();
   const draftBox=host.locator('.composer-context .annotation-chip').filter({hasText:'当前草稿标框'});
   await draftBox.waitFor();
-  await host.locator('.image-reference').filter({hasText:'旧单框历史批注'}).getByRole('button',{name:'打开批注 1',exact:true}).click();
+  await host.locator('.image-reference').filter({hasText:'旧单框历史批注'}).locator('button.message-image-action').click();
   await host.locator('.image-history-highlight[data-annotation-id="legacy"]').waitFor();
   assert.equal(await host.locator('.image-region-number').count(),1);
   assert.match(await host.locator('.image-region-number').getAttribute('title'),/旧单框历史批注/);
@@ -1713,7 +1762,7 @@ async function runPreview(mode='.'){
   await host.getByText('文件超过 50 MiB 的预览上限。',{exact:true}).waitFor();
   assert.deepEqual(await electron.evaluate(()=>globalThis.revealRequests),[]);
   if(['darwin','win32','linux'].includes(process.platform)){
-   await host.getByRole('button',{name:'在文件夹中显示',exact:true}).click();
+   await host.getByRole('button',{name:revealLabel}).click();
    await host.getByText('已请求在系统中显示文件。',{exact:true}).waitFor();
    assert.deepEqual(await electron.evaluate(()=>globalThis.revealRequests),[archivePath]);
   }
@@ -2136,7 +2185,8 @@ async function runPreview(mode='.'){
 }
 
 async function runLocalOfflinePreview(){
- const scratch=await mkdtemp('/private/tmp/homer-preview-local-');
+ const scratch=await realpath(await mkdtemp(join(tmpdir(),'homer-preview-local-')));
+ const privateFolder=join(scratch,'inaccessible');
  const f=fixture();
  let electron,web,watchdog,releaseFrame,watchdogFired=false;
  const oldFrame=createServer((request,response)=>{
@@ -2156,7 +2206,10 @@ async function runLocalOfflinePreview(){
   await mkdir(join(scratch,'nested'));
   await writeFile(css,'@import "nested/color.css";');
   await writeFile(join(scratch,'nested/color.css'),'h1 { color: rgb(1, 2, 3) }');
-  const html=title=>'<!doctype html><title>'+title+'</title><link rel="stylesheet" href="style.css"><h1>Local fixture</h1><a href="./style.css">Adjacent CSS</a>';
+  const posixPermissions=process.platform!=='win32'&&process.getuid?.()!==0;
+  const useSymlinks=process.platform!=='win32';
+  const bundleReason=process.platform==='darwin'?'macOS 应用包无法预览。':'此文件夹无法预览。';
+  const html=title=>'<!doctype html><title>'+title+'</title><link rel="stylesheet" href="style.css"><h1>Local fixture</h1><a href="./style.css">Adjacent CSS</a> <a href="./资料目录">打开文档目录</a>';
   await writeFile(file,html('First original'));
   const legacy=join(scratch,'agent-preview.html');
   await writeFile(legacy,'<title>Agent original</title><a href="./agent.css">Agent resource</a>');
@@ -2183,6 +2236,22 @@ async function runLocalOfflinePreview(){
   const hardOriginal=join(scratch,'hard-original.md');
   await writeFile(hardOriginal,'# Offline Markdown');
   await linkFile(hardOriginal,hard);
+  const folder=join(scratch,'资料目录'),bundle=join(scratch,'Fixture.app'),archive=join(scratch,'large.zip');
+  const folderEntry=useSymlinks?join(scratch,'folder-alias'):folder,htmlAlias=join(scratch,'html-alias.html'),otherHtml=join(scratch,'other.html');
+  const unreadable=join(scratch,'unreadable.txt');
+  await mkdir(folder);await mkdir(bundle);
+  await writeFile(archive,'');await truncate(archive,51*1024*1024);
+  if(posixPermissions){
+   await mkdir(privateFolder);
+   await writeFile(unreadable,'synthetic',{mode:0o000});
+   await writeFile(join(privateFolder,'private.txt'),'synthetic');
+   await chmod(privateFolder,0);
+  }
+  if(useSymlinks){
+   await symlink(folder,folderEntry);
+   await symlink(file,htmlAlias);
+  }else await writeFile(htmlAlias,html('Keyboard original'));
+  await writeFile(otherHtml,html('Retargeted HTML'));
   f.app.history.record('direct-html-fixture',threadId,[
    '[离线原件]('+pathToFileURL(file).href+')',
    '[离线 HTML 源码]('+pathToFileURL(file).href+':1)',
@@ -2190,11 +2259,19 @@ async function runLocalOfflinePreview(){
    '[离线样式]('+pathToFileURL(css).href+')',
    '[错误扩展名]('+pathToFileURL(picture).href+')',
    '![管理目录内联图]('+pathToFileURL(inline).href+')',
-   '![系统拒读内联图]('+pathToFileURL(deniedImage).href+')',
+   ...(posixPermissions?['![系统拒读内联图]('+pathToFileURL(deniedImage).href+')']:[]),
    '[硬链接原件]('+pathToFileURL(hard).href+')',
    '[系统关联文档]('+pathToFileURL(associated).href+')',
    '[伪装系统关联文档]('+pathToFileURL(script).href+')',
    '[可执行入口]('+pathToFileURL(launcher).href+')',
+   '[本地目录]('+pathToFileURL(folderEntry).href+')',
+   '[应用包]('+pathToFileURL(bundle).href+')',
+   '[本地超限 ZIP]('+pathToFileURL(archive).href+')',
+   ...(posixPermissions?[
+    '[读盘失败]('+pathToFileURL(unreadable).href+')',
+    '[核验失败]('+pathToFileURL(join(privateFolder,'private.txt')).href+')',
+   ]:[]),
+   '[原生路径]('+pathToFileURL(htmlAlias).href+')',
    '[离线网页](http://127.0.0.1:'+oldFrame.address().port+'/offline-web)',
   ].join('  \n'));
   const token='d'.repeat(64),bridge=homerWebBridge(f.app);
@@ -2229,7 +2306,13 @@ app.setPath('userData',${JSON.stringify(join(scratch,'profile'))});
  });}},
  uiCaller:event=>event.sender===window.webContents&&event.senderFrame===window.webContents.mainFrame,
  pickPreviewFile:()=>new Promise(resolve=>{globalThis.finishPreviewPicker=path=>{delete globalThis.finishPreviewPicker;resolve(path);};}),
- readLocalFile:(...args)=>{if(!args[4])globalThis.reads++;return readLocalFile(...args);},
+ readLocalFile:async(...args)=>{
+  if(!args[4])globalThis.reads++;
+  if(args[4]&&args[0]===globalThis.holdFileInfo){
+   await new Promise(resolve=>{globalThis.releaseFileInfo=()=>{delete globalThis.holdFileInfo;delete globalThis.releaseFileInfo;resolve();};});
+  }
+  return readLocalFile(...args);
+ },
  readLocalFileResource:(...args)=>{globalThis.resourceReads++;return readLocalFileResource(...args);},
  fileCanOpen:(path,platform)=>(${previewFileCanOpen.toString()})(path,globalThis.testFileOpenPlatform??platform),resolvePreviewFileLink,decodePreviewText,
  fetchMessageFile:(threadId,{messageId,destination},resource,path)=>fetch(${JSON.stringify(address)}+
@@ -2417,8 +2500,10 @@ app.setPath('userData',${JSON.stringify(join(scratch,'profile'))});
   await managedImage.click();
   await host.waitForFunction(()=>[...document.querySelectorAll('#canvas-panel img')].some(img=>img.complete&&img.naturalWidth>0),undefined,{timeout:7000})
    .catch(async error=>{throw Error((await host.locator('#canvas-panel').innerText())+'\n'+error.message);});
-  await host.getByRole('button',{name:'预览 系统拒读内联图',exact:true}).click();
-  await host.locator('#canvas-panel').getByText('本地文件访问受限',{exact:false}).first().waitFor();
+  if(posixPermissions){
+   await host.getByRole('button',{name:'预览 系统拒读内联图',exact:true}).click();
+   await host.locator('#canvas-panel').getByText('本地文件访问受限',{exact:false}).first().waitFor();
+  }
   host.off('request',onImageRequest);
   assert.deepEqual(imageRequests,[],'explicit inline image reads do not use the message-file gateway');
   console.log('PASS managed inline thumbnail loads, the native reader opens it, and OS denial remains visible');
@@ -2493,11 +2578,12 @@ app.setPath('userData',${JSON.stringify(join(scratch,'profile'))});
   await writeFile(file,Buffer.from([0,1,2]));
   await host.getByRole('button',{name:'重新加载'}).click();
   await host.getByRole('alert').filter({hasText:'此文件暂不支持预览'}).waitFor();
-  await home.getByRole('button',{name:'更多',exact:true}).click();
-  await host.getByRole('menuitem',{name:/在\s*(Finder|文件资源管理器|文件夹)\s*中显示/}).waitFor();
-  await host.keyboard.press('Escape');
+  const fallback=host.locator('#canvas-panel .canvas-file-fallback:visible');
+  const reveal=()=>fallback.getByRole('button',{name:revealLabel});
+  const retry=fallback.getByRole('button',{name:'重试读取',exact:true});
+  await reveal().waitFor();
   await writeFile(file,html('Delayed original')+'<iframe src="http://127.0.0.1:'+oldFrame.address().port+'"></iframe>');
-  await host.getByRole('button',{name:'重新加载'}).click();
+  await retry.click();
   await until(()=>!!releaseFrame);
   await rm(file);
   await host.getByRole('button',{name:'重新加载'}).click();
@@ -2601,21 +2687,164 @@ app.setPath('userData',${JSON.stringify(join(scratch,'profile'))});
   await electron.evaluate(()=>globalThis.testWindow.setContentSize(1280,900));
   await host.getByRole('link',{name:'离线网页',exact:true}).click();
   await until(()=>electron.evaluate(()=>globalThis.testWindow.contentView.children.some(child=>child.webContents?.getTitle()==='Offline web destination')));
+  const selectLink=name=>host.getByRole('link',{name,exact:true}).click();
+  const dispatched=()=>electron.evaluate(()=>globalThis.systemActions.slice(5));
+  const markdownTab=host.getByRole('tab',{name:'direct.md',exact:true});
+  const assertRevealOnly=async()=>{assert.equal(await fallback.getByRole('button').count(),1);await reveal().waitFor();};
+  const expectedReveals=[];
+  const expectDispatch=async path=>{
+   expectedReveals.push({kind:'reveal',path:await realpath(path)});
+   await until(async()=>(await dispatched()).length===expectedReveals.length);
+  };
+  const folderDestination=pathToFileURL(folder).href;
+  const agentDirectory=await electron.evaluate(async(_,{threadId,destination,folder})=>{
+   const actor={threadId,owner:'worker:directory-fixture:1'};
+   return globalThis.testPreview.execute(actor,'open',{localPath:folder,source:{
+    kind:'message-file',messageId:'local-preview',destination,title:'Agent directory',
+   }});
+  },{threadId,destination:folderDestination,folder});
+  assert.equal(agentDirectory.fileError,'file_type_or_size_denied');
+  assert.equal(agentDirectory.hasOriginal,undefined);
+
+  await link.click();
+  await until(async()=>await view('Keyboard original')==='rgb(1, 2, 3)');
+  await electron.context().pages().find(page=>page.url().includes(opened.id))
+   .getByRole('link',{name:'打开文档目录',exact:true}).click();
+  await fallback.getByRole('heading',{name:'资料目录',exact:true}).waitFor();
+  await assertRevealOnly();
+  await reveal().click();
+  await expectDispatch(folder);
+
+  await selectLink('本地目录');
+  await fallback.getByRole('heading',{name:'资料目录',exact:true}).waitFor();
+  await fallback.getByText('此文件夹无法预览。',{exact:true}).waitFor();
+  await assertRevealOnly();
+  assert.equal(await host.locator('#canvas-panel .preview-toolbar:visible').count(),0);
+  await reveal().evaluate(button=>button.click());
+  assert.deepEqual(await dispatched(),expectedReveals);
+  const {dev,ino}=await stat(folder),destination=pathToFileURL(folderEntry).href;
+  await host.evaluate(({threadId,destination,dev,ino})=>{
+   const trigger=document.createElement('button');
+   trigger.textContent='校验定位目标';
+   trigger.dataset.previewTarget=destination+'-different';
+   trigger.dataset.previewMessage='direct-html-fixture';
+   trigger.style.cssText='position:fixed;top:100px;left:10px;z-index:2147483647';
+   trigger.addEventListener('click',async event=>{
+    const trusted=event.isTrusted&&navigator.userActivation.isActive;
+    const result=await window.homerBrowserPreview.more({threadId,action:'reveal',
+     file:{messageId:'direct-html-fixture',destination},localIdentity:{dev,ino,directory:true},
+    }).then(()=> 'requested',error=>error.message);
+    trigger.dataset.result=trusted+':'+result;
+   },{once:true});
+   document.body.append(trigger);
+  },{threadId,destination,dev,ino});
+  const mismatch=host.getByRole('button',{name:'校验定位目标'});
+  await mismatch.click();
+  await host.waitForFunction(()=>document.querySelector('[data-preview-target$="-different"]')?.dataset.result);
+  assert.equal(await mismatch.getAttribute('data-result'),'true:preview_user_action_required');
+  await mismatch.evaluate(button=>button.remove());
+  assert.deepEqual(await dispatched(),expectedReveals);
+
+  const held=destination=>electron.evaluate((_,value)=>{globalThis.holdFileInfo=value;},destination);
+  const waitHeld=()=>until(()=>electron.evaluate(()=>!!globalThis.releaseFileInfo));
+  const releaseHeld=()=>electron.evaluate(()=>globalThis.releaseFileInfo());
+  await held(destination);
+  await reveal().click();await waitHeld();
+  await markdownTab.click();await host.getByRole('heading',{name:'Offline Markdown'}).waitFor();
+  await releaseHeld();
+  await expectDispatch(folder);
+  assert.equal(await host.getByText('已请求在系统中显示文件。',{exact:true}).count(),0);
+  await selectLink('本地目录');
+  await reveal().waitFor();
+  if(useSymlinks){
+   await rm(folderEntry);await symlink(bundle,folderEntry);
+  }else{
+   await rename(folder,join(scratch,'previous-folder'));await mkdir(folder);
+  }
+  await reveal().click();
+  await fallback.getByRole('alert').filter({hasText:'发生变化'}).waitFor();
+  assert.equal(await reveal().count(),0);
+  assert.deepEqual(await dispatched(),expectedReveals);
+  await retry.click();
+  await fallback.getByRole('heading',{name:useSymlinks?'Fixture.app':'资料目录',exact:true}).waitFor();
+  await fallback.getByText(useSymlinks?bundleReason:'此文件夹无法预览。',{exact:true}).waitFor();
+  await assertRevealOnly();
+  await reveal().press('Enter');
+  await expectDispatch(useSymlinks?bundle:folder);
+  if(useSymlinks)await rm(folderEntry);else await rm(folder,{recursive:true});
+  await reveal().click();
+  await fallback.getByRole('alert').filter({hasText:'找不到本地文件'}).waitFor();
+  if(useSymlinks)await symlink(folder,folderEntry);else await mkdir(folder);
+  await retry.click();
+  await fallback.getByRole('heading',{name:'资料目录',exact:true}).waitFor();
+  await selectLink('应用包');
+  await fallback.getByText(bundleReason,{exact:true}).waitFor();
+  await assertRevealOnly();
+  await selectLink('本地超限 ZIP');
+  await fallback.getByText('本地文件 · 51.0 MiB',{exact:true}).waitFor();
+  await fallback.getByText('文件超过 50 MiB 的预览上限。',{exact:true}).waitFor();
+  await reveal().click();
+  await expectDispatch(archive);
+  if(posixPermissions){
+   await selectLink('读盘失败');
+   await fallback.getByRole('alert').filter({hasText:'本地文件访问受限'}).waitFor();
+   await assertRevealOnly();
+   await reveal().click();
+   await expectDispatch(unreadable);
+   await selectLink('核验失败');
+   await fallback.getByRole('alert').filter({hasText:'本地文件访问受限'}).waitFor();
+   assert.equal(await fallback.getByRole('button').count(),0);
+   await chmod(privateFolder,0o700);
+  }
+  await selectLink('原生路径');
+  await until(async()=>(await pages()).some(page=>page.title==='Keyboard original'&&page.source.destination===pathToFileURL(htmlAlias).href&&!page.loading));
+  await held(pathToFileURL(htmlAlias).href);
+  await choosePreviewAction(host,revealLabel);await waitHeld();
+  await markdownTab.click();await host.getByRole('heading',{name:'Offline Markdown'}).waitFor();
+  await releaseHeld();
+  await until(()=>electron.evaluate(()=>globalThis.lastPreviewError?.endsWith('preview_document_changed')));
+  assert.deepEqual(await dispatched(),expectedReveals);
+  await selectLink('原生路径');
+  await host.getByRole('button',{name:'重新加载'}).waitFor();
+  if(useSymlinks){
+   await rm(htmlAlias);await symlink(otherHtml,htmlAlias);
+  }else{
+   await rename(htmlAlias,join(scratch,'previous.html'));await rename(otherHtml,htmlAlias);
+  }
+  await choosePreviewAction(host,revealLabel);
+  await fallback.getByRole('alert').filter({hasText:'发生变化'}).waitFor();
+  assert.equal(await reveal().count(),0);
+  await retry.click();
+  await until(async()=>(await pages()).some(page=>page.title==='Retargeted HTML'&&!page.loading));
+  await rm(htmlAlias);
+  if(useSymlinks)await symlink(bundle,htmlAlias);else await mkdir(htmlAlias);
+  await host.getByRole('button',{name:'重新加载'}).click();
+  await fallback.getByText(useSymlinks?bundleReason:'此文件夹无法预览。',{exact:true}).waitFor();
+  await assertRevealOnly();
+  await reveal().click();
+  await expectDispatch(useSymlinks?bundle:htmlAlias);
+  const fallbackActions=await dispatched();
+  assert.deepEqual(fallbackActions,expectedReveals);
+  await host.screenshot({path:join(evidence,'local-application-bundle-fallback.png')});
   assert.deepEqual(requests,[]);
   await electron.close();electron=undefined;
   assert.deepEqual(await exit,{code:0,signal:null});
   assert.equal(watchdogFired,false);
-  await writeFile(join(evidence,'desktop-direct-report.json'),JSON.stringify({exit:{code:0,signal:null},watchdog:watchdogFired,systemActions,windowsPython,
+  await writeFile(join(evidence,'desktop-direct-report.json'),JSON.stringify({exit:{code:0,signal:null},watchdog:watchdogFired,systemActions,fallbackActions,windowsPython,
    checks:['Preview home opens favorites and HTTP, cancels selection and discards stale selection without reading, displays unassociated Markdown',
     'fixed-version one read, source reuse, refresh and revoked version','offline local HTML, CSS and nested CSS',
     'source from loaded bytes','refresh across MIME change','legacy Agent page opens its resource after user handoff','known direct HTML page is readable by distinct requests','stale native document rejected','offline line-linked HTML, Markdown, native image and HTTP redirect',
-    'offline system dispatch receives the canonical original','zero Preview gateway requests after gateway exit']},null,2));
+    'offline system dispatch receives the canonical original','directory and application bundle fallback, ZIP budget and read/metadata denial',
+    'original path rechecked for Canvas and native page, replacement and deletion recover on retry, switching suppresses stale native dispatch and Canvas feedback',
+    'trusted activation on an unrelated target cannot reveal a directory, authenticated document links can, Agent directory open remains restricted',
+    'zero Preview gateway requests after gateway exit']},null,2));
  }finally{
   clearTimeout(watchdog);
   releaseFrame?.();oldFrame.closeAllConnections();await new Promise(resolve=>oldFrame.close(resolve));
   if(electron)await electron.close();
   if(web)await web.close();
   await f.close();
+  await chmod(privateFolder,0o700).catch(error=>{if(error.code!=='ENOENT')throw error;});
   await rm(scratch,{recursive:true,force:true});
  }
 }

@@ -94,6 +94,7 @@ export function PreviewImageViewport({actions,locked=false,action,children}:{act
 
  function start(event:PointerEvent<HTMLDivElement>){
   const active=pointers.current;
+  if(!(event.target instanceof Element)||!event.currentTarget.contains(event.target)||event.target.closest('.image-read-marker'))return;
   if(locked||!ready||event.button!==0||active.size===2||active.size&&(event.pointerType!=='touch'||event.isPrimary))return;
   active.set(event.pointerId,point(event));
   if(active.size===2){

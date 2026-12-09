@@ -1,6 +1,7 @@
 import{Menu}from'@base-ui/react/menu';
-import{EllipsisVertical}from'lucide-react';
-import{useEffect,useRef,useState,type KeyboardEvent}from'react';
+import{EllipsisVertical,FileIcon}from'lucide-react';
+import{useEffect,useRef,useState,type KeyboardEvent,type ReactNode}from'react';
+import{FileSize}from'./vendor/assistant-ui/file';
 import{previewFileCanOpen,previewFileCanReveal,type PreviewMoreAction}from'../src/browser-preview';
 import{saveBlob}from'./file-download';
 
@@ -11,12 +12,12 @@ type AttachmentReveal=Extract<PreviewMoreAction,{action:'reveal'|'open';attachme
 
 const folderLabel=(platform?:string)=>platform==='darwin'?'在 Finder 中显示':platform==='win32'?'在文件资源管理器中显示':'在文件夹中显示';
 
-export function localMoreItems(input:Omit<LocalInput,'action'>,filename:string,platform?:string,reveal=previewFileCanReveal(platform)):PreviewMoreItem[]{
+export function localMoreItems(input:Omit<LocalInput,'action'>,filename:string,platform?:string,reveal=previewFileCanReveal(platform),revealOnly=false):PreviewMoreItem[]{
  const items:PreviewMoreItem[]=[];
  if(reveal)items.push({
   label:folderLabel(platform),input:{...input,action:'reveal'},
  });
- if(previewFileCanOpen(filename,platform))items.push({label:'用默认应用打开',input:{...input,action:'open'}});
+ if(!revealOnly&&previewFileCanOpen(filename,platform))items.push({label:'用默认应用打开',input:{...input,action:'open'}});
  return items;
 }
 export function attachmentMoreItems(input:Omit<AttachmentInput,'action'>):PreviewMoreItem[]{
@@ -32,6 +33,7 @@ export function attachmentResourceItems(input:Omit<AttachmentReveal,'action'>,fi
 
 const actionErrors:Record<string,string>={
  artifact_missing:'找不到本地原件。',
+ artifact_changed:'本地原件已变化，请重试读取。',
  artifact_source_unavailable:'本地原件位置不可用。',
  file_type_or_size_denied:'本地路径已无法打开为普通文件。',
  artifact_path_denied:'本地文件访问受限。',
@@ -44,6 +46,24 @@ const actionErrors:Record<string,string>={
  preview_file_open_unsupported:'此文件类型暂不支持用默认应用打开。',
  preview_system_open_failed:'系统未能打开目标，请核对默认应用或浏览器设置。',
 };
+export function localFallbackReason(info:{filename:string;directory?:true}|undefined,platform?:string,overLimit?:boolean){
+ if(info?.directory)return platform==='darwin'&&/\.app$/i.test(info.filename)?'macOS 应用包无法预览。':'此文件夹无法预览。';
+ if(overLimit)return '文件超过 50 MiB 的预览上限。';
+}
+
+export function PreviewFileFallback({name,size,source,reason,alert,actions,notice,children}:{
+ name?:string;size?:number;source?:string;reason?:string;alert?:boolean;actions?:ReactNode;notice?:string;children?:ReactNode;
+}){
+ return <div className="canvas-file-fallback">
+  <span className="canvas-file-glyph"><FileIcon size={24} aria-hidden/></span>
+  <h2>{name||'文件'}</h2>
+  {size!==undefined&&<p className="canvas-note">{source} · {size<1048576?<FileSize bytes={size}/>:((size/1048576).toFixed(1)+' MiB')}</p>}
+  {reason&&<p role={alert?'alert':undefined}>{reason}</p>}
+  {children}
+  <div className="canvas-file-actions">{actions}</div>
+  {notice&&<p className="canvas-note" role="status">{notice}</p>}
+ </div>;
+}
 export async function runPreviewMore(input:PreviewMoreAction,isCurrent:()=>boolean,onNotice:(text:string,error?:string)=>void){
  const bridge=window.homerBrowserPreview;
  if(!isCurrent()||!bridge?.more)return;

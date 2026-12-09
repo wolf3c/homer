@@ -1665,7 +1665,7 @@ node_modules/.bin/tsc -p ui/tsconfig.json --noEmit
 
 提交复审补验首发、跨重启补发的两条附件均与原件字节一致。文件在查回后、附件提交前被替换时拒绝写入附件。仅在合成提交和写文件前校验输出路径，等待期间检查执行权限。8 MiB 内存文件的回执查询和 SHA-256 校验在本机 100 次微基准中 P95 为 3.78 ms，未包含磁盘和网络。
 
-## 2026-11-23 消息操作横排与停靠
+## 消息操作与停靠
 
 在隔离源码副本中构建实际产品 UI，再执行消息操作浏览器专项。夹具只使用本机合成 HTTP/SSE 和独立 Chrome。此项也登记在 `--browser` 显式清单。
 
@@ -1674,13 +1674,14 @@ message_run=$(mktemp -d /private/tmp/homer-message-actions-XXXXXX)
 node scripts/build-preview-annotation.mjs
 node node_modules/vite/bin/vite.js build ui --config ui/vite.config.ts --configLoader runner --outDir "$message_run/web"
 HOMER_COMPONENT_BUILD="$message_run/web" HOMER_BROWSER_EVIDENCE="$message_run/evidence" node tests/message-actions.browser.mjs
+HOMER_COMPONENT_BUILD="$message_run/web" HOMER_BROWSER_EVIDENCE="$message_run/height-actions" node tests/message-height-actions.browser.mjs
 HOMER_COMPONENT_BUILD="$message_run/web" HOMER_BROWSER_EVIDENCE="$message_run/favorite-scroll" node tests/favorite-scroll.browser.mjs
 node --import tsx --test tests/chat-timestamps.test.ts
 ```
 
 收藏滚动专项使用 83 条合成收藏，核对 1440、390 和 320 CSS px 下默认置底、收起重开、切回收藏和两次向前补页。延迟图片用例检查默认贴底、补页锚点以及手动上滚后的阅读位置。专项输出滚动位置、截图与 Chrome 退出回执。
 
-覆盖 1440px 桌面、320px 窄屏和 390px 触屏模拟。核对单行气泡行高、按钮尺寸、可用宽度变化时的横竖切换、用户和荷马气泡的滚动停靠、悬停到按钮、键盘操作及时间展示。复制写入由夹具接收。专项须同时通过断言及 Chrome 正常退出检查。
+覆盖 1440px 桌面、320px 窄屏和 390px 触屏模拟。核对气泡行高、按钮尺寸、气泡高度变化、用户和荷马气泡的滚动停靠、悬停到按钮、键盘操作及时间展示。高度专项另外覆盖 320px 触控模拟、增高时菜单保持打开、短气泡键盘引用和触屏点击更多。复制写入由夹具接收。专项须同时通过断言及 Chrome 正常退出检查。
 
 ## 悬浮引用选区与滚动
 

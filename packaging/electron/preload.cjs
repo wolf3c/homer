@@ -47,7 +47,8 @@ if(process.isMainFrame===true){
    ?ipcRenderer.invoke('homer:preview:open-web',input):Promise.reject(new Error('preview_user_action_required')),
   openHome:input=>navigator.userActivation.isActive
    ?ipcRenderer.invoke('homer:preview:open-home',input):Promise.reject(new Error('preview_user_action_required')),
-  more:input=>navigator.userActivation.isActive
+  more:input=>navigator.userActivation.isActive&&
+   (!(input?.action==='reveal'&&!input.page&&input.localIdentity?.directory===true)||userTarget(input.file,input.file?.destination))
    ?ipcRenderer.invoke('homer:preview:more',input):Promise.reject(new Error('preview_user_action_required')),
   onNativePointer:callback=>{const listener=(_event,id)=>callback(id);ipcRenderer.on('homer:preview:native-pointer',listener);return()=>ipcRenderer.removeListener('homer:preview:native-pointer',listener);},
   ...Object.fromEntries(['list','present','control','annotations','reply'].map(name=>[name,input=>name==='control'&&input?.action==='render'&&!navigator.userActivation.isActive

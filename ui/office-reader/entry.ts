@@ -1,6 +1,9 @@
+import {createElement} from 'react';
+import {createRoot,type Root} from 'react-dom/client';
+import {OfficeAnnotationReview,type OfficeReview,type OfficeReviewAnchor} from './review';
 import {DocxDocument,DocxScrollViewer} from '@silurus/ooxml/docx';
 import {PptxPresentation,PptxViewer} from '@silurus/ooxml/pptx';
-import {XlsxViewer,XlsxWorkbook} from '@silurus/ooxml/xlsx';
+import {XlsxViewer,XlsxWorkbook,type XlsxSelectionContext} from '@silurus/ooxml/xlsx';
 import {officeCellExcerpt,officeCellRef,officeRange,officeRendererVersion,officeResourceLimits,officeSlideExcerpt,type OfficeFormat,type PreviewOfficeAnchor} from '../../src/preview-office';
 import {officeWordParagraph} from '../../src/preview-office-word.mjs';
 
@@ -9,7 +12,8 @@ const toolbar=document.querySelector<HTMLDivElement>('#toolbar')!;
 const base={format:'preview-office-v1',representation:'office'} as const;
 const options={resourceLimits:officeResourceLimits,enableHyperlinks:false,enableMediaPlayback:false};
 type Target={anchor:PreviewOfficeAnchor;text:string};
-type Reader={focus:(target:Target|null,current:()=>boolean)=>Promise<boolean>;destroy:()=>void};
+type Reader={focus:(target:Target|null,current:()=>boolean)=>Promise<OfficeReviewAnchor|false>;destroy:()=>void};
+let reviewRoot:Root|undefined;
 let reader:Reader|undefined,enabled=false,opened=false,native=false,focusVersion=0;
 let parentOrigin='';
 let addButton:HTMLButtonElement|undefined,selection:Target|undefined;
@@ -31,6 +35,27 @@ function button(label:string,action:()=>void){
   element.textContent=label;element.type='button';
   element.onclick=()=>action();toolbar.append(element);toolbar.hidden=false;
   return element;
+}
+
+function selectionButton(){
+  const element=document.createElement('button');
+  element.textContent='批注';element.type='button';element.className='office-selection-button';element.hidden=true;
+  root.after(element);
+  let selected:Target|undefined;
+  element.onpointerdown=event=>{if(event.pointerType==='mouse')event.preventDefault();};
+  element.onclick=()=>{if(selected&&!element.hidden)send('annotate',{target:selected});};
+  return (target?:Target,anchor?:DOMRect)=>{
+    selected=target;
+    const viewport=root.getBoundingClientRect();
+    const left=Math.max(viewport.left,anchor?.left??0),right=Math.min(viewport.right,anchor?.right??0);
+    const top=Math.max(viewport.top,anchor?.top??0),bottom=Math.min(viewport.bottom,anchor?.bottom??0);
+    element.hidden=!target||!anchor||left>=right||top>=bottom;
+    if(element.hidden)return;
+    const width=element.offsetWidth,height=element.offsetHeight;
+    const x=right+4+width<=viewport.right?right+4:left-4-width;
+    element.style.left=Math.max(viewport.left,Math.min(x,viewport.right-width))+'px';
+    element.style.top=Math.min(Math.max(viewport.top,top),viewport.bottom-height)+'px';
+  };
 }
 
 const normalize=(text:string)=>text.replace(/\s+/gu,' ').trim();
@@ -153,7 +178,9 @@ async function word(bytes:ArrayBuffer):Promise<Reader>{
           }
           if(current()&&text.length===anchor.parts.length&&normalize(text.join('\n'))===normalize(target.text)){
             if(typeof Highlight==='function')CSS.highlights.set('homer-office',new Highlight(...ranges));
-            return true;
+            const first=ranges[0]!;
+            first.startContainer.parentElement?.scrollIntoView({block:'nearest'});
+            return first;
           }
           break;
         }
@@ -170,19 +197,52 @@ async function sheet(bytes:ArrayBuffer):Promise<Reader>{
   // 0.91.1's viewer exposes sheet names and visibility but omits the OOXML
   // sheetId. Read it from the same pinned metadata used by sheet navigation.
   const sheets=(workbook as unknown as {parsedWorkbook?:{workbook:{sheets:{sheetId:number}[]}}}).parsedWorkbook?.workbook.sheets;
-  let request=0;
-  const viewer=XlsxViewer.fromWorkbook(root,workbook,{hiddenSheetMode:'skip',enableHyperlinks:false,enableElementSelection:false,showZoomSlider:false,
-    onSelectionContextChange:context=>{
-      const revision=++request;
+  const nearby=enabled&&!native?selectionButton():undefined;
+  type Range=NonNullable<ReturnType<typeof officeRange>>;
+  let request=0,animation=0,historySelection=false;
+  let selected:{target:Target;sheet:number;range:Range}|undefined;
+  function clearSelection(){
+    request++;selected=undefined;
+    nearby?.();
+    send('selection');
+  }
+  function position(){
+    cancelAnimationFrame(animation);
+    if(!nearby)return;
+    animation=requestAnimationFrame(()=>{
+      const canvas=viewer.canvasElement.getBoundingClientRect();
+      if(!selected||selected.sheet!==viewer.sheetIndex){nearby();return;}
+      const {range,target}=selected;
+      for(let row=range.top;row<=range.bottom;row++){
+        for(let col=range.left;col<=range.right;col++){
+          const cell=viewer.getCellViewportRect({row,col});
+          if(!cell)continue;
+          const left=Math.max(0,cell.x),top=Math.max(0,cell.y);
+          const right=Math.min(canvas.width,cell.x+cell.width),bottom=Math.min(canvas.height,cell.y+cell.height);
+          if(left>=right||top>=bottom)continue;
+          // Use the viewer's displayed hit test to account for headers, RTL and frozen panes.
+          const inset=Math.min(.5,(right-left)/2),y=bottom-Math.min(.5,(bottom-top)/2);
+          for(const x of [right-inset,left+inset]){
+            const hit=viewer.getCellAt(canvas.left+x,canvas.top+y);
+            if(hit?.row===row&&hit.col===col){
+              nearby(target,new DOMRect(canvas.left+x,canvas.top+y,1,1));
+              return;
+            }
+          }
+        }
+      }
+      nearby();
+    });
+  }
+  function selectionChanged(context:XlsxSelectionContext|null){
+      clearSelection();
+      const revision=request;
       const index=context?.sheetIndex;
       const id=index===undefined?undefined:sheets?.[index]?.sheetId;
-      if(!enabled||context?.kind!=='range'||context.truncated||context.selection.areas.length!==1||
-        id===undefined||workbook.isHidden(context.sheetIndex)){
-        send('selection');return;
-      }
+      if(!enabled||historySelection||context?.kind!=='range'||context.truncated||context.selection.areas.length!==1||
+        id===undefined||workbook.isHidden(context.sheetIndex))return;
       const area=context.selection.areas[0];
-      if(area?.kind!=='cells'){send('selection');return;}
-      send('selection');
+      if(area?.kind!=='cells')return;
       void workbook.getWorksheet(context.sheetIndex).then(worksheet=>{
         if(revision!==request)return;
         const merge=area.top===area.bottom&&area.left===area.right&&worksheet.mergeCells.find(({top,left,bottom,right})=>
@@ -190,7 +250,8 @@ async function sheet(bytes:ArrayBuffer):Promise<Reader>{
         const bounds=merge||area;
         const first=officeCellRef(bounds.top,bounds.left),last=officeCellRef(bounds.bottom,bounds.right);
         const range=first===last?first:first+':'+last;
-        if(!officeRange(range)){send('selection');return;}
+        const parsed=officeRange(range);
+        if(!parsed)return;
         if(merge&&first!==last){
           // The next selection context contains the cells of the full merge.
           viewer.setSelection(range);
@@ -199,23 +260,63 @@ async function sheet(bytes:ArrayBuffer):Promise<Reader>{
         const hiddenRows=new Set(worksheet.rows.filter(row=>row.hidden).map(row=>row.index));
         const values=context.cells.filter(({address})=>!hiddenRows.has(address.row)&&!worksheet.colHidden?.[address.col]);
         const text=values.map(({address,value,formula})=>officeCellExcerpt(address.row,address.col,value,formula)).filter(Boolean).join('\n')||range;
-        send('selection',{target:{anchor:{...base,office:'xlsx',sheet:context.sheetIndex,sheetId:id,sheetName:context.sheetName,range},text}});
-      }).catch(()=>{if(revision===request)send('selection');});
-    },
+        const target:Target={anchor:{...base,office:'xlsx',sheet:context.sheetIndex,sheetId:id,sheetName:context.sheetName,range},text};
+        if(nearby){
+          selected={target,sheet:context.sheetIndex,range:parsed};
+          position();
+        }else send('selection',{target});
+      }).catch(()=>{if(revision===request)clearSelection();});
+  }
+  const viewer=XlsxViewer.fromWorkbook(root,workbook,{hiddenSheetMode:'skip',enableHyperlinks:false,enableElementSelection:false,showZoomSlider:false,
+    onSheetChange:nearby?clearSelection:undefined,onSelectionStateChange:nearby?clearSelection:undefined,
+    onViewportChange:nearby?position:undefined,onScaleChange:nearby?position:undefined,
+    onSelectionContextChange:selectionChanged,
   });
-  return {destroy:()=>{request++;viewer.destroy();workbook.destroy();},async focus(target,current){
-    if(!target){viewer.setSelection(null);return false;}
+  function resumeSelection(event:PointerEvent){
+    if(!historySelection||event.button!==0)return;
+    const {clientX:x,clientY:y}=event,bounds=viewer.canvasElement.getBoundingClientRect();
+    if(x<bounds.left||x>=bounds.right||y<bounds.top||y>=bounds.bottom||!viewer.getCellAt(x,y))return;
+    historySelection=false;
+    // Re-selecting the highlighted cell can leave the viewer's selection state unchanged.
+    requestAnimationFrame(()=>{if(!historySelection&&root.isConnected)selectionChanged(viewer.getSelectionContext());});
+  }
+  function resumeKeyboardSelection(event:KeyboardEvent){
+    if(event.key.startsWith('Arrow')||event.key==='Home'||event.key==='End')historySelection=false;
+  }
+  if(nearby){
+    root.addEventListener('pointerdown',resumeSelection,true);
+    root.addEventListener('keydown',resumeKeyboardSelection,true);
+    window.addEventListener('pointerup',position);
+  }
+  const resize=nearby?new ResizeObserver(position):undefined;
+  resize?.observe(root);
+  return {destroy:()=>{
+    request++;historySelection=true;cancelAnimationFrame(animation);resize?.disconnect();
+    root.removeEventListener('pointerdown',resumeSelection,true);root.removeEventListener('keydown',resumeKeyboardSelection,true);
+    window.removeEventListener('pointerup',position);
+    viewer.destroy();workbook.destroy();
+  },async focus(target,current){
+    if(nearby){historySelection=!!target;clearSelection();}
+    viewer.setSelection(null);
+    if(!target)return false;
     const {anchor}=target;
     if(anchor.office!=='xlsx'||workbook.isHidden(anchor.sheet)||sheets?.[anchor.sheet]?.sheetId!==anchor.sheetId||
        viewer.sheetNames[anchor.sheet]!==anchor.sheetName)return false;
     const bounds=officeRange(anchor.range);
     if(!bounds)return false;
+    const stillOnSheet=()=>current()&&viewer.sheetIndex===anchor.sheet;
     await viewer.goToSheet(anchor.sheet);
-    if(!current())return false;
+    if(!stillOnSheet())return false;
     await viewer.scrollToCell(bounds.first);
-    if(!current())return false;
+    if(!stillOnSheet())return false;
+    if(nearby)historySelection=true;
     viewer.setSelection(anchor.range);
-    return true;
+    return {getBoundingClientRect(){
+      const cell=viewer.sheetIndex===anchor.sheet
+        ?viewer.getCellViewportRect(bounds.first):null;
+      const canvas=root.querySelector('canvas')?.getBoundingClientRect();
+      return cell&&canvas?new DOMRect(canvas.left+cell.x,canvas.top+cell.y,cell.width,cell.height):new DOMRect();
+    }};
   }};
 }
 
@@ -224,54 +325,74 @@ async function slides(bytes:ArrayBuffer):Promise<Reader>{
   const frame=document.createElement('div');frame.id='slide';root.append(frame);
   const canvas=document.createElement('canvas'),outline=document.createElement('div');outline.id='outline';outline.hidden=true;
   frame.append(canvas,outline);
+  const nearby=enabled&&!native?selectionButton():undefined;
+  let picked:{target:Target;x:number;y:number}|undefined;
+  function position(){
+    if(!picked){nearby?.();return;}
+    const bounds=canvas.getBoundingClientRect();
+    nearby?.(picked.target,new DOMRect(bounds.left+picked.x*bounds.width,bounds.top+picked.y*bounds.height,1,1));
+  }
   let viewer:ReturnType<typeof PptxViewer.fromPresentation>;
   const page=document.createElement('span');
-  const previous=button('上一张',()=>{void viewer.prevSlide();}),next=button('下一张',()=>{void viewer.nextSlide();});
+  let navigation=0;
+  const previous=button('上一张',()=>{navigation++;void viewer.prevSlide();});
+  const next=button('下一张',()=>{navigation++;void viewer.nextSlide();});
   toolbar.insertBefore(page,next);
   let visibleSlide:number|undefined;
   function update(index:number,total:number){
-    if(index!==visibleSlide)outline.hidden=true;
+    if(index!==visibleSlide){outline.hidden=true;picked=undefined;send('selection');}
     visibleSlide=index;
     page.textContent=(index+1)+' / '+total;
     previous.disabled=index===0;next.disabled=index+1===total;
-    send('selection');
+    position();
   }
   viewer=PptxViewer.fromPresentation(canvas,presentation,{width:root.clientWidth-16,hiddenSlideMode:'show',
     enableHyperlinks:false,enableMediaPlayback:false,enableElementSelection:true,enableTextSelection:false,
     onSlideChange:update,onSelectionContextChange:context=>{
       if(!enabled||context?.kind!=='element'||context.origin!=='slide'){
+        picked=undefined;position();
         send('selection');return;
       }
       const object={...(context.shapeId?{id:context.shapeId}:{}),index:context.elementIndex,
         origin:context.origin,type:context.elementType,renderer:officeRendererVersion};
-      send('selection',{target:{anchor:{...base,office:'pptx',slide:context.slideIndex,object},text:officeSlideExcerpt(context.slideIndex,object)}});
+      const target:Target={anchor:{...base,office:'pptx',slide:context.slideIndex,object},text:officeSlideExcerpt(context.slideIndex,object)};
+      if(nearby){
+        picked={target,x:context.point.x/presentation.slideWidth,y:context.point.y/presentation.slideHeight};
+        position();
+      }else send('selection',{target});
     },
   });
   await viewer.goToSlide(0);
   const resize=new ResizeObserver(()=>{void viewer.fitWidth();});resize.observe(root);
-  return {destroy:()=>{resize.disconnect();viewer.destroy();presentation.destroy();},async focus(target,current){
+  const track=nearby?new ResizeObserver(position):undefined;
+  track?.observe(canvas);
+  if(nearby)root.addEventListener('scroll',position);
+  return {destroy:()=>{resize.disconnect();track?.disconnect();root.removeEventListener('scroll',position);viewer.destroy();presentation.destroy();},async focus(target,current){
     outline.hidden=true;
     if(target?.anchor.office!=='pptx')return false;
     const {slide,object}=target.anchor;
+    if(slide>=presentation.slideCount)return false;
+    const stamp=navigation;
+    const stillOnSlide=()=>current()&&stamp===navigation&&visibleSlide===slide&&viewer.slideIndex===slide;
     await viewer.goToSlide(slide);
-    if(!current())return false;
-    if(!object)return true;
+    if(!stillOnSlide())return false;
+    if(!object)return {getBoundingClientRect:()=>visibleSlide===slide?frame.getBoundingClientRect():new DOMRect()};
     const candidates=await presentation.collectSlideElements(slide);
     const matches=candidates.filter(item=>item.elementType===object.type&&item.origin===object.origin&&
       (object.id?item.shapeId===object.id:object.renderer===officeRendererVersion&&!item.shapeId&&item.elementIndex===object.index));
-    if(!current()||matches.length!==1)return false;
+    if(!stillOnSlide()||matches.length!==1)return false;
     const {x,y,width,height,rotation}=matches[0]!.bounds;
     Object.assign(outline.style,{left:x/presentation.slideWidth*100+'%',top:y/presentation.slideHeight*100+'%',
       width:width/presentation.slideWidth*100+'%',height:height/presentation.slideHeight*100+'%',transform:'rotate('+rotation+'deg)'});
     outline.hidden=false;
-    return true;
+    return outline;
   }};
 }
 
 async function load(format:OfficeFormat,bytes:ArrayBuffer,annotations:boolean){
   if(opened)return;
   opened=true;enabled=annotations;
-  if(enabled){
+  if(enabled&&(native||format==='docx')){
     addButton=button('批注所选内容',()=>{if(selection)send('annotate',{target:selection});});
     addButton.onpointerdown=event=>{if(event.pointerType==='mouse')event.preventDefault();};
     addButton.disabled=true;
@@ -284,11 +405,17 @@ async function load(format:OfficeFormat,bytes:ArrayBuffer,annotations:boolean){
     send('failed');
   }
 }
-async function focus(target:Target|null,request:string){
+async function focus(target:Target|null,request:string,review?:OfficeReview){
   const revision=++focusVersion,current=()=>revision===focusVersion;
+  reviewRoot?.render(null);
   try{
-    const located=await reader?.focus(target,current)===true;
-    if(current())send('focused',{request,located});
+    const anchor=await reader?.focus(target,current);
+    if(!current())return;
+    if(anchor&&target&&review?.comment.trim()){
+      reviewRoot??=createRoot(document.querySelector('#office-annotation')!);
+      reviewRoot.render(createElement(OfficeAnnotationReview,{key:revision,review,excerpt:target.text,anchor,viewport:root}));
+    }
+    send('focused',{request,located:!!anchor});
   }catch{if(current())send('focused',{request,located:false});}
 }
 window.addEventListener('message',event=>{
@@ -297,9 +424,9 @@ window.addEventListener('message',event=>{
   if(event.data.homerOffice==='load'&&event.data.bytes instanceof ArrayBuffer){
     parentOrigin=event.origin;
     void load(event.data.format,event.data.bytes,event.data.annotations===true);
-  }else if(event.data.homerOffice==='focus'&&opened)void focus(event.data.target,event.data.request);
+  }else if(event.data.homerOffice==='focus'&&opened)void focus(event.data.target,event.data.request,event.data.review);
 });
-Object.assign(window,{homerOfficeNative:async(input:{format:OfficeFormat;annotations:boolean;target?:Target},encoded?:string)=>{
+Object.assign(window,{homerOfficeNative:async(input:{format:OfficeFormat;annotations:boolean;target?:Target;review?:OfficeReview},encoded?:string)=>{
   native=true;
   try{
     let bytes:ArrayBuffer;
@@ -310,8 +437,8 @@ Object.assign(window,{homerOfficeNative:async(input:{format:OfficeFormat;annotat
       bytes=await reply.arrayBuffer();
     }
     await load(input.format,bytes,input.annotations);
-    if(input.target)await focus(input.target,'native');
+    if(input.target)await focus(input.target,'native',input.review);
   }catch{send('failed');}
 }});
-window.addEventListener('pagehide',()=>{focusVersion++;reader?.destroy();},{once:true});
+window.addEventListener('pagehide',()=>{focusVersion++;reviewRoot?.unmount();reader?.destroy();},{once:true});
 send('ready');

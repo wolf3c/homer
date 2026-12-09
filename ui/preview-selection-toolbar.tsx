@@ -7,7 +7,7 @@ import {previewTextAnnotations,type PreviewSource,type PreviewTextAnnotation} fr
 import type {PreviewRequest} from './preview-reference';
 import {capturePreviewNote,previewTextRoot,restorePreviewNote} from './preview-text-anchor';
 import type {parsePreviewDiff} from '../src/preview-diff';
-import {AnnotationCommentForm} from './annotation-comment-form';
+import {AnnotationCommentForm,AnnotationReadPopover} from './annotation-comment-form';
 import './vendor/assistant-ui/quote.css';
 
 function revealRange(range:Range,body:HTMLDivElement){
@@ -22,7 +22,7 @@ function revealRange(range:Range,body:HTMLDivElement){
  }
 }
 
-type Props={body:RefObject<HTMLDivElement|null>;source:PreviewSource;annotations:PreviewTextAnnotation[];diffFiles?:ReturnType<typeof parsePreviewDiff>;onReference:(reference:PreviewRequest)=>Promise<void>;onRemove:(id:string)=>void;onNotice:(notice:string)=>void;focusAnnotation?:string;focusRequest?:string;historyNote?:PreviewTextAnnotation};
+type Props={body:RefObject<HTMLDivElement|null>;source:PreviewSource;annotations:PreviewTextAnnotation[];diffFiles?:ReturnType<typeof parsePreviewDiff>;onReference:(reference:PreviewRequest)=>Promise<void>;onRemove:(id:string)=>void;onNotice:(notice:string)=>void;focusAnnotation?:string;focusRequest?:string;editingEnabled?:boolean;historyNotes?:readonly PreviewTextAnnotation[]};
 const sameRange=(a:Range,b:Range)=>a.startContainer===b.startContainer&&a.startOffset===b.startOffset&&a.endContainer===b.endContainer&&a.endOffset===b.endOffset;
 
 function resolvePreviewRange(selection:Selection|null,body:HTMLDivElement|null,toolbar:HTMLDivElement|null){
@@ -51,23 +51,28 @@ function resolvePreviewRange(selection:Selection|null,body:HTMLDivElement|null,t
 
 // Only this leaf subscribes to selection. Saved notes belong to the composer;
 // this component owns only the current uncommitted editor and DOM locations.
-export function PreviewSelectionToolbar({body,source,annotations,diffFiles,onReference,onRemove,onNotice,focusAnnotation,focusRequest,historyNote}:Props){
+export function PreviewSelectionToolbar({body,source,annotations,diffFiles,onReference,onRemove,onNotice,focusAnnotation,focusRequest,editingEnabled=true,historyNotes}:Props){
  const [editor,setEditor]=useState<PreviewTextAnnotation>(),[error,setError]=useState(''),[pending,setPending]=useState(false),[savedNotice,setSavedNotice]=useState('');
  const [positions,setPositions]=useState<{id:string;left:number;top:number}[]>([]);
+ const [viewed,setViewed]=useState<{request?:string;id?:string}>();
+ const [readAnchor,setReadAnchor]=useState<HTMLButtonElement|null>(null);
+ const visibleNotes=historyNotes??annotations;
+ const readId=historyNotes&&(viewed&&viewed.request===focusRequest?viewed.id:focusAnnotation);
+ const readIndex=visibleNotes.findIndex(note=>note.id===readId);
  const selection=useTextSelection(),popup=useRef<HTMLDivElement>(null),portal=useRef<HTMLDivElement>(null),textarea=useRef<HTMLTextAreaElement>(null);
  const mounted=useRef(true),busy=useRef(false),editorRange=useRef<Range|null>(null),existing=useRef(false),trigger=useRef<HTMLButtonElement|null>(null);
  const highlightName='homer-notes-'+useId().replace(/[^a-z0-9-]/gi,'');
  const [dismissed,setDismissed]=useState<Range|null>(null);
  const saved=useRef<{range:Range;nativeRange:Range}|null>(null);
  useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;};},[]);
- const resolved=editor?null:resolvePreviewRange(selection,body.current,portal.current);
+ const resolved=!editingEnabled||editor?null:resolvePreviewRange(selection,body.current,portal.current);
  if(resolved)saved.current=resolved;
  const focused=!!popup.current?.contains(document.activeElement);
  const snapshot=resolved??(!editor&&focused&&selection?.isCollapsed?saved.current:null);
  const range=snapshot?.range??null,nativeRange=snapshot?.nativeRange??null;
  useEffect(()=>{if(dismissed&&nativeRange!==dismissed)setDismissed(null);},[nativeRange,dismissed]);
  const selectedRoot=range&&previewTextRoot(range.startContainer);
- const bubble=!!range&&!!selectedRoot&&selectedRoot===previewTextRoot(range.endContainer)&&nativeRange!==dismissed;
+ const bubble=editingEnabled&&!!range&&!!selectedRoot&&selectedRoot===previewTextRoot(range.endContainer)&&nativeRange!==dismissed;
  const activeRange=editor?editorRange.current:range;
  const anchor=useMemo(()=>{const root=activeRange&&previewTextRoot(activeRange.startContainer);return activeRange&&root?{contextElement:root,getBoundingClientRect:()=>activeRange.getBoundingClientRect(),getClientRects:()=>activeRange.getClientRects()}:body;},[activeRange,body]);
  useLayoutEffect(()=>{
@@ -85,10 +90,10 @@ export function PreviewSelectionToolbar({body,source,annotations,diffFiles,onRef
   if(popup.current?.contains(document.activeElement))(trigger.current?.isConnected?trigger.current:body.current)?.focus({preventScroll:true});
   setEditor(undefined);setError('');editorRange.current=null;existing.current=false;
  }
- useEffect(()=>{if(editor&&existing.current&&!annotations.some(n=>n.id===editor.id))dismiss();},[annotations]);
+ useEffect(()=>{if(editor&&(!editingEnabled||existing.current&&!annotations.some(n=>n.id===editor.id)))dismiss();},[annotations,editingEnabled]);
  function begin(){
   setSavedNotice('');
-  if(!bubble||!snapshot||!selectedRoot?.isConnected||!body.current?.contains(selectedRoot)||busy.current)return;
+  if(!editingEnabled||!bubble||!snapshot||!selectedRoot?.isConnected||!body.current?.contains(selectedRoot)||busy.current)return;
   const live=document.getSelection();
   const current=resolvePreviewRange(live,body.current,portal.current);
   if(!current||!sameRange(snapshot.range,current.range)){
@@ -107,14 +112,14 @@ export function PreviewSelectionToolbar({body,source,annotations,diffFiles,onRef
  }
  function edit(note:PreviewTextAnnotation,button?:HTMLButtonElement){
   setSavedNotice('');
-  if(busy.current)return;
+  if(!editingEnabled||busy.current)return;
   const range=body.current?restorePreviewNote(body.current,note,source.kind==='message-file',new Map()):undefined;
   editorRange.current=range??null;existing.current=true;trigger.current=button??body.current?.querySelector<HTMLButtonElement>('[data-annotation-id="'+CSS.escape(note.id)+'"]')??null;setEditor({...note});setError(range?'':'原文暂无法准确定位；摘录与批注已保留。');
   if(range&&body.current)revealRange(range,body.current);
  }
  const focusedRequest=useRef<string>(undefined);
  async function save(){
-  if(!mounted.current||!editor||busy.current)return;
+  if(!editingEnabled||!mounted.current||!editor||busy.current)return;
   if(existing.current&&!annotations.some(n=>n.id===editor.id)){dismiss();return;}
   const notes=annotations.some(n=>n.id===editor.id)?annotations.map(n=>n.id===editor.id?editor:n):[...annotations,editor];
   try{previewTextAnnotations(notes);}catch{setError('摘录或备注超出限制：最多20条、每条16000字符、总计48000字符。');return;}
@@ -131,21 +136,21 @@ export function PreviewSelectionToolbar({body,source,annotations,diffFiles,onRef
    if(dirty){
     dirty=false;
     const flows=new Map();
-    located=annotations.flatMap(note=>{
-     const range=restorePreviewNote(container,note,source.kind==='message-file',flows);
+    located=visibleNotes.flatMap(note=>{
+     const range=restorePreviewNote(container,note,!!historyNotes||source.kind==='message-file',flows);
      return range?[{id:note.id,range}]:[];
     });
-    const historyRange=historyNote&&restorePreviewNote(container,historyNote,true,flows);
-    if(registry&&typeof Highlight!=='undefined')registry.set(highlightName,new Highlight(...located.map(note=>note.range),...(historyRange?[historyRange]:[])));
+    const highlighted=historyNotes?located.filter(note=>note.id===readId):located;
+    if(registry&&typeof Highlight!=='undefined')registry.set(highlightName,new Highlight(...highlighted.map(note=>note.range)));
     if(focusRequest&&focusedRequest.current!==focusRequest){
-     const note=historyNote??annotations.find(n=>n.id===focusAnnotation);
-     const range=historyNote?historyRange:located.find(n=>n.id===focusAnnotation)?.range;
+     const note=visibleNotes.find(n=>n.id===focusAnnotation);
+     const range=located.find(n=>n.id===focusAnnotation)?.range;
      if(range&&note){
       focusedRequest.current=focusRequest;
-      if(historyNote){
+      if(historyNotes){
        revealRange(range,container);
        revealFrame=requestAnimationFrame(()=>revealRange(range,container));
-      }else edit(note);
+      }else if(editingEnabled)edit(note);
      }else if(note&&note.anchor?.representation!=='diff'&&container.querySelector('[data-preview-text]')){
       onNotice('原文暂无法准确定位；摘录与批注已保留。');
      }
@@ -176,12 +181,24 @@ export function PreviewSelectionToolbar({body,source,annotations,diffFiles,onRef
   });mutation.observe(container,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['open']});
   container.addEventListener('scroll',schedule,true);window.addEventListener('resize',schedule);document.fonts.addEventListener('loadingdone',schedule);
   return()=>{cancelAnimationFrame(frame);cancelAnimationFrame(revealFrame);observer.disconnect();mutation.disconnect();container.removeEventListener('scroll',schedule,true);window.removeEventListener('resize',schedule);document.fonts.removeEventListener('loadingdone',schedule);registry?.delete(highlightName);};
- },[annotations,diffFiles,body,highlightName,historyNote,focusAnnotation,focusRequest,source.kind]);
+ },[visibleNotes,diffFiles,body,highlightName,historyNotes,focusAnnotation,focusRequest,readId,source.kind,editingEnabled]);
  return <>
   <span className="sr-only" role="status">{savedNotice}</span>
   <style>{`:where([data-preview-text]:not([data-preview-text=diff]),[data-preview-text]:not([data-preview-text=diff]) *,[data-preview-diff-row])::highlight(${highlightName}){background-color:color-mix(in srgb,var(--focus) 25%,transparent);color:inherit}`}</style>
-  <div className="text-annotation-markers" aria-label="原文批注">{positions.map(p=>{const i=annotations.findIndex(n=>n.id===p.id),note=annotations[i];if(!note)return null;return <button type="button" key={p.id} className="text-annotation-marker annotation-marker" data-annotation-id={p.id} style={{left:p.left,top:p.top}} aria-label={`批注 ${i+1}：${note.text}；${note.comment}`} onClick={event=>edit(note,event.currentTarget)}>{i+1}</button>;})}</div>
-  <Popover.Root open={!!editor||bubble} onOpenChange={next=>{if(!next&&!busy.current)dismiss();}}>
+  <div className="text-annotation-markers" aria-label="原文批注">{positions.map(p=>{
+   const i=visibleNotes.findIndex(n=>n.id===p.id),note=visibleNotes[i];
+   if(!note)return null;
+   const open=!!historyNotes&&readId===note.id;
+   return <button type="button" key={p.id} ref={open?setReadAnchor:undefined} className="text-annotation-marker annotation-marker"
+    data-annotation-id={p.id} style={{left:p.left,top:p.top}} aria-haspopup={historyNotes?'dialog':undefined}
+    aria-expanded={historyNotes?open:undefined} aria-label={historyNotes?'查看批注 '+(i+1):`批注 ${i+1}：${note.text}；${note.comment}`}
+    onClick={event=>historyNotes?setViewed({request:focusRequest,id:open?undefined:p.id}):edit(note,event.currentTarget)}>{i+1}</button>;
+  })}</div>
+  {(!editor||!editingEnabled)&&readIndex>=0&&readAnchor&&readAnchor.dataset.annotationId===readId&&positions.some(p=>p.id===readId)&&<AnnotationReadPopover
+   title={'批注 '+(readIndex+1)+' · '+source.title} excerpt={visibleNotes[readIndex]!.text} comment={visibleNotes[readIndex]!.comment}
+   anchor={readAnchor} side="right" returnFocus={readAnchor} boundary={body.current} container={body.current?.closest<HTMLElement>('#canvas-panel')}
+   onClose={()=>setViewed({request:focusRequest})}/>}
+  <Popover.Root open={editingEnabled&&(!!editor||bubble)} onOpenChange={next=>{if(!next&&!busy.current)dismiss();}}>
    <Popover.Portal container={body} ref={portal}><Popover.Positioner anchor={anchor} positionMethod="fixed" side={editor?'bottom':'top'} sideOffset={8} collisionBoundary={body.current??undefined} collisionPadding={8} sticky collisionAvoidance={{side:'flip',align:'shift'}} className="preview-selection-positioner">
     <Popover.Popup ref={popup} initialFocus={false} finalFocus={false} aria-label={editor?'编辑文件批注':'选区批注'} data-slot={editor?undefined:'selection-toolbar'} className={editor?'text-annotation-editor':'bg-popover flex items-center gap-1 rounded-lg border px-1 py-1'} onMouseDown={event=>{if(!editor)event.preventDefault();}}>
      {editor?<AnnotationCommentForm key={editor.id} ref={textarea} title={'文件批注 · '+source.title} excerpt={editor.text} value={editor.comment} onChange={comment=>{setEditor({...editor,comment});setError('');}} onSave={()=>void save()} onCancel={dismiss} onDelete={existing.current?()=>{onRemove(editor.id);dismiss();}:undefined} error={error} busy={pending}/>:<AnnotationButton tooltip="批注所选文字" data-slot="selection-toolbar-quote" className="text-popover-foreground hover:bg-accent flex items-center gap-1.5 rounded-md px-2.5 py-1 text-sm transition-colors" onClick={begin}/>}

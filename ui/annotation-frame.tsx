@@ -1,4 +1,5 @@
 import {createRoot} from 'react-dom/client';
+import markerCss from './annotation-marker.css?inline';
 import {Agentation,saveAnnotations,getElementPath,type Annotation,type AgentationProps} from './vendor/agentation-3.1.2/index.mjs';
 
 // This runtime stays in the opaque network-disabled document. No endpoint,
@@ -39,9 +40,54 @@ function mount(){
   onAnnotationDelete={a=>changed(notes.filter(n=>n.id!==a.id))}
   onAnnotationsClear={batch=>changed(notes.filter(n=>!batch.some(a=>a.id===n.id)))}/>);
 }
+type ReviewTarget={path:string;number:number};
+let review:{token:string;sourceKey:string;request:string;target:ReviewTarget}|undefined;
+let clearReview=()=>{};
+function showReview(target:ReviewTarget){
+ clearReview();
+ function locate(){
+  const elements=[...document.querySelectorAll<HTMLElement>('body *')].filter(el=>!el.closest('[data-homer-annotation]'));
+  let matches=elements.filter(el=>getElementPath(el)===target.path);
+  if(!matches.length)try{matches=[...document.querySelectorAll<HTMLElement>(target.path)];}catch{}
+  return matches.length===1?matches[0]:undefined;
+ }
+ const element=locate();
+ if(!element){
+  parent.postMessage({type:'homer-preview-location-missing',token:review?.token,sourceKey:review?.sourceKey,request:review?.request},'*');
+  return;
+ }
+ const host=document.createElement('div');host.dataset.homerAnnotation='';
+ host.style.cssText='position:fixed;inset:0;pointer-events:none;z-index:2147483646';
+ const root=host.attachShadow({mode:'closed'});
+ const style=document.createElement('style'),outline=document.createElement('span'),marker=document.createElement('span');
+ style.textContent=markerCss;
+ outline.className='annotation-outline';marker.className='annotation-marker';
+ outline.style.position=marker.style.position='absolute';
+ marker.textContent=String(target.number);
+ root.append(style,outline,marker);document.body.append(host);
+ function update(){
+  const r=element!.getBoundingClientRect();
+  const valid=element!.isConnected&&r.width>0&&r.height>0&&r.bottom>0&&r.right>0&&r.top<innerHeight&&r.left<innerWidth;
+  host.style.visibility=valid?'visible':'hidden';
+  Object.assign(outline.style,{left:r.left+'px',top:r.top+'px',width:r.width+'px',height:r.height+'px'});
+  Object.assign(marker.style,{left:Math.max(0,r.left-14)+'px',top:Math.max(0,r.top-14)+'px'});
+ }
+ element.scrollIntoView({block:'center'});update();
+ const observer=new ResizeObserver(update);observer.observe(element);
+ const mutation=new MutationObserver(update);mutation.observe(document.body,{childList:true,subtree:true});
+ addEventListener('scroll',update,true);addEventListener('resize',update);
+ clearReview=()=>{observer.disconnect();mutation.disconnect();removeEventListener('scroll',update,true);removeEventListener('resize',update);host.remove();};
+}
 addEventListener('message',event=>{
  if(event.source!==parent)return;
  const data=event.data;
+ if(!token&&data?.type==='homer-preview-review'&&typeof data.token==='string'&&typeof data.sourceKey==='string'&&
+    typeof data.request==='string'&&typeof data.target?.path==='string'&&data.target.path.length<=2000&&Number.isInteger(data.target.number)){
+  if(review&&(review.token!==data.token||review.sourceKey!==data.sourceKey))return;
+  if(review?.request===data.request)return;
+  review={token:data.token,sourceKey:data.sourceKey,request:data.request,target:data.target};showReview(data.target);return;
+ }
+ if(review)return;
  if(data?.type==='homer-preview-connect'&&typeof data.token==='string'){
   if(token&&token!==data.token)return;
   if(!token){token=data.token;sourceKey=data.sourceKey;notes=Array.isArray(data.notes)?data.notes:[];revision=data.revision;epoch=data.epoch;}
@@ -65,6 +111,6 @@ addEventListener('message',event=>{
  }
 });
 addEventListener('error',()=>send('homer-preview-runtime-error'));
-addEventListener('pagehide',()=>{if(pending)clearTimeout(pending.timer);pending=undefined;controller?.cancelPending();controller=null;token='';},{once:true});
+addEventListener('pagehide',()=>{clearReview();if(pending)clearTimeout(pending.timer);pending=undefined;controller?.cancelPending();controller=null;token='';},{once:true});
 function ready(){parent.postMessage({type:'homer-preview-ready',url:location.href},'*');}
 if(document.readyState==='loading')addEventListener('DOMContentLoaded',ready,{once:true});else ready();

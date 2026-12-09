@@ -225,6 +225,16 @@ try{
    const focus=async selector=>{await exists(selector);await page.evaluate(`document.querySelector(${JSON.stringify(selector)}).focus()`);};
    const focused=selector=>{expectedFocus=selector;return page.until(`document.activeElement.matches(${JSON.stringify(selector)})`,7000);};
    const closed=()=>page.until(()=>!document.querySelector('#canvas-panel'),7000);
+   const operationControl=async (row,label)=>{
+    const direct=row+' .message-actions button[aria-label="'+label+'"]';
+    if(await page.evaluate(`!!document.querySelector(${JSON.stringify(direct)})`))return direct;
+    await click(row+' .message-actions button[aria-label="更多"]');
+    const menuLabel=label==='复制'?'复制消息':label;
+    await page.until(`[...document.querySelectorAll('[role="menu"]:not([data-ending-style]) [role="menuitem"]')].some(item=>item.textContent===${JSON.stringify(menuLabel)})`,7000);
+    await page.evaluate(`[...document.querySelectorAll('[role="menu"]:not([data-ending-style]) [role="menuitem"]')].find(item=>item.textContent===${JSON.stringify(menuLabel)}).setAttribute('data-test-operation','')`);
+    return '[role="menu"]:not([data-ending-style]) [data-test-operation]';
+   };
+   const originalControl=row=>operationControl(row,'在主对话查看');
    if(favoritesOnly){
     const favoriteTab='#canvas-panel [role=tab][aria-label="收藏"]';
     const favoriteTitle=id=>'#favorite-message-'+id+' .message-task-open';
@@ -271,7 +281,7 @@ try{
     await exists(taskReader(a));
     check(await page.evaluate(()=>document.querySelectorAll('#canvas-panel [role=tab]').length===4),'favorite navigation reuses existing tabs');
     await click(favoriteTab);
-    await click('#favorite-message-'+messageC+' [aria-label="在主对话查看"]');
+    await click(await originalControl('#favorite-message-'+messageC));
     if(width<700)await closed();
     await focused('#message-'+messageC);
     await click('.conversation-header button[aria-label="收藏"]');
@@ -314,11 +324,12 @@ try{
     await insert(comment,'只写入事项草稿的图片批注');
     await key('Enter',13);
     await exists('#canvas-panel .image-region-number');
-    await click('#canvas-panel .image-annotation-finish');
-    await focused(draft);
+    check(await page.evaluate(()=>document.activeElement?.matches('.image-annotation')), 'saving keeps focus in the image preview');
+    await click('#canvas-panel .canvas-tab-close[aria-label="关闭事项图片.png"]');
+    await exists(draft);
     check((await text('.task-conversation .composer-context')).includes('只写入事项草稿的图片批注')&&
      !(await text('.preview-main-panel .composer-context'))?.includes('只写入事项草稿的图片批注'),
-     'completing a task draft image reuses and focuses the same task draft');
+     'saving a task draft image updates only that draft');
     check(uploaded.length===1,'task image annotation does not prepare another original');
     check(await text(primary)==='主对话合成草稿'&&await text(draft)==='事项 A 草稿','both existing input bodies stay intact');
     await page.screenshot('task-image-draft-'+width+'.png');
@@ -498,12 +509,10 @@ try{
     await page.evaluate(()=>{
      Object.defineProperty(navigator,'clipboard',{configurable:true,value:{async writeText(text){window.createdMessageCopy=text;}}});
     });
-    await focus(nodeSelector+' [aria-label="更多"]');
-    await key('Enter',13);
-    await focus('[role="menuitem"]');
+    await focus(await operationControl(nodeSelector,'复制'));
     await key('Enter',13);
     await page.until(()=>window.createdMessageCopy==='已创建。\n\n可以点击下方入口查看。',7000);
-    await focus(nodeSelector+' [aria-label="引用"]');
+    await focus(await operationControl(nodeSelector,'引用'));
     await key('Enter',13);
     await exists('[aria-label="编辑引用 1"]');
     check((await text('[aria-label="编辑引用 1"]'))?.includes('已创建。')&&
@@ -615,14 +624,15 @@ try{
     }
     await page.command('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:false});
    }
-   const original=taskReader(c)+' #task-message-'+messageC+' .message-actions button[aria-label="在主对话查看"]';
+   const originalRow=taskReader(c)+' #task-message-'+messageC;
+   const original=await originalControl(originalRow);
    const bubble='#message-'+messageC+' .assistant-message-bubble';
    await exists(original);
    check(!await text(taskReader(c)+' #task-message-'+messageC+' .message-task-title'),'task history keeps its own heading and origin action');
    await page.screenshot('message-task-titles-preview-'+width+'.png');
-   check(await page.evaluate(`Array.from(document.querySelector(${JSON.stringify(original)}).parentElement.querySelectorAll('button'),button=>button.getAttribute('aria-label')).join(',')==='引用,复制,在主对话查看'`),'the original action sits beside quote and copy');
+   check(await page.evaluate(`(document.querySelector(${JSON.stringify(original)}).getAttribute('aria-label')||document.querySelector(${JSON.stringify(original)}).textContent)==='在主对话查看'`),'the original action is reachable from its message rail');
    await focus(original);
-   check(await page.evaluate(`document.activeElement.matches(':focus-visible')`),'the original action has visible keyboard focus');
+   check(await page.evaluate(`document.activeElement.matches(':focus-visible,[role=menuitem][data-highlighted]')`),'the original action has visible keyboard focus');
    await page.screenshot('task-origin-action-'+width+'.png');
    await key('Enter',13);
    if(width<700)await closed();
@@ -633,7 +643,7 @@ try{
    await page.screenshot('task-origin-highlight-'+width+'.png');
    if(width===1440){
     await page.evaluate(`window.firstOriginHighlight=document.querySelector(${JSON.stringify(bubble)}).getAnimations().find(animation=>animation.id==='task-original')`);
-    await click(original);
+    await click(await originalControl(originalRow));
     await page.until(`window.firstOriginHighlight.playState==='idle' && document.querySelector(${JSON.stringify(bubble)})?.getAnimations().some(animation=>animation.id==='task-original')`,7000);
    }
    if(width<700)await click('.conversation-header button[aria-controls="canvas-panel"]');
@@ -802,26 +812,31 @@ try{
    check(await page.evaluate(()=>!document.querySelector('#task-message-node-9 .message-created-tasks')),'older update-only receipts leave the original row without an empty container');
    const actualIds=await page.evaluate(()=>Array.from(document.querySelectorAll('.task-conversation [data-conversation-message]')).map(row=>row.dataset.conversationMessage));
    check(actualIds.length===new Set(actualIds).size,'older rows render once');
-   const historicalOriginal='#task-message-user-9 .message-actions button[aria-label="在主对话查看"]';
+   const historicalRow='#task-message-user-9';
+   const historicalOriginal=await originalControl(historicalRow);
    denyOriginal=true;
    await focus(historicalOriginal);
    await key('Enter',13);
-   await page.until(`document.querySelector(${JSON.stringify(historicalOriginal)})?.getAttribute('aria-busy')==='true'`,7000);
-   check(await text('.task-origin-status')==='正在查找原消息…','slow history read announces progress');
+   await page.until(()=>document.querySelector('.task-origin-status')?.textContent==='正在查找原消息…',7000);
+   check(true,'slow history read announces progress');
+   await focus(await originalControl(historicalRow));
    await key('Enter',13);
    for(let attempt=0;!releaseOriginal&&attempt<70;attempt++)await new Promise(resolve=>setTimeout(resolve,30));
    assert.ok(releaseOriginal);
    releaseOriginal();
    await page.until(()=>document.querySelector('.task-origin-status')?.textContent==='暂时无法在主对话查看这条消息。',7000);
-   await focused(historicalOriginal);
+   await focused(historicalRow+' .message-actions button:is([aria-label="在主对话查看"],[aria-label="更多"])');
    check(await text(draft)==='事项 A 草稿','unavailable original keeps Preview, focus and draft');
    await page.screenshot('task-origin-unavailable-'+width+'.png');
    denyOriginal=false;
    await page.command('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
-   if(width===1440)await key('Enter',13);
-   else{
+   if(width===1440){
+    await focus(await originalControl(historicalRow));
+    await key('Enter',13);
+   }else{
     await page.command('Emulation.setTouchEmulationEnabled',{enabled:true});
-    const position=await page.evaluate(`(()=>{const button=document.querySelector(${JSON.stringify(historicalOriginal)});button.scrollIntoView({block:'nearest'});const box=button.getBoundingClientRect();return {x:box.x+box.width/2,y:box.y+box.height/2,width:box.width,height:box.height};})()`);
+    const touchOriginal=await originalControl(historicalRow);
+    const position=await page.evaluate(`(()=>{const button=document.querySelector(${JSON.stringify(touchOriginal)});button.scrollIntoView({block:'nearest'});const box=button.getBoundingClientRect();return {x:box.x+box.width/2,y:box.y+box.height/2,width:box.width,height:box.height};})()`);
     check(position.width>=44&&position.height>=44,'touch target is at least 44 CSS pixels');
     await page.command('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:position.x,y:position.y}]});
     await page.command('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});

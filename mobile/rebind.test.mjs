@@ -623,6 +623,14 @@ test('native HTML preview accepts only the trusted main frame and retires previo
   assert.equal(ctx.htmlResponses.length,0);
   await act(async()=>bridge({type:'html-result',session:nextSession,id:1,mime:'text/css',data:'YQ=='}));
   assert.deepEqual(ctx.htmlResponses,[[1,'text/css','YQ==']]);
+  const officeSession=crypto.randomUUID(),comment='批注\n'.repeat(5000);
+  const office={format:'docx',annotations:false,review:{comment,number:1,extra:'x'.repeat(25000)}};
+  await act(async()=>bridge({type:'html-open',session:officeSession,title:'Office preview',office}));
+  assert.deepEqual(JSON.parse(preview()[0].props.office),{format:'docx',annotations:false,review:{comment,number:1}});
+  await act(async()=>bridge({type:'html-open',session:crypto.randomUUID(),title:'Invalid review',office:{
+   ...office,review:{comment:'x'.repeat(16001),number:1},
+  }}));
+  assert.deepEqual(JSON.parse(preview()[0].props.office).review,{comment,number:1});
   await act(async()=>send(tree,ctx,{type:'connection-status',code:'unavailable'}));
   assert.equal(preview().length,0);
   assert.match(ctx.injections.at(-1),/homer-html-closed/);

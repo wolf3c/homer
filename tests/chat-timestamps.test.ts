@@ -201,10 +201,10 @@ Function('require', 'exports', ts.transpileModule(readFileSync(actionPath, 'utf8
 }).outputText)(require, actionExports);
 const detailsExports: any = {};
 const quotedActions:unknown[]=[];
-Function('require', 'exports', 'useContext', 'useEffect', 'useLayoutEffect', 'useRef', 'useState', 'useAui', 'useAuiState', 'Menu', 'Ellipsis', 'useMessageFavorite', 'Check', 'PreviewActionsContext', 'TaskMessageOriginContext', 'useComposerInputFocus', 'previewQuoteText', 'hasMessageBody', 'sourceQuote', 'sourceMessageText', 'MessageActions', 'MessageTimestamp',
-  declarations('../ui/message-details.tsx', ['titleWidths', 'MessageBubble', 'MessageDetails', 'hasRuntimeMessageActions', 'RuntimeMessageActions']))(
+Function('require', 'exports', 'useContext', 'useEffect', 'useLayoutEffect', 'useRef', 'useState', 'useAui', 'useAuiState', 'Menu', 'Ellipsis', 'useMessageFavorite', 'Check', 'PreviewActionsContext', 'TaskMessageOriginContext', 'useComposerInputFocus', 'previewQuoteText', 'hasMessageBody', 'sourceQuote', 'sourceMessageText', 'MessageActions', 'MessageTimestamp', 'Copy', 'Bookmark', 'MessageCirclePlus', 'MessageSquareReply',
+  declarations('../ui/message-details.tsx', ['titleWidths', 'MessageBubble', 'MessageDetails', 'MessageActionDetails', 'hasRuntimeMessageActions', 'RuntimeMessageDetails']))(
   require, detailsExports, React.useContext, React.useEffect, React.useLayoutEffect, React.useRef, React.useState, AssistantUI.useAui, useAuiState, Menu, Ellipsis, () => undefined, require('lucide-react').Check,
-  React.createContext({ canQuote: () => true,appendQuote:(quote:unknown)=>quotedActions.push(quote) }), React.createContext(undefined), () => () => {}, previewQuoteText,hasMessageBody,sourceQuote,sourceMessageText, actionExports.MessageActions, timestampExports.MessageTimestamp);
+  React.createContext({ canQuote: () => true,appendQuote:(quote:unknown)=>quotedActions.push(quote) }), React.createContext(undefined), () => () => {}, previewQuoteText,hasMessageBody,sourceQuote,sourceMessageText, actionExports.MessageActions, timestampExports.MessageTimestamp, ...['Copy','Bookmark','MessageCirclePlus','MessageSquareReply'].map(name=>require('lucide-react')[name]));
 const processExports: any = {};
 Function('require', 'exports', 'useMemo', 'useAuiState', 'MessagePrimitive', 'HomerToolFallback', declarations('../ui/process-message.tsx', ['isAnswerPart', 'useProcessParts']))(
   require, processExports, React.useMemo, useAuiState, MessagePrimitive, () => null);

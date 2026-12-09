@@ -17,6 +17,30 @@ test('deleting the last screenshot note removes the reference',()=>{
  assert.deepEqual(referencesOf(draft.read()),[]);
 });
 
+test('capture provenance survives removing its last note, draft restore and re-annotation',()=>{
+ const ref=parseResourceReferences([{kind:'image',source:{kind:'draft-image',capture:true},image:asset,width:10,height:10,annotations:[notes[0]]}])[0]!;
+ const key=referenceKey(ref),draft=createAnnotationDraft(),restored=createAnnotationDraft();
+ draft.restore({resourceReferences:[ref],imageAssets:{}});
+ assert.equal(draft.remove(key,'one'),true);
+ assert.deepEqual(referencesOf(draft.read()),[]);
+ restored.restore(structuredClone(draft.read()));
+ const capture=restored.read().imageAssets?.[key]?.capture;
+ assert.equal(capture,true);
+ const next=parseResourceReferences([{...ref,source:{kind:'draft-image',capture},annotations:[notes[1]]}])[0]!;
+ assert.deepEqual(next.source,ref.source);
+ restored.forgetImage(asset);
+ assert.equal(restored.read().imageAssets?.[key],undefined);
+});
+
+test('a confirmed capture with no notes remembers provenance without adding a reference',()=>{
+ const draft=createAnnotationDraft(),key=referenceKey({kind:'image',source:{kind:'draft-image'},image:asset});
+ draft.replace([],undefined,asset);
+ assert.deepEqual(referencesOf(draft.read()),[]);
+ assert.deepEqual(draft.read().imageAssets?.[key],{...asset,capture:true});
+ draft.forgetImage(asset);
+ assert.equal(draft.read().imageAssets?.[key],undefined);
+});
+
 test('preparing original, independent note removal, confirmation and discard share the draft lifecycle',()=>{
  const draft=createAnnotationDraft(),key=referenceKey(image),file=new File(['synthetic'],'Synthetic.png');
  assert.equal(draft.imageFile(key,file),file);assert.equal(draft.imageFile(key,new File(['other'],'Synthetic.png')),file);
