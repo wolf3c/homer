@@ -6,7 +6,8 @@ import {isScheduleId,scheduleTitle} from './schedule-display.js';
 import {projectConversation,isLinkTransferCandidate,remainingMessageLinks,type DisplayMessage,type ConversationBoundary} from './conversation-projection.js';
 import type {FavoriteCursor,FavoritePageQuery} from './web-contract.js';
 import type {ChannelPlugin} from './channel-plugin.js';
-export type HistoryPageRequest={limit?:number;before?:string;after?:string;around?:string;taskId?:string;range?:string;favoriteOrigin?:true};
+import {previewQuoteText} from './message-quote.js';
+export type HistoryPageRequest={limit?:number;before?:string;after?:string;around?:string;taskId?:string;range?:string;favoriteOrigin?:true;messageLink?:true};
 type Identity={id:string;threadId:string;messageId:string;replyId:string|null;requestId:string|null;sourceKind:string;position:number|null};
 // A user row can be projected immediately before its first process. Retained
 // assistant rows keep their own position. Other replies resolve to their owner.
@@ -71,8 +72,23 @@ function historyPredicates(){
 export class WebHistoryPages{
  readonly initialization:{version:1;nodes:number;ms:number;batches:number};
  private get db(){return this.history.db;}
+ get database(){return this.db;}
  constructor(private history:ConversationHistory,private processes:MainProcessHistory,private inputs:MainInputs,private channels?:Pick<ChannelPlugin,'readMessageSources'>,private canReadScheduleSource?:(ref:string)=>boolean){
   const start=performance.now(),db=this.db;
+  let lastSource='',lastText='';
+  db.function('web_search_text',{deterministic:true},(source,ignoreEmphasis)=>{
+   if(typeof source!=='string')return source;
+   if(!/[\r\n\\&<`\[\]$|]/.test(source)){
+    // Without link, entity or multiline syntax, emphasis can only remove
+    // these marks. If the query excludes them, stripping is a safe prefilter.
+    if(ignoreEmphasis)return source.replace(/[*_~]/g,'');
+    if(!/[*_~]/.test(source))return source;
+   }
+   if(source===lastSource)return lastText;
+   const text=previewQuoteText(source);
+   if(source.length<=4096){lastSource=source;lastText=text;}
+   return text;
+  });
   // DDL for TEMP read indexes is deliberately outside business change observers.
   // One savepoint prevents a partially installed trigger set on initialization failure.
   const execute=(sql:string)=>DatabaseSync.prototype.exec.call(db,sql);
@@ -201,6 +217,12 @@ export class WebHistoryPages{
  get revision(){return Number(this.db.prepare('SELECT revision FROM web_read_revision WHERE id=1').get()!.revision);}
  get favoriteVisibilityRevision(){return Number(this.db.prepare('SELECT favoriteVisibilityRevision FROM web_read_revision WHERE id=1').get()!.favoriteVisibilityRevision);}
  get taskOverviewRevision(){return Number(this.db.prepare('SELECT taskOverviewRevision FROM web_read_revision WHERE id=1').get()!.taskOverviewRevision);}
+ searchWindow(threadId:string,upper?:number){
+  const row=this.db.prepare(`SELECT min(position) first,count(*) count FROM (
+    SELECT position FROM web_formal_ids WHERE threadId=? ${upper===undefined?'':'AND position<=?'} ORDER BY position DESC LIMIT 1025
+  )`).get(...(upper===undefined?[threadId]:[threadId,upper]))!;
+  return {first:row.first==null?undefined:Number(row.first),more:Number(row.count)===1025};
+ }
  private cursor(threadId:string,anchor:string){return Buffer.from(JSON.stringify({v:1,threadId,anchor})).toString('base64url');}
  private position(threadId:string,id:string){
   const row=this.db.prepare('SELECT rowid position FROM conversation_messages WHERE threadId=? AND id=?').get(threadId,id);
@@ -214,7 +236,7 @@ export class WebHistoryPages{
  }
  // Indexed identity relations let the original owner expose boundary facts.
  // A local page is never asked to infer that outside records do not exist.
- read(threadId:string,request:HistoryPageRequest={},details=false,bounds?:{lower?:number;upper?:number;forward?:boolean;refresh?:boolean;taskPublications?:Map<string,ConversationMessage>;positions?:readonly number[];taskId?:string}){
+ read(threadId:string,request:HistoryPageRequest={},details=false,bounds?:{lower?:number;upper?:number;forward?:boolean;refresh?:boolean;taskPublications?:Map<string,ConversationMessage>;positions?:readonly number[];taskId?:string;from?:number;to?:number;bodyCandidate?:{literal:string;ordered:string;ignoreEmphasis:boolean}}){
   const limit=request.limit??40;
   if(!Number.isSafeInteger(limit)||limit<1||limit>(bounds?.refresh?240:80))throw Error('history_limit_invalid');
   if([request.before,request.after,request.around].filter(x=>x!==undefined).length>1)throw Error('history_direction_invalid');
@@ -234,6 +256,26 @@ export class WebHistoryPages{
   if(position!==undefined){clauses.push('AND u.position'+comparison+'?');bindings.push(position);}
   if(bounds?.lower!==undefined){clauses.push('AND u.position>=?');bindings.push(bounds.lower);}
   if(bounds?.upper!==undefined){clauses.push('AND u.position<=?');bindings.push(bounds.upper);}
+  if(bounds?.from!==undefined){clauses.push('AND m.createdAt>=?');bindings.push(bounds.from);}
+  if(bounds?.to!==undefined){clauses.push('AND m.createdAt<?');bindings.push(bounds.to);}
+  if(bounds?.bodyCandidate){
+   // Screen each possible body before loading the full message projection.
+   // Entity spellings can match even when query characters are absent in the source.
+   const {literal,ordered,ignoreEmphasis}=bounds.bodyCandidate;
+   const mayMatch=(column:string)=>{
+    bindings.push(literal,ordered,Number(ignoreEmphasis),literal);
+    return `(${column} LIKE ? ESCAPE '!' OR ((${column} LIKE ? OR instr(${column},'&')>0) AND web_search_text(${column},?) LIKE ? ESCAPE '!'))`;
+   };
+   clauses.push(`AND (m.scheduleReferenceJson IS NOT NULL OR ${mayMatch('m.text')}
+    OR EXISTS(SELECT 1 FROM web_process_ids p LEFT JOIN meta n ON n.key='${processPrefix}'||p.id
+      WHERE p.threadId=m.threadId AND p.messageId=m.id AND p.sourceKind='user' AND (
+        EXISTS(SELECT 1 FROM json_each(n.value,'$.items') part WHERE json_extract(part.value,'$.phase')='final_answer'
+          AND ${mayMatch("json_extract(part.value,'$.text')")})
+        OR EXISTS(SELECT 1 FROM conversation_messages s WHERE s.threadId=m.threadId AND s.requestId=p.requestId
+          AND s.role='user' AND (s.scheduleReferenceJson IS NOT NULL OR ${mayMatch('s.text')}))))
+    OR EXISTS(SELECT 1 FROM operations o WHERE o.id=m.operationKey AND o.kind='request_final'
+      AND ${mayMatch("json_extract(CASE WHEN json_valid(o.detailsJson) THEN o.detailsJson END,'$.localImageAnswer')")}))`);
+  }
   if(bounds?.positions){
    clauses.push('AND u.position IN (SELECT value FROM json_each(?))');
    bindings.push(JSON.stringify(bounds.positions));

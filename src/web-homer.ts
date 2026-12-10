@@ -10,6 +10,7 @@ import {activityOutcomes,publicActivityName} from './activity-facts.js';
 import {hasMessageBody} from './message-quote.js';
 import type {WebHistoryPages} from './web-history-pages.js';
 import type {DisplayMessage,TaskMessageSource} from './conversation-projection.js';
+import {historyMessageParts} from './conversation-projection.js';
 import {taskName} from './task-presentation.js';
 
 function withAssociatedTasks(db:DatabaseSync,messages:DisplayMessage[],threadId:string):DisplayMessage[]{
@@ -742,10 +743,13 @@ export function homerWebBridge(app: Homer,{draftUpload=true,reportTaskSource}:{d
       page:async (input,desktop=false)=>{
         epoch(input.readEpoch);
         if(!input.request.taskId){
-          const {favoriteOrigin,around}=input.request;
+          const {favoriteOrigin,around,messageLink}=input.request;
           if(favoriteOrigin&&(!around||!Object.hasOwn(favoriteStatus(app.store.meta('mainThread')!,[around]),around)))
             throw Error('favorite_message_unavailable');
-          return page(input.request,desktop);
+          const result=page(input.request,desktop);
+          if(messageLink&&!result.messages.some(message=>message.id===around&&historyMessageParts(message).length))
+            throw Error('history_message_not_found');
+          return result;
         }
         const db=app.store.db,thread=app.store.meta('mainThread')!;
         const result=readTaskConversation(db,pageReader(),thread,input.readEpoch,input.request,{
@@ -845,7 +849,7 @@ export function homerWebBridge(app: Homer,{draftUpload=true,reportTaskSource}:{d
         }
         return {...current,threadId,messages:recent.messages,queue:queue.items,artifacts,inactiveInteractions,work:[],interactions,elicitationInteractions,elicitationReceipt,conversationView:CONVERSATION_VIEW,acceptedRequestIds:[],processNodes:[],taskOverviewRevision:pageReader().taskOverviewRevision,
         composerSkillContext:createHash('sha256').update(app.store.meta('mainWorkingDirectory')??'').digest('hex'),
-        favoriteVisibilityRevision:pageReader().favoriteVisibilityRevision,queueDispatch:app.inputs.dispatchSummary(),runningTaskIds:app.runningTaskIds?.(),features:{composerSkills:1,messageFavorites:1,pairedFile:1,pairedHtml:1,pairedOffice:1,pdfAnnotations:1,pairedTransfer:1,draftUpload,taskOverview:true,taskRecentOrder:1,taskConversation:1,taskArchive:2,taskReference:1,scheduleReference:1,workerEventCards:1,queueDispatch:1,queueSources:1,nativeQuestionAnswers:1,previewReferences:1,previewReferenceCollections:2},upgrade:{phase:'running'},
+        favoriteVisibilityRevision:pageReader().favoriteVisibilityRevision,queueDispatch:app.inputs.dispatchSummary(),runningTaskIds:app.runningTaskIds?.(),features:{historyMessageLink:1,composerSkills:1,messageFavorites:1,pairedFile:1,pairedHtml:1,pairedOffice:1,pdfAnnotations:1,pairedTransfer:1,draftUpload,taskOverview:true,taskRecentOrder:1,taskConversation:1,taskArchive:2,taskReference:1,scheduleReference:1,workerEventCards:1,queueDispatch:1,queueSources:1,nativeQuestionAnswers:1,previewReferences:1,previewReferenceCollections:2},upgrade:{phase:'running'},
         history:{protocol:3,readEpoch:app.webReadEpoch,page:pageInfo,moreQueue:queue.after,moreInteractions:pending.after}};
         };
         return app.receptionTimings?app.receptionTimings.measure('state_history',build):build();

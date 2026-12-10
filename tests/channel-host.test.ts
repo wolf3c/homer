@@ -4,6 +4,44 @@ import {commitSyntheticMessage} from './fixtures/synthetic-message.js';
 import test from 'node:test';
 import {fixture} from './fixtures/worker-chat-host.js';
 
+test('Main history search is available to local input and keeps Markdown for channel rendering',async()=>{
+ const f=fixture(),observed:string[]=[];
+ let linkedId='';
+ try{
+  f.setScript(async (main,text)=>{
+   const socket=main.options.interactionMcp!.args[main.options.interactionMcp!.args.indexOf('main')-1]!;
+   async function tool(name:string,args:Record<string,unknown>){
+    const itemId='history-test-'+name;
+    main.emit('hostMcpToolStarted',{threadId:main.threadId,turnId:main.turnId,itemId,tool:name,arguments:args});
+    return mcpCall(socket,name,args,{callId:itemId,'x-codex-turn-metadata':{turn_id:main.turnId}});
+   }
+   const found=await tool('history_search',{query:'旧对话编译',role:'assistant'});
+   if(text.includes('外部请求')){
+    observed.push(found.error??'unexpected_success');
+    observed.push((await tool('work_inspect',{messageId:linkedId,offset:0})).error??'unexpected_success');
+    return {status:'completed',text:'渠道回答'};
+   }
+   assert.ifError(found.error);
+   const [item]=found.result.items;
+   linkedId=item.messageId;
+   assert.equal((await tool('work_inspect',{messageId:linkedId,offset:0})).result.text,'合成旧对话编译。');
+   observed.push('local');
+   return {status:'completed',text:'见[原文]('+item.href+')。'};
+  });
+  await f.app.start();
+  f.app.history.record('known-history',f.app.store.meta('mainThread')!,'合成旧对话编译。');
+  await f.app.message('本机请求','history-local');
+  f.app.submitMessage({requestId:'history-channel',text:'外部请求'},{source:'channel_plugin',persist:()=>{}});
+  await f.app.idle();
+  assert.deepEqual(observed,['local','tool_scope_denied','tool_scope_denied']);
+  assert.equal(linkedId,'known-history');
+  const [reply]=f.app.listCommittedMessages({requestId:'history-local'}).items;
+  assert.ok(reply&&'text' in reply);assert.equal(reply.text,'见[原文](#homer/v1/message/known-history)。');
+  const local=f.app.readCommittedMessage(reply.messageId,{requestId:'history-local'},true);
+  assert.ok(local&&'text' in local);assert.equal(local.text,'见[原文](#homer/v1/message/known-history)。');
+ }finally{await f.close();}
+});
+
 test('scoped catch-up returns all confirmed replies, filters revoked and unrelated rows', async () => {
   const f = fixture();
   try {

@@ -14,7 +14,7 @@ const msg=(id,role,text,extra={})=>({id,role,text,status:'completed',threadId:'c
 const archived=msg('archived-source','assistant',text),archivedWhole=msg('archived-whole','assistant','整条引用的历史原文');
 const q=id=>({messageId:id,text:exact,annotation:'保留批注',position}),whole=(messageId,text)=>({messageId,text,whole:true});
 const quotes=[q('current-source'),q('other-source'),q('archived-source'),{messageId:'missing-source',text:'保留缺失原文',annotation:'缺失来源批注'},{messageId:'current-source',text:'旧引用摘录',annotation:'无选区旧引用'}, {...q('current-source'),position:{...position,sourceHash:'0'.repeat(64)}},whole('current-source','整条原文'),whole(archivedWhole.id,archivedWhole.text)];
-const quoted=msg('quoted','user','继续核对这几段。[消息锚点](#message-other-source)',{quotes});
+const quoted=msg('quoted','user','继续核对这几段。[消息锚点](#message-other-source) [历史原文](#homer/v1/message/archived-whole) [已撤回历史](#homer/v1/message/current-source)',{quotes});
 const noticeOwner=msg('notice-owner','assistant','通知对应的答复',{process:{id:'notice-owner',messageId:'notice-owner',threadId:'composer-review',sourceKind:'user',sourceMessageIds:[],replyMessageId:'notice-reply',turnIds:[],state:'worked',status:'completed',revision:1,seq:1,items:[]}});
 const messages=[msg('current-source','assistant',text),msg('other-source','assistant',text),...Array.from({length:6},(_,i)=>msg('filler-'+i,i%2?'assistant':'user','合成历史正文。'.repeat(15))),quoted];
 const taskId='synthetic-task',taskEntry=msg('task-entry','assistant','事项入口',{createdTasks:[{taskId,title:'核对合成材料'}]});
@@ -36,6 +36,7 @@ const fixture=await composerFixture({webDir,beforeDir:webDir,branding:resolve('a
   releaseMain=()=>json({protocol:3,threadId:'composer-review',revision,units:[id],messages:[msg(id,'assistant','事项外消息')],before:null,after:null});return;
  }
  const older=msg('older-source','assistant','补页内容');
+ if(body.request.messageLink&&id==='current-source')return json({error:'history_message_not_found'},404);
  if(body.request.before==='older-cursor')return json({protocol:3,threadId:'composer-review',revision:100000,units:[older.id],messages:[older],before:null,after:null});
  if(id==='notice-reply'||id===noticeOwner.id)return json({protocol:3,threadId:'composer-review',revision:100000,units:[noticeOwner.id],messages:[noticeOwner],before:null,after:null});
  const respond=()=>json({protocol:3,threadId:'composer-review',revision:100000,units:id==='missing-source'?[]:[id],messages:body.request.favoriteOrigin&&id!==quoted.id?[]:[archived,archivedWhole,...messages].filter(m=>m.id===id),before:olderAvailable&&id===archived.id?'older-cursor':null,after:null});
@@ -83,7 +84,7 @@ try{
   checks.push({width:1440,label:'an unsuperseded task fallback still focuses and highlights the main source'});
  }finally{await taskPage.close();}
  for(const width of [1440,390,320]){
-  fixture.reset({messages:structuredClone(messages),features:{draftUpload:true,taskOverview:false,previewReferenceCollections:2,messageFavorites:true}});hold=false;held=undefined;olderAvailable=false;
+  fixture.reset({messages:structuredClone(messages),features:{draftUpload:true,taskOverview:false,previewReferenceCollections:2,messageFavorites:true,historyMessageLink:1}});hold=false;held=undefined;olderAvailable=false;
   const page=await chrome.page(fixture.url,width),wait=predicate=>page.until('Boolean(('+String(predicate)+')())',10000);
   const check=async(label,predicate)=>{assert.ok(await page.evaluate(predicate),label);checks.push({width,label});};
   const highlight=id=>page.until(`Array.from(document.getElementById(${JSON.stringify('message-'+id)})?.getAnimations({subtree:true})??[]).some(animation=>animation.id==='task-original'&&animation.playState==='running')`,7000);
@@ -115,6 +116,10 @@ try{
    await check('missing source preserves the quote, annotation and draft',()=>document.querySelector('#message-quoted').textContent.includes('缺失来源批注')&&document.querySelector('[contenteditable=true]').innerText==='保留主草稿');
    await press(page,original('',7));await highlight('current-source');
    await press(page,'#message-quoted a[href="#message-other-source"]:not(.message-quote-source)');await highlight('other-source');
+   await press(page,'#message-quoted a[href="#homer/v1/message/current-source"]');
+   await wait(()=>document.querySelector('.history-navigation')?.textContent.includes('原消息已不可用'));
+   assert.ok(requests.some(({request})=>request.messageLink&&request.around==='current-source'),'internal link revalidates a cached target');
+   checks.push({width,label:'cached target is rechecked after revocation'});
    // Resolve two hash checks out of order; only the latest navigation may select.
    await page.evaluate(()=>{window.__digest=crypto.subtle.digest.bind(crypto.subtle);window.__hashes=[];crypto.subtle.digest=(...args)=>new Promise(resolve=>window.__hashes.push(()=>window.__digest(...args).then(resolve)));});
    await click(page,0);await wait(()=>window.__hashes.length===1);await click(page,1);await wait(()=>window.__hashes.length===2);
@@ -172,6 +177,21 @@ try{
    assert.deepEqual(page.errors,[]);assert.deepEqual(page.blocked,[]);
   }catch(error){writeFileSync(join(destination,'failure-'+width+'.json'),JSON.stringify({error:String(error),state:await page.evaluate(()=>({title:document.title,body:document.body.innerText,selection:getSelection()?.toString(),offset:getSelection()?.anchorOffset,active:document.activeElement?.id})),errors:page.errors,requests},null,2));await page.screenshot('failure-'+width+'.png');throw error;}finally{await page.close();}
  }
+ const htmlBlock='<!--合成注释标记-->正文',htmlInline='前<span title="合成属性">正文</span>';
+ fixture.reset({messages:[...structuredClone(messages),msg('html-block','assistant',htmlBlock),msg('html-inline','assistant',htmlInline)],features:{historyMessageLink:1}});
+ const linkPage=await chrome.page(fixture.url,390);
+ try{
+  await linkPage.navigate();
+  for(const [id,text] of [['html-block',htmlBlock],['html-inline',htmlInline]]){
+   await linkPage.until(`document.getElementById(${JSON.stringify('message-'+id)})?.textContent.includes(${JSON.stringify(text)})`,7000);
+   checks.push({width:390,label:'visible history retains literal HTML '+id});
+  }
+  await linkPage.until('!!document.querySelector(\'#message-quoted a[href="#homer/v1/message/archived-whole"]\')',7000);
+  await press(linkPage,'#message-quoted a[href="#homer/v1/message/archived-whole"]');
+  await linkPage.until('document.activeElement.id==="message-archived-whole"',7000);
+  assert.ok(requests.some(({request})=>request.messageLink&&request.around==='archived-whole'));
+  checks.push({width:390,label:'internal message link loads and focuses the exact off-page source'});
+ }finally{await linkPage.close();}
  fixture.reset({messages:structuredClone(messages),features:{draftUpload:true,taskOverview:false}});
  const page=await chrome.page(fixture.url),wait=predicate=>page.until('Boolean(('+String(predicate)+')())',10000);
  const check=async(label,predicate)=>{assert.ok(await page.evaluate(predicate),label);checks.push({width:1440,label});};

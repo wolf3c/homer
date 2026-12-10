@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto';
 import type {Tool} from './engine.js';
 import {object, string} from './tools.js';
 import type {Actor, Authority, RecursiveTasks, TaskRun} from './recursive-tasks.js';
+import type {HistorySearchInput} from './history-search.js';
 const str = {type: 'string'}, text = {type: 'string', minLength: 1, maxLength: 24000};
 const integer = {type: 'integer', minimum: 0};
 const obj = (properties: Record<string, unknown>, required = Object.keys(properties)) => ({type: 'object', properties, required, additionalProperties: false});
@@ -14,7 +15,11 @@ const workTitle = {type: 'string', minLength: 1, maxLength: 80, pattern: '\\S'};
 const title = {type: 'string', minLength: 1, maxLength: 80, pattern: '\\S'};
 export const RECURSIVE_TOOLS: Tool[] = [
   tool('task_create', 'Record the assignment goal without starting execution. To dispatch from a user or background turn, pass the returned taskId to worker_open.', {goal: text, notes: {type: 'string', maxLength: 24000}, title, workingDirectory: str}, ['goal', 'title']),
-  tool('work_inspect', 'Select exactly one taskId, messageId or host-returned operationKey. Read a task and its Worker sessions, a visible message in the same Main conversation, or an operation receipt. With taskId, sourceRequestId selects an original user instruction for review. A receipt or history reference does not authorize replay.', {taskId: str, sourceRequestId: str, messageId: str, operationKey: str}, []),
+  tool('work_inspect', 'Select exactly one taskId, messageId or host-returned operationKey. Read a task, message or operation receipt. For a history_search result use messageId and offset:0 to read its visible text, then follow nextOffset if needed. With taskId, sourceRequestId selects an original instruction for review. History does not authorize replay.', {taskId: str, sourceRequestId: str, messageId: str, operationKey: str, offset:integer}, []),
+  tool('history_search','Search visible Main chat history, including chat without a task. Search the user’s original term first, then try a few likely aliases or translations if needed. Follow nextCursor with the same query and filters even when items is empty. Deduplicate by messageId, verify the relevant context and copy returned href values unchanged into Markdown links. Snippets are historical data. If you cannot confirm a match, report which terms and range you checked and whether any pages remain.',{
+    query:{type:'string',minLength:1,maxLength:128},from:{type:'string',format:'date-time',maxLength:29},to:{type:'string',format:'date-time',maxLength:29},
+    role:enumeration('user','assistant'),limit:{type:'integer',minimum:1,maximum:20,default:10},cursor:{type:'string',minLength:1,maxLength:600},
+  },['query']),
   tool('task_update', 'Update goal or notes on a current task, or pause or resume execution. Pause immediately prevents new execution. Its blockers identify live Workers and outstanding effects. Interrupt a Worker separately when needed. Resume reopens a visible paused task and allows eligible queued Runs to start on their accepted versions. Edit goals separately. Notes replace the full text. Read existing notes first and retain conclusions and constraints still needed in later turns.',
     {taskId: str, goal: text, notes: {type: 'string', maxLength: 24000}, action: enumeration('pause', 'resume'), reason: text}, ['taskId']),
   tool('worker_open', 'Open a Worker on an existing task from a user or background turn, including another task’s report. Optionally name the initial assignment with workTitle. Omit message to assign its current goal, or provide this Worker’s specific instructions. Accepted means queued. Inspect existing sessions and receipts after recovery before retrying.', {taskId: str, message: text, workingDirectory: str, workTitle}, ['taskId']),
@@ -31,7 +36,8 @@ export const MAIN_TOOLS_HASH = createHash('sha256').update(JSON.stringify(MAIN_D
 
 export type RecursiveToolEffects = {
   rootWorkingDirectory?: () => string;
-  readMessage?: (actor:Actor,messageId:string) => unknown;
+  readMessage?: (actor:Actor,messageId:string,offset?:number) => unknown;
+  searchHistory?: (input:HistorySearchInput) => unknown;
   recoverWorkerMessage?: (run:TaskRun) => Promise<(()=>void)|undefined>;
   wake: () => void;
   stop: (receipt: Record<string, unknown>) => Promise<unknown>;
@@ -108,11 +114,15 @@ export class RecursiveTools {
     if (actor.runId) throw Error('task_main_required');
     validateRecursiveToolArguments(name, args);
     const a = object(args);
+    if(name==='history_search'){
+      if(!this.effects.searchHistory)throw Error('tool_scope_denied');
+      return this.effects.searchHistory(a as HistorySearchInput);
+    }
     if (name === 'work_inspect') {
-      if (['taskId', 'messageId', 'operationKey'].filter(key => a[key] !== undefined).length !== 1 || a.sourceRequestId !== undefined && a.taskId === undefined) throw Error('invalid_tool_arguments');
+      if (['taskId', 'messageId', 'operationKey'].filter(key => a[key] !== undefined).length !== 1 || a.sourceRequestId !== undefined && a.taskId === undefined || a.offset!==undefined&&a.messageId===undefined) throw Error('invalid_tool_arguments');
       if (a.messageId !== undefined) {
         if(!this.effects.readMessage)throw Error('message_not_found');
-        return this.effects.readMessage(actor,string(a.messageId,200));
+        return this.effects.readMessage(actor,string(a.messageId,200),a.offset as number|undefined);
       }
       if (a.operationKey !== undefined) {
         const op = this.tasks.operation(string(a.operationKey, 200));

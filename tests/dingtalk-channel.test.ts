@@ -212,7 +212,8 @@ test('text and file route to one bound employee and separate refusal from an amb
   },()=>{throw Error('outbox must not open Stream');});
   assert.equal(applyBindings(adapter).length,2);
   const send=(part:ChannelPacket['part'],target:ChannelAddress=address)=>adapter.send({address:target,messageId:'m',attemptId:'a',part},new AbortController().signal);
-  assert.deepEqual(await send({kind:'text',text:'hello'}),{state:'sent',receipt:'receipt'});
+  assert.deepEqual(await send({kind:'text',text:'[![版本 v1.2](https://example.test/preview.png)][history]\n\n[history]: #homer/v1/message/example-42'}),{state:'sent',receipt:'receipt'});
+  assert.deepEqual(JSON.parse(String(calls[0]!.msgParam)),{content:'版本 v1.2'});
   const file={kind:'attachment',filename:'trial.txt',data:'AQL/',mime:'text/plain'} as ChannelPacket['part'];
   assert.equal((await send(file)).state,'sent');
   assert.deepEqual(JSON.parse(String(calls[1]!.msgParam)),{mediaId:'@fixture-file',fileName:'trial.txt',fileType:'txt'});

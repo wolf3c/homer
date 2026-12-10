@@ -111,7 +111,7 @@ export function createWebChat(bridge:WebBridge,desktop=false){
     if(!input||typeof input!=='object'||Array.isArray(input))throw Error('history_request_invalid');
     if(path==='/api/history/page'){
       const r=input.request;
-      if(typeof input.readEpoch!=='string'||input.readEpoch.length>100||!r||typeof r!=='object'||Array.isArray(r)||Object.keys(r).some(key=>!['limit','before','after','around','taskId','range','favoriteOrigin'].includes(key))||r.favoriteOrigin!==undefined&&(r.favoriteOrigin!==true||!r.around||r.taskId!==undefined)||r.taskId!==undefined&&!id(r.taskId)||r.range!==undefined&&(!r.taskId||typeof r.range!=='string'||r.range.length>600)||['before','after','around'].some(key=>r[key]!==undefined&&(typeof r[key]!=='string'||r[key].length>600)))throw Error('history_request_invalid');
+      if(typeof input.readEpoch!=='string'||input.readEpoch.length>100||!r||typeof r!=='object'||Array.isArray(r)||Object.keys(r).some(key=>!['limit','before','after','around','taskId','range','favoriteOrigin','messageLink'].includes(key))||['favoriteOrigin','messageLink'].some(key=>r[key]!==undefined&&(r[key]!==true||!r.around||r.taskId!==undefined))||r.taskId!==undefined&&!id(r.taskId)||r.range!==undefined&&(!r.taskId||typeof r.range!=='string'||r.range.length>600)||['before','after','around'].some(key=>r[key]!==undefined&&(typeof r[key]!=='string'||r[key].length>600)))throw Error('history_request_invalid');
       return (await boundedRead(()=>bridge.history!.page(input,desktop)));
     }
     if(path==='/api/history/process'||path==='/api/history/resolve'){

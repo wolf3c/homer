@@ -1,6 +1,7 @@
 import type {RootContent} from 'mdast';
-import {decodeMessageLink,parseMessageMarkdown} from './message-links.js';
+import {decodeMessageLink,markdownLinkLabel as label,parseMessageMarkdown} from './message-links.js';
 import {webSourceUrl} from './preview-reference.js';
+import {isHomerLink} from './internal-link.js';
 
 type MarkdownNode=RootContent;
 type Entity={offset:number;length:number} & (
@@ -28,19 +29,13 @@ const restoreUnc=(value:string)=>value.replace(unescapedUnc,match=>'\\'+match);
 function children(node:MarkdownNode){
   return 'children' in node?node.children:[];
 }
-function label(node:MarkdownNode):string{
-  if('value' in node)return node.value;
-  if('alt' in node)return node.alt??'';
-  return children(node).map(label).join('');
-}
-
 function render(markdown:string){
   const root=parseMessageMarkdown(markdown);
   const definitions=new Map<string,string>();
   const fileTargets=new Set<string>();
   function collect(node:MarkdownNode){
     if(node.type==='definition'&&!definitions.has(node.identifier))definitions.set(node.identifier,node.url);
-    if('url' in node&&!webUrl(node.url)){
+    if('url' in node&&!isHomerLink(node.url)&&!webUrl(node.url)){
       const decoded=decodeMessageLink(node.url)??node.url;
       // Standalone filenames remain usable as attachment labels.
       if(/^(?:file:|[a-z]:[/\\])/i.test(decoded)||(!/^[\w+.-]+:/.test(decoded)&&/[/\\]/.test(decoded))){
@@ -72,6 +67,7 @@ function render(markdown:string){
   let text='',visible='';
   const entities:Entity[]=[];
   const codeRanges:{start:number;end:number}[]=[];
+  const literalUrls:{textStart:number;visibleStart:number;length:number}[]=[];
   function withQuote(value:string,quote:string,previous:string){
     if(!quote)return value;
     let output='';
@@ -138,6 +134,14 @@ function render(markdown:string){
       case 'link':
       case 'linkReference': {
         const target=node.type==='link'?node.url:definitions.get(node.identifier)??'';
+        if(isHomerLink(target)){
+          const name=label(node),write=()=>append(safeText(name),quote,name);
+          if(/https?:\/\/|www\.|@/i.test(name))formatted('code',quote,write);
+          else write();
+          if(webUrl(name)&&safeText(name)===name)
+            literalUrls.push({textStart:text.length-name.length,visibleStart:visible.length-name.length,length:name.length});
+          break;
+        }
         const url=webUrl(target);
         const explicit=node.type==='linkReference'||markdown[node.position?.start.offset??-1]==='[';
         const name=label(node);
@@ -184,7 +188,13 @@ function render(markdown:string){
   }
   blocks(root.children,'','','\n\n');
   // Formatting can join fragments into a path, so also check the final text.
-  if(!text.trim()||safeText(visible)!==text)return;
+  // A validated literal URL is a complete entity even beside another code
+  // span. Check both sides separately so the scan cannot join them into a path.
+  const separateUrls=(value:string,key:'textStart'|'visibleStart')=>literalUrls.reduceRight((body,range)=>{
+    const start=range[key],end=start+range.length;
+    return body.slice(0,start)+' '+body.slice(start,end)+' '+body.slice(end);
+  },value);
+  if(!text.trim()||safeText(separateUrls(visible,'visibleStart'))!==separateUrls(text,'textStart'))return;
   const seen=new Set<string>();
   return {text,entities:entities.sort((a,b)=>a.offset-b.offset||b.length-a.length).filter(entity=>{
     const key=JSON.stringify(entity);

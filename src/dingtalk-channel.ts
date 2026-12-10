@@ -1,3 +1,4 @@
+import {stripHomerMessageLinks} from './message-links.js';
 import {randomBytes} from 'node:crypto';
 import {closeSync,constants,existsSync,fstatSync,lstatSync,openSync,readSync} from 'node:fs';
 import {join} from 'node:path';
@@ -277,9 +278,10 @@ export class DingtalkChannel implements ChannelAdapter{
     let dispatch=false;
     try{
       let msgKey='sampleText',params:object;
-      if(part.kind==='text'&&Buffer.byteLength(part.text)<=2048)params={content:part.text};
+      const text=part.kind==='text'?stripHomerMessageLinks(part.text):undefined;
+      if(text!==undefined&&Buffer.byteLength(text)<=2048)params={content:text};
       else{
-        const bytes=part.kind==='attachment'?Buffer.from(part.data,'base64'):Buffer.from(part.text);
+        const bytes=part.kind==='attachment'?Buffer.from(part.data,'base64'):Buffer.from(text!);
         if(!bytes.length||bytes.length>fileLimit)return {state:'failed'};
         const fileName=part.kind==='attachment'?part.filename:'homer-reply.txt';
         const fileType=/\.([a-z0-9]{1,16})$/i.exec(fileName)?.[1]?.toLowerCase()??'bin';

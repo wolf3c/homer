@@ -2,6 +2,7 @@ import type {ConversationMessage} from './web-history.js';
 import type {ProcessItem,ProcessNode} from './main-process.js';
 import type {QueuedInput} from './recursive-main-inputs.js';
 import {hasMessageBody} from './message-quote.js';
+import {scheduleMessageBody} from './schedule-reference.js';
 import type {ChannelMessageSource} from './channel-plugin.js';
 
 export type DisplayQueueInput=QueuedInput & {user:ConversationMessage;editable:boolean;statusText:string};
@@ -25,6 +26,16 @@ export const hidesReservedReply=(node:ProcessNode)=>node.replyPolicy==='explicit
 export type DisplayMessage=ConversationMessage & {process?:ProcessNode;finalAnswers?:FinalAnswer[];sourceLabel?:string;scheduledSource?:{title:string;scheduleId?:string};sourceMessageId?:string;source?:ConversationMessage;inputState?:string;associatedTasks?:{taskId:string;title:string}[];taskSources?:TaskMessageSource[];receipts?:MessageReceipt[];createdTasks?:{taskId:string;title:string}[];taskEventTargets?:Record<string,TaskMessageSource['target']>;channelSource?:ChannelMessageSource;interaction?:{id:string;kind:"authorization"|"question";title:string;description?:string;scope?:string;mainQuestion?:true;answers:{question?:string;text:string}[];unavailable?:true}};
 
 export type ConversationBoundary={visibleIds:ReadonlySet<string>;requestsWithNodes:ReadonlySet<string>;outcomes:ReadonlySet<string>;legacyReplies:ReadonlySet<string>;nodeRequests:ReadonlyMap<string,string>;continuedNodes:ReadonlySet<string>; transferredNodes?:ReadonlySet<string>};
+
+export function historyMessageParts(message:DisplayMessage):string[]{
+ if(message.revokedAt!=null||!['completed','failed','interrupted'].includes(message.status)||
+   message.interaction&&!message.interaction.mainQuestion)return [];
+ const native=message.process?.sourceKind==='user'&&message.finalAnswers?.some(part=>part.completed);
+ if(message.audience!=='user'&&!native)return [];
+ if(message.finalAnswers)return message.finalAnswers.filter(part=>part.completed&&part.text.trim()).map(part=>part.text);
+ const text=message.role==='user'?scheduleMessageBody(message.text,message.scheduleReference)??message.text:message.text;
+ return text.trim()?[text]:[];
+}
 
 export function remainingMessageLinks(message:DisplayMessage,reply:ConversationMessage){
  const publishedUrls=new Set(reply.sources?.map(link=>link.url));

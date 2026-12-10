@@ -19,6 +19,7 @@ import {isDraftImageReference,parseResourceReference,previewTextAnnotations,reso
 import {nativeAnswerItems} from './conversation-projection.js';
 import {previewQuoteText} from './message-quote.js';
 import {externalFileMessage,isMessageFileLink,matchesMessageWebLink,messageAttachmentDestination,messageFileDestination,messageFileDestinations,messageFileLineSuffix,messageImageDestinations,messageLinks,notificationPreviewText} from './message-links.js';
+import {inspectHistoryBody,searchHistory} from './history-search.js';
 import {recordInteractionTaskRelations,recordWorkerHistoryRelations,withInteractionResponses} from './web-homer.js';
 import {publicActivityName,type PublicActivity} from './activity-facts.js';
 import {WebHistoryPages} from './web-history-pages.js';
@@ -1140,7 +1141,19 @@ export class Homer {
       },pauseOldInputs?{pausedThroughSeq,userPausedThroughSeq,resumeScheduled:!config.desktopAdopted,schedulePausedThroughRow,legacyScheduleBoundary,pausedThroughProcessSeq:Number(this.store.meta('publicMainNodeSeq:v1')??0)}:undefined);
       this.recursiveTools=new RecursiveTools(this.tasks,{
         rootWorkingDirectory:()=>this.store.meta('mainWorkingDirectory')??this.config.workspace,
-        readMessage:(actor,messageId)=>{
+        searchHistory:input=>{
+          const context=this.mainContext,scope=this.historyToolScope();
+          return searchHistory(this.webHistoryPages(),scope,input,()=>{
+            if(this.mainContext!==context)throw Error('tool_scope_denied');
+            const current=this.historyToolScope();
+            if(current.thread!==scope.thread||current.epoch!==scope.epoch)throw Error('history_cursor_expired');
+          });
+        },
+        readMessage:(actor,messageId,offset)=>{
+          if(offset!==undefined){
+            const scope=this.historyToolScope();
+            return inspectHistoryBody(this.webHistoryPages(),scope,messageId,offset);
+          }
           const message=this.readUserMessage(messageId,actor);
           return {...message,attachments:message.attachments?.flatMap(ref=>{
             try{
@@ -2896,6 +2909,13 @@ export class Homer {
       if(message)items.push(message);
     }
     return {items,after:rows.length>64?rows[63]!.position:null};
+  }
+  private historyToolScope(){
+    const context=this.mainContext,input=context?.queuedInput;
+    if(!context||!input||context.event||context.terminalConfirmed||input.input.requestId!==context.requestId||input.source!=='local'||input.pairedOffice)
+      throw Error('tool_scope_denied');
+    this.validateMainContext(context);
+    return {thread:this.store.meta('mainThread')!,epoch:this.webReadEpoch};
   }
   private readUserMessage(messageId:string,actor?:Actor){
     const message=this.history.message(messageId);

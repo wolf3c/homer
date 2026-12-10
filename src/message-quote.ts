@@ -25,8 +25,9 @@ export function previewMathText(value:string,display:boolean):string{
 }
 export function quoteContent<T extends {whole?:true}>({whole:_,...quote}:T):Omit<T,'whole'>{return quote;}
 
+const previewMarkdownOptions={extensions:[gfm(),math()],mdastExtensions:[gfmFromMarkdown(),mathFromMarkdown()]};
 export function previewQuoteText(markdown:string):string{
- return visibleMarkdown(fromMarkdown(markdown,{extensions:[gfm(),math()],mdastExtensions:[gfmFromMarkdown(),mathFromMarkdown()]}));
+ return visibleMarkdown(fromMarkdown(markdown,previewMarkdownOptions));
 }
 export function activitySummaryText(markdown:string):string{
  const text=(previewQuoteText(markdown.slice(0,4096)).split(/\r?\n/).find(line=>line.trim())??'').replace(/\s+/g,' ').trim();

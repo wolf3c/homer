@@ -5,14 +5,16 @@ import {gfm} from 'micromark-extension-gfm';
 import {math} from 'micromark-extension-math';
 import {webSourceUrl} from './preview-reference.js';
 import {webMediaRoute} from './web-contract.js';
+import {isHomerLink} from './internal-link.js';
 export type MessageSource = { id: string; url: string; title: string; kind: 'reply-link' };
-type Node = { type: string; url?: string; identifier?: string; value?: string; children?: Node[];position?:{start:{offset:number};end:{offset:number}} };
+type LabelNode={type:string;value?:string;alt?:string|null;children?:readonly LabelNode[]};
+interface Node extends LabelNode {url?:string;identifier?:string;children?:Node[];position?:{start:{offset:number};end:{offset:number}}}
 const walk = (node:Node,visit:(node:Node)=>void) => {visit(node);node.children?.forEach(child=>walk(child,visit));};
 export const parseMessageMarkdown=(markdown:string)=>fromMarkdown(markdown,{
   extensions:[gfm(),math()],mdastExtensions:[gfmFromMarkdown(),mathFromMarkdown()],
 });
 const parse=(markdown:string)=>parseMessageMarkdown(markdown) as Node;
-const label=(node:Node):string=>node.value??node.children?.map(label).join('')??'';
+export const markdownLinkLabel=(node:LabelNode):string=>node.value??node.alt??node.children?.map(markdownLinkLabel).join('')??'';
 
 const previewSegmenter=new Intl.Segmenter(undefined,{granularity:'grapheme'});
 function notificationParagraphText(node:Node):string{
@@ -89,19 +91,35 @@ export function messageFileDestination(markdown:string,destination:string,image=
   if(decoded!==undefined)return fileLinks(parse(markdown),image,includeRelative).find(link=>decodeMessageLink(link.destination)===decoded)?.destination;
 }
 
-export function externalFileMessage(markdown:string,stripLocalLinks:boolean,keepLabels=true){
-  if(!stripLocalLinks)return hasNonWebMessageLink(markdown)?undefined:markdown;
-  let links:ReturnType<typeof fileLinks>;
-  try{links=fileLinks(parse(markdown));}catch{return;}
-  const edits=new Map<number,{end:number;text:string}>();
-  for(const {node,definition} of links){
-    if(!node.position)continue;
-    const name=label(node).trim();
-    edits.set(node.position.start.offset,{end:node.position.end.offset,text:keepLabels?(!name||/[\\/]/.test(name)?'附件':name):''});
-    if(definition?.position)edits.set(definition.position.start.offset,{end:definition.position.end.offset,text:''});
+type MarkdownEdits=Map<number,{end:number;text:string}>;
+function setEdit(edits:MarkdownEdits,node:Node,text:string){
+  if(node.position)edits.set(node.position.start.offset,{end:node.position.end.offset,text});
+}
+function applyEdits(markdown:string,edits:MarkdownEdits){
+  for(const [start,edit] of [...edits].sort((a,b)=>b[0]-a[0]))markdown=markdown.slice(0,start)+edit.text+markdown.slice(edit.end);
+  return markdown;
+}
+function homerLinkEdits(root:Node){
+  const edits:MarkdownEdits=new Map();
+  for(const {node,destination} of fileLinks(root,false,true)){
+    if(isHomerLink(destination))setEdit(edits,node,markdownLinkLabel(node));
   }
-  let text=markdown;
-  for(const [start,edit] of [...edits].sort((a,b)=>b[0]-a[0]))text=text.slice(0,start)+edit.text+text.slice(edit.end);
+  walk(root,node=>{if(node.type==='definition'&&node.url&&isHomerLink(node.url))setEdit(edits,node,'');});
+  return edits;
+}
+
+export function externalFileMessage(markdown:string,stripLocalLinks:boolean,keepLabels=true){
+  let root:Node;
+  try{root=parse(markdown);}catch{return;}
+  if(!stripLocalLinks)return containsNonWebMessageLink(root,markdown)?undefined:markdown;
+  const edits:MarkdownEdits=new Map();
+  const links=fileLinks(root);
+  for(const {node,definition} of links){
+    const name=markdownLinkLabel(node).trim();
+    setEdit(edits,node,keepLabels?(!name||/[\\/]/.test(name)?'附件':name):'');
+    if(definition)setEdit(edits,definition,'');
+  }
+  let text=applyEdits(markdown,edits);
   for(const {destination} of links){
     const path=decodeMessageLink(destination);
     if(path)text=text.replaceAll(path.replace(/^file:\/\//i,''),'附件');
@@ -110,16 +128,23 @@ export function externalFileMessage(markdown:string,stripLocalLinks:boolean,keep
   return hasNonWebMessageLink(text)?undefined:text.trim();
 }
 
-export function hasNonWebMessageLink(markdown:string){
+export function stripHomerMessageLinks(markdown:string){
+  const edits=homerLinkEdits(parse(markdown));
+  return edits.size?applyEdits(markdown,edits).trimEnd():markdown;
+}
+
+function containsNonWebMessageLink(root:Node,markdown:string){
   if(/\bfile:/i.test(markdown))return true;
-  try{
-    const root=parse(markdown);
-    let found=false;
-    walk(root,node=>{
-      if(node.url&&['link','image','definition'].includes(node.type)&&!/^https?:\/\//i.test(node.url))found=true;
-    });
-    return found;
-  }catch{return true;} // Unverifiable Markdown stays in the main chat.
+  let found=false;
+  walk(root,node=>{
+    if(node.url&&['link','image','definition'].includes(node.type)&&!/^https?:\/\//i.test(node.url)&&
+      (node.type==='image'||!isHomerLink(node.url)))found=true;
+  });
+  return found;
+}
+export function hasNonWebMessageLink(markdown:string){
+  try{return containsNonWebMessageLink(parse(markdown),markdown);}
+  catch{return true;} // Unverifiable Markdown stays in the main chat.
 }
 
 export function messageLinks(markdown: string): MessageSource[] {

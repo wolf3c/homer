@@ -1,3 +1,4 @@
+import {stripHomerMessageLinks} from './message-links.js';
 import {randomBytes} from 'node:crypto';
 import {closeSync,constants,existsSync,fstatSync,lstatSync,openSync,readSync} from 'node:fs';
 import {join} from 'node:path';
@@ -188,11 +189,11 @@ export class WechatChannel implements ChannelAdapter{
     if(!account?.contextToken||this.health.get(account.accountKey)==='reauthorize'||signal.aborted)return {state:'failed'};
     let finalSend=false;
     try{
-      const text=part.kind==='text'?part.text:undefined;
+      const text=part.kind==='text'?stripHomerMessageLinks(part.text):undefined;
       let item:Record<string,unknown>;
       if(text!==undefined&&Buffer.byteLength(text)<=3500)item={type:1,text_item:{text}};
       else{
-        const bytes=part.kind==='attachment'?Buffer.from(part.data,'base64'):Buffer.from(part.text);
+        const bytes=part.kind==='attachment'?Buffer.from(part.data,'base64'):Buffer.from(text!);
         if(bytes.length>MEDIA_POLICY.fileBytes)return {state:'failed'};
         item=await this.api.file(account,part.kind==='attachment'?part.filename:'homer-reply.txt',bytes,signal);
       }

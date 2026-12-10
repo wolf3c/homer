@@ -87,7 +87,7 @@ export type WebState = {
   modelFailure?:{messageId:string;code:'engine_quota_insufficient'|'engine_rate_limited'|'engine_authentication_failed'|'engine_account_status_unconfirmed'|'engine_model_unavailable'|'engine_model_catalog_unconfirmed'|'main_turn_failed';source?:'codex'|'website'};
   processNodes?: import('./main-process.js').ProcessNode[];
   composerSkillContext?:string;
-  features?:{composerSkills?:1;messageFavorites?:1;pairedFile?:1;pairedHtml?:1;pairedOffice?:1;pdfAnnotations?:1;pairedTransfer?:1;draftUpload?:boolean;taskOverview?:boolean;taskRecentOrder?:1;taskConversation?:1;taskArchive?:1|2;taskReference?:1;scheduleReference?:1;workerExecution?:1;workerEventCards?:1;queueDispatch?:1;queueSources?:1;nativeQuestionAnswers?:1;previewReferences?:1;previewReferenceCollections?:1|2};
+  features?:{historyMessageLink?:1;composerSkills?:1;messageFavorites?:1;pairedFile?:1;pairedHtml?:1;pairedOffice?:1;pdfAnnotations?:1;pairedTransfer?:1;draftUpload?:boolean;taskOverview?:boolean;taskRecentOrder?:1;taskConversation?:1;taskArchive?:1|2;taskReference?:1;scheduleReference?:1;workerExecution?:1;workerEventCards?:1;queueDispatch?:1;queueSources?:1;nativeQuestionAnswers?:1;previewReferences?:1;previewReferenceCollections?:1|2};
   runningTaskIds?:string[];
   threadId: string; messages: import('./conversation-projection.js').DisplayMessage[]; isRunning: boolean; activeMessageId: string | null;
   queue?: (QueuedInput & Partial<import('./conversation-projection.js').DisplayQueueInput>)[];generation?:MainGeneration|null;

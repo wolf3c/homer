@@ -215,7 +215,9 @@ test('WeChat sends exact file bytes without credentials at the CDN and never ret
       calls++;
       assert.equal(body.msg.to_user_id,A.ownerId);
       assert.equal(body.msg.context_token,'private-context');
-      assert.equal(body.msg.item_list[0].file_item.file_name,'fixture.txt');
+      const item=body.msg.item_list[0];
+      if(item.text_item)assert.equal(item.text_item.text,'版本 v1.2');
+      else assert.equal(item.file_item.file_name,'fixture.txt');
       if(state==='reject')return Response.json({ret:-2});
       if(state==='unknown')return new Response('{"ret":- 0}');
       return new Response('{"message_id":18446744073709551615}');
@@ -225,10 +227,11 @@ test('WeChat sends exact file bytes without credentials at the CDN and never ret
     const packet={address:{adapterId:'wechat',accountKey,senderKey:A.ownerId,conversationKey:A.ownerId},
       messageId:'msg',attemptId:'attempt',part:{kind:'attachment' as const,filename:'fixture.txt',mime:'text/plain',data:bytes.toString('base64'),sha256:'unused'}};
     const signal=new AbortController().signal;
+    assert.equal((await channel.send({...packet,part:{kind:'text',text:'[![版本 v1.2](https://example.test/preview.png)](#homer/v1/message/example-42)'}},signal)).state,'sent');
     assert.deepEqual(await channel.send(packet,signal),{state:'sent',receipt:'18446744073709551615'});
     state='reject';assert.equal((await channel.send(packet,signal)).state,'failed');
     state='unknown';assert.equal((await channel.send(packet,signal)).state,'unknown');
-    assert.equal(calls,3);
+    assert.equal(calls,4);
   }finally{rmSync(runtime,{recursive:true,force:true});}
 });
 

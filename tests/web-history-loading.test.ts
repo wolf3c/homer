@@ -5,6 +5,101 @@ import {historyFixture,updateSyntheticPublicText} from './web-history-loading-fi
 import {sourceMessageText} from '../src/message-quote.js';
 import {projectConversation} from '../src/conversation-projection.js';
 import {WebHistoryPages} from '../src/web-history-pages.js';
+import {searchHistory,inspectHistoryBody} from '../src/history-search.js';
+import {externalFileMessage,stripHomerMessageLinks} from '../src/message-links.js';
+import {telegramMarkdown} from '../src/telegram-markdown.js';
+import {historyMessageLinkId} from '../src/internal-link.js';
+
+test('history search returns visible original identities, literal matches and stable continuation',async()=>{
+ const f=historyFixture(1);try{
+  const thread='synthetic-history',reader=new WebHistoryPages(f.history,f.processes,f.inputs);
+  f.history.record('visible','synthetic-history','问题 A%_! <!-- secret -->');
+  f.history.record('older','synthetic-history','另一个 a%_!');
+  f.history.record('hidden','synthetic-history','a%_!', 'completed',null,'internal');
+  const scope={thread,epoch:'fixture'}, query={query:'a%_!',limit:1};
+  const first=await searchHistory(reader,scope,query);
+  assert.equal(first.items[0]?.href,'#homer/v1/message/older');assert.ok(first.nextCursor);
+  const second=await searchHistory(reader,scope,{...query,cursor:first.nextCursor!});
+  assert.deepEqual(second.items.map(item=>item.messageId),['visible']);
+  await assert.rejects(searchHistory(reader,scope,{query:'secret',cursor:first.nextCursor!}),/history_cursor_invalid/);
+  assert.deepEqual((await searchHistory(reader,scope,{query:'secret'})).items.map(item=>item.messageId),['visible']);
+  f.history.record('styled',thread,'知**识**编&#35793;');
+  assert.deepEqual((await searchHistory(reader,scope,{query:'知识编译'})).items.map(item=>item.messageId),['styled']);
+  assert.equal(historyMessageLinkId('#homer/v1/message/node%3A0'),'node:0');
+  for(const href of ['#homer/v1/message/node%25','#homer/v1/message/node%2F0','#homer/v1/task/node-0','#homer/v2/message/node-0'])
+    assert.equal(historyMessageLinkId(href),undefined);
+  assert.equal(inspectHistoryBody(reader,scope,'visible',0).text.trim(),'问题 A%_! <!-- secret -->');
+  f.history.revokeMessage(thread,'visible');
+  assert.throws(()=>inspectHistoryBody(reader,scope,'visible',0),/history_message_not_found/);
+  assert.equal(stripHomerMessageLinks('见[原文](#homer/v1/message/older)。'),'见原文。');
+ }finally{f.close();}
+});
+
+test('history searches the same literal HTML that the chat renders',async()=>{
+ const f=historyFixture(0);try{
+  const thread='synthetic-history',scope={thread,epoch:'fixture'},reader=new WebHistoryPages(f.history,f.processes,f.inputs);
+  const text='<!--合成注释标记-->正文';
+  f.history.record('html-block',thread,text);
+  f.history.record('html-inline',thread,'前<span title="合成属性">正文</span>');
+  assert.deepEqual((await searchHistory(reader,scope,{query:'正文'})).items.map(item=>item.messageId),['html-inline','html-block']);
+  assert.equal(inspectHistoryBody(reader,scope,'html-block',0).text,text);
+  assert.deepEqual((await searchHistory(reader,scope,{query:'合成属性'})).items.map(item=>item.messageId),['html-inline']);
+ }finally{f.close();}
+});
+
+test('channel delivery degrades equivalent internal addresses and keeps Markdown labels literal',()=>{
+ for(const destination of ['#homer/v1/message/older','&#35;homer&#47;v1/message/older','#homer\\/v1/message/older']){
+  const direct='见[原文]('+destination+')。',reference='见[原文][ref]。\n\n[ref]: '+destination;
+  assert.equal(externalFileMessage(direct,false),direct);
+  assert.equal(externalFileMessage(reference,true),reference);
+  assert.equal(stripHomerMessageLinks(direct),'见原文。');
+  assert.equal(stripHomerMessageLinks(reference),'见原文。');
+ }
+ const label='[文本](https://example.test)', escaped=label.replace(/[\[\]]/g,'\\$&');
+ const out=externalFileMessage('见['+escaped+'](#homer/v1/message/older)。',false);
+ assert.ok(out);
+ assert.equal(stripHomerMessageLinks(out),'见'+label+'。');
+ assert.deepEqual(telegramMarkdown(out),{text:'见'+label+'。',entities:[{type:'code',offset:1,length:label.length}]});
+});
+
+test('budgeted history search returns an empty page with a usable cursor',async t=>{
+ const f=historyFixture(1100);try{
+  const reader=new WebHistoryPages(f.history,f.processes,f.inputs);
+  const scope={thread:'synthetic-history',epoch:'fixture'},input={query:'只有最早一条命中'};
+  f.store.db.prepare('UPDATE conversation_messages SET text=? WHERE id=?').run(input.query,'user-0');
+  let time=0;
+  t.mock.method(performance,'now',()=>time);
+  const read=reader.read.bind(reader);
+  t.mock.method(reader,'read',(...args:Parameters<typeof read>)=>{const page=read(...args);time+=250;return page;});
+  const first=await searchHistory(reader,scope,input);
+  assert.deepEqual(first.items,[]);assert.ok(first.nextCursor);
+  const next=await searchHistory(reader,scope,{...input,cursor:first.nextCursor!});
+  assert.deepEqual(next.items.map(item=>item.messageId),['user-0']);assert.equal(next.nextCursor,null);
+ }finally{f.close();}
+});
+
+test('rich history candidates agree with projected text across pages and replacement',async()=>{
+ const f=historyFixture(0);try{
+  const thread='synthetic-history',scope={thread,epoch:'rich'},reader=new WebHistoryPages(f.history,f.processes,f.inputs);
+  const write=f.store.db.prepare('UPDATE conversation_messages SET text=? WHERE id=?');
+  const messages=Array.from({length:90},(_,i)=>({id:'rich-'+i,text:(i%3?'参见 [知识](https://example.test) 整理和 `编译`':'[知识](https://example.test)`编译`')+' 材料。'+i}));
+  for(const {id,text} of messages)f.history.record(id,thread,text);
+  const check=async(query:string)=>{
+   const expected=messages.slice().reverse().filter(({id})=>inspectHistoryBody(reader,scope,id,0).text.includes(query)).map(({id})=>id);
+   const found:string[]=[];let cursor:string|undefined;
+   do{
+    const page=await searchHistory(reader,scope,{query,cursor,limit:5});
+    found.push(...page.items.map(({messageId})=>messageId));cursor=page.nextCursor??undefined;
+   }while(cursor);
+   assert.deepEqual(found,expected);
+  };
+  await check('知识编译');
+  await check('整理和 编译');
+  write.run('[知识](https://example.test)`编译` 材料','rich-1');
+  write.run('已改为独立正文','rich-0');
+  await check('知识编译');
+ }finally{f.close();}
+});
 
 test('bounded pages flatten to the full projection, retain insert order despite reversed clocks',()=>{
  const f=historyFixture(125);try{
@@ -64,6 +159,25 @@ function bridgeFixture(f:ReturnType<typeof historyFixture>,media?:MediaStore){
  const host={...f,webReadEpoch:'synthetic-epoch',webHistoryPages:()=>reader,finalAttachmentDestinations:()=>[],registerWebSurface(){},onStateChange(){return()=>{};},media:media??{view(){throw Error('synthetic_no_media');}},conversationControlState:()=>({isRunning:false,activeMessageId:null}),snapshot(){throw Error('full_snapshot_forbidden');},conversationState(){throw Error('full_conversation_forbidden');}};
  return homerWebBridge(host as unknown as Homer);
 }
+test('message links and history search use the same visible native answer identity',async()=>{
+ const f=historyFixture(2);try{
+  const thread='synthetic-history',id='node-0',scope={thread,epoch:'synthetic-epoch'};
+  updateSyntheticPublicText(f,id,'前段 '+('正'.repeat(7000))+' 源词编译');
+  f.store.db.prepare("UPDATE conversation_messages SET audience='internal' WHERE id=?").run(id);
+  const reader=new WebHistoryPages(f.history,f.processes,f.inputs),bridge=bridgeFixture(f);
+  const input={query:'编译',from:new Date(1700000000000).toISOString(),to:new Date(1700000000001).toISOString()};
+  assert.deepEqual((await searchHistory(reader,scope,input)).items.map(item=>item.messageId),[id]);
+  await assert.rejects(searchHistory(reader,scope,{...input,from:'2026-02-30T00:00:00+08:00'}),/invalid_tool_arguments/);
+  const first=inspectHistoryBody(reader,scope,id,0);assert.ok(first.nextOffset);
+  assert.match(inspectHistoryBody(reader,scope,id,first.nextOffset!).text,/源词编译/);
+  const link={readEpoch:scope.epoch,request:{around:id,messageLink:true as const}};
+  assert.ok((await bridge.history!.page(link)).messages.some(message=>message.id===id));
+  f.history.revokeMessage(thread,id);
+  await assert.rejects(bridge.history!.page(link),/history_message_not_found/);
+  assert.deepEqual((await searchHistory(reader,scope,input)).items,[]);
+  assert.equal(stripHomerMessageLinks('见[原文][ref]。\n\n[ref]: #homer/v1/message/node-0'),'见原文。');
+ }finally{f.close();}
+});
 test('new state and off-window receipts do not call full snapshot; received user is formal once',async()=>{
  const f=historyFixture(100);try{
   f.inputs.accept({requestId:'queued',text:'待发送合成消息'});const claimed=f.inputs.claim()!;

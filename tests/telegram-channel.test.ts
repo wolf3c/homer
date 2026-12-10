@@ -463,6 +463,11 @@ test('Telegram sends rendered Markdown and UTF-16 entities in a single request',
   ]);
   assert.deepEqual(body.link_preview_options,{is_disabled:true});
   assert.ok(!('parse_mode' in body));
+  const history=await send('`left`[https://example.test](#homer/v1/message/example-42)`right`');
+  assert.equal(history.text,'lefthttps://example.testright');
+  assert.deepEqual(history.entities,[
+    {type:'code',offset:0,length:4},{type:'code',offset:4,length:20},{type:'code',offset:24,length:5},
+  ]);
 
   const structures=await send([
     '> quoted **bold**  \n> next\n>\n> ```\n>   code\n> ```',
