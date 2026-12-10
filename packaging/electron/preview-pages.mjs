@@ -350,18 +350,31 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
    return new Response(await response.arrayBuffer(),{headers:{'Content-Type':mime,...(mime.split(';')[0]==='text/html'?{'Content-Security-Policy':localHtmlPolicy}:{})}});
   }catch{return new Response('来源已不可用',{status:403});}
  });
- localSession.setPermissionRequestHandler((_contents,_permission,callback)=>callback(false));
- localSession.setPermissionCheckHandler(()=>false);
+ function canWriteClipboard(contents,permission,details){
+  if(permission!=='clipboard-sanitized-write'||details?.isMainFrame!==true)return false;
+  const p=pages.get(selected),w=window();
+  if(!p||p.closed||p.view.webContents!==contents||locked(p)||p.loadFailed||p.fileError||
+   !p.view.getVisible()||contents.isDestroyed()||!w||w.isDestroyed()||!w.isFocused()||!contents.isFocused())return false;
+  const url=contents.getURL();
+  if(details.requestingUrl!==url)return false;
+  if(localSource(p.source))return !p.loading&&url.startsWith('homer-preview://'+p.id+'/');
+  // A web document can remain interactive after a 204 or while subresources load.
+  return !contents.isWaitingForResponse()&&/^https?:\/\//.test(url);
+ }
+ localSession.setPermissionRequestHandler((contents,permission,callback,details)=>callback(canWriteClipboard(contents,permission,details)));
+ localSession.setPermissionCheckHandler((contents,permission,_origin,details)=>canWriteClipboard(contents,permission,details));
  function locationPage(contents,permission,origin,details){
   if(!locationType(permission)||!origin||details?.isMainFrame!==true)return;
   const p=[...pages.values()].find(page=>page.view.webContents===contents);
   if(p&&!p.closed&&['browser','web'].includes(p.source.kind)&&origin===locationOrigin(contents.getURL()))return p;
  }
  browserSession.setPermissionCheckHandler((contents,permission,requestingOrigin,details)=>{
+  if(permission==='clipboard-sanitized-write')return canWriteClipboard(contents,permission,details);
   const origin=locationOrigin(requestingOrigin);
   return !!locationPage(contents,permission,origin,details)&&grants.has(origin+' '+permission);
  });
  browserSession.setPermissionRequestHandler((contents,permission,callback,details)=>{
+  if(permission==='clipboard-sanitized-write'){callback(canWriteClipboard(contents,permission,details));return;}
   const origin=locationOrigin(details?.requestingUrl),p=locationPage(contents,permission,origin,details);
   if(!p){callback(false);return;}
   const key=origin+' '+permission;

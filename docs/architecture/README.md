@@ -1,5 +1,7 @@
 # Homer 核心架构
 
+2026-12-10 [桌面 Preview 复制按钮](preview-architecture.md#桌面-preview-复制按钮)已接入源码并通过独立复审。原生 Preview 在现有权限回调放行当前可见、聚焦且由用户控制的顶层页写入。隔离 macOS Electron 通过命名剪贴板和权限矩阵复验，覆盖 HTTP 204 和慢图片加载。安装版和其他平台待验。
+
 2026-12-10 [桌面空主线程复开](account-and-model-connection.md#桌面空主线程复开)已在源码接入固定 Codex 的空线程命名落盘。禁网合成资料已验证连续两次冷复开，独立代码复审通过。实际安装版界面和旧资料现场恢复待验。
 
 2026-12-09 [桌面 Office 统一批注交互](preview-architecture.md#桌面-office-统一批注交互)方案已确认。Word、Excel、PPT 共用就近按钮和浮动备注编辑框，分别沿原文选区、单元格范围和点选对象定位。源码已接入，定向 Chrome、Electron、离线验收与独立代码复审通过。
