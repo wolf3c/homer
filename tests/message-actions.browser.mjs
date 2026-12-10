@@ -178,9 +178,9 @@ try{
     await page.command('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
    }else await openMore(page,shortRow);
    await wait(()=>[...document.querySelectorAll('[role="menuitem"]')].some(item=>item.textContent==='收藏消息'&&!item.hasAttribute('aria-disabled')));
-   await check('the menu puts Copy before Favorite',()=>[...document.querySelectorAll('[role="menuitem"]')].map(item=>item.textContent).slice(-2).join('/')==='复制消息/收藏消息');
+   await check('the menu puts Favorite before Copy',()=>[...document.querySelectorAll('[role="menuitem"]')].map(item=>item.textContent).slice(-2).join('/')==='收藏消息/复制消息');
    await check('copy and favorite show their decorative icons beside the labels',()=>{
-    const [copy,favorite]=[...document.querySelectorAll('[role="menuitem"]')].slice(-2);
+    const [favorite,copy]=[...document.querySelectorAll('[role="menuitem"]')].slice(-2);
     const copyIcon=copy.querySelector('svg.lucide-copy'),bookmark=favorite.querySelector('svg.lucide-bookmark');
     return [copyIcon,bookmark].every(icon=>icon?.getAttribute('aria-hidden')==='true'&&icon.getBoundingClientRect().width===18)&&bookmark.getAttribute('fill')==='none';
    });

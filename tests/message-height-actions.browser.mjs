@@ -33,6 +33,14 @@ try{
     const labels=id=>evaluate(selector=>[...document.querySelectorAll(selector+' button')].map(b=>b.getAttribute('aria-label')),rail(id));
     const expect=async(id,want)=>{
       await page.until(`JSON.stringify([...document.querySelectorAll(${JSON.stringify(rail(id)+' button')})].map(b=>b.getAttribute('aria-label')))===${JSON.stringify(JSON.stringify(want))}`,5000);
+      if(want.includes('收藏消息')&&want.includes('复制')){
+        assert.ok(await evaluate(selector=>{
+          const bar=document.querySelector(selector);
+          const bookmark=bar.querySelector('[aria-label="收藏消息"]').getBoundingClientRect();
+          const copy=bar.querySelector('[aria-label="复制"]').getBoundingClientRect();
+          return bookmark.bottom<=copy.top;
+        },rail(id)),`${id} bookmark is above copy`);
+      }
       checks.push({width,id,buttons:want});
     };
     const key=async(key,code)=>{
@@ -50,7 +58,7 @@ try{
       await expect('user',short);
       await expect('assistant',short);
       await expect('grow',short);
-      await expect('long',touch?short:['引用','复制','收藏消息']);
+      await expect('long',touch?short:['引用','收藏消息','复制']);
       if(touch){
         const topMore=rail('user')+' button[aria-label="更多"]';
         await page.until(()=>window.__favoriteStatusReady===true,5000);
@@ -151,7 +159,7 @@ try{
       await page.until(`!!document.querySelector(${JSON.stringify(popup)})`,5000);
       const menuLabels=()=>evaluate(selector=>[...document.querySelectorAll(selector+' [role=menuitem]')].map(x=>x.textContent.trim()),popup);
       await page.until(`document.querySelectorAll(${JSON.stringify(popup+' [role=menuitem]')}).length===${touch?2:3}`,5000);
-      assert.deepEqual(await menuLabels(),touch?['复制消息','收藏消息']:['引用','复制消息','收藏消息']);
+      assert.deepEqual(await menuLabels(),touch?['收藏消息','复制消息']:['引用','收藏消息','复制消息']);
       const middle='开始。\n\n'+long;
       const expanded=middle+'\n\n'+long+'\n\n'+long;
       update(expanded);
@@ -196,21 +204,21 @@ try{
         assert.equal(await page.evaluate(()=>window.__copies[0]),expanded);
       }
       await key('Tab',9);
-      await expect('grow',touch?short:['引用','复制','收藏消息']);
+      await expect('grow',touch?short:['引用','收藏消息','复制']);
       if(!touch){
         await page.screenshot('expanded-1440.png');
         await evaluate(selector=>document.querySelector(selector).click(),rail('grow')+' button[aria-label="复制"]');
         await page.until(()=>window.__copies.length===1,5000);
         assert.equal(await page.evaluate(()=>window.__copies[0]),expanded);
         await evaluate(selector=>document.querySelector(selector).click(),rail('grow')+' button[aria-label="收藏消息"]');
-        await expect('grow',['引用','复制','取消收藏']);
+        await expect('grow',['引用','取消收藏','复制']);
         await page.until(()=>!!document.querySelector('#message-grow [aria-label="已收藏"]'),5000);
         await evaluate(selector=>document.querySelector(selector).click(),rail('grow')+' button[aria-label="取消收藏"]');
-        await expect('grow',['引用','复制','收藏消息']);
+        await expect('grow',['引用','收藏消息','复制']);
         await page.evaluate(()=>document.querySelector('#message-grow .markdown p').dispatchEvent(
           new MouseEvent('contextmenu',{bubbles:true,button:2,clientX:920,clientY:550,cancelable:true})));
         await page.until(`!!document.querySelector(${JSON.stringify(popup)})`,5000);
-        assert.deepEqual(await menuLabels(),['引用','复制消息','收藏消息']);
+        assert.deepEqual(await menuLabels(),['引用','收藏消息','复制消息']);
         await key('Escape',27);
         await page.until(`!document.querySelector(${JSON.stringify(popup)})`,5000);
         update(middle);

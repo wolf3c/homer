@@ -196,7 +196,7 @@ function MessageActionDetails({message,children,afterBubble,quote,origin}:Messag
       origin.run();
     });
   }};
-  const available=[quoteAction,copyAction,favoriteAction,originAction].filter(action=>action!=null);
+  const available=[quoteAction,favoriteAction,copyAction,originAction].filter(action=>action!=null);
   const capacity=slots===null?null:menu?(heldSlots??slots):Math.min(slots,heldSlots??slots);
   const directCount=capacity===null?0:available.length<=capacity?available.length:capacity-1;
   const direct=capacity===null?(quoteAction?[quoteAction]:[]):available.slice(0,directCount);
