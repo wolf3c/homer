@@ -250,19 +250,20 @@ test('daily desktop automatically receives website credentials, applies by norma
   await app.page.getByRole('button',{name:'设置',exact:true}).click();
   assert.deepEqual((await app.page.locator('.desktop-settings-nav [role=tab]').allTextContents()).map(text=>text.trim()),['账号','本机权限','快捷批注','电源与唤醒','移动设备','连接聊天应用','关于']);
   const credits=app.page.getByRole('region',{name:'可用积分'});
-  await credits.getByText('2 积分',{exact:true}).waitFor();
+  const [initialBalance,refreshedBalance]=await app.page.evaluate(()=>[2,7].map(balance=>balance.toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2})+' 积分'));
+  await credits.getByText(initialBalance,{exact:true}).waitFor();
   await app.page.getByRole('button',{name:'关闭设置',exact:true}).click();balance=700;
   await app.page.locator('[contenteditable=true]').fill('synthetic-wallet-refresh');await app.page.locator('.send-button').click();
   await stateWhen(app.page,s=>!s.isRunning&&s.messages.some(m=>m.role==='assistant'&&m.status==='completed'&&m.finalAnswers?.some(part=>part.text.includes('隔离测试答复')))&&s.messages.some(m=>m.text==='synthetic-wallet-refresh'));
   await app.page.getByRole('button',{name:'设置',exact:true}).click();
-  await credits.getByText('7 积分',{exact:true}).waitFor();
+  await credits.getByText(refreshedBalance,{exact:true}).waitFor();
   for(const width of [390,1440]){
    await app.instance.evaluate(({BrowserWindow},width)=>BrowserWindow.getAllWindows()[0].setContentSize(width,780),width);
    await app.page.waitForTimeout(100);assert.equal(await app.page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
    await app.page.screenshot({path:join(root,'website-account-'+width+'.png')});
   }
   await app.page.getByRole('tab',{name:'本机权限',exact:true}).click();await app.page.getByRole('heading',{name:'辅助功能',exact:true}).waitFor();
-  await app.page.getByRole('tab',{name:'账号',exact:true}).click();await credits.getByText('7 积分',{exact:true}).waitFor();
+  await app.page.getByRole('tab',{name:'账号',exact:true}).click();await credits.getByText(refreshedBalance,{exact:true}).waitFor();
   await app.instance.evaluate(({dialog,app})=>{dialog.showMessageBox=async()=>({response:1});app.relaunch=()=>{};});
   const stopped=app.instance.waitForEvent('close',{timeout:25000});await app.page.getByRole('button',{name:'退出登录',exact:true}).click();await stopped;app=undefined;
   const saved=JSON.parse(readFileSync(join(root,'runtime-config.json')));assert.equal(saved.token,undefined);assert.equal(saved.subject,'fixture_user_a');

@@ -206,13 +206,16 @@ HOME 是工具环境，cwd 与项目根仍沿原有规则；本次不更改文�
 
 2026-11-24 已在源码补充「积分」行。已从本机 build 311 随包 Codex 生成协议核对字段，合成账号服务、可信账号桥和设置组件回归通过；隔离浏览器在 1100、390、320 像素验证周额度耗尽后仍展示余额，并验证无窗口时长余额可换行及切换会员页后不显示 Codex 积分。未读取真实余额、安装或发布。
 
+2026-12-10 桌面设置的荷马会员与 ChatGPT 套餐积分均按本地数字格式显示固定两位小数。隔离浏览器用合成余额核对了千分位、舍入、零值、缺失、无可用积分和不限量，含超出 JavaScript 安全整数范围的 Codex 十进制字符串。真实账号与安装版待验。
+
 ### 额度来源与展示
 
 - 在桌面「设置 → 账号 → ChatGPT 套餐」的登录说明下方用一行文字展示每个额度周期，供已经通过原生 ChatGPT 登录的用户查看。即使尚未将 ChatGPT 应用为当前模型来源，也可查看已登录账号的额度。未登录、仅使用 API Key 和登录尚未确认时沿用已有账号提示。
 - 通过 Homer 专属 Codex 目录中的原生控制连接调用 `account/rateLimits/read`。请求传 `excludeResetCreditDetails: true` 省去额外的重置券详情查询，保持 `supportsLunaReserve` 默认值。优先读取 `rateLimitsByLimitId.codex`，兼容旧的 `rateLimits`，只有其 `limitId` 为 `codex` 或缺失时才作为通用额度使用。其他分桶可能属于特定模型或功能，首版不汇总到套餐用量。
 - 从 `primary`、`secondary` 取实际返回的有效窗口。每个窗口显示其 `windowDurationMins`、剩余百分比（`100 - usedPercent`，显示范围为 0–100%）和 `resetsAt`（Unix 秒，按本机时区显示）。周期时长确定标签，`300` 分钟显示「5 小时额度」，`10080` 分钟显示「周额度」。其他时长按实际值显示，时长缺失用「额度周期」；重置时间缺失时显示「重置时间未知」。已用比例缺失或无效的窗口不显示百分比。套餐窗口没有可换算的绝对总量或剩余消息数，任务消耗随模型和任务变化。
 - **有些账号没有五小时限制。** 如果只返回周额度，只显示周额度；`primary` 也可以是周额度。窗口缺失或为 `null` 时省略对应行，不推断该周期无限制；查询成功但未返回有效窗口时显示「暂无额度数据」。
-- 同次读取、同一选中桶的 `credits` 在额度下方显示为「积分」，不受窗口缺失或额度为零影响。明确 `unlimited: true` 优先显示「不限量」，否则合法十进制余额字符串原样显示（包括零、负数和小数）。没有可读余额且两个标志明确为 `false` 时显示「无可用积分」，其余显示「余额未知」。不据此推断扣费、购买资格或套餐窗口无限制。这不是荷马会员积分、个人支出上限或重置券，移动端不新增入口。
+- 同次读取、同一选中桶的 `credits` 在额度下方显示为「积分」，不受窗口缺失或额度为零影响。明确 `unlimited: true` 优先显示「不限量」，否则将合法十进制余额字符串直接格式化，按本地分组方式显示固定两位小数。没有可读余额且两个标志明确为 `false` 时显示「无可用积分」，其余显示「余额未知」。不据此推断扣费、购买资格或套餐窗口无限制。这不是荷马会员积分、个人支出上限或重置券，移动端不新增入口。
+- 荷马会员的「可用积分」取自会员钱包的 `available` 数值，来自 Token 的 `total_available` 及网关单位换算。设置中共用两位小数格式，并保留钱包单位。两处格式化均只在渲染时执行，后续判断沿用原始余额。
 
 依据见[官方 App Server 协议](https://learn.chatgpt.com/docs/app-server#6-rate-limits-chatgpt)、[固定版本字段](https://github.com/openai/codex/blob/rust-v0.171.0-alpha.7/codex-rs/app-server-protocol/src/protocol/v2/account.rs#L345)、[固定版本读取实现](https://github.com/openai/codex/blob/rust-v0.171.0-alpha.7/codex-rs/app-server/src/request_processors/account_processor.rs#L1191)与[官方套餐用量说明](https://learn.chatgpt.com/docs/pricing#included-usage)。
 

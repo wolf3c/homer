@@ -41,6 +41,7 @@ const get=()=>components??=load();
 const granted={supported:true,subject:'Homer',accessibility:'granted',screen:'granted'};
 const button=(d,label)=>d.find(n=>n.tagName==='BUTTON'&&(n.getAttribute('aria-label')===label||n.textContent===label));
 const row=(d,label)=>d.find(n=>n.tagName==='SECTION'&&n.getAttribute('aria-label')===label);
+const creditText=new Intl.NumberFormat(undefined,{minimumFractionDigits:2,maximumFractionDigits:2}).format;
 const pending=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return {promise,resolve,reject};};
 async function withAppliedChannel(run){
  const {mkdtempSync,rmSync}=await import('node:fs'),{tmpdir}=await import('node:os'),{join}=await import('node:path');
@@ -380,7 +381,7 @@ test('saved website account retains balance and an explicit apply while Codex is
  window.homerDesktopAccount={state:async()=>current,onChange:()=>()=>{},refresh:async()=>{calls.push('refresh');return {...current,stale:false,wallet:{available:7,used:1,unit:'CNY'}};},applyWebsite:async()=>{calls.push('applyWebsite');return current;}};
  await d.render(React.createElement(get().DesktopAccount));await act(async()=>{});
  await d.click(button(d,'荷马会员'));
- assert.match(d.container.textContent,/登录信息已保存，应用后生效/);assert.match(d.container.textContent,/7 CNY/);assert.ok(!button(d,'登录'));
+ assert.match(d.container.textContent,/登录信息已保存，应用后生效/);assert.ok(row(d,'可用积分').textContent.includes(`${creditText(7)} CNY`));assert.ok(!button(d,'登录'));
  await d.click(button(d,'应用并重启'));assert.deepEqual(calls,['refresh','applyWebsite']);
 }));
 for(const effective of ['codex','website'])test(`account defaults to ${effective}; status reads keep a manually selected detail and remount restores the default`,async()=>withDom(async d=>{
@@ -415,7 +416,8 @@ test('account panel connects without a Token form and exposes saved/restart and 
  current={...current,pending:false,connection:'website',needsRestart:true};await act(async()=>changed());
  assert.match(d.container.textContent,/重启后生效/);await d.click(button(d,'重启并应用'));assert.equal(calls.at(-1),'restart');
  current={...current,active:'website',needsRestart:false,walletError:'USAGE_UNAVAILABLE'};await act(async()=>changed());assert.match(d.container.textContent,/可用积分未知/);assert.ok(!button(d,'重新登录'));
- current={...current,active:'website',needsRestart:false,wallet:{available:0,used:5,unit:'积分'},updatedAt:'2026-10-28T00:00:00Z',stale:false};await act(async()=>changed());assert.match(d.container.textContent,/可用积分/);assert.match(d.container.textContent,/0 积分/);assert.ok(!button(d,'刷新'));
+ current={...current,active:'website',needsRestart:false,wallet:{available:0,used:5,unit:'积分'},updatedAt:'2026-10-28T00:00:00Z',stale:false};await act(async()=>changed());assert.ok(row(d,'可用积分').textContent.includes(`${creditText(0)} 积分`));assert.ok(!button(d,'刷新'));
+ current={...current,wallet:{...current.wallet,available:10000.00136}};await act(async()=>changed());assert.ok(row(d,'可用积分').textContent.includes(`${creditText(10000)} 积分`));
  current={...current,stale:true,walletError:'USAGE_UNAVAILABLE'};await act(async()=>changed());assert.match(d.container.textContent,/上次记录/);assert.match(d.container.textContent,/未能确认/);
  await d.remount();assert.equal(changed,undefined);
 }));
@@ -528,7 +530,7 @@ test('single source account page keeps purchase and logout scoped to Homer and n
  window.homerDesktopAccount={state:async()=>current,onChange:()=>()=>{},openWebsite:async()=>{calls.push('openWebsite');return current;},disconnect:async()=>{calls.push('disconnect');return current;},nativeModels:async()=>nativeSettings(),applyCodex:async()=>{calls.push('applyCodex');return current;}};
  await d.render(React.createElement(get().DesktopAccount));
  assert.ok(button(d,'改用 ChatGPT 套餐'));assert.ok(button(d,'购买积分'));assert.ok(button(d,'退出登录'));
- assert.doesNotMatch(d.container.textContent,/已用|已登录|当前使用|账号与额度/);assert.match(d.container.textContent,/0 积分/);
+ assert.doesNotMatch(d.container.textContent,/已用|已登录|当前使用|账号与额度/);assert.ok(row(d,'可用积分').textContent.includes(`${creditText(0)} 积分`));
  assert.ok(!button(d,'应用并重启'));
  await d.click(button(d,'购买积分'));assert.deepEqual(calls,['openWebsite']);
  await d.click(button(d,'改用 ChatGPT 套餐'));
@@ -605,7 +607,7 @@ test('account purchase and refresh failures keep a retry and never retain a zero
  window.homerDesktopAccount={state:async()=>current,onChange:()=>()=>{},openWebsite:async()=>{throw Error('synthetic-open-failure');},refresh:async()=>{if(fail)throw Error('synthetic-read-failure');return current={...current,wallet:{...current.wallet,available:3}};}};
  await d.render(React.createElement(get().DesktopAccount));await d.click(button(d,'购买积分'));assert.match(d.container.textContent,/购买积分页面未能打开/);
  fail=true;await d.click(button(d,'我已购买，刷新状态'));assert.match(d.container.textContent,/暂时无法确认/);assert.doesNotMatch(d.container.textContent,/购买积分后即可开始使用/);
- fail=false;await d.click(button(d,'重新检查积分'));assert.match(d.container.textContent,/3 积分/);assert.doesNotMatch(d.container.textContent,/暂时无法确认|购买积分后即可开始使用/);
+ fail=false;await d.click(button(d,'重新检查积分'));assert.ok(row(d,'可用积分').textContent.includes(`${creditText(3)} 积分`));assert.doesNotMatch(d.container.textContent,/暂时无法确认|购买积分后即可开始使用/);
 }));
 test('first-open unreadable account exposes a working retry instead of an absent login',async()=>withDom(async d=>{
  let fail=true;window.homerDesktopAccount={state:async()=>{if(fail)throw Error('synthetic-read-failure');return firstAccount;},onChange:()=>()=>{}};
@@ -730,7 +732,7 @@ test('settings credit refresh updates the visible reminder and failed notificati
  }};
  await d.render(React.createElement(React.Fragment,null,React.createElement(get().ModelFailureNotice),React.createElement(get().DesktopAccount)));
  assert.equal(listeners.size,2);fail=true;await d.click(button(d,'我已购买，刷新状态'));assert.equal(refreshes,1);assert.ok(row(d,'积分余额提醒'));assert.match(d.container.textContent,/剩余积分：暂时无法确认/);
- fail=false;await d.click(button(d,'重新检查积分'));assert.equal(refreshes,2);assert.ok(!row(d,'积分余额提醒'));assert.match(d.container.textContent,/20 积分/);
+ fail=false;await d.click(button(d,'重新检查积分'));assert.equal(refreshes,2);assert.ok(!row(d,'积分余额提醒'));assert.ok(row(d,'可用积分').textContent.includes(`${creditText(20)} 积分`));
  await d.render(null);assert.equal(listeners.size,0);
 }));
 
@@ -978,11 +980,11 @@ test('Codex usage and credits clear together and reject late responses after acc
  window.homerDesktopAccount={state:async()=>current,onChange:fn=>{listeners.add(fn);return()=>listeners.delete(fn);},nativeModels:async()=>nativeSettings(),nativeUsage:async()=>responses[reads++]};
  await d.render(React.createElement(get().DesktopAccount));
  const usage=()=>d.find(n=>n.getAttribute('aria-label')==='Codex 套餐用量').textContent;
- assert.match(usage(),/周额度 · 剩余 0% · 重置时间未知积分 · 剩余 0/);
+ assert.equal(usage(),`周额度 · 剩余 0% · 重置时间未知积分 · 剩余 ${creditText(0)}`);
  await act(async()=>{for(const fn of listeners)fn('native-account-changed');});
  assert.equal(usage(),'正在读取额度…');
  await act(async()=>{for(const fn of listeners)fn('native-account-changed');next.resolve({windows:[],credits:credits('-1.25')});});
- assert.match(usage(),/暂无额度数据积分 · 剩余 -1\.25/);
+ assert.equal(usage(),`暂无额度数据积分 · 剩余 ${creditText(-1.25)}`);
  await act(async()=>old.resolve({windows:[{remainingPercent:75,windowDurationMins:300,resetsAt:null}],credits:credits('999')}));
  assert.doesNotMatch(usage(),/5 小时|999/);
  await act(async()=>{for(const fn of listeners)fn('native-account-disconnected');});
@@ -1003,6 +1005,10 @@ test('Codex credits distinguish unlimited, no credits, unknown and a failed snap
  const usage=()=>d.find(n=>n.getAttribute('aria-label')==='Codex 套餐用量').textContent;
  const refresh=()=>act(async()=>{for(const fn of listeners)fn('native-account-changed');});
  assert.equal(usage(),'暂无额度数据积分 · 不限量');
+ credits={hasCredits:true,unlimited:false,balance:'21421.8791072500'};await refresh();
+ assert.equal(usage(),`暂无额度数据积分 · 剩余 ${creditText(21421.88)}`);
+ credits={...credits,balance:'9007199254740993.015'};await refresh();
+ assert.equal(usage(),`暂无额度数据积分 · 剩余 ${creditText('9007199254740993.02')}`);
  credits={hasCredits:false,unlimited:false,balance:null};await refresh();
  assert.equal(usage(),'暂无额度数据积分 · 无可用积分');
  credits={hasCredits:true,unlimited:false,balance:null};await refresh();
@@ -1029,7 +1035,7 @@ test('member settings retain an explicit default-equivalent override and repair 
  assert.ok(button(d,'恢复 Worker 默认配置'));
  assert.match(d.container.textContent,/retired-member-model/);
  assert.match(d.container.textContent,/当前配置不可用/);
- assert.match(d.container.textContent,/0 积分/);
+ assert.ok(row(d,'可用积分').textContent.includes(`${creditText(0)} 积分`));
  assert.ok(!button(d,'Homer 速度：标准'));
  await d.click(button(d,'恢复 Worker 默认配置'));
  assert.match(d.container.textContent,/原设置已保留/);

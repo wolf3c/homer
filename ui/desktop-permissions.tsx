@@ -18,6 +18,9 @@ import {Menu} from '@base-ui/react/menu';
 import {ModelSelectorRoot,ModelSelectorTrigger,ModelSelectorValue,ModelSelectorContent,ModelSelectorList,ModelSelectorEffort} from './vendor/assistant-ui/model-selector';
 import {CHATGPT_MODEL_ERRORS,chatgptModelError,supportsChatGPTModel,type ChatGPTModelApplication,type ChatGPTModelConfig,type ModelRole,type ModelRowEdit,type NativeModelSettings} from '../src/model-config';
 
+// Native account usage validates the decimal string before it reaches this formatter.
+const accountCreditFormat=new Intl.NumberFormat(undefined,{minimumFractionDigits:2,maximumFractionDigits:2});
+
 type Accessibility='granted'|'not-granted'|'unknown';
 type Screen='not-determined'|'denied'|'granted'|'restricted'|'unknown';
 type PermissionState={supported:false}|{supported:true;subject:'Homer';accessibility:Accessibility;screen:Screen};
@@ -539,7 +542,7 @@ function DesktopCodexUsage(){
    {' · 剩余 '}<strong>{remainingPercent}%</strong>{' · '}
    {resetsAt?new Date(resetsAt*1000).toLocaleString(undefined,{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})+' 重置':'重置时间未知'}
   </p>):<p>{usage===undefined?'正在读取额度…':usage===null?'暂时无法读取额度':'暂无额度数据'}</p>}
-  {usage&&<p>{'积分 · '}{credits?.unlimited===true?'不限量':credits?.balance!=null?<>剩余 <strong>{credits.balance}</strong></>:credits?.hasCredits===false&&credits.unlimited===false?'无可用积分':'余额未知'}</p>}
+  {usage&&<p>{'积分 · '}{credits?.unlimited===true?'不限量':credits?.balance!=null?<>剩余 <strong>{accountCreditFormat.format(credits.balance as `${number}`)}</strong></>:credits?.hasCredits===false&&credits.unlimited===false?'无可用积分':'余额未知'}</p>}
  </div>;
 }
 
@@ -588,7 +591,7 @@ export function DesktopAccount({onboarding=false}:{onboarding?:boolean}={}){
      </>}
      {!onboarding&&connected&&!different&&typeof bridge.memberModels==='function'&&<DesktopModelSettings key={state?.memberRevision} member connected={!expired&&!state?.pending&&!state?.needsRestart} unconfirmed busy={busy} different={false}/>}
      {!onboarding&&(connected||state?.source==='codex'&&saved)&&<section aria-label="可用积分">
-      <div className="desktop-account-metrics"><p><span>可用积分</span><strong>{state?.wallet?`${state.wallet.available.toLocaleString(undefined,{maximumFractionDigits:6})} ${state.wallet.unit}`:'未知'}</strong></p></div>
+      <div className="desktop-account-metrics"><p><span>可用积分</span><strong>{state?.wallet?`${accountCreditFormat.format(state.wallet.available)} ${state.wallet.unit}`:'未知'}</strong></p></div>
       {state?.updatedAt&&<p>{state.stale||state.walletError?'上次记录':'更新时间'}：{new Date(state.updatedAt).toLocaleString()}</p>}
       {state?.walletError&&<p role="status">{error(state.walletError)}</p>}
       {walletKnown&&state?.wallet?.available===0&&<p role="status">购买积分后即可开始使用。</p>}
