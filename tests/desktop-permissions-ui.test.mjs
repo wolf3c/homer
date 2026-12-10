@@ -252,6 +252,38 @@ test('chat apps show multiple actionable bindings without counts in the channel 
  assert.equal(d.all().filter(n=>n.getAttribute('aria-label')==='如何关闭 Telegram 群隐私模式').length,1);
 }));
 
+test('DingTalk settings authorize a group and remove only the selected peer',async()=>withDom(async d=>{
+ const binding={adapterId:'dingtalk',accountKey:'fixture-bot',label:'Fixture robot',state:'ready',failed:0,unknown:0};
+ d.doc.getElementById=id=>d.find(n=>n.getAttribute('id')===id);
+ let flow,result,peers=[{channel:'dingtalk',key:binding.accountKey,id:'guest-grant',kind:'direct',label:'受邀成员',address:'employee'}];
+ const calls=[];
+ window.homerDesktopChatApps={
+  state:async()=>({bindings:[binding],peers,flow,result,busy:false,stopped:false,readError:false}),
+  start:async({id,channel,target,peerKind})=>{
+   calls.push([channel,target,peerKind]);
+   flow={id,channel,target,peerKind,phase:'pair',command:'HOMER-GROUP-fixture'};
+  },
+  cancel:async()=>{flow=undefined;},
+  remove:async({id,channel,key,peerId})=>{
+   calls.push([channel,key,peerId]);
+   peers=peers.filter(peer=>peer.id!==peerId);
+   result={id,channel,saved:true,applied:true,local:true};
+  },
+ };
+ await d.render(React.createElement(get().DesktopSettings));
+ await d.click(button(d,'设置'));await d.click(button(d,'连接聊天应用'));
+ await d.click(d.find(n=>n.tagName==='BUTTON'&&n.textContent.startsWith(binding.label)));
+ await d.click(button(d,'授权群聊'));
+ assert.match(d.container.textContent,/原绑定员工在钉钉群里 @机器人/);
+ assert.match(d.container.textContent,/HOMER-GROUP-fixture/);
+ await d.click(button(d,'取消'));
+ assert.match(d.container.textContent,/受邀成员 · ID employee/);
+ await d.click(button(d,'移除授权'));await d.click(button(d,'确认解绑'));
+ assert.doesNotMatch(d.container.textContent,/ID employee/);
+ assert.ok(button(d,'授权群聊'));
+ assert.deepEqual(calls,[['dingtalk','fixture-bot','group'],['dingtalk','fixture-bot','guest-grant']]);
+}));
+
 test('confirming a channel removal moves focus before disabling the button and restores it to Add',async()=>withDom(async d=>{
  const adapterId='telegram',accountKey='fixture';
  let bindings=[{adapterId,accountKey,label:accountKey,state:'ready',failed:0,unknown:0}],result,focusDuringRemove;

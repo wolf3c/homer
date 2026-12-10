@@ -315,16 +315,27 @@ export class TelegramChannel implements ChannelAdapter {
           for(const {update_id:id,message,my_chat_member:change} of updates.sort((a,b)=>a.update_id-b.update_id)){
             if(signal.aborted)return;
             if(message&&positiveId(message.message_id)&&positiveId(message.date)&&message.date*1000>=boundAt&&
-              message.chat?.type==='private'&&message.chat.id===bot.chatId&&message.from?.is_bot===false&&message.from.id===bot.userId&&
+              message.chat?.type==='private'&&positiveId(message.chat.id)&&message.from?.is_bot===false&&message.from.id===message.chat.id&&
               message.message_thread_id===undefined&&!message.is_topic_message){
-              const mediaGroup=typeof message.media_group_id==='string'&&message.media_group_id.length<=128?message.media_group_id:undefined;
-              if(plugin&&bindingId&&(mediaGroup||message.photo||message.document||
-                ['video','voice','audio','sticker','animation','video_note','location','venue','contact','poll','live_photo'].some(key=>key in message))){
-                plugin.receiveTelegramImage(bindingId,mediaGroup,{messageId:message.message_id,
-                  caption:typeof message.caption==='string'?message.caption.slice(0,1024):'',image:telegramImage(message)});
-              }else if(typeof message.text==='string'&&message.text.trim()){
-                try{receive({senderKey:address.senderKey,conversationKey:address.conversationKey,eventId:`${id}:${message.message_id}`,text:message.text});}
-                catch(error){if(!(error instanceof Error)||error.message!=='channel_event_conflict')throw error;}
+              const peer={kind:'direct' as const,senderKey:String(message.from.id),conversationKey:String(message.chat.id)};
+              const sender={id:peer.senderKey,name:contextMessage(message)?.author};
+              const text=message.text;
+              const invite=typeof text==='string'&&/^\/start homer_[A-Za-z0-9_-]{22}$/.test(text);
+              if(invite&&plugin&&bindingId)plugin.capturePeer(bindingId,peer,text,sender.name??'');
+              const binding=plugin&&bindingId&&plugin.findPeer(bindingId,peer);
+              const isOwner=message.chat.id===bot.chatId&&message.from.id===bot.userId;
+              const authorizedId=isOwner?bindingId:binding&&message.date*1000>=binding.createdAt?binding.id:undefined;
+              if(!invite&&(isOwner||authorizedId)){
+                const mediaGroup=typeof message.media_group_id==='string'&&message.media_group_id.length<=128?message.media_group_id:undefined;
+                if(plugin&&authorizedId&&(mediaGroup||message.photo||message.document||
+                  ['video','voice','audio','sticker','animation','video_note','location','venue','contact','poll','live_photo'].some(key=>key in message))){
+                  plugin.receiveTelegramImage(authorizedId,mediaGroup,{messageId:message.message_id,
+                    caption:typeof message.caption==='string'?message.caption.slice(0,1024):'',image:telegramImage(message)},sender);
+                }else if(typeof text==='string'&&text.trim()){
+                  const event={senderKey:peer.senderKey,conversationKey:peer.conversationKey,eventId:`${id}:${message.message_id}`,text,...(bindingId?{sender}:{})};
+                  try{if(isOwner)receive(event);else plugin!.receiveText({adapterId:this.id,accountKey:address.accountKey,...event});}
+                  catch(error){if(!(error instanceof Error)||error.message!=='channel_event_conflict')throw error;}
+                }
               }
             }
             if(groups&&bindingId){
@@ -360,7 +371,7 @@ export class TelegramChannel implements ChannelAdapter {
                   recent.set(chatId,topics);
                 }
                 if(question){
-                  try{groups.submit(bindingId,chatId,message.date,id,message.message_id,topic,question,background);}
+                  try{groups.submit(bindingId,chatId,message.date,id,message.message_id,topic,question,background,{id:String(message.from!.id),name:contextMessage(message)?.author});}
                   catch(error){if(!(error instanceof Error)||error.message!=='channel_event_conflict')throw error;}
                 }
               }
@@ -372,7 +383,8 @@ export class TelegramChannel implements ChannelAdapter {
             caughtUp=true;
           }
           if(plugin&&bindingId&&caughtUp&&!preparation)
-            preparation=this.prepareImages(bot.token,bindingId,plugin,preparationSignal)
+            preparation=Promise.all([bindingId,...plugin.peers(bindingId).map(peer=>peer.id)]
+              .map(id=>this.prepareImages(bot.token,id,plugin,preparationSignal))).then(()=>{})
               .catch(()=>{if(!preparationSignal.aborted)console.warn('telegram_image_prepare_failed');})
               .finally(()=>{preparation=undefined;});
         }catch(error){
@@ -396,8 +408,11 @@ export class TelegramChannel implements ChannelAdapter {
     }
   }
 
-  async send({address,part,telegramGroup,telegramReply}:ChannelPacket,signal:AbortSignal):ReturnType<ChannelAdapter['send']>{
-    const bot=this.bot(address);
+  async send({address,part,telegramGroup,telegramReply,canSend}:ChannelPacket,signal:AbortSignal):ReturnType<ChannelAdapter['send']>{
+    if(canSend&&!canSend())return {state:'revoked'};
+    const root=address.adapterId===this.id&&this.plugin?.rootBinding?.(this.id,address.accountKey);
+    const peer=root&&this.plugin!.findPeer(root.id,{...address,kind:'direct'});
+    const bot=this.bot(address)||peer&&this.bots.get(address.accountKey);
     if(!bot||signal.aborted)return {state:'failed'};
     const chat_id=telegramGroup?String(telegramGroup.chatId):address.conversationKey;
     const destination={chat_id,...(telegramGroup?.topicId?{message_thread_id:telegramGroup.topicId}:{}),
@@ -418,6 +433,7 @@ export class TelegramChannel implements ChannelAdapter {
         part.kind==='attachment'?part.filename:'homer-reply.txt');
       body=form;
     }
+    if(canSend&&!canSend())return {state:'revoked'};
     try{
       const sent=await request<Message>(this.http,bot.token,method,body,signal);
       return positiveId(sent?.message_id)&&String(sent.chat?.id)===chat_id&&String(sent.from?.id)===address.accountKey

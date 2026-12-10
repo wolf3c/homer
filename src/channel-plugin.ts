@@ -13,11 +13,13 @@ export type ChannelAddress = {
   senderKey: string;
   conversationKey: string;
 };
-type ChannelInput = ChannelAddress & {eventId:string; text:string};
+export type ChannelPeer = Pick<ChannelAddress,'senderKey'|'conversationKey'> & {kind:'direct'|'group'};
+type ChannelSender={name?:string;id?:string};
+type ChannelInput = ChannelAddress & {eventId:string; text:string;kind?:ChannelPeer['kind'];sender?:ChannelSender};
 type TelegramGroupRoute = {chatId:number; changeId:number; messageId:number; topicId:number|null};
 type TelegramBackground = () => Promise<readonly TelegramContextMessage[]>;
-type ChannelEvent = Pick<ChannelInput,'senderKey'|'conversationKey'|'eventId'|'text'>;
-type Binding = ChannelAddress & {id:string;createdAt:number};
+type ChannelEvent = Pick<ChannelInput,'senderKey'|'conversationKey'|'eventId'|'text'|'sender'>;
+type Binding = ChannelAddress & {id:string;createdAt:number;parentId:string|null;kind:ChannelPeer['kind'];displayName?:string|null};
 type Request = {id:string; bindingId:string; inputHash:string; pendingText:string|null};
 type Subscription = {id:string; bindingId:string; taskId:string; requests:string; baseline:string; revokedAt:number|null};
 type Route = {bindingId:string; requestId:string} | {bindingId:string; subscriptionId:string};
@@ -29,8 +31,8 @@ type TelegramMediaRow = {requestId:string;firstAt:number;lastAt:number;sealed:nu
 type Committed = NonNullable<ReturnType<Homer['readCommittedMessage']>>;
 type Attachment = ReturnType<Homer['readAttachment']>;
 type Part = {kind:'text'; text:string} | ({kind:'attachment'} & Attachment);
-export type ChannelPacket = {address:ChannelAddress; messageId:string; attemptId:string; part:Part; telegramGroup?:TelegramGroupRoute; telegramReply?:false};
-type TransportResult = {state:'sent'|'failed'|'unknown'; receipt?:string};
+export type ChannelPacket = {address:ChannelAddress; messageId:string; attemptId:string; part:Part; kind?:ChannelPeer['kind']; canSend?:()=>boolean; telegramGroup?:TelegramGroupRoute; telegramReply?:false};
+type TransportResult = {state:'sent'|'failed'|'unknown'|'revoked'; receipt?:string};
 export type ChannelHealth='checking'|'ready'|'setup'|'offline'|'reauthorize';
 export type ChannelStatus={adapterId:string;accountKey:string;label:string;state:ChannelHealth;failed:number;unknown:number};
 export type ChannelConnection=Omit<ChannelStatus,'failed'|'unknown'>;
@@ -45,7 +47,15 @@ export type ChannelAdapter = {
   send: (packet:ChannelPacket, signal:AbortSignal) => Promise<TransportResult>;
   connect?: (address:Readonly<ChannelAddress>, receive:(event:ChannelEvent)=>string, signal:AbortSignal, boundAt:number, bindingId?:string) => Promise<void>;
 };
-export type ChannelMessageSource = {source:string;entryLabel:string};
+export type ChannelMessageSource = {source:string;entryLabel:string;sender?:ChannelSender};
+
+function senderSnapshot(sender:ChannelSender|undefined){
+  const name=typeof sender?.name==='string'?sender.name.trim():undefined;
+  const id=typeof sender?.id==='string'?sender.id:undefined;
+  const validName=name&&[...name].length<=128&&!/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(name)?name:undefined;
+  const validId=id&&id.length<=256&&!/[\s\p{Cc}\p{Cf}]/u.test(id)?id:undefined;
+  return validName||validId?{...(validName?{name:validName}:{}),...(validId?{id:validId}:{})}:undefined;
+}
 
 const subscriptionTool = {
   type:'function', name:'set_notification_destination',
@@ -62,6 +72,8 @@ export class ChannelPlugin {
   private readonly telegramBackground=new Map<string,{bindingId:string;route:TelegramGroupRoute;load:TelegramBackground}>();
   private readonly abort = new AbortController();
   private readonly connections = new Map<string,{abort:AbortController;done:Promise<void>}>();
+  private invitation?:{rootId:string;kind:ChannelPeer['kind'];command:string;signal:AbortSignal;
+    accept:(peer:ChannelPeer & {label:string})=>void};
   private timer?:NodeJS.Timeout;
   private unsubscribe?:()=>void;
   private dirty=true;
@@ -103,6 +115,20 @@ export class ChannelPlugin {
           requestId TEXT REFERENCES channel_requests(id), subscriptionId TEXT REFERENCES channel_subscriptions(id),
           taskVersion INTEGER, state TEXT NOT NULL, attemptId TEXT, nextPart INTEGER NOT NULL DEFAULT 0,
           receipts TEXT NOT NULL DEFAULT '[]', CHECK((requestId IS NULL) <> (subscriptionId IS NULL)));`);
+      const bindingColumns=this.db.prepare('PRAGMA table_info(channel_bindings)').all();
+      if(!bindingColumns.some(column=>column.name==='parentId')){
+        this.db.exec(`BEGIN IMMEDIATE;
+          ALTER TABLE channel_bindings ADD COLUMN parentId TEXT REFERENCES channel_bindings(id);
+          ALTER TABLE channel_bindings ADD COLUMN kind TEXT NOT NULL DEFAULT 'direct';
+          DROP INDEX channel_live_binding;
+          CREATE UNIQUE INDEX channel_live_binding ON channel_bindings(adapterId,accountKey) WHERE revokedAt IS NULL AND parentId IS NULL;
+          CREATE UNIQUE INDEX channel_live_peer ON channel_bindings(parentId,kind,senderKey,conversationKey) WHERE revokedAt IS NULL AND parentId IS NOT NULL;
+          COMMIT;`);
+      }
+      if(!bindingColumns.some(column=>column.name==='displayName'))
+        this.db.exec('ALTER TABLE channel_bindings ADD COLUMN displayName TEXT');
+      if(!this.db.prepare('PRAGMA table_info(channel_requests)').all().some(column=>column.name==='sender'))
+        this.db.exec('ALTER TABLE channel_requests ADD COLUMN sender TEXT');
       if(!this.db.prepare('PRAGMA table_info(channel_outbox)').all().some(column=>column.name==='notice'))
         this.db.exec('ALTER TABLE channel_outbox ADD COLUMN notice TEXT');
       for(const row of this.db.prepare(`SELECT r.id,r.bindingId FROM telegram_media m JOIN channel_requests r ON r.id=m.requestId
@@ -115,7 +141,10 @@ export class ChannelPlugin {
         const {taskId,messageId}=args as {taskId:string;messageId?:string};
         this.requireOpen();
         context.authorizeTask(taskId);
-        const requestId=messageId?context.readChannelMessage(messageId):context.requestId;
+        const destination=messageId?context.readChannelMessage(messageId):undefined;
+        if(context.requestId&&this.db.prepare('SELECT 1 FROM channel_requests WHERE id=?').get(context.requestId)&&destination!==undefined&&destination!==context.requestId)
+          throw Error('channel_binding_denied');
+        const requestId=destination??context.requestId;
         if(!requestId)throw Error('channel_destination_required');
         return this.subscribe(taskId,requestId);
       });
@@ -162,7 +191,7 @@ export class ChannelPlugin {
       this.changing=undefined;this.dirty=true;
       if(this.shutdown)return;
       if(adapterId==='telegram')for(const row of this.db.prepare('SELECT id FROM channel_bindings WHERE adapterId=?').all(adapterId))this.telegramSync.delete(String(row.id));
-      if(this.unsubscribe)for(const binding of this.db.prepare('SELECT * FROM channel_bindings WHERE adapterId=? AND revokedAt IS NULL').all(adapterId) as Binding[])this.connect(binding);
+      if(this.unsubscribe)for(const binding of this.db.prepare('SELECT * FROM channel_bindings WHERE adapterId=? AND revokedAt IS NULL AND parentId IS NULL').all(adapterId) as Binding[])this.connect(binding);
       this.wakeInputs();
     });
     return this.changing;
@@ -183,7 +212,7 @@ export class ChannelPlugin {
 
   connectionHealth():ChannelConnection[]{
     this.requireOpen();
-    const rows=this.db.prepare('SELECT adapterId,accountKey FROM channel_bindings WHERE revokedAt IS NULL').all();
+    const rows=this.db.prepare('SELECT adapterId,accountKey FROM channel_bindings WHERE revokedAt IS NULL AND parentId IS NULL').all();
     return rows.map(row=>this.describeConnection(row as Pick<ChannelAddress,'adapterId'|'accountKey'>));
   }
 
@@ -192,10 +221,11 @@ export class ChannelPlugin {
     const rows=this.db.prepare(`SELECT b.adapterId,b.accountKey,
       COALESCE(o.failed,0) AS failed,COALESCE(o.unknown,0) AS unknown
       FROM channel_bindings b LEFT JOIN (
-        SELECT bindingId,COUNT(CASE WHEN state='failed' THEN 1 END) AS failed,
-          COUNT(CASE WHEN state='unknown' THEN 1 END) AS unknown
-        FROM channel_outbox WHERE state IN ('failed','unknown') GROUP BY bindingId
-      ) o ON o.bindingId=b.id WHERE b.revokedAt IS NULL ORDER BY b.rowid`).all();
+        SELECT COALESCE(dest.parentId,dest.id) AS rootId,COUNT(CASE WHEN o.state='failed' THEN 1 END) AS failed,
+          COUNT(CASE WHEN o.state='unknown' THEN 1 END) AS unknown
+        FROM channel_outbox o JOIN channel_bindings dest ON dest.id=o.bindingId
+        WHERE o.state IN ('failed','unknown') GROUP BY rootId
+      ) o ON o.rootId=b.id WHERE b.revokedAt IS NULL AND b.parentId IS NULL ORDER BY b.rowid`).all();
     return rows.map(row=>{
       const binding=row as Pick<ChannelStatus,'adapterId'|'accountKey'|'failed'|'unknown'>;
       return {...this.describeConnection(binding),failed:binding.failed,unknown:binding.unknown};
@@ -204,7 +234,7 @@ export class ChannelPlugin {
 
   private wakePollingBindings():Binding[]{
     if(this.shutdown)return [];
-    const rows=this.db.prepare('SELECT * FROM channel_bindings WHERE revokedAt IS NULL').all() as Binding[];
+    const rows=this.db.prepare('SELECT * FROM channel_bindings WHERE revokedAt IS NULL AND parentId IS NULL').all() as Binding[];
     return rows.filter(({adapterId,accountKey})=>{
       const adapter=this.adapters.get(adapterId),health=adapter?.connectionState?.(accountKey);
       return !this.paused.has(adapterId)&&typeof adapter?.connect==='function'&&Number.isFinite(adapter.offlineReplayMs)&&adapter.offlineReplayMs!>=60*60_000+20_000&&health!=='setup'&&health!=='reauthorize';
@@ -236,22 +266,24 @@ export class ChannelPlugin {
     const sources=new Map<string,ChannelMessageSource>();
     if(this.shutdown||!requestIds.length)return sources;
     let rows:{
-        requestId:string;bindingId:string;adapterId:string;accountKey:string;revokedAt:number|null;
+        requestId:string;bindingId:string;adapterId:string;accountKey:string;revokedAt:number|null;sender:string|null;
       }[];
     try{
-      rows=this.db.prepare(`SELECT r.id AS requestId,b.id AS bindingId,b.adapterId,b.accountKey,b.revokedAt
+      rows=this.db.prepare(`SELECT r.id AS requestId,b.id AS bindingId,b.adapterId,b.accountKey,b.revokedAt,r.sender
         FROM channel_requests r JOIN channel_bindings b ON b.id=r.bindingId
         WHERE r.id IN (${requestIds.map(()=>'?').join(',')})`).all(...requestIds) as typeof rows;
     }catch{
       // Source context is optional. Routing and authorization still check their own records.
       return sources;
     }
-    for(const {requestId,bindingId,adapterId,accountKey,revokedAt} of rows){
+    for(const {requestId,bindingId,adapterId,accountKey,revokedAt,sender} of rows){
       const adapter=this.adapters.get(adapterId);
       if((activeOnly&&(revokedAt!==null||!adapter))||!/^[-\w]+$/.test(adapterId))continue;
       const label=adapter?.accountLabel?.(accountKey);
       const entryLabel=label&&label.length<=128&&!/^@|[\p{Cc}\p{Cf}]/u.test(label)&&label.trim()===label?label:bindingId;
-      sources.set(requestId,{source:adapterId,entryLabel});
+      let snapshot:ChannelSender|undefined;
+      if(sender)try{snapshot=senderSnapshot(JSON.parse(sender));}catch{/* Keep the channel label. */}
+      sources.set(requestId,{source:adapterId,entryLabel,...(snapshot?{sender:snapshot}:{})});
     }
     return sources;
   }
@@ -274,9 +306,9 @@ export class ChannelPlugin {
     if(!this.adapters.has(adapterId)||![accountKey,senderKey,conversationKey].every(key=>this.validKey(key)))
       throw Error('channel_binding_invalid');
     const id=randomUUID(),createdAt=Date.now();
-    this.db.prepare('INSERT INTO channel_bindings VALUES(?,?,?,?,?,?,NULL)')
+    this.db.prepare('INSERT INTO channel_bindings(id,adapterId,accountKey,senderKey,conversationKey,createdAt) VALUES(?,?,?,?,?,?)')
       .run(id,adapterId,accountKey,senderKey,conversationKey,createdAt);
-    if(this.unsubscribe)this.connect({id,adapterId,accountKey,senderKey,conversationKey,createdAt});
+    if(this.unsubscribe)this.connect({id,adapterId,accountKey,senderKey,conversationKey,createdAt,parentId:null,kind:'direct'});
     return id;
   }
 
@@ -286,7 +318,7 @@ export class ChannelPlugin {
     if(this.unsubscribe&&!this.paused.has(adapterId)||!this.adapters.has(adapterId))throw Error('channel_configuration_unavailable');
     const next=new Map(addresses.map(address=>[address.accountKey,address]));
     if(next.size!==addresses.length||addresses.some(address=>address.adapterId!==adapterId))throw Error('channel_binding_invalid');
-    const active=this.db.prepare('SELECT * FROM channel_bindings WHERE adapterId=? AND revokedAt IS NULL').all(adapterId) as Binding[];
+    const active=this.db.prepare('SELECT * FROM channel_bindings WHERE adapterId=? AND revokedAt IS NULL AND parentId IS NULL').all(adapterId) as Binding[];
     this.db.exec('BEGIN IMMEDIATE');
     try{
       for(const binding of active){
@@ -298,15 +330,74 @@ export class ChannelPlugin {
       this.db.exec('COMMIT');
     }catch(error){this.db.exec('ROLLBACK');throw error;}
   }
+  rootBinding(adapterId:string,accountKey:string){
+    return this.db.prepare(`SELECT * FROM channel_bindings WHERE adapterId=? AND accountKey=? AND revokedAt IS NULL AND parentId IS NULL`)
+      .get(adapterId,accountKey) as Binding|undefined;
+  }
+
+  peers(rootId:string){
+    return this.db.prepare(`SELECT * FROM channel_bindings WHERE parentId=? AND revokedAt IS NULL ORDER BY rowid`).all(rootId) as Binding[];
+  }
+
+  findPeer(rootId:string,{kind,senderKey,conversationKey}:ChannelPeer){
+    const root=this.binding(rootId);
+    if(!root||root.parentId||this.paused.has(root.adapterId))return;
+    if(kind==='direct'&&root.senderKey===senderKey&&root.conversationKey===conversationKey)return root;
+    return this.db.prepare(`SELECT * FROM channel_bindings WHERE parentId=? AND kind=? AND senderKey=? AND conversationKey=? AND revokedAt IS NULL`)
+      .get(rootId,kind,kind==='group'?conversationKey:senderKey,conversationKey) as Binding|undefined;
+  }
+
+  waitForPeer(rootId:string,kind:ChannelPeer['kind'],command:string,signal:AbortSignal){
+    this.requireOpen();
+    signal=AbortSignal.any([signal,this.abort.signal]);
+    signal.throwIfAborted();
+    if(this.invitation||!this.binding(rootId))throw Error('channel_binding_conflict');
+    return new Promise<ChannelPeer & {label:string}>((resolve,reject)=>{
+      const dispose=()=>{this.invitation=undefined;signal.removeEventListener('abort',cancel);};
+      const cancel=()=>{dispose();reject(signal.reason);};
+      this.invitation={rootId,kind,command,signal,accept:peer=>{dispose();resolve(peer);}};
+      signal.addEventListener('abort',cancel,{once:true});
+    });
+  }
+
+  capturePeer(rootId:string,peer:ChannelPeer,text:string,label:string){
+    const invite=this.invitation,root=this.binding(rootId);
+    if(!root||invite?.rootId!==rootId||invite.kind!==peer.kind||invite.signal.aborted||invite.command!==text.trim()||
+      this.paused.has(root.adapterId)||peer.kind==='group'&&peer.senderKey!==root.senderKey)return false;
+    if(!this.findPeer(rootId,peer))invite.accept({...peer,label});
+    return true;
+  }
+
+  authorizePeer(rootId:string,peer:ChannelPeer & {label?:string}){
+    this.requireOpen();
+    const root=this.binding(rootId);
+    if(!root||root.parentId||this.paused.has(root.adapterId)||
+      (root.adapterId!=='telegram'&&root.adapterId!=='dingtalk')||
+      (peer.kind!=='direct'&&(peer.kind!=='group'||root.adapterId!=='dingtalk'))||
+      ![peer.senderKey,peer.conversationKey].every(value=>this.validKey(value))||this.findPeer(rootId,peer))
+      throw Error('channel_binding_conflict');
+    const id=randomUUID();
+    const senderKey=peer.kind==='group'?peer.conversationKey:peer.senderKey;
+    this.db.prepare(`INSERT INTO channel_bindings(id,adapterId,accountKey,senderKey,conversationKey,createdAt,parentId,kind,displayName) VALUES(?,?,?,?,?,?,?,?,?)`)
+      .run(id,root.adapterId,root.accountKey,senderKey,peer.conversationKey,Date.now(),rootId,peer.kind,senderSnapshot({name:peer.label})?.name??null);
+    return id;
+  }
+
+  revokePeer(rootId:string,id:string){
+    if(this.binding(id)?.parentId!==rootId)throw Error('channel_binding_denied');
+    this.revokeBinding(id);
+  }
+
   revokeBinding(id:string) {
     this.requireOpen();
-    const account=this.db.prepare('UPDATE channel_bindings SET revokedAt=? WHERE id=? AND revokedAt IS NULL RETURNING adapterId,accountKey')
-      .get(Date.now(),id) as Pick<ChannelAddress,'adapterId'|'accountKey'>|undefined;
+    const account=this.binding(id);
     if(!account)return;
+    this.db.prepare('UPDATE channel_bindings SET revokedAt=? WHERE (id=? OR parentId=?) AND revokedAt IS NULL')
+      .run(Date.now(),id,id);
     this.dirty=true;
     for(const [requestId,entry] of this.telegramBackground)if(entry.bindingId===id)this.telegramBackground.delete(requestId);
     this.telegramSync.delete(id);
-    this.connections.get(this.accountKey(account))?.abort.abort();
+    if(!account.parentId)this.connections.get(this.accountKey(account))?.abort.abort();
     if(this.unsubscribe)this.wakeInputs();
   }
 
@@ -322,7 +413,7 @@ export class ChannelPlugin {
       return adapter.connect!(address,event=>{
         if(signal.aborted||event.senderKey!==senderKey||event.conversationKey!==conversationKey)
           throw Error('channel_binding_denied');
-        return this.receiveText({...address,eventId:event.eventId,text:event.text});
+        return this.receiveText({...address,eventId:event.eventId,text:event.text,sender:event.sender});
       },signal,binding.createdAt,binding.id);
     }).catch(()=>{
       if(!signal.aborted)this.lastConnectionError='channel_connect_failed';
@@ -332,8 +423,7 @@ export class ChannelPlugin {
       abort.abort();
       // A replacement may have been authorized while the old transport was stopping.
       if(this.shutdown||!revoked)return;
-      const next=this.db.prepare(`SELECT * FROM channel_bindings WHERE adapterId=? AND accountKey=? AND revokedAt IS NULL`)
-        .get(adapterId,accountKey) as Binding|undefined;
+      const next=this.rootBinding(adapterId,accountKey);
       if(next)this.connect(next);
     }).catch(()=>{this.lastConnectionError='channel_connect_failed';});
     this.connections.set(key,{abort,done});
@@ -393,12 +483,12 @@ export class ChannelPlugin {
         }
         return changed;
       },
-      submit: (bindingId:string,chatId:number,date:number,updateId:number,messageId:number,topicId:number|null,text:string,background?:TelegramBackground) => {
+      submit: (bindingId:string,chatId:number,date:number,updateId:number,messageId:number,topicId:number|null,text:string,background?:TelegramBackground,sender?:ChannelSender) => {
         const binding=this.binding(bindingId);
         if(binding?.adapterId!=='telegram')return;
         const generation=changeId(bindingId,chatId,date,updateId);
         if(generation!==undefined)this.receiveBound(binding,`group:${chatId}:${messageId}`,text,
-          {chatId,changeId:generation,messageId,topicId},background);
+          {chatId,changeId:generation,messageId,topicId},background,sender);
       },
     };
   }
@@ -435,11 +525,10 @@ export class ChannelPlugin {
     this.requireOpen();
     if(!this.validKey(input.eventId)||'attachments' in input||'interactionId' in input)
       throw Error('channel_input_invalid');
-    const binding=this.db.prepare(`SELECT id FROM channel_bindings WHERE adapterId=? AND accountKey=?
-      AND senderKey=? AND conversationKey=? AND revokedAt IS NULL`)
-      .get(input.adapterId,input.accountKey,input.senderKey,input.conversationKey);
-    if(!binding||!this.adapters.has(input.adapterId)||this.paused.has(input.adapterId))throw Error('channel_binding_denied');
-    return this.receiveBound({...input,id:String(binding.id)},input.eventId,input.text);
+    const root=this.rootBinding(input.adapterId,input.accountKey);
+    const binding=root&&this.findPeer(root.id,{...input,kind:input.kind??'direct'});
+    if(!binding||!this.adapters.has(input.adapterId))throw Error('channel_binding_denied');
+    return this.receiveBound(binding,input.eventId,input.text,undefined,undefined,input.sender);
   }
 
   allowsTelegramImage(requestId:string,bindingId:string,ref?:AttachmentRef){
@@ -457,7 +546,7 @@ export class ChannelPlugin {
     this.dirty=true;
   }
 
-  receiveTelegramImage(bindingId:string,groupId:string|undefined,member:Omit<TelegramImageMember,'ref'>){
+  receiveTelegramImage(bindingId:string,groupId:string|undefined,member:Omit<TelegramImageMember,'ref'>,sender?:ChannelSender){
     this.requireOpen();
     const binding=this.binding(bindingId);
     if(binding?.adapterId!=='telegram'||this.paused.has('telegram'))throw Error('channel_binding_denied');
@@ -487,7 +576,9 @@ export class ChannelPlugin {
       WHERE r.bindingId=? AND m.state='pending'`).get(bindingId)?.n)>=32;
     this.db.exec('BEGIN IMMEDIATE');
     try{
-      this.db.prepare('INSERT INTO channel_requests VALUES(?,?,?,?,NULL)').run(id,bindingId,eventKey,'');
+      const snapshot=senderSnapshot(sender);
+      this.db.prepare('INSERT INTO channel_requests(id,bindingId,eventKey,inputHash,pendingText,sender) VALUES(?,?,?,?,NULL,?)')
+        .run(id,bindingId,eventKey,'',snapshot?JSON.stringify(snapshot):null);
       this.db.prepare('INSERT INTO telegram_media VALUES(?,?,?,?,?,?)').run(id,now,now,Number(full||groupId===undefined),
         full?'cleaned':'pending',JSON.stringify(full?[{messageId:member.messageId}]:[item]));
       if(full)this.telegramNotice(id,bindingId,'failure','图片处理队列已满，请稍后重发。');
@@ -496,6 +587,7 @@ export class ChannelPlugin {
   }
 
   nextTelegramImages(bindingId:string){
+    if(this.shutdown||this.paused.has('telegram')||this.binding(bindingId)?.adapterId!=='telegram')return;
     const row=this.db.prepare(`SELECT m.*,r.rowid AS position FROM telegram_media m CROSS JOIN channel_requests r
       ON r.id=m.requestId WHERE r.bindingId=? AND m.state='pending' ORDER BY r.rowid LIMIT 1`).get(bindingId) as
       (TelegramMediaRow&{position:number})|undefined;
@@ -540,8 +632,10 @@ export class ChannelPlugin {
       .get(bindingId,route.chatId,route.changeId);
   }
 
-  private receiveBound(binding:ChannelAddress & {id:string},eventId:string,body:string,group?:TelegramGroupRoute,background?:TelegramBackground){
-    const eventKey=JSON.stringify([binding.adapterId,binding.accountKey,eventId]);
+  private receiveBound(binding:Binding,eventId:string,body:string,group?:TelegramGroupRoute,background?:TelegramBackground,sender?:ChannelSender){
+    const eventKey=JSON.stringify(binding.parentId
+      ?[binding.adapterId,binding.accountKey,binding.kind,binding.conversationKey,eventId]
+      :[binding.adapterId,binding.accountKey,eventId]);
     const {requestId,text}=conversationInput({requestId:'channel-'+randomUUID(),text:body});
     const inputHash=createHash('sha256').update(text).digest('hex');
     const prior=this.db.prepare('SELECT * FROM channel_requests WHERE eventKey=?').get(eventKey) as Request|undefined;
@@ -552,8 +646,9 @@ export class ChannelPlugin {
       return prior.id;
     }
     const request={id:requestId,bindingId:String(binding.id),inputHash,pendingText:text};
-    const insert=()=>this.db.prepare('INSERT INTO channel_requests VALUES(?,?,?,?,?)')
-      .run(requestId,request.bindingId,eventKey,inputHash,text);
+    const snapshot=senderSnapshot(sender);
+    const insert=()=>this.db.prepare('INSERT INTO channel_requests(id,bindingId,eventKey,inputHash,pendingText,sender) VALUES(?,?,?,?,?,?)')
+      .run(requestId,request.bindingId,eventKey,inputHash,text,snapshot?JSON.stringify(snapshot):null);
     if(group){
       this.db.exec('BEGIN IMMEDIATE');
       try{
@@ -635,7 +730,7 @@ export class ChannelPlugin {
   start() {
     this.requireOpen();
     if(this.unsubscribe)return;
-    const bindings=this.db.prepare('SELECT * FROM channel_bindings WHERE revokedAt IS NULL ORDER BY rowid').all() as Binding[];
+    const bindings=this.db.prepare('SELECT * FROM channel_bindings WHERE revokedAt IS NULL AND parentId IS NULL ORDER BY rowid').all() as Binding[];
     const wake=()=>{
       if(!this.shutdown&&!this.changing&&this.dirty&&!this.running)void this.synchronize().catch(()=>{this.lastSyncError='channel_sync_failed';});
     };
@@ -750,7 +845,11 @@ export class ChannelPlugin {
       this.db.prepare("UPDATE channel_outbox SET state='sending',attemptId=?,receipts=? WHERE messageId=?")
         .run(attemptId,JSON.stringify(receipts),messageId);
       const {adapterId,accountKey,senderKey,conversationKey}=binding;
-      const result=await this.transport(adapter,{address:{adapterId,accountKey,senderKey,conversationKey},messageId,attemptId,part,...(group?{telegramGroup:group,...(!row.requestId?{telegramReply:false}:{})}:{})});
+      const canSend=()=>!!this.binding(binding.id)&&
+        (!row.subscriptionId||!!this.subscription(row.subscriptionId))&&this.groupAllowed(binding.id,group)&&
+        (row.notice!==null||!!this.message(row));
+      const result=await this.transport(adapter,{address:{adapterId,accountKey,senderKey,conversationKey},messageId,attemptId,part,canSend,
+        ...(binding.kind==='group'?{kind:binding.kind}:{}),...(group?{telegramGroup:group,...(!row.requestId?{telegramReply:false}:{})}:{})});
       receipts[receipts.length-1]={...attempt,state:result.state,
         ...(this.validKey(result.receipt)?{receipt:result.receipt}:{})};
       const step=row.nextPart+(result.state==='sent'?1:0);
@@ -764,7 +863,7 @@ export class ChannelPlugin {
     const signal=AbortSignal.any([this.abort.signal,AbortSignal.timeout(30_000)]);
     try {
       const result=await adapter.send(packet,signal);
-      return ['sent','failed','unknown'].includes(result?.state)?result:{state:'unknown'};
+      return ['sent','failed','unknown','revoked'].includes(result?.state)?result:{state:'unknown'};
     }catch{return {state:'unknown'};}
   }
 }

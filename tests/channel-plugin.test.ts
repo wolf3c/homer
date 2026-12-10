@@ -23,6 +23,142 @@ const tables = (app: ReturnType<typeof fixture>['app']) => app.store.db.prepare(
   "SELECT name,sql FROM sqlite_master WHERE type IN ('table','index') ORDER BY name").all();
 const nativeFinal=(text:string):TurnResult=>({status:'completed',text,messages:[{itemId:'final',phase:'final_answer',text}]});
 
+test('a child chat uses the root connection and revocation fences queued input and re-authorization',async()=>{
+  const runtime=mkdtempSync(join(tmpdir(),'homer-channel-child-'));
+  const root={...A,adapterId:'dingtalk'};
+  const peer={kind:'direct' as const,senderKey:'employee',conversationKey:'private-chat'};
+  const connections:AbortSignal[]=[];
+  const app={config:{runtime},registerMainPluginTool(){},onStateChange:()=>()=>{},hooks:{on:()=>()=>{}},submitMessage(){}} as unknown as ConstructorParameters<typeof ChannelPlugin>[0];
+  const channels=new ChannelPlugin(app,[{id:root.adapterId,async send(){return {state:'failed'};},
+    async connect(_address,_receive,signal){connections.push(signal);await new Promise<void>(resolve=>signal.addEventListener('abort',()=>resolve(),{once:true}));}}]);
+  try{
+    const rootId=channels.bind(root);
+    channels.start();
+    await until(()=>connections.length===1);
+    const childId=channels.authorizePeer(rootId,peer);
+    assert.equal(channels.findPeer(rootId,peer)?.id,childId);
+    const requestId=channels.receiveText({...root,...peer,eventId:'test',text:'Hello'});
+    assert.equal(channels.channelInputState(requestId),'ready');
+    assert.equal(connections.length,1);
+    channels.revokePeer(rootId,childId);
+    assert.equal(channels.channelInputState(requestId),'denied');
+    assert.equal(connections[0]?.aborted,false);
+    assert.notEqual(channels.authorizePeer(rootId,peer),childId);
+    assert.equal(channels.channelInputState(requestId),'denied');
+    channels.revokeBinding(rootId);
+    assert.equal(channels.findPeer(rootId,peer),undefined);
+    assert.equal(connections[0]?.aborted,true);
+  }finally{await channels.close();rmSync(runtime,{recursive:true,force:true});}
+});
+
+test('a channel turn cannot bind notifications to a different chat from shared history',async()=>{
+  const runtime=mkdtempSync(join(tmpdir(),'homer-channel-destination-'));
+  type Host=ConstructorParameters<typeof ChannelPlugin>[0];
+  let handler!:Parameters<Host['registerMainPluginTool']>[1];
+  const app={config:{runtime},registerMainPluginTool(_tool:unknown,callback:typeof handler){handler=callback;},
+    submitMessage(){},listCommittedMessages:()=>({items:[],after:null})} as unknown as Host;
+  const plugin=new ChannelPlugin(app,[{id:A.adapterId,async send(){return {state:'failed'};}}]);
+  try{
+    plugin.bind(A);const current=plugin.bind(B);
+    const previous=plugin.receiveText(input(A,'previous','Prior conversation'));
+    const requestId=plugin.receiveText(input(B,'current','Subscribe here'));
+    const context={requestId,authorizeTask(){},readChannelMessage:()=>previous};
+    assert.throws(()=>handler({taskId:'task',messageId:'old-visible-message'},context),/channel_binding_denied/);
+    await handler({taskId:'task'},context);
+    const db=new DatabaseSync(join(runtime,'channels.sqlite'),{readOnly:true});
+    try{assert.equal(db.prepare('SELECT bindingId FROM channel_subscriptions').get()?.bindingId,current);}
+    finally{db.close();}
+  }finally{await plugin.close();rmSync(runtime,{recursive:true,force:true});}
+});
+
+test('revoking a peer while native turn start is preparing prevents the model call',async()=>{
+  const root={...A,adapterId:'dingtalk'};
+  const f=fixture([{id:root.adapterId,async send(){return {state:'failed'};}}]);
+  let ready=false,resume!:()=>void;
+  const preparing=new Promise<void>(resolve=>{resume=resolve;});
+  try{
+    const plugin=f.app.channels!,rootId=plugin.bind(root);
+    const peer={kind:'direct' as const,senderKey:'employee',conversationKey:'private-chat'};
+    const childId=plugin.authorizePeer(rootId,peer);
+    await f.app.start();
+    const engine=f.engines[0]!,turn=engine.turn.bind(engine);
+    engine.turn=async(...args)=>{ready=true;await preparing;return turn(...args);};
+    plugin.receiveText({...root,...peer,eventId:'pending-native',text:'Do not dispatch'});
+    await until(()=>ready);
+    plugin.revokePeer(rootId,childId);
+    resume();
+    await f.app.idle();
+    assert.deepEqual(f.inputs,[]);
+  }finally{resume();await f.close();}
+});
+
+test('a revoked Telegram peer has no more image preparation work on the root connection',async()=>{
+  const runtime=mkdtempSync(join(tmpdir(),'homer-revoked-peer-media-'));
+  const root={...A,adapterId:'telegram'};
+  const app={config:{runtime},registerMainPluginTool(){}} as unknown as ConstructorParameters<typeof ChannelPlugin>[0];
+  const plugin=new ChannelPlugin(app,[{id:root.adapterId,async send(){return {state:'failed'};}}]);
+  try{
+    const rootId=plugin.bind(root);
+    const childId=plugin.authorizePeer(rootId,{kind:'direct',senderKey:'guest',conversationKey:'guest'});
+    plugin.receiveTelegramImage(childId,undefined,{messageId:1,caption:''});
+    assert.ok(plugin.nextTelegramImages(childId));
+    plugin.revokePeer(rootId,childId);
+    assert.equal(plugin.nextTelegramImages(childId),undefined);
+  }finally{await plugin.close();rmSync(runtime,{recursive:true,force:true});}
+});
+
+test('a legacy single-chat binding keeps its ID through migration and can accept a child',async()=>{
+  const runtime=mkdtempSync(join(tmpdir(),'homer-channel-migration-'));
+  const old=new DatabaseSync(join(runtime,'channels.sqlite'));
+  old.exec(`CREATE TABLE channel_bindings(id TEXT PRIMARY KEY,adapterId TEXT NOT NULL,accountKey TEXT NOT NULL,
+    senderKey TEXT NOT NULL,conversationKey TEXT NOT NULL,createdAt INTEGER NOT NULL,revokedAt INTEGER);
+    CREATE UNIQUE INDEX channel_live_binding ON channel_bindings(adapterId,accountKey) WHERE revokedAt IS NULL;
+    INSERT INTO channel_bindings VALUES('old-binding','telegram','101','1','1',100,NULL);`);
+  old.close();
+  const app={config:{runtime},registerMainPluginTool(){}} as unknown as ConstructorParameters<typeof ChannelPlugin>[0];
+  const adapters:ChannelAdapter[]=[{id:'telegram',async send(){return {state:'failed'};}}];
+  const plugin=new ChannelPlugin(app,adapters);
+  const root={adapterId:'telegram',accountKey:'101',senderKey:'1',conversationKey:'1'};
+  try{
+    plugin.configureBindings('telegram',[root]);
+    assert.equal(plugin.rootBinding('telegram','101')?.id,'old-binding');
+    const peerId=plugin.authorizePeer('old-binding',{kind:'direct',senderKey:'2',conversationKey:'2',label:'Peer'});
+    await plugin.close();
+    const reopened=new ChannelPlugin(app,adapters);
+    try{
+      reopened.configureBindings('telegram',[root]);
+      assert.equal(reopened.peers('old-binding')[0]?.id,peerId);
+      assert.equal(reopened.peers('old-binding')[0]?.displayName,'Peer');
+      assert.equal(reopened.connectionHealth().length,1);
+    }finally{await reopened.close();}
+  }finally{await plugin.close();rmSync(runtime,{recursive:true,force:true});}
+});
+
+test('the final send fence rechecks the exact committed reply after transport preparation',async()=>{
+  let prepared:ChannelPacket|undefined,proceed!:()=>void;
+  const gate=new Promise<void>(resolve=>{proceed=resolve;});
+  let dispatched=false;
+  const f=fixture([{id:A.adapterId,async send(packet){
+    prepared=packet;
+    await gate;
+    if(!packet.canSend?.())return {state:'revoked'};
+    dispatched=true;
+    return {state:'sent'};
+  }}]);
+  try{
+    const plugin=f.app.channels!;
+    plugin.bind(A);
+    f.setScript(async()=>nativeFinal('Revocable reply'));
+    await f.app.start();
+    plugin.receiveText(input(A,'prepared-send','Prepare a reply'));
+    await until(()=>!!prepared);
+    f.app.history.revokeMessage(f.app.store.meta('mainThread')!,prepared!.messageId);
+    proceed();
+    await plugin.synchronize();
+    assert.equal(dispatched,false);
+  }finally{proceed();await f.close();}
+});
+
 test('connection health reads active bindings and live adapter state without the outbox',async()=>{
   const runtime=mkdtempSync(join(tmpdir(),'homer-connection-health-'));
   let state:ChannelHealth='checking';

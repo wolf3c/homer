@@ -221,7 +221,7 @@ async function receive(raw: unknown) {
     },undefined,adapters);
     for(const adapter of adapters)adapter.applyBindings(app.channels!);
     if(desktop)desktopChannels=new DesktopChannels(m.config.runtime,(channel,save)=>app!.channels!.reconfigure(channel,save,()=>
-      channel==='wechat'?wechatChannel(m.config.runtime,true)!:channel==='telegram'?telegramChannel(m.config.runtime,undefined,true)!:dingtalkChannel(m.config.runtime,true)!));
+      channel==='wechat'?wechatChannel(m.config.runtime,true)!:channel==='telegram'?telegramChannel(m.config.runtime,undefined,true)!:dingtalkChannel(m.config.runtime,true)!),undefined,undefined,app.channels);
     } catch(error) { if(desktop&&error instanceof DesktopReviewRequired)constructorRefused=true;await app?.close();throw error; }
     app.onStateChange(reason=>{
       if(reason==='native-account-changed'||reason==='native-account-disconnected'||reason==='member-models-changed'){

@@ -6,11 +6,11 @@ import {setTimeout as wait} from 'node:timers/promises';
 import WebSocket from 'ws';
 import {assertWindowsPrivate} from '../scripts/windows-security.mjs';
 import {writeChannelConfig} from './channel-config.js';
-import type {ChannelAdapter,ChannelAddress,ChannelHealth,ChannelPacket,ChannelPlugin} from './channel-plugin.js';
+import type {ChannelAdapter,ChannelAddress,ChannelHealth,ChannelPacket,ChannelPeer,ChannelPlugin} from './channel-plugin.js';
 
 export type DingtalkCredentials={appKey:string;appSecret:string};
 export type DingtalkAccount=DingtalkCredentials & {accountKey:string;corpId:string;userId:string;conversationId:string};
-type DirectMessage=Pick<DingtalkAccount,'corpId'|'userId'|'conversationId'> & {eventId:string;text:string;createdAt:number};
+type InboundMessage=Pick<DingtalkAccount,'corpId'|'userId'|'conversationId'> & {eventId:string;text:string;createdAt:number;kind:ChannelPeer['kind'];label:string;name?:string};
 type Socket=(url:URL)=>WebSocket;
 type Token={value:string;expiresAt:number};
 
@@ -114,23 +114,27 @@ export async function verifyDingtalkCredentials(credentials:DingtalkCredentials,
   catch(error){if(error instanceof DingtalkRejected&&error.credentialsInvalid)throw Error('dingtalk_credentials_invalid');throw error;}
 }
 
-function directMessage(value:unknown,appKey:string):DirectMessage|undefined{
+function inboundMessage(value:unknown,appKey:string):InboundMessage|undefined{
   if(!value||typeof value!=='object')return;
   const msg=value as Record<string,unknown>;
   const {senderCorpId:corpId,senderStaffId:userId,conversationId,msgId:eventId,createAt:createdAt}=msg;
   const text=(msg.text as {content?:unknown}|undefined)?.content;
-  if(String(msg.conversationType)!=='1'||msg.msgtype!=='text'||msg.robotCode!==appKey||
+  const kind=String(msg.conversationType)==='1'?'direct':String(msg.conversationType)==='2'&&msg.isInAtList===true?'group':undefined;
+  if(!kind||msg.msgtype!=='text'||msg.robotCode!==appKey||
     !validKey(corpId)||corpId!==msg.chatbotCorpId||!validKey(userId)||!validKey(conversationId)||!validKey(eventId)||
     typeof createdAt!=='number'||!Number.isSafeInteger(createdAt)||createdAt<=0||
     typeof text!=='string'||!text.trim()||text.length>16_000)return;
-  return {corpId,userId,conversationId,eventId,text,createdAt};
+  const name=typeof msg.senderNick==='string'?msg.senderNick:undefined;
+  const labelValue=kind==='group'?msg.conversationTitle:name;
+  const label=typeof labelValue==='string'?labelValue.replace(/[\p{Cc}\p{Cf}]/gu,'').trim().slice(0,128):'';
+  return {corpId,userId,conversationId,eventId,text,createdAt,kind,label,name};
 }
 
 const socketOptions={handshakeTimeout:15_000,closeTimeout:1_000,maxPayload:256*1024,perMessageDeflate:false};
 const openSocket:Socket=url=>new WebSocket(url,socketOptions);
 
 async function stream(credentials:DingtalkCredentials,signal:AbortSignal,http:typeof fetch,socket:Socket,
-  ready:()=>void,receive:(message:DirectMessage)=>boolean|void){
+  ready:()=>void,receive:(message:InboundMessage)=>boolean|void){
   const {appKey:clientId,appSecret:clientSecret}=credentials;
   const gateway=await post(http,api+'/v1.0/gateway/connections/open',signal,{
     clientId,clientSecret,ua:'homer-dingtalk/1',subscriptions:[{type:'CALLBACK',topic}],
@@ -183,7 +187,7 @@ async function stream(credentials:DingtalkCredentials,signal:AbortSignal,http:ty
         if(!ping&&typeof frame.data==='string'){
           let value:unknown;
           try{value=JSON.parse(frame.data);}catch{/* Ignore malformed callback data. */}
-          const message=directMessage(value,clientId);
+          const message=inboundMessage(value,clientId);
           if(message)finished=receive(message)===true;
         }
         // A verified callback is acknowledged only after the plugin accepts it durably.
@@ -202,7 +206,7 @@ export async function pairDingtalkBot(credentials:DingtalkCredentials,command:st
   ready:()=>void,http:typeof fetch=fetch,socket:Socket=openSocket):Promise<DingtalkAccount>{
   let peer:Pick<DingtalkAccount,'corpId'|'userId'|'conversationId'>|undefined;
   await stream(credentials,signal,http,socket,ready,message=>{
-    if(message.text.trim()!==command)return;
+    if(message.kind!=='direct'||message.text.trim()!==command)return;
     const {corpId,userId,conversationId}=message;
     peer={corpId,userId,conversationId};
     return true;
@@ -214,6 +218,7 @@ export async function pairDingtalkBot(credentials:DingtalkCredentials,command:st
 
 export class DingtalkChannel implements ChannelAdapter{
   readonly id='dingtalk';
+  private plugin?:ChannelPlugin;
   private accounts=new Map<string,DingtalkAccount>();
   private readonly health=new Map<string,ChannelHealth>();
   private readonly tokens=new Map<string,Token>();
@@ -223,6 +228,7 @@ export class DingtalkChannel implements ChannelAdapter{
 
   applyBindings(plugin:ChannelPlugin){
     // Hosts apply bindings after acquiring the runtime lock.
+    this.plugin=plugin;
     this.accounts=new Map(readDingtalkAccounts(this.runtime).map(account=>[account.accountKey,account]));
     plugin.configureBindings(this.id,[...this.accounts.values()].map(({accountKey,userId,conversationId})=>({
       adapterId:this.id,accountKey,senderKey:userId,conversationKey:conversationId,
@@ -234,7 +240,7 @@ export class DingtalkChannel implements ChannelAdapter{
     return address.adapterId===this.id&&account?.userId===address.senderKey&&account.conversationId===address.conversationKey?account:undefined;
   }
 
-  async connect(...[address,receive,signal,boundAt]:Parameters<NonNullable<ChannelAdapter['connect']>>){
+  async connect(...[address,receive,signal,boundAt,rootId]:Parameters<NonNullable<ChannelAdapter['connect']>>){
     const account=this.account(address);
     if(!account)return;
     let retry=1000;
@@ -245,10 +251,19 @@ export class DingtalkChannel implements ChannelAdapter{
           this.health.set(account.accountKey,'ready');
           readyAt=Date.now();
         },message=>{
-          if(message.corpId===account.corpId&&message.userId===account.userId&&
-            message.conversationId===account.conversationId&&message.createdAt>=boundAt){
-            const {eventId,text}=message;
-            receive({eventId,text,senderKey:account.userId,conversationKey:account.conversationId});
+          if(message.corpId!==account.corpId||message.createdAt<boundAt)return;
+          const {kind,userId:senderKey,conversationId:conversationKey,eventId,text,label,name}=message;
+          const peer={kind,senderKey,conversationKey};
+          if(rootId&&this.plugin?.capturePeer(rootId,peer,text,label))return;
+          if(/^(?:HOMER-DT-|HOMER-GROUP-)[a-f0-9]{32}$/.test(text.trim()))return;
+          if(kind==='direct'&&senderKey===account.userId&&conversationKey===account.conversationId){
+            receive({eventId,text,senderKey,conversationKey,...(rootId?{sender:{id:senderKey,name}}:{})});
+          }else if(rootId&&this.plugin){
+            const binding=this.plugin.findPeer(rootId,peer);
+            if(binding&&message.createdAt>=binding.createdAt)try{
+              this.plugin.receiveText({adapterId:this.id,accountKey:account.accountKey,...peer,
+                eventId,text,sender:{id:senderKey,name}});
+            }catch(error){if(!(error instanceof Error)||error.message!=='channel_event_conflict')throw error;}
           }
         });
       }catch(error){
@@ -272,8 +287,11 @@ export class DingtalkChannel implements ChannelAdapter{
     return token.value;
   }
 
-  async send({address,part}:ChannelPacket,signal:AbortSignal):ReturnType<ChannelAdapter['send']>{
-    const account=this.account(address);
+  async send({address,part,kind='direct',canSend}:ChannelPacket,signal:AbortSignal):ReturnType<ChannelAdapter['send']>{
+    if(canSend&&!canSend())return {state:'revoked'};
+    const root=address.adapterId===this.id&&this.plugin?.rootBinding?.(this.id,address.accountKey);
+    const binding=root&&this.plugin!.findPeer(root.id,{...address,kind});
+    const account=kind==='direct'&&this.account(address)||binding&&this.accounts.get(address.accountKey);
     if(!account||signal.aborted)return {state:'failed'};
     let dispatch=false;
     try{
@@ -287,6 +305,7 @@ export class DingtalkChannel implements ChannelAdapter{
         const fileType=/\.([a-z0-9]{1,16})$/i.exec(fileName)?.[1]?.toLowerCase()??'bin';
         const url=new URL('/media/upload',legacy);
         url.search=new URLSearchParams({access_token:await this.token(account,signal,true),type:'file'}).toString();
+        if(canSend&&!canSend())return {state:'revoked'};
         const form=new FormData();
         form.set('media',new Blob([new Uint8Array(bytes)],{type:'application/octet-stream'}),fileName);
         const uploaded=await request(this.http,url,signal,{method:'POST',body:form});
@@ -296,13 +315,16 @@ export class DingtalkChannel implements ChannelAdapter{
       }
       const token=await this.token(account,signal);
       signal.throwIfAborted();
+      if(canSend&&!canSend())return {state:'revoked'};
+      const group=kind==='group';
+      const route=group?{openConversationId:address.conversationKey}:{userIds:[address.senderKey]};
       dispatch=true;
-      const result=await post(this.http,api+'/v1.0/robot/oToMessages/batchSend',signal,{
-        robotCode:account.appKey,userIds:[account.userId],msgKey,msgParam:JSON.stringify(params),
+      const result=await post(this.http,api+(group?'/v1.0/robot/groupMessages/send':'/v1.0/robot/oToMessages/batchSend'),signal,{
+        robotCode:account.appKey,...route,msgKey,msgParam:JSON.stringify(params),
       },token);
       const {invalidStaffIdList,flowControlledStaffIdList,processQueryKey}=result;
       for(const list of [invalidStaffIdList,flowControlledStaffIdList]){
-        if(Array.isArray(list)&&list.includes(account.userId))return {state:'failed'};
+        if(Array.isArray(list)&&list.includes(address.senderKey))return {state:'failed'};
       }
       if(result.code!==undefined||[invalidStaffIdList,flowControlledStaffIdList].some(list=>list!==undefined&&(!Array.isArray(list)||list.length))||
         !validKey(processQueryKey))return {state:'unknown'};

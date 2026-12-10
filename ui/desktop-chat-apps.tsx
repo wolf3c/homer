@@ -15,14 +15,14 @@ type Bridge={
   code:(input:{id:string;code:string})=>Promise<void>;
   confirm:(input:{id:string})=>Promise<void>;
   cancel:(input:{id:string})=>Promise<void>;
-  remove:(input:BindingInput&{id:string})=>Promise<void>;
+  remove:(input:BindingInput&{id:string;peerId?:string})=>Promise<void>;
   apply:()=>Promise<void>;
 };
 declare global{interface Window{homerDesktopChatApps?:Bridge;}}
 
 const names={wechat:'微信',telegram:'Telegram',dingtalk:'钉钉'};
 const logos={wechat:wechatLogo,telegram:telegramLogo,dingtalk:dingtalkLogo};
-const tracksHealth=({adapterId}:ChannelConnection)=>adapterId==='wechat'||adapterId==='telegram';
+const tracksHealth=({adapterId}:ChannelConnection)=>adapterId==='wechat'||adapterId==='telegram'||adapterId==='dingtalk';
 const connectionKey=({adapterId,accountKey}:ChannelConnection)=>adapterId+':'+accountKey;
 // The Electron request can still be in flight when the panel unmounts.
 let reading:Promise<unknown>|undefined;
@@ -51,8 +51,8 @@ export function DesktopChatApps(){
   const bridge=window.homerDesktopChatApps!;
   const [state,setState]=useState<DesktopChannelState>();
   const [selected,setSelected]=useState<BindingInput>();
-  const [form,setForm]=useState<{channel:DesktopChannel;target?:string}>();
-  const [remove,setRemove]=useState(false);
+  const [form,setForm]=useState<{channel:DesktopChannel;target?:string;peerKind?:DesktopChannelStart['peerKind']}>();
+  const [remove,setRemove]=useState<string|true>();
   const [pending,setPending]=useState(false);
   const [notice,setNotice]=useState('');
   const [applying,setApplying]=useState(false);
@@ -80,11 +80,12 @@ export function DesktopChatApps(){
       if(next.busy&&next.flow&&!flowId.current)flowId.current=next.flow.id;
       if(!next.readError&&next.flow&&next.flow.id===flowId.current&&!next.result){
         const flow=next.flow;
-        setForm(current=>current?.channel===flow.channel&&current.target===flow.target?current:{channel:flow.channel,target:flow.target});
+        setForm(current=>current?.channel===flow.channel&&current.target===flow.target&&current.peerKind===flow.peerKind?current:
+          {channel:flow.channel,target:flow.target,peerKind:flow.peerKind});
         setNotice('');
       }
       if(next.result&&!next.busy&&next.result.id===flowId.current){
-        setApplying(false);if(next.result.applied){flowId.current=undefined;setForm(undefined);setSelected(undefined);setNotice('连接变更已应用。');}
+        setApplying(false);if(next.result.applied){flowId.current=undefined;setForm(undefined);if(!next.result.local)setSelected(undefined);setNotice('连接变更已应用。');}
       }
       return next;
     }catch{
@@ -205,14 +206,14 @@ export function DesktopChatApps(){
     finally{mutating.current=false;if(mounted())setPending(false);}
   }
 
-  function begin(channel:DesktopChannel,target?:string,token?:string,credentials?:DesktopChannelStart['credentials']){
+  function begin(channel:DesktopChannel,target?:string,token?:string,credentials?:DesktopChannelStart['credentials'],peerKind?:DesktopChannelStart['peerKind']){
     return act(async()=>{
       if(flowId.current){await bridge.cancel({id:flowId.current});flowId.current=undefined;}
       const id=crypto.randomUUID();flowId.current=id;
-      await bridge.start({id,channel,target,token,...(credentials?{credentials}:{})});
+      await bridge.start({id,channel,target,token,peerKind,...(credentials?{credentials}:{})});
       if(!mounted()){await bridge.cancel({id});return;}
       flowId.current=id;
-      setForm({channel,target});
+      setForm({channel,target,peerKind});
     });
   }
 
@@ -224,7 +225,7 @@ export function DesktopChatApps(){
         flowId.current=undefined;
         void act(()=>bridge.cancel({id}));
       }
-    }else{setSelected(undefined);setRemove(false);}
+    }else{setSelected(undefined);setRemove(undefined);}
   }
 
   function secret(event:FormEvent<HTMLFormElement>,name:string){
@@ -236,6 +237,9 @@ export function DesktopChatApps(){
 
   const rows=(channel:DesktopChannel)=>(state?.bindings??[]).filter(row=>row.adapterId===channel);
   const row=selected&&rows(selected.channel).find(binding=>binding.accountKey===selected.key);
+  const telegramInvite=form?.peerKind==='direct'&&form.channel==='telegram'&&row&&row.label!==row.accountKey&&
+    /^[a-zA-Z0-9_]{5,32}$/.test(row.label)&&flow?.command?.startsWith('/start ')
+    ?`https://t.me/${row.label}?start=${encodeURIComponent(flow.command.slice(7))}`:undefined;
   const label=(channel:DesktopChannel,binding:ChannelStatus)=>channel==='telegram'&&binding.label!==binding.accountKey?'@'+binding.label:binding.label;
   const pill=(binding:ChannelStatus)=>{
     const unconfirmed=state?.readError||healthError&&tracksHealth(binding);
@@ -245,7 +249,7 @@ export function DesktopChatApps(){
   return <div className="chat-apps" aria-busy={busy}>
     <header className={row||form?'chat-apps-detail-heading':'chat-apps-heading'}>
       {(row||form)&&<button className="chat-apps-quiet chat-apps-back" type="button" onClick={back} disabled={busy}><ArrowLeft size={16} aria-hidden/>返回聊天应用</button>}
-      <h2 ref={heading} tabIndex={-1}>{form?form.target?'重新授权 '+names[form.channel]:form.channel==='wechat'?'绑定微信':form.channel==='dingtalk'?'添加钉钉机器人':'添加 Telegram Bot':row?'绑定详情':'连接聊天应用'}</h2>
+      <h2 ref={heading} tabIndex={-1}>{form?form.peerKind==='group'?'授权钉钉群':form.peerKind==='direct'?'邀请私聊':form.target?'重新授权 '+names[form.channel]:form.channel==='wechat'?'绑定微信':form.channel==='dingtalk'?'添加钉钉机器人':'添加 Telegram Bot':row?'绑定详情':'连接聊天应用'}</h2>
       {!form&&!row&&<button className="chat-apps-quiet" type="button" disabled={busy} onClick={()=>{setNotice('');void read(true);}}>重新检查</button>}
     </header>
     {notice&&<p role="alert">{notice}</p>}
@@ -262,12 +266,12 @@ export function DesktopChatApps(){
       </div>}
     {form?<section className="chat-apps-card" aria-live="polite">
       {flow&&<h3>{phase[flow.phase]}</h3>}
-      {!flow&&form.channel==='telegram'&&<form onSubmit={event=>void begin(form.channel,form.target,secret(event,'token'))}>
+      {!flow&&!form.peerKind&&form.channel==='telegram'&&<form onSubmit={event=>void begin(form.channel,form.target,secret(event,'token'))}>
         <p>在 Telegram 的 BotFather 创建专用 Bot，或获取同一个 Bot 的新 Token。</p>
         <label>Bot Token<input name="token" type="password" autoComplete="off" maxLength={146} required disabled={busy}/></label>
         <button className="primary-button" disabled={busy}>验证 Bot</button>
       </form>}
-      {!flow&&form.channel==='dingtalk'&&<form onSubmit={event=>{
+      {!flow&&!form.peerKind&&form.channel==='dingtalk'&&<form onSubmit={event=>{
         event.preventDefault();
         const data=new FormData(event.currentTarget);
         const credentials={appKey:String(data.get('appKey')??'').trim(),appSecret:String(data.get('appSecret')??'').trim()};
@@ -279,7 +283,7 @@ export function DesktopChatApps(){
         <label>AppSecret<input name="appSecret" type="password" autoComplete="off" maxLength={200} required disabled={busy}/></label>
         <button className="primary-button" disabled={busy}>验证机器人</button>
       </form>}
-      {!flow&&form.channel==='wechat'&&<button type="button" onClick={()=>void begin(form.channel,form.target)} disabled={busy}>生成二维码</button>}
+      {!flow&&!form.peerKind&&form.channel==='wechat'&&<button type="button" onClick={()=>void begin(form.channel,form.target)} disabled={busy}>生成二维码</button>}
       {flow?.qr&&['scan','scanned','code'].includes(flow.phase)&&<div className="chat-apps-qr">
         <img src={flow.qr} width={180} height={180} alt="微信扫码授权二维码"/>
         <p>{flow.phase==='scan'?'用要绑定的微信账号扫码。':'请在手机微信中完成授权。'}</p>
@@ -288,19 +292,19 @@ export function DesktopChatApps(){
         <label>验证码<input name="code" inputMode="numeric" autoComplete="off" pattern="[0-9]{4,12}" maxLength={12} required disabled={busy}/></label>
         <button className="primary-button" disabled={busy}>确认验证码</button>
       </form>}
-      {flow?.phase==='pair'&&<><p>在这个机器人的私聊中发送下方一次性指令。</p><code className="chat-apps-command">{flow.command}</code></>}
+      {flow?.phase==='pair'&&<><p>{form.peerKind==='group'?'先添加机器人，再由原绑定员工在钉钉群里 @机器人 并发送下方指令。':'请在这个机器人的私聊中发送下方一次性指令。'}</p><code className="chat-apps-command">{flow.command}</code>{telegramInvite&&<p>也可将此链接发给受邀者 <a href={telegramInvite} target="_blank" rel="noopener noreferrer">打开 Bot 并配对</a></p>}</>}
       {flow?.phase==='confirm'&&<>
-        <p>{flow.target?'确认继续使用这个机器人的原私聊。':'请核对你刚刚发起配对的私聊。'}</p>
-        <dl><dt>{form.channel==='dingtalk'?'机器人':'Bot'}</dt><dd>{flow.label}</dd><dt>私聊</dt><dd>{flow.peer}</dd></dl>
+        <p>{form.peerKind?'核对邀请对象。所有入口共用 Homer 的历史和事项，群回复对群成员可见。':flow.target?'确认继续使用这个机器人的原私聊。':'请核对你刚刚发起配对的私聊。'}</p>
+        <dl><dt>{form.channel==='dingtalk'?'机器人':'Bot'}</dt><dd>{flow.label}</dd><dt>{form.peerKind==='group'?'群聊':'私聊'}</dt><dd>{flow.peer}</dd></dl>
         <button className="primary-button" type="button" disabled={busy} onClick={()=>void act(async()=>{
-          setApplying(true);await bridge.confirm({id:flow.id});setForm(undefined);setSelected(undefined);
+          setApplying(true);await bridge.confirm({id:flow.id});setForm(undefined);if(!form.peerKind)setSelected(undefined);
         })}>确认并绑定</button>
       </>}
       {flow?.phase==='error'&&!state?.result?.error&&<>
         <p role="alert">{authErrors[flow.error??'']??'未能完成授权，请核对凭据和网络后重试。'}</p>
-        <button type="button" disabled={busy} onClick={()=>form.channel==='wechat'?void begin(form.channel,form.target):
+        <button type="button" disabled={busy} onClick={()=>form.peerKind?void begin(form.channel,form.target,undefined,undefined,form.peerKind):form.channel==='wechat'?void begin(form.channel,form.target):
           void act(async()=>{await bridge.cancel({id:flow.id});flowId.current=undefined;})}>
-          {form.channel==='wechat'?'生成新二维码':form.channel==='dingtalk'?'重新输入凭据':'重新输入 Token'}
+          {form.peerKind?'生成新指令':form.channel==='wechat'?'生成新二维码':form.channel==='dingtalk'?'重新输入凭据':'重新输入 Token'}
         </button>
       </>}
       <button className="chat-apps-quiet" type="button" disabled={busy} onClick={back}>取消</button>
@@ -322,19 +326,33 @@ export function DesktopChatApps(){
         <h3>发送情况</h3>
         {state?.readError||state?.stopped?<p>暂时无法确认发送情况。</p>:row.failed||row.unknown?<>
           <p>{row.failed} 条发送失败。消息仍可在荷马会话中查看。</p>
-          <p>{row.unknown} 条结果待确认。请先到原私聊核对。</p>
+          <p>{row.unknown} 条结果待确认。请先到原聊天核对。</p>
         </>:<p>目前没有发送失败或结果待确认的消息。</p>}
       </section>
-      {remove&&<section className="chat-apps-card">
-        <h3>解除这个绑定？</h3>
-        <p>应用后，这个入口停止收发。其他绑定和荷马会话记录会保留。</p>
+      {selected.channel!=='wechat'&&<section className="chat-apps-card">
+        <h3>其他授权入口</h3>
         <div className="chat-apps-actions">
-          <button type="button" onClick={()=>setRemove(false)} disabled={busy}>取消</button>
+          <button type="button" disabled={busy||state?.stopped||row.state!=='ready'} onClick={()=>
+            void begin(selected.channel,selected.key,undefined,undefined,'direct')}>邀请私聊</button>
+          {selected.channel==='dingtalk'&&<button type="button" disabled={busy||state?.stopped||row.state!=='ready'} onClick={()=>
+            void begin(selected.channel,selected.key,undefined,undefined,'group')}>授权群聊</button>}
+        </div>
+        {(state?.peers??[]).filter(peer=>peer.channel===selected.channel&&peer.key===selected.key).map(peer=>
+          <div className="chat-apps-actions" key={peer.id}>
+            <span>{peer.kind==='group'?'群聊':'私聊'} {peer.label&&peer.label+' · '}ID {peer.address}</span>
+            <button type="button" disabled={busy||state?.stopped} onClick={()=>setRemove(peer.id)}>移除授权</button>
+          </div>)}
+      </section>}
+      {remove&&<section className="chat-apps-card">
+        <h3>{remove===true?'解除这个绑定？':'移除此入口的授权？'}</h3>
+        <p>{remove===true?'这个机器人及其授权入口将停止收发。历史记录会保留。':'此入口将停止收发，其他入口和历史记录会保留。'}</p>
+        <div className="chat-apps-actions">
+          <button type="button" onClick={()=>setRemove(undefined)} disabled={busy}>取消</button>
           <button className="chat-apps-danger" type="button" disabled={busy} onClick={()=>{
             // Keep focus inside the dialog when the confirmation button disappears.
             heading.current?.focus();
             void act(async()=>{
-              const id=crypto.randomUUID();flowId.current=id;setApplying(true);await bridge.remove({...selected,id});setRemove(false);setSelected(undefined);
+              const id=crypto.randomUUID();flowId.current=id;setApplying(true);await bridge.remove({...selected,id,...(typeof remove==='string'?{peerId:remove}:{})});setRemove(undefined);if(remove===true)setSelected(undefined);
             });
           }}>确认解绑</button>
         </div>

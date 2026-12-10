@@ -8,7 +8,8 @@ import {setTimeout as wait} from 'node:timers/promises';
 import test from 'node:test';
 import {pathToFileURL} from 'node:url';
 import {ChannelPlugin,type ChannelAdapter} from '../src/channel-plugin.js';
-import {telegramChannel,TelegramChannel} from '../src/telegram-channel.js';
+import {DesktopChannels} from '../src/desktop-channels.js';
+import {telegramChannel,TelegramChannel,writeTelegramAccounts} from '../src/telegram-channel.js';
 import {fixture,until} from './fixtures/worker-chat-host.js';
 import {secureWindowsDirectory} from '../scripts/windows-security.mjs';
 
@@ -46,7 +47,7 @@ test('an authorized Telegram group uses the main Agent and replies to the origin
   const inputs:string[]=[];
   f.setScript(async(engine,text)=>{
     assert.equal(engine.options.nativeTools,'main');
-    const input=text.replace(/^::message-source\{source=telegram\}\n\n/,'');
+    const input=text.replace(/^::message-source\{source=telegram(?: sender_id="\d+")?\}\n\n/,'');
     if(input.startsWith('[内部协作输入'))return {status:'completed',text:''};
     if(input.startsWith('😀'))await openTaskWorker(engine,'Prepare a team report');
     inputs.push(input);
@@ -221,7 +222,7 @@ test('Telegram group background reaches the main Agent without becoming a stored
     assert.deepEqual(reads,[2,1]);
     assert.equal(f.inputs.length,1);
     const modelInput=f.inputs[0]!;
-    assert.match(modelInput,/^::message-source\{source=telegram\}/);
+    assert.match(modelInput,/^::message-source\{source=telegram sender_id="\d+"\}/);
     assert.equal(modelInput.match(/overlap/g)?.length,1);
     assert.match(modelInput,/older root.*older parent.*window 4.*overlap/s);
     assert.doesNotMatch(modelInput,/window 3\b|other topic|not authorized/);
@@ -298,7 +299,7 @@ test('configured Telegram bots route replies and subscriptions through the Homer
     if(process.platform==='win32')secureWindowsDirectory(runtime);
     assert.equal(telegramChannel(runtime,http),undefined);
     f.setScript(async(main,input)=>{
-      const text=input.replace(/^::message-source\{source=telegram\}\n\n/,'');
+      const text=input.replace(/^::message-source\{source=telegram(?: sender_id="\d+")?\}\n\n/,'');
       if(text==='delegate')({taskId,workerId}=await openTaskWorker(main,'Prepare a test report'));
       else if(text==='subscribe'){
         const name='set_notification_destination',itemId='telegram-subscribe',args={taskId};
@@ -351,10 +352,10 @@ test('configured Telegram bots route replies and subscriptions through the Homer
     const history=()=>f.app.webHistoryPages().read(f.app.store.meta('mainThread')!).messages;
     const helloA=history().find(message=>message.role==='user'&&message.text==='hello A')!;
     const helloB=history().find(message=>message.role==='user'&&message.text==='hello B')!;
-    assert.deepEqual(helloA.channelSource,{source:'telegram',entryLabel:'homer_work_bot'});
-    assert.deepEqual(helloB.channelSource,{source:'telegram',entryLabel:'homer_personal_bot'});
-    assert.ok(f.inputs.includes(`::message-source{source=telegram}\n\nhello A`));
-    assert.ok(f.inputs.includes(`::message-source{source=telegram}\n\nhello B`));
+    assert.deepEqual(helloA.channelSource,{source:'telegram',entryLabel:'homer_work_bot',sender:{id:String(A.userId)}});
+    assert.deepEqual(helloB.channelSource,{source:'telegram',entryLabel:'homer_personal_bot',sender:{id:String(B.userId)}});
+    assert.ok(f.inputs.includes(`::message-source{source=telegram sender_id="${A.userId}"}\n\nhello A`));
+    assert.ok(f.inputs.includes(`::message-source{source=telegram sender_id="${B.userId}"}\n\nhello B`));
     const lock=new DatabaseSync(join(runtime,'channels.sqlite'));
     try{
       lock.exec('BEGIN EXCLUSIVE');
@@ -378,7 +379,7 @@ test('configured Telegram bots route replies and subscriptions through the Homer
     inbound(102,7,'after restart');
     await until(()=>sent.some(item=>item.text==='Reply to after restart'));
     assert.deepEqual([...polled],[102]);
-    assert.deepEqual(history().find(message=>message.id===helloA.id)?.channelSource,{source:'telegram',entryLabel:'101'});
+    assert.deepEqual(history().find(message=>message.id===helloA.id)?.channelSource,{source:'telegram',entryLabel:'101',sender:{id:String(A.userId)}});
     assert.equal(f.app.channels!.readMessageSources([helloA.requestId!],true).has(helloA.requestId!),false);
     assert.ok(!f.inputs.some(text=>['old','forged','unbound'].some(rejected=>text===rejected||text.endsWith('\n\n'+rejected))));
     const db=new DatabaseSync(join(runtime,'channels.sqlite'),{readOnly:true});
@@ -400,11 +401,11 @@ test('configured Telegram bots route replies and subscriptions through the Homer
     await configure([A,B]);
     await until(()=>polled.size===2);
     assert.deepEqual([helloA,helloB].map(original=>history().find(message=>message.id===original.id)?.channelSource),
-      [{source:'telegram',entryLabel:'101'},{source:'telegram',entryLabel:'102'}]);
+      [{source:'telegram',entryLabel:'101',sender:{id:String(A.userId)}},{source:'telegram',entryLabel:'102',sender:{id:String(B.userId)}}]);
     usernameB=undefined;
     await configure([B]);
     await until(()=>polled.has(102));
-    assert.deepEqual(history().find(message=>message.id===helloB.id)?.channelSource,{source:'telegram',entryLabel:'102'});
+    assert.deepEqual(history().find(message=>message.id===helloB.id)?.channelSource,{source:'telegram',entryLabel:'102',sender:{id:String(B.userId)}});
   }finally{await f.close();}
 });
 
@@ -781,4 +782,46 @@ test('Telegram rejects a mixed album before downloading and keeps an uncertain n
     const asset=f.app.store.db.prepare('SELECT state FROM media_assets').all();
     assert.deepEqual(asset.map(row=>row.state),['ready']);
   }finally{await f.close();}
+});
+
+test('second Telegram private chat uses the current poller and replies to its original chat',async()=>{
+  const bot={id:101,is_bot:true,username:'homer_bot'},guest=4_260_000_003;
+  const batches:unknown[][]=[],sent:string[]=[];
+  let pollers=0;
+  const adapter=new TelegramChannel([A],async(url,init)=>{
+    const method=new URL(String(url)).pathname.split('/').at(-1);
+    if(method==='getMe'){pollers++;return ok(bot);}
+    if(method==='getUpdates'){
+      if(!batches.length)await wait(5,undefined,{signal:init?.signal??undefined});
+      return ok(batches.shift()??[]);
+    }
+    assert.equal(method,'sendMessage');
+    const chat=JSON.parse(String(init?.body)).chat_id;
+    sent.push(chat);
+    return ok({message_id:12,chat:{id:Number(chat)},from:bot});
+  });
+  const f=fixture([adapter]);
+  const plugin=f.app.channels!;
+  const manager=new DesktopChannels(f.app.config.runtime,async()=>{throw Error('must reuse connection');},undefined,undefined,plugin);
+  const event=(id:number,userId:number,text:string)=>({update_id:id,message:{message_id:id,date:Math.ceil(Date.now()/1000),
+    text,chat:{id:userId,type:'private'},from:{id:userId,is_bot:false,first_name:'同名'}}});
+  try{
+    writeTelegramAccounts(f.app.config.runtime,[A]);
+    adapter.applyBindings(plugin);
+    await f.app.start();
+    const operation=manager.start('telegram','101',undefined,undefined,undefined,'direct');
+    batches.push([event(1,guest,manager.snapshot().flow!.command!),event(2,guest,'not yet approved')]);
+    await until(()=>manager.snapshot().flow?.phase==='confirm');
+    assert.deepEqual(f.inputs,[]);
+    manager.confirm(operation);
+    await until(()=>manager.snapshot().result?.applied===true);
+    batches.push([event(3,guest,'guest request'),event(4,A.userId,'owner request')]);
+    await until(()=>sent.length===2);
+    assert.deepEqual(sent,[String(guest),String(A.chatId)]);
+    assert.deepEqual(f.inputs.map(text=>text.split('\n')[0]),[
+      `::message-source{source=telegram sender_name="同名" sender_id="${guest}"}`,
+      `::message-source{source=telegram sender_name="同名" sender_id="${A.userId}"}`,
+    ]);
+    assert.equal(pollers,1);
+  }finally{await manager.close();await f.close();}
 });

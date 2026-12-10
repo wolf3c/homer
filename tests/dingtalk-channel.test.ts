@@ -7,7 +7,7 @@ import {test,type TestContext} from 'node:test';
 import {setTimeout as wait} from 'node:timers/promises';
 import WebSocket,{WebSocketServer} from 'ws';
 import {DesktopChannels} from '../src/desktop-channels.js';
-import type {ChannelAddress,ChannelPacket,ChannelPlugin} from '../src/channel-plugin.js';
+import {ChannelPlugin,type ChannelAddress,type ChannelPacket} from '../src/channel-plugin.js';
 import {DingtalkChannel,pairDingtalkBot,readDingtalkAccounts,writeDingtalkAccounts} from '../src/dingtalk-channel.js';
 import {secureWindowsDirectory} from '../scripts/windows-security.mjs';
 
@@ -227,4 +227,72 @@ test('text and file route to one bound employee and separate refusal from an amb
   outcome='ambiguous';
   assert.equal((await send({kind:'text',text:'unknown'})).state,'unknown');
   assert.equal(calls.length,5);
+});
+
+test('authorized group traffic uses its original active-send address and rechecks after getting a token',async t=>{
+  const {runtime}=await fixture(t);
+  writeDingtalkAccounts(runtime,[account]);
+  const calls:unknown[]=[];
+  let allowed=true;
+  const adapter=new DingtalkChannel(runtime,async(url,init)=>{
+    if(String(url).endsWith('/accessToken')){allowed=false;return token();}
+    calls.push([new URL(String(url)).pathname,JSON.parse(String(init?.body))]);
+    return Response.json({processQueryKey:'receipt'});
+  });
+  const app={config:{runtime},registerMainPluginTool(){}} as unknown as ConstructorParameters<typeof ChannelPlugin>[0];
+  const plugin=new ChannelPlugin(app,[adapter]);
+  t.after(()=>plugin.close());
+  adapter.applyBindings(plugin);
+  const root=plugin.rootBinding('dingtalk',account.accountKey)!;
+  const peer={kind:'group' as const,senderKey:'staff',conversationKey:'group-id'};
+  plugin.authorizePeer(root.id,peer);
+  const send=(canSend:()=>boolean)=>adapter.send({address:{...address,senderKey:'group-id',conversationKey:'group-id'},
+    kind:'group',messageId:'m',attemptId:'a',part:{kind:'text',text:'group reply'},canSend},new AbortController().signal);
+  assert.equal((await send(()=>allowed)).state,'revoked');
+  assert.deepEqual(calls,[]);
+  assert.equal((await send(()=>true)).state,'sent');
+  assert.deepEqual(calls,[['/v1.0/robot/groupMessages/send',{robotCode:account.appKey,openConversationId:'group-id',msgKey:'sampleText',
+    msgParam:JSON.stringify({content:'group reply'})}]]);
+});
+
+test('desktop confirms a second private chat and a group on the current Stream, then can revoke one',async t=>{
+  const {runtime,server,socket}=await fixture(t);
+  writeDingtalkAccounts(runtime,[account]);
+  const submitted:string[]=[];
+  const app={config:{runtime},registerMainPluginTool(){},onStateChange:()=>()=>{},hooks:{on:()=>()=>{}},
+    submitMessage({text}:{text:string}){submitted.push(text);},listCommittedMessages:()=>({items:[],after:null})} as unknown as ConstructorParameters<typeof ChannelPlugin>[0];
+  const adapter=new DingtalkChannel(runtime,async()=>gateway(),socket);
+  const plugin=new ChannelPlugin(app,[adapter]);
+  const manager=new DesktopChannels(runtime,async()=>{throw Error('must reuse connection');},undefined,undefined,plugin);
+  t.after(async()=>{await manager.close();await plugin.close();});
+  adapter.applyBindings(plugin);
+  const connected=once(server,'connection');
+  plugin.start();
+  const [client]=await connected as [WebSocket];
+  const capture=async(kind:'direct'|'group',overrides:object)=>{
+    const id=manager.start('dingtalk',account.accountKey,undefined,undefined,undefined,kind);
+    const command=manager.snapshot().flow!.command!;
+    await frame(client,inbound(command,overrides));
+    await until(()=>manager.snapshot().flow?.phase==='confirm');
+    manager.confirm(id);
+    await until(()=>manager.snapshot().result?.applied===true);
+    return manager.state([]).peers!.find(peer=>peer.kind===kind)!;
+  };
+  const directEvent={senderStaffId:'guest',conversationId:'guest-dm'};
+  const groupEvent={conversationType:'2',conversationId:'group-chat',isInAtList:true,conversationTitle:'Fixture group'};
+  const direct=await capture('direct',directEvent);
+  const group=await capture('group',groupEvent);
+  assert.ok(direct.id&&group.id);
+  await frame(client,inbound('private question',directEvent));
+  await frame(client,inbound('group question',{...groupEvent,senderStaffId:'guest',senderNick:'Guest'}));
+  await frame(client,inbound('ordinary group text',{...groupEvent,isInAtList:false}));
+  const db=plugin.rootBinding('dingtalk',account.accountKey)!;
+  assert.deepEqual(submitted,['private question','group question']);
+  manager.remove('dingtalk',account.accountKey,'',undefined,direct.id);
+  await until(()=>manager.snapshot().result?.applied===true);
+  assert.equal(plugin.peers(db.id).length,1);
+  await frame(client,inbound('private after revocation',{...directEvent,msgId:'after'}));
+  await frame(client,inbound('group still works',{...groupEvent,msgId:'after'}));
+  assert.deepEqual(submitted,['private question','group question','group still works']);
+  assert.equal(server.clients.size,1);
 });

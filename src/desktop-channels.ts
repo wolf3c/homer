@@ -1,23 +1,24 @@
 import {randomBytes,randomUUID} from 'node:crypto';
 import QRCode from 'qrcode';
-import type {ChannelHealth,ChannelStatus} from './channel-plugin.js';
+import type {ChannelHealth,ChannelPeer,ChannelPlugin,ChannelStatus} from './channel-plugin.js';
 import {pairTelegramBot,readTelegramAccounts,telegramBotId,verifyTelegramBot,writeTelegramAccounts,type TelegramAccount} from './telegram-channel.js';
 import {authorizeWechat,prepareWechatAccount,readWechatAccounts,writeWechatAccounts,type WechatAccount} from './wechat-channel.js';
 import {dingtalkCredentials,pairDingtalkBot,readDingtalkAccounts,verifyDingtalkCredentials,writeDingtalkAccounts,type DingtalkAccount,type DingtalkCredentials} from './dingtalk-channel.js';
 
 export type DesktopChannel='wechat'|'telegram'|'dingtalk';
-export type DesktopChannelStart={id?:string;channel:DesktopChannel;target?:string;token?:string;credentials?:DingtalkCredentials};
+export type DesktopChannelStart={id?:string;channel:DesktopChannel;target?:string;token?:string;credentials?:DingtalkCredentials;peerKind?:ChannelPeer['kind']};
 type ChangeKind='add'|'renew'|'remove';
 type Change<T>={kind:ChangeKind;key:string;label:string;before?:T;after?:T};
 type FlowView={
   id:string; channel:DesktopChannel; phase:'starting'|'scan'|'scanned'|'code'|'pair'|'confirm'|'applying'|'error';
-  target?:string;qr?:string;command?:string;label?:string;peer?:string;error?:string;
+  target?:string;peerKind?:ChannelPeer['kind'];qr?:string;command?:string;label?:string;peer?:string;error?:string;
 };
-type Flow={view:FlowView;abort:AbortController;code?:(value:string)=>void;stage?:()=>void;deadline?:number;commit?:Promise<void>;saved?:boolean};
+type Flow={view:FlowView;local?:boolean;abort:AbortController;code?:(value:string)=>void;stage?:()=>void;deadline?:number;commit?:Promise<void>;saved?:boolean};
 export type DesktopChannelState={
   bindings:ChannelStatus[];
+  peers?:{channel:DesktopChannel;key:string;id:string;kind:ChannelPeer['kind'];label?:string;address:string}[];
   flow?:FlowView; busy:boolean; stopped:boolean; readError:boolean;
-  result?:{id:string;channel:DesktopChannel;saved:boolean;applied:boolean;error?:string};
+  result?:{id:string;channel:DesktopChannel;saved:boolean;applied:boolean;error?:string;local?:boolean};
 };
 
 const telegramKey=(account:TelegramAccount)=>telegramBotId(account.token);
@@ -48,7 +49,7 @@ export class DesktopChannels {
   private readonly authorizing=new Set<Promise<void>>();
   private closing=false;
   private result?:DesktopChannelState['result'];
-  constructor(private runtime:string,private reconfigure:(channel:DesktopChannel,save:()=>void)=>Promise<void>,private http?:typeof fetch,private dingtalkSocket?:Parameters<typeof pairDingtalkBot>[5]){}
+  constructor(private runtime:string,private reconfigure:(channel:DesktopChannel,save:()=>void)=>Promise<void>,private http?:typeof fetch,private dingtalkSocket?:Parameters<typeof pairDingtalkBot>[5],private plugin?:ChannelPlugin){}
 
   configured():ChannelStatus[]{
     const row=(adapterId:DesktopChannel,accountKey:string):ChannelStatus=>({
@@ -67,7 +68,12 @@ export class DesktopChannels {
   state(bindings:ChannelStatus[]):DesktopChannelState{
     let configured:ChannelStatus[];
     try{configured=this.configured();}catch{return {...this.snapshot(),bindings,stopped:this.closing,readError:true};}
-    return {...this.snapshot(),bindings:configured.map(row=>{
+    const peers=configured.flatMap(({adapterId,accountKey})=>{
+      const root=this.plugin?.rootBinding(adapterId,accountKey);
+      return root?this.plugin!.peers(root.id).map(peer=>({channel:adapterId as DesktopChannel,key:accountKey,id:peer.id,kind:peer.kind,
+        label:peer.displayName??undefined,address:peer.kind==='group'?peer.conversationKey:peer.senderKey})):[];
+    });
+    return {...this.snapshot(),...(peers.length?{peers}:{}),bindings:configured.map(row=>{
       const active=bindings.find(active=>active.adapterId===row.adapterId&&active.accountKey===row.accountKey)??row;
       return this.result?.saved&&this.result.error&&this.result.channel===row.adapterId?{...active,state:'offline'}:active;
     }),
@@ -78,13 +84,13 @@ export class DesktopChannels {
     if(action==='state'){if(typeof input!=='boolean')throw Error('desktop_channels_arguments');return this.state(bindings);}
     if(action==='apply'){if(input!==undefined)throw Error('desktop_channels_arguments');return this.apply();}
     if(!input||typeof input!=='object')throw Error('desktop_channels_arguments');
-    const value=input as {id:string;channel:DesktopChannel;key:string;target?:string;token?:string;credentials?:DingtalkCredentials;code:string};
+    const value=input as DesktopChannelStart & {key:string;peerId?:string;code:string};
     if(action==='cancel'){this.cancel(value.id);return;}
     if(this.closing)throw Error('desktop_channels_unavailable');
-    if(action==='start')return this.start(value.channel,value.target,value.token,value.credentials,value.id);
-    if(action==='code'){this.code(value.id,value.code);return;}
-    if(action==='confirm')return this.confirm(value.id);
-    if(action==='remove')return this.remove(value.channel,value.key,value.key,value.id);
+    if(action==='start')return this.start(value.channel,value.target,value.token,value.credentials,value.id,value.peerKind);
+    if(action==='code'){this.code(value.id!,value.code);return;}
+    if(action==='confirm')return this.confirm(value.id!);
+    if(action==='remove')return this.remove(value.channel,value.key,value.key,value.id,value.peerId);
     throw Error('desktop_channels_arguments');
   }
 
@@ -94,23 +100,25 @@ export class DesktopChannels {
     this.cancel();
     await Promise.allSettled([...this.authorizing,flow?.commit]);
   }
-  start(channel:DesktopChannel,target?:string,token?:string,credentials?:DingtalkCredentials,id:string=randomUUID()){
+  start(channel:DesktopChannel,target?:string,token?:string,credentials?:DingtalkCredentials,id:string=randomUUID(),peerKind?:ChannelPeer['kind']){
     if(this.flow||this.result?.saved&&!this.result.applied)throw Error('channel_flow_busy');
     if(this.closing)throw Error('desktop_channels_unavailable');
     if(typeof id!=='string'||!/^[-\w]{1,100}$/.test(id))throw Error('channel_input_invalid');
     if(channel!=='wechat'&&channel!=='telegram'&&channel!=='dingtalk')throw Error('channel_input_invalid');
     if(target!==undefined&&(typeof target!=='string'||!target))throw Error('channel_input_invalid');
+    if(peerKind!==undefined&&(!target||!this.plugin||channel==='wechat'||peerKind!=='direct'&&(channel!=='dingtalk'||peerKind!=='group')))
+      throw Error('channel_input_invalid');
     this.result=undefined;
-    const flow:Flow={view:{id,channel,target,phase:'starting'},abort:new AbortController()};
+    const flow:Flow={view:{id,channel,target,peerKind,phase:'starting'},abort:new AbortController(),local:peerKind!==undefined};
     this.flow=flow;
-    const run=channel==='wechat'?this.authorizeWechat(flow):channel==='telegram'?this.authorizeTelegram(flow,token):
+    const run=peerKind?this.authorizePeer(flow,peerKind):channel==='wechat'?this.authorizeWechat(flow):channel==='telegram'?this.authorizeTelegram(flow,token):
       this.authorizeDingtalk(flow,credentials);
     const pending:Promise<void>=run.catch(error=>{
       if(this.flow!==flow||flow.abort.signal.aborted)return;
       const message=error instanceof Error?error.message:'';
       const code=error instanceof Error&&error.name==='TimeoutError'?'channel_auth_timeout':
         errorCodes.has(message)?message:'channel_auth_failed';
-      flow.view={id:flow.view.id,channel,target,phase:'error',error:code};
+      flow.view={id:flow.view.id,channel,target,peerKind,phase:'error',error:code};
       flow.code=undefined;
       flow.stage=undefined;
     }).finally(()=>{this.authorizing.delete(pending);});
@@ -150,11 +158,17 @@ export class DesktopChannels {
   }
 
 
-  remove(channel:DesktopChannel,key:string,_label:string,id:string=randomUUID()){
+  remove(channel:DesktopChannel,key:string,_label:string,id:string=randomUUID(),peerId?:string){
     if(this.flow||this.result?.saved&&!this.result.applied)throw Error('channel_flow_busy');
     if(typeof id!=='string'||!/^[-\w]{1,100}$/.test(id)||typeof key!=='string'||!key)throw Error('channel_input_invalid');
     const flow:Flow={view:{id,channel,phase:'applying'},abort:new AbortController()};
-    if(channel==='wechat'){
+    if(peerId!==undefined){
+      if(typeof peerId!=='string'||!peerId)throw Error('channel_input_invalid');
+      const root=this.plugin?.rootBinding(channel,key);
+      if(!root)throw Error('channel_binding_conflict');
+      flow.local=true;
+      flow.stage=()=>this.plugin!.revokePeer(root.id,peerId);
+    }else if(channel==='wechat'){
       const before=readWechatAccounts(this.runtime).find(account=>account.accountKey===key);
       if(!before)throw Error('channel_binding_conflict');
       flow.stage=()=>writeWechatAccounts(this.runtime,applyChanges(readWechatAccounts(this.runtime),new Map([[key,{key,label:key,before,kind:'remove'}]]),wechatKey,wechatIdentity,next=>next));
@@ -178,11 +192,13 @@ export class DesktopChannels {
 
   private commit(flow:Flow){
     flow.view.phase='applying';flow.view.error=undefined;
-    const result={id:flow.view.id,channel:flow.view.channel,saved:!!flow.saved,applied:false,error:undefined as string|undefined};
+    const result={id:flow.view.id,channel:flow.view.channel,saved:!!flow.saved,applied:false,error:undefined as string|undefined,
+      ...(flow.local?{local:true}:{})};
     this.result=result;
-    flow.commit=Promise.resolve().then(()=>this.reconfigure(flow.view.channel,()=>{
+    const save=()=>{
       if(!flow.saved){flow.stage!();flow.saved=true;result.saved=true;}
-    })).then(()=>{
+    };
+    flow.commit=Promise.resolve().then(()=>flow.local?save():this.reconfigure(flow.view.channel,save)).then(()=>{
       result.applied=true;flow.stage=undefined;
       if(this.flow===flow)this.flow=undefined;
     },()=>{
@@ -190,6 +206,22 @@ export class DesktopChannels {
       flow.view.phase='error';flow.view.error=result.error;
     }).finally(()=>{flow.commit=undefined;});
     return flow.view.id;
+  }
+
+  private async authorizePeer(flow:Flow,kind:ChannelPeer['kind']){
+    const {channel,target}=flow.view;
+    const root=this.plugin?.rootBinding(channel,target!);
+    if(!root)throw Error('channel_binding_conflict');
+    const command=channel==='telegram'?'/start homer_'+randomBytes(16).toString('base64url'):
+      (kind==='group'?'HOMER-GROUP-':'HOMER-DT-')+randomBytes(16).toString('hex');
+    flow.deadline=Date.now()+300_000;
+    const signal=AbortSignal.any([flow.abort.signal,AbortSignal.timeout(300_000)]);
+    Object.assign(flow.view,{phase:'pair',command,label:target});
+    const peer=await this.plugin!.waitForPeer(root.id,kind,command,signal);
+    signal.throwIfAborted();
+    flow.stage=()=>this.plugin!.authorizePeer(root.id,peer);
+    const address=kind==='group'?peer.conversationKey:peer.senderKey;
+    Object.assign(flow.view,{phase:'confirm',command:undefined,peer:[peer.label,address].filter(Boolean).join(' · ')});
   }
 
   private async authorizeWechat(flow:Flow){
