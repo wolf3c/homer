@@ -114,88 +114,66 @@ test('ordinary web opens and sent references keep separate source rules',async()
  }finally{await f.close();}
 });
 
-test('a confirmed assistance reply is forwarded only for pending help, and source revocation does not revoke a page',async()=>{
- const f=fixture(),pageId='page-assisted',requests:any[]=[];
- let questionId='',questionTurn='';
+test('a plain user reply resumes the Worker on the same page with one read and one write',async()=>{
+ const f=fixture(),pageId='page-assisted',requests:{action:string;input:unknown}[]=[];
+ let workerId='';
  f.app.bindBrowserPreview(async(_owner,action,input)=>{
-  if(action==='read'&&input.resumeHelp)requests.push(input.resumeHelp);
-  return {id:pageId,document:1,humanHelpPending:input.pageId===pageId&&!input.resumeHelp};
+  if(action!=='turn-ended')requests.push({action,input});
+  return {id:pageId,document:1,displayRequested:action==='show'};
  });
  try{
   f.setScript(async(main,text)=>{
-   if(text==='Operate the form'){
-    await openTaskWorker(main,text);
-   }else if(text.includes('[用户答复 Homer 的待答]')){
-    await call(main,'inspect_interaction',{interactionId:questionId},'inspect-answer');
-    const result=await call(main,'respond_interaction',{interactionId:questionId,action:'answer',answer:'Continue as requested',reason:'User replied'},'deliver-answer');
-    assert.equal(result.error,undefined);
-    assert.equal((await call(main,'preview_read',{pageId,resumeHumanHelp:true},'main-read')).error,undefined);
-   }else if(text.includes('interaction_required')){
-    await call(main,'inspect_interaction',{interactionId:questionId},'inspect-question');
-    const result=await call(main,'escalate_interaction',{interactionId:questionId,question:'Ready to proceed?',reason:'Human entry needed'},'escalate-question');
-    assert.equal(result.error,undefined);
-   }
+   if(text==='Operate the form')workerId=(await openTaskWorker(main,text)).workerId;
+   if(text==='The form is filled. Continue.')await main.call('worker_message',{workerId,message:text});
    return {status:'completed',text:'Checked'};
   });
   await f.app.start();await f.app.message('Operate the form','task-source');
   await until(()=>f.engines.some(peer=>peer.options.role==='worker'&&peer.finish));
   const worker=f.engines.find(peer=>peer.options.role==='worker')!;
-  questionTurn=worker.turnId!;
-  assert.equal((await call(worker,'preview_show',{pageId,control:'request-user'},'human-help')).error,undefined);
-  questionId=(await worker.call('ask_main',{question:'Please fill the form and tell me when to resume.'})).interactionId;
-  await until(()=>f.app.interactions.inspect(questionId).state==='pending_user');
-  worker.finish!({status:'completed',text:'Waiting for the user to reply.'});await f.app.idle();
+  const show=await call(worker,'preview_show',{pageId},'show-form');
+  assert.equal(show.result.displayRequested,true);
+  worker.finish!({status:'completed',text:'Please fill the form and tell me when to resume.'});await f.app.idle();
 
-  await f.app.message('The form is filled. Continue.','task-answer',undefined,questionId);
-  await until(()=>!!f.app.interactions.inspect(questionId).deliveredAt&&f.engines.filter(peer=>peer.options.role==='worker').length===2);
-  const resumed=f.engines.filter(peer=>peer.options.role==='worker')[1]!;
-  await until(()=>!!resumed.finish);
-  assert.equal((await call(resumed,'preview_read',{pageId},'worker-observe')).error,undefined);
-  assert.equal(requests.length,1,'an ordinary Worker read does not forward a continuation');
-  assert.equal((await call(resumed,'preview_read',{pageId,resumeHumanHelp:true},'worker-read')).error,undefined);
-  const helpRunId=f.app.interactions.inspect(questionId).runId;
-  assert.deepEqual(requests.map(({receivedAt,...help})=>{assert(Number.isSafeInteger(receivedAt));return help;}),[
-   {requestId:'task-answer',exact:false,turnId:questionTurn,runId:helpRunId,messageIds:[]},
-   {requestId:'task-answer',exact:false,turnId:questionTurn,runId:helpRunId,messageIds:[]},
-  ]);
+  await f.app.message('The form is filled. Continue.','task-answer');
+  const nextWorker=()=>f.engines.filter(peer=>peer.options.role==='worker')[1];
+  await until(()=>!!nextWorker()?.finish);
+  const resumed=nextWorker()!;
+  assert.match(resumed.input!,/The form is filled\. Continue\./);
+  const read=await call(resumed,'preview_read',{pageId},'check-form');
+  assert.equal(read.error,undefined);
+  const act={pageId,document:read.result.document,action:'click',selector:'#submit'};
+  assert.equal((await call(resumed,'preview_act',act,'submit-form')).error,undefined);
+  assert.deepEqual(requests,[{action:'show',input:{pageId}},{action:'read',input:{pageId}},{action:'act',input:act}]);
+
   const thread=f.app.store.meta('mainThread')!,source=f.app.history.inputs(thread,['task-source']).get('task-source')!;
   assert(f.app.history.revokeMessage(thread,source.id));
-  assert.equal((await call(resumed,'preview_read',{pageId},'worker-read-after-revoke')).error,undefined);
+  assert.equal((await call(resumed,'preview_read',{pageId},'read-after-revoke')).error,undefined);
   resumed.finish!({status:'completed',text:'Checked'});
  }finally{await f.close();}
 });
 
-test('Main sends human-help continuation only for a reply that identifies its help message',async()=>{
- const f=fixture(),pageId='page-main-help',reads:any[]=[];
- let helpMessageId:string|undefined;
+test('legacy Preview parameters are accepted without a second read or reply lookup',async()=>{
+ const f=fixture(),pageId='page-main-help',requests:{action:string;input:unknown}[]=[];
  f.app.bindBrowserPreview(async(_owner,action,input)=>{
-  if(action==='show')helpMessageId=(input.helpMessageIds as string[])[0];
-  if(action==='read')reads.push(input.resumeHelp);
-  return {id:pageId,document:1,humanHelpPending:!input.resumeHelp};
+  if(action!=='turn-ended')requests.push({action,input});
+  return {id:pageId,document:1,displayRequested:input.control==='request-user',released:input.control==='release'};
  });
  try{
-  f.setScript(async(main,text)=>{
-   if(text==='Help with this form'){
-    assert.equal((await call(main,'preview_show',{pageId,control:'request-user'},'start-main-help')).error,undefined);
-    const final={itemId:'main-help-final',phase:'final_answer' as const,text:'Fill the form and quote this message when ready.'};
-    main.emit('agentMessage',{threadId:main.threadId,turnId:main.turnId,...final,completed:true});
-    return {status:'completed',text:final.text};
-   }
-   assert.equal((await call(main,'preview_read',{pageId},'read-pending-help')).error,undefined);
-   if(text.includes('The form is filled. Continue.'))
-    assert.equal((await call(main,'preview_read',{pageId,resumeHumanHelp:true},'resume-pending-help')).error,undefined);
+  f.setScript(async(main)=>{
+   const show=await call(main,'preview_show',{pageId,control:'request-user'},'legacy-show');
+   assert.equal(show.result.displayRequested,true);
+   const read=await call(main,'preview_read',{pageId,resumeHumanHelp:true},'legacy-read');
+   assert.equal(read.result.document,1);
+   const release=await call(main,'preview_show',{pageId,control:'release'},'legacy-release');
+   assert.equal(release.result.released,true);
    return {status:'completed',text:'Checked'};
   });
-  await f.app.start();await f.app.message('Help with this form','main-help');
-  assert.ok(helpMessageId);
-  await f.app.message('An unrelated message','unrelated-to-help');
-  f.app.submitMessage({requestId:'main-help-answer',text:'The form is filled. Continue.',quotes:[{
-   messageId:helpMessageId,text:'Fill the form and quote this message when ready.',annotation:'',
-  }]});
-  await f.app.idle();
-  assert.deepEqual(reads.slice(0,3),[undefined,undefined,undefined]);
-  assert.deepEqual(reads[3]?.messageIds,[helpMessageId]);
-  assert.equal(reads[3]?.requestId,'main-help-answer');
+  await f.app.start();await f.app.message('Read the form','legacy-preview');
+  assert.deepEqual(requests,[
+   {action:'show',input:{pageId,control:'request-user'}},
+   {action:'read',input:{pageId}},
+   {action:'show',input:{pageId,control:'release'}},
+  ]);
  }finally{await f.close();}
 });
 

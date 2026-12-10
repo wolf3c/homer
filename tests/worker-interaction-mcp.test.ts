@@ -19,7 +19,7 @@ for(const role of ['main','worker'] as const)test("HMR-INTERACTION-PROTOCOL: bou
   const metadata:unknown[]=[];
   const scheduled=['schedule_create','schedule_list','schedule_update','schedule_cancel'];
   const cuaErrors=['cua_driver_startup_timeout','chrome_bound_window_unavailable','chrome_ax_web_area_unavailable','cua_cleanup_unconfirmed','cua_session_stopped'];
-  const previewErrors=['preview_result_unconfirmed','preview_page_busy','preview_human_help_pending','preview_document_changed'];
+  const previewErrors=['preview_result_unconfirmed','preview_page_busy','preview_document_changed'];
   const server = new WorkerInteractionMcp(dir, async (name, args,meta) => {
     calls.push(name);metadata.push(meta);
     if ((args as any).interactionId === "fail") throw new Error("private provider body token=synthetic");
@@ -48,6 +48,8 @@ for(const role of ['main','worker'] as const)test("HMR-INTERACTION-PROTOCOL: bou
     });
     assert.equal((await rpc("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "synthetic-test", version: "1" } })).result.serverInfo.name, "homer-interactions");
     const tools = (await rpc("tools/list", {})).result.tools;
+    assert.match(tools.find((tool:any)=>tool.name==='preview_read').description,/legacy resumeHumanHelp.*ordinary read/);
+    assert.match(tools.find((tool:any)=>tool.name==='preview_show').description,/legacy request-user control equals ordinary show/);
     const business=role==='main'
       ?[...MAIN_TOOLS.map(t=>t.name),...RECURSIVE_TOOLS.map(t=>t.name),'work_directory','list_work_directories','inspect_interaction','respond_interaction','escalate_interaction','runtime_capabilities','create_markup']
       :['ask_main','stage_file_result','create_markup','work_directory'];
@@ -90,7 +92,6 @@ for(const role of ['main','worker'] as const)test("HMR-INTERACTION-PROTOCOL: bou
       ['preview_act','preview_result_unconfirmed',/Do not replay/],
       ['preview_act','preview_page_busy',/No action was sent/],
       ['preview_act','preview_document_changed',/before dispatch/],
-      ['preview_act','preview_human_help_pending',/authorized reply/],
     ] as const;
     for(const [name,error,expected] of previewCases){
       const failure=await rpc('tools/call',{name,arguments:{interactionId:error}});

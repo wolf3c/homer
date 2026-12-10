@@ -200,10 +200,6 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
   p.readActor=undefined;
   if(p.inFlightDispatch?.sent)markUnknown(p);
  }
- function cancelHelpDisplay(p){
-  p.helpDisplay=undefined;
-  if(p.manualHelp?.displayedAt===undefined)p.manualHelp=undefined;
- }
  function within(work,deadline,timeout){
   let timer;
   const expired=new Promise((_,reject)=>{timer=setTimeout(()=>{reject(Error(timeout()));},Math.max(0,deadline-Date.now()));});
@@ -888,7 +884,7 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
    const existing=[...pages.values()].find(p=>!p.pendingHome&&(input.user||p.agentAssigned)&&p.threadId===actor.threadId&&p.owner===actor.owner&&p.resource===input.resource&&Object.keys(p.source).length===Object.keys(input.source).length&&Object.keys(p.source).every(key=>p.source[key]===input.source[key])&&(!input.url||input.url===p.openingUrl||input.url===p.view.webContents.getURL()));
    if(existing){
     if(!input.user&&existing.inFlight)throw Error('preview_page_busy');
-    if(!input.user&&existing.directFile&&existing.fileError&&!existing.manualHelp){
+    if(!input.user&&existing.directFile&&existing.fileError){
      acquire(existing);
      await waitForWork(existing,loadDirectPage(existing,undefined,false),actor,deadline,{sent:true});
     }else if(input.user&&input.source.kind==='message-file'&&!existing.loading&&!locked(existing)&&!existing.inFlight){
@@ -927,7 +923,6 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
    for(const p of pages.values()){
     if(sameTurn(p.inFlightActor,actor))cancelOperation(p);
     if(sameTurn(p.readActor,actor))p.readActor=undefined;
-    if(sameTurn(p.helpDisplay,actor))cancelHelpDisplay(p);
    }
    return;
   }
@@ -938,37 +933,13 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
     if(p.inFlight)throw Error('preview_page_busy');
     return {...publicPage(p),released:true};
    }
-   if(input.control==='request-user'){
-    if(permissionPending())throw Error('preview_permission_pending');
-    if(p.manualHelp&&!sameTurn(p.manualHelp,actor))throw Error('preview_human_help_pending');
-    if(p.helpDisplay)throw Error('preview_page_busy');
-    const help=p.manualHelp??={...actor,messageIds:input.helpMessageIds};
-    p.readActor=undefined;
-    if(p.inFlight){
-     p.helpDisplay=actor;
-     try{
-      await within(p.inFlight.catch(()=>{}),deadline,()=> 'preview_page_busy');
-      if(p.helpDisplay!==actor)throw Error('preview_call_expired');
-      page(p.id);
-     }catch(error){
-      if(p.helpDisplay===actor)cancelHelpDisplay(p);
-      throw error;
-     }finally{
-      if(p.helpDisplay===actor)p.helpDisplay=undefined;
-     }
-    }
-    help.displayedAt??=Date.now();
-    for(const other of pages.values())if(other!==p&&other.manualHelp?.displayedAt!==undefined&&sameTurn(other.manualHelp,actor)){
-     help.ambiguous=other.manualHelp.ambiguous=true;
-    }
-   }
    window().webContents.send('homer:preview:show',publicPage(p));
    return {...publicPage(p),displayRequested:true};
   }
-  if(p.inFlight||p.helpDisplay){p.readActor=undefined;throw Error('preview_page_busy');}
+  if(p.inFlight){p.readActor=undefined;throw Error('preview_page_busy');}
   if(action==='read'&&(p.loading||p.loadFailed||p.fileError)){
    if(input.document!==undefined&&input.document!==p.document)throw Error('preview_document_changed');
-   if(!p.loading&&!p.manualHelp){p.readActor=actor;p.readDocument=p.document;}
+   if(!p.loading){p.readActor=actor;p.readDocument=p.document;}
    return {...publicPage(p),content:p.loading?'页面正在加载，请稍后重新读取。':'',offset:0,total:0,truncated:false};
   }
   if(p.directFile?.reader&&['act','screenshot'].includes(action))throw Error('file_preview_unsupported');
@@ -976,7 +947,6 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
   const document=input.document??p.document;
   if(document!==p.document)throw Error('preview_document_changed');
   if(write){
-   if(p.manualHelp)throw Error('preview_human_help_pending');
    if(permissionPending()&&action!=='close')throw Error('preview_permission_pending');
    if(p.loading||action!=='close'&&(p.loadFailed||p.fileError))throw Error('preview_page_loading');
    if(!sameTurn(p.readActor,actor)||p.readDocument!==document)throw Error('preview_read_required');
@@ -992,7 +962,6 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
   };
   const dispatchInput=()=>{
    guard();
-   if(p.manualHelp)throw Error('preview_call_expired');
    if(permissionPending())throw Error('preview_permission_pending');
    dispatch.sent=true;
   };
@@ -1008,13 +977,9 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
      result={content:text.slice(offset,end),offset,total:text.length,truncated:end<text.length};
     }else result=await automation.read(p.view.webContents,input);
     guard();
-    const help=p.manualHelp,resume=input.resumeHelp;
-    if(help&&resume&&resume.receivedAt>=help.displayedAt&&resume.requestId!==help.requestId&&(
-     resume.exact||!help.ambiguous&&(resume.turnId===help.turnId&&resume.runId===help.runId||help.messageIds?.some(id=>resume.messageIds?.includes(id)))
-    ))p.manualHelp=undefined;
-    p.readActor=p.manualHelp?undefined:actor;p.readDocument=document;
+    p.readActor=actor;p.readDocument=document;
     const related=[...pages.values()].filter(other=>other!==p&&!other.pendingHome&&!other.directFile&&(other.popupParentId===p.id||other.threadId===actor.threadId&&other.owner===actor.owner));
-    return {...publicPage(p),...result,humanHelpPending:!!p.manualHelp,relatedPages:related.slice(0,20).map(other=>({pageId:other.id,url:other.view.webContents.getURL(),title:other.view.webContents.getTitle()})),relatedPagesTruncated:related.length>20};
+    return {...publicPage(p),...result,relatedPages:related.slice(0,20).map(other=>({pageId:other.id,url:other.view.webContents.getURL(),title:other.view.webContents.getTitle()})),relatedPagesTruncated:related.length>20};
    }
    if(action==='screenshot'){const image=await p.view.webContents.capturePage(undefined,{stayHidden:true});guard();return {...publicPage(p),mime:'image/png',data:image.toPNG().toString('base64')};}
    if(action==='act'){
@@ -1051,10 +1016,7 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
   return {path:file.path,sha256:file.sha256??createHash('sha256').update(file.bytes).digest('hex')};
  },expirePermissions(){for(const request of permissions.values())finishPermission(request,false,true);},
  releaseAll(){
-  for(const p of pages.values()){
-   cancelOperation(p);
-   if(p.helpDisplay)cancelHelpDisplay(p);
-  }
+  for(const p of pages.values())cancelOperation(p);
  },
  close(){
   for(const controller of fileReads.values())controller.abort();

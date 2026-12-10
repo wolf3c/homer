@@ -74,7 +74,7 @@ import {approvalDecision, MainNativeApprovals, AUDIO_APPROVAL_METHOD, VIDEO_APPR
 import { loadPrompts, type Prompts } from "./prompts.js";
 import { MAIN_TOOLS, object, string } from "./tools.js";
 import { acquireLock, leaseOwnerGone, processIdentity, terminateLease } from "./processes.js";
-import { WorkerInteractions, isWorkerNativeApproval, type InteractionInput, type InteractionRecord } from "./worker-interactions.js";
+import { WorkerInteractions, isWorkerNativeApproval, type InteractionInput } from "./worker-interactions.js";
 import {MAIN_INTERACTION_TOOLS} from "./worker-interaction-tools.js";
 import { WorkerInteractionMcp, hostMcpTools } from "./worker-interaction-mcp.js";
 import {DesktopCua,CUA_TOOLS,isCuaTool} from './desktop-cua.js';
@@ -399,27 +399,10 @@ export class Homer {
 
     }else if(action==='navigate')input.url=this.browserUrl(input.url);
     if(action==='act'&&['fill','select'].includes(String(input.action))&&typeof input.value!=='string')throw Error('preview_value_required');
-    if(action==='show'&&input.control==='request-user'&&!slot)input.helpMessageIds=[context?.processId,context?.messageId].filter(Boolean);
     const holder=slot??context;
     if(holder)holder.browserTurnId=turnId;
-    const resumeRequested=input.resumeHumanHelp===true;
     delete input.resumeHumanHelp;
-    let result=await transport(actor,action,input);
-    if(action==='read'&&resumeRequested&&object(result).humanHelpPending){
-      guard();
-      let answer:InteractionRecord|undefined;
-      const original=run?this.workerMediaInput(run,new Set(),item=>{answer=item;}):context?.queuedInput?.input;
-      if(!run&&original)answer=this.businessReply(original);
-      const reply=original&&this.history.inputs(threadId,[original.requestId]).get(original.requestId);
-      if(original&&reply&&reply.revokedAt===null&&(!run||answer)&&(!answer||answer.state==='answered')){
-        const exact=referencesOf(original).some(ref=>ref.kind==='web'&&ref.page?.id===input.pageId);
-        const messageIds=run?[]:[...(original.quotes??[]),...(original.quote?[original.quote]:[])].map(quote=>quote.messageId);
-        if(exact||answer||messageIds.length)
-          result=await transport(actor,action,{...input,resumeHelp:{
-            requestId:reply.requestId,receivedAt:reply.createdAt,exact,turnId:answer?.turnId,runId:answer?.runId,messageIds,
-          }});
-      }
-    }
+    const result=await transport(actor,action,input);
     try{guard();}catch(error){
       if(['act','navigate','close','show'].includes(action)||action==='open'&&input.source)throw Error('preview_result_unconfirmed');
       throw error;
@@ -3954,7 +3937,7 @@ export class Homer {
     const original=this.inputs.byRequestIds([requestId])[0];
     if(original&&original.source!=='first_launch'&&original.state!=='cancelled')return original.input;
   }
-  private workerMediaInput(run:TaskRun,seen=new Set<string>(),answered?:(item:InteractionRecord)=>void):ConversationInput|undefined{
+  private workerMediaInput(run:TaskRun,seen=new Set<string>()):ConversationInput|undefined{
     if(seen.has(run.id))return;
     seen.add(run.id);
     const inputs=this.store.db.prepare(`SELECT o.detailsJson FROM agent_messages m
@@ -3973,13 +3956,13 @@ export class Homer {
         const answer=this.mediaUserInput(item.responseUserMessageId??undefined);
         if(answer&&this.businessReply(answer)?.id===questionId){
           if(item.state!=='answered')return;
-          answered?.(item);return answer;
+          return answer;
         }
       }
       if(typeof sourceRequestId==='string')return this.mediaUserInput(sourceRequestId);
       if(typeof inputMessageId==='string'){
         const prior=this.tasks.workerReplyOrigin(inputMessageId,run.taskId,run.version);
-        if(prior)return this.workerMediaInput(prior,seen,answered);
+        if(prior)return this.workerMediaInput(prior,seen);
       }
     }
     return this.mediaUserInput(run.sourceRequestId??undefined);
