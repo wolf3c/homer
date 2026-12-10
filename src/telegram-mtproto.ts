@@ -1,6 +1,7 @@
 import {setTimeout as wait} from 'node:timers/promises';
 import {Api,errors,helpers,Logger,TelegramClient,utils} from 'teleproto';
 import {MemorySession} from 'teleproto/sessions';
+import {senderSnapshot} from './channel-plugin.js';
 import type {TelegramContextMessage} from './telegram-context.js';
 
 export type TelegramApiCredentials={api_id:number;api_hash:string};
@@ -81,8 +82,11 @@ export function connectTelegramUpstream({api_id,api_hash}:TelegramApiCredentials
     if(!(message instanceof Api.Message||message instanceof Api.MessageService)||!sameChat(message.peerId))return;
     const reply=message.replyTo;
     const replyTo=reply&&(!reply.replyToPeerId||sameChat(reply.replyToPeerId))?reply.replyToMsgId:undefined;
-    const sender=message.fromId;
-    const author=sender instanceof Api.PeerUser?result.users.find(user=>user.id.equals(sender.userId)):undefined;
-    return {id:message.id,replyTo,text:message.message?.slice(0,4096),author:author?utils.getDisplayName(author).slice(0,128):undefined};
+    const from=message.fromId;
+    const author=from instanceof Api.PeerUser?result.users.find(user=>user.id.equals(from.userId)):undefined;
+    const name=author?utils.getDisplayName(author):undefined;
+    const sender=author instanceof Api.User&&!author.bot&&!author.min
+      ?senderSnapshot({id:author.id.toString(),name}):undefined;
+    return {id:message.id,replyTo,text:message.message?.slice(0,4096),author:name?.slice(0,128),...(sender?{sender}:{})};
   }};
 }

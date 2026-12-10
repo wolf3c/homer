@@ -5,7 +5,7 @@ import {EnvHttpProxyAgent} from 'undici';
 import {assertWindowsPrivate} from '../scripts/windows-security.mjs';
 import {codexProxyEnvironment} from './engine.js';
 import {writeChannelConfig} from './channel-config.js';
-import type {ChannelAdapter, ChannelAddress, ChannelHealth, ChannelPacket, ChannelPlugin, TelegramImage} from './channel-plugin.js';
+import {senderSnapshot,type ChannelAdapter,type ChannelAddress,type ChannelHealth,type ChannelPacket,type ChannelPlugin,type TelegramImage} from './channel-plugin.js';
 import {detectMedia,imageDimensions,MEDIA_POLICY} from './media-policy.js';
 import {MediaWorkQueue} from './media-work.js';
 import {telegramReplyContext,type TelegramContextMessage} from './telegram-context.js';
@@ -56,9 +56,11 @@ function contextMessage(message:Message|undefined):TelegramContextMessage|undefi
   if(!positiveId(message?.message_id))return;
   const text=message.text??message.caption;
   const author=message.sender_chat?.title??[message.from?.first_name,message.from?.last_name].filter(name=>typeof name==='string').join(' ');
+  const sender=!message.sender_chat&&message.from?.is_bot===false&&positiveId(message.from.id)
+    ?senderSnapshot({id:String(message.from.id),name:author}):undefined;
   const replyTo=message.reply_to_message?.message_id;
   return {id:message.message_id,...(positiveId(replyTo)?{replyTo}:{}),
-    ...(typeof text==='string'?{text:text.slice(0,4096)}:{}),...(typeof author==='string'&&author?{author:author.slice(0,128)}:{})};
+    ...(typeof text==='string'?{text:text.slice(0,4096)}:{}),...(typeof author==='string'&&author?{author:author.slice(0,128)}:{}),...(sender?{sender}:{})};
 }
 
 class TelegramRejected extends Error {
@@ -318,10 +320,10 @@ export class TelegramChannel implements ChannelAdapter {
               message.chat?.type==='private'&&positiveId(message.chat.id)&&message.from?.is_bot===false&&message.from.id===message.chat.id&&
               message.message_thread_id===undefined&&!message.is_topic_message){
               const peer={kind:'direct' as const,senderKey:String(message.from.id),conversationKey:String(message.chat.id)};
-              const sender={id:peer.senderKey,name:contextMessage(message)?.author};
+              const sender=contextMessage(message)?.sender;
               const text=message.text;
               const invite=typeof text==='string'&&/^\/start homer_[A-Za-z0-9_-]{22}$/.test(text);
-              if(invite&&plugin&&bindingId)plugin.capturePeer(bindingId,peer,text,sender.name??'');
+              if(invite&&plugin&&bindingId)plugin.capturePeer(bindingId,peer,text,sender?.name??'');
               const binding=plugin&&bindingId&&plugin.findPeer(bindingId,peer);
               const isOwner=message.chat.id===bot.chatId&&message.from.id===bot.userId;
               const authorizedId=isOwner?bindingId:binding&&message.date*1000>=binding.createdAt?binding.id:undefined;
@@ -371,7 +373,7 @@ export class TelegramChannel implements ChannelAdapter {
                   recent.set(chatId,topics);
                 }
                 if(question){
-                  try{groups.submit(bindingId,chatId,message.date,id,message.message_id,topic,question,background,{id:String(message.from!.id),name:contextMessage(message)?.author});}
+                  try{groups.submit(bindingId,chatId,message.date,id,message.message_id,topic,question,background,contextMessage(message)?.sender);}
                   catch(error){if(!(error instanceof Error)||error.message!=='channel_event_conflict')throw error;}
                 }
               }

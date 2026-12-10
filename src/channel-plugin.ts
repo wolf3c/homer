@@ -14,7 +14,7 @@ export type ChannelAddress = {
   conversationKey: string;
 };
 export type ChannelPeer = Pick<ChannelAddress,'senderKey'|'conversationKey'> & {kind:'direct'|'group'};
-type ChannelSender={name?:string;id?:string};
+export type ChannelSender={name?:string;id?:string};
 type ChannelInput = ChannelAddress & {eventId:string; text:string;kind?:ChannelPeer['kind'];sender?:ChannelSender};
 type TelegramGroupRoute = {chatId:number; changeId:number; messageId:number; topicId:number|null};
 type TelegramBackground = () => Promise<readonly TelegramContextMessage[]>;
@@ -47,9 +47,9 @@ export type ChannelAdapter = {
   send: (packet:ChannelPacket, signal:AbortSignal) => Promise<TransportResult>;
   connect?: (address:Readonly<ChannelAddress>, receive:(event:ChannelEvent)=>string, signal:AbortSignal, boundAt:number, bindingId?:string) => Promise<void>;
 };
-export type ChannelMessageSource = {source:string;entryLabel:string;sender?:ChannelSender};
+export type ChannelMessageSource = {source:string;entryLabel:string;entryState?:'sole'|'removed';sender?:ChannelSender};
 
-function senderSnapshot(sender:ChannelSender|undefined){
+export function senderSnapshot(sender:ChannelSender|undefined){
   const name=typeof sender?.name==='string'?sender.name.trim():undefined;
   const id=typeof sender?.id==='string'?sender.id:undefined;
   const validName=name&&[...name].length<=128&&!/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(name)?name:undefined;
@@ -84,7 +84,8 @@ export class ChannelPlugin {
   lastSyncError: 'channel_sync_failed' | null = null;
   lastConnectionError: 'channel_connect_failed' | null = null;
 
-  constructor(private readonly app:Homer, adapters:readonly ChannelAdapter[], private readonly wakeInputs:()=>void=()=>{}) {
+  constructor(private readonly app:Homer, adapters:readonly ChannelAdapter[], private readonly wakeInputs:()=>void=()=>{},
+    private readonly refreshSources:()=>void=()=>{}) {
     this.adapters=new Map(adapters.map(adapter=>[adapter.id,adapter]));
     if(this.adapters.size!==adapters.length||adapters.some(adapter=>!this.validKey(adapter.id)))
       throw Error('channel_adapter_invalid');
@@ -184,6 +185,7 @@ export class ChannelPlugin {
       next.applyBindings(this);
       this.adapters.set(adapterId,next);
       this.paused.delete(adapterId);
+      this.refreshSources();
     }).catch(error=>{
       if(!saved&&recovered&&!this.shutdown)this.paused.delete(adapterId);
       throw error;
@@ -267,23 +269,33 @@ export class ChannelPlugin {
     if(this.shutdown||!requestIds.length)return sources;
     let rows:{
         requestId:string;bindingId:string;adapterId:string;accountKey:string;revokedAt:number|null;sender:string|null;
+        rootId:string|null;rootRevokedAt:number|null;activeCount:number|null;
       }[];
     try{
-      rows=this.db.prepare(`SELECT r.id AS requestId,b.id AS bindingId,b.adapterId,b.accountKey,b.revokedAt,r.sender
+      rows=this.db.prepare(`WITH counts AS (
+          SELECT adapterId,count(*) AS activeCount FROM channel_bindings
+          WHERE parentId IS NULL AND revokedAt IS NULL GROUP BY adapterId
+        )
+        SELECT r.id AS requestId,b.id AS bindingId,b.adapterId,root.accountKey,b.revokedAt,r.sender,
+          root.id AS rootId,root.revokedAt AS rootRevokedAt,counts.activeCount
         FROM channel_requests r JOIN channel_bindings b ON b.id=r.bindingId
+        LEFT JOIN channel_bindings root ON root.id=coalesce(b.parentId,b.id) AND root.parentId IS NULL AND root.adapterId=b.adapterId
+        LEFT JOIN counts ON counts.adapterId=b.adapterId
         WHERE r.id IN (${requestIds.map(()=>'?').join(',')})`).all(...requestIds) as typeof rows;
     }catch{
       // Source context is optional. Routing and authorization still check their own records.
       return sources;
     }
-    for(const {requestId,bindingId,adapterId,accountKey,revokedAt,sender} of rows){
+    for(const {requestId,bindingId,adapterId,accountKey,revokedAt,sender,rootId,rootRevokedAt,activeCount} of rows){
       const adapter=this.adapters.get(adapterId);
-      if((activeOnly&&(revokedAt!==null||!adapter))||!/^[-\w]+$/.test(adapterId))continue;
-      const label=adapter?.accountLabel?.(accountKey);
-      const entryLabel=label&&label.length<=128&&!/^@|[\p{Cc}\p{Cf}]/u.test(label)&&label.trim()===label?label:bindingId;
+      if((activeOnly&&(revokedAt!==null||rootRevokedAt!==null||!adapter))||!/^[-\w]+$/.test(adapterId))continue;
+      const entryState=rootRevokedAt!==null?'removed':rootId&&activeCount===1?'sole':undefined;
+      const label=rootId&&rootRevokedAt===null?adapter?.accountLabel?.(accountKey):undefined;
+      const botId=adapterId==='telegram'&&/^[1-9]\d{0,15}$/.test(accountKey)?accountKey:undefined;
+      const entryLabel=label&&label.length<=128&&!/^@|[\p{Cc}\p{Cf}]/u.test(label)&&label.trim()===label?label:botId??rootId??bindingId;
       let snapshot:ChannelSender|undefined;
       if(sender)try{snapshot=senderSnapshot(JSON.parse(sender));}catch{/* Keep the channel label. */}
-      sources.set(requestId,{source:adapterId,entryLabel,...(snapshot?{sender:snapshot}:{})});
+      sources.set(requestId,{source:adapterId,entryLabel,...(entryState?{entryState}:{}),...(snapshot?{sender:snapshot}:{})});
     }
     return sources;
   }

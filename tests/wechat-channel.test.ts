@@ -93,7 +93,7 @@ test('WeChat resumes separate private routes, ignores replay and cannot send on 
       const final=deliver?report:'Before subscription';
       return {status:'completed',text:final,messages:[{itemId:'final',phase:'final_answer',text:final}]};
     }
-    const text=input.replace(/^::message-source\{source=wechat\}\n\n/,'');
+    const text=input.replace(/^::message-source\{source=wechat sender_id="[^"]+"\}\n\n/,'');
     if(text==='only A')({taskId}=await openTaskWorker(main,'Prepare the WeChat fixture'));
     if(text==='only B'){
       const name='set_notification_destination',itemId='wechat-test-subscribe',args={taskId};
@@ -135,6 +135,8 @@ test('WeChat resumes separate private routes, ignores replay and cannot send on 
     assert.deepEqual(sent.map(({token,to,context})=>[token,to,context]).sort(),
       [[A.botToken,A.ownerId,'ctx-18446744073709551615'],[B.botToken,B.ownerId,'ctx-3']]);
     assert.equal(f.inputs.filter(text=>text.endsWith('\n\nonly A')).length,1);
+    assert.ok(f.inputs.includes(`::message-source{source=wechat sender_id=${JSON.stringify(A.ownerId)}}\n\nonly A`));
+    assert.ok(f.inputs.includes(`::message-source{source=wechat sender_id=${JSON.stringify(B.ownerId)}}\n\nonly B`));
     assert.ok(!f.inputs.some(text=>text.endsWith('\n\nold')));
     const channelSchema=()=>{
       const db=new DatabaseSync(join(runtime,'channels.sqlite'),{readOnly:true});

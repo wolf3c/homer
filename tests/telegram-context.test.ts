@@ -30,6 +30,35 @@ test('the direct Telegram quote refreshes cached text while keeping its upstream
   assert.deepEqual(context,[{id:1,text:'Older reference'},{id:2,text:'Current edit',replyTo:1}]);
 });
 
+test('conflicting sources for a Telegram quote keep its text without either identity',async()=>{
+  const context=await telegramReplyContext(
+    [{id:2,text:'Cached text',author:'Same name',sender:{name:'Same name',id:'11'}}],{id:3,replyTo:2},
+    {id:2,text:'Current text',author:'Same name',sender:{name:'Same name',id:'22'}},async()=>undefined,
+  );
+  assert.deepEqual(context,[{id:2,text:'Current text'}]);
+});
+
+test('a Telegram quote retains verified identity when only one source has a sender',async()=>{
+  const sender={id:'99',name:'Lin'};
+  for(const [cached,direct] of [[{author:'Lin'},{sender}],[{sender},{author:'Lin'}]]){
+    const context=await telegramReplyContext(
+      [{id:14,text:'Cached text',...cached}],{id:15,replyTo:14},
+      {id:14,text:'Direct text',...direct},async()=>undefined,
+    );
+    assert.deepEqual(context,[{id:14,text:'Direct text',author:'Lin',sender}]);
+  }
+});
+
+test('a Telegram quote prefers current names and supplements missing fields for the same user',async()=>{
+  for(const [name,expected] of [['新名','新名'],[undefined,'旧名']] as const){
+    const context=await telegramReplyContext(
+      [{id:14,text:'Cached text',author:'旧名',sender:{id:'99',name:'旧名'}}],{id:15,replyTo:14},
+      {id:14,text:'Direct text',sender:{id:'99',...(name?{name}:{})}},async()=>undefined,
+    );
+    assert.deepEqual(context,[{id:14,text:'Direct text',author:expected,sender:{id:'99',name:expected}}]);
+  }
+});
+
 test('unavailable upstream leaves the immediate quote and preceding context usable',async()=>{
   const quote={id:1,text:'inline quote'};
   const recent={id:3,text:'prior message'};

@@ -168,7 +168,7 @@ export class WechatChannel implements ChannelAdapter{
           this.persist(account,{contextToken:newest.contextToken,contextTime:newest.time});
         for(const {eventId,text} of messages){
           if(signal.aborted)return;
-          try{receive({eventId,text,senderKey:account.ownerId,conversationKey:account.ownerId});}
+          try{receive({eventId,text,senderKey:account.ownerId,conversationKey:account.ownerId,sender:{id:account.ownerId}});}
           catch(error){if(!(error instanceof Error)||error.message!=='channel_event_conflict')throw error;}
         }
         const cursor=result.get_updates_buf;

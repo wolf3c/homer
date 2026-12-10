@@ -379,7 +379,8 @@ test('configured Telegram bots route replies and subscriptions through the Homer
     inbound(102,7,'after restart');
     await until(()=>sent.some(item=>item.text==='Reply to after restart'));
     assert.deepEqual([...polled],[102]);
-    assert.deepEqual(history().find(message=>message.id===helloA.id)?.channelSource,{source:'telegram',entryLabel:'101',sender:{id:String(A.userId)}});
+    assert.deepEqual(history().find(message=>message.id===helloA.id)?.channelSource,{source:'telegram',entryLabel:'101',entryState:'removed',sender:{id:String(A.userId)}});
+    assert.equal(history().find(message=>message.id===helloB.id)?.channelSource?.entryState,'sole');
     assert.equal(f.app.channels!.readMessageSources([helloA.requestId!],true).has(helloA.requestId!),false);
     assert.ok(!f.inputs.some(text=>['old','forged','unbound'].some(rejected=>text===rejected||text.endsWith('\n\n'+rejected))));
     const db=new DatabaseSync(join(runtime,'channels.sqlite'),{readOnly:true});
@@ -401,11 +402,11 @@ test('configured Telegram bots route replies and subscriptions through the Homer
     await configure([A,B]);
     await until(()=>polled.size===2);
     assert.deepEqual([helloA,helloB].map(original=>history().find(message=>message.id===original.id)?.channelSource),
-      [{source:'telegram',entryLabel:'101',sender:{id:String(A.userId)}},{source:'telegram',entryLabel:'102',sender:{id:String(B.userId)}}]);
+      [{source:'telegram',entryLabel:'101',entryState:'removed',sender:{id:String(A.userId)}},{source:'telegram',entryLabel:'102',entryState:'removed',sender:{id:String(B.userId)}}]);
     usernameB=undefined;
     await configure([B]);
     await until(()=>polled.has(102));
-    assert.deepEqual(history().find(message=>message.id===helloB.id)?.channelSource,{source:'telegram',entryLabel:'102',sender:{id:String(B.userId)}});
+    assert.deepEqual(history().find(message=>message.id===helloB.id)?.channelSource,{source:'telegram',entryLabel:'102',entryState:'removed',sender:{id:String(B.userId)}});
   }finally{await f.close();}
 });
 

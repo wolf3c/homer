@@ -1011,11 +1011,19 @@ test('live adapter replacement waits for old connections and preserves the main 
  try{
   const binding=f.app.channels!.bind(A);await f.app.start();await until(()=>oldConnected);
   const main=f.engines[0];
+  const request=f.app.channels!.receiveText(input(A,'source-refresh','source refresh'));await f.app.idle();
+  const reader=f.app.webHistoryPages(),revision=reader.revision;
+  assert.equal(f.app.channels!.readMessageSources([request],false).get(request)?.entryState,'sole');
+  let published=false;
+  const unsubscribe=f.app.onStateChange(()=>{if(reader.revision>revision)published=true;});
   const next={id:'simulation',send:async()=>({state:'sent' as const}),applyBindings(plugin:ChannelPlugin){plugin.configureBindings('simulation',[A,B]);},
    async connect(_a:unknown,_r:unknown,signal:AbortSignal){newConnected++;await new Promise<void>(resolve=>signal.addEventListener('abort',()=>resolve(),{once:true}));}};
   const applying=f.app.channels!.reconfigure('simulation',()=>{saved=true;},()=>next);
   await yieldTurn();assert.equal(saved,false);assert.equal(newConnected,0);
   stopped();await applying;await until(()=>newConnected===2);
+  unsubscribe();
+  assert.equal(published,true);
+  assert.equal(f.app.channels!.readMessageSources([request],false).get(request)?.entryState,undefined);
   assert.equal(saved,true);assert.equal(f.engines[0],main);
   const db=new DatabaseSync(join(f.app.config.runtime,'channels.sqlite'),{readOnly:true});
   try{assert.equal(db.prepare('SELECT id FROM channel_bindings WHERE accountKey=? AND revokedAt IS NULL').get('a')!.id,binding);}finally{db.close();}

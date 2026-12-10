@@ -20,14 +20,15 @@ const {QuestionFlow,ApprovalCard}=flowModule.exports;
 const source=readFileSync(process.env.HOMER_BUBBLE_SOURCE??new URL('../ui/homer-app.tsx',import.meta.url),'utf8');
 const ast=ts.createSourceFile('homer-app.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
 const declaration=ast.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='UserMessage');
+const channel=ast.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='ChannelSourceLabel');
 const completed=ast.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='CompletedInteractionCard');
-const js='const Fragment = require("react").Fragment;\n'+ts.transpileModule((completed?'export '+completed.getText(ast)+'\n':'')+'export '+declaration.getText(ast),{compilerOptions:{target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX,module:ts.ModuleKind.CommonJS}}).outputText;
+const js='const Fragment = require("react").Fragment;\n'+ts.transpileModule((completed?'export '+completed.getText(ast)+'\n':'')+(channel?channel.getText(ast)+'\n':'')+'export '+declaration.getText(ast),{compilerOptions:{target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX,module:ts.ModuleKind.CommonJS}}).outputText;
 
 function render(metadata){
  const calls={};
  const reference=props=>{(calls.references??=[]).push(props.reference);return React.createElement('aside',null,props.reference.source.title);};
  const exports={};
- Function('require','exports','useContext','MessageIdPrefixContext','ScheduleNavigationContext','scheduleMessageBody','useAuiState','draftQuotes','MessagePrimitive','Markdown','MediaAttachments','MessageBubble','MessageDetails','MessageDaySeparator','MessageTimestamp','InactiveInteractionNotes','TaskReferenceSource','MessageQuotes','referencesOf','referenceKey','ResourceReferenceBlock','QuestionFlow','ApprovalCard',js)(
+ Function('require','exports','useContext','MessageIdPrefixContext','ScheduleNavigationContext','scheduleMessageBody','useAuiState','draftQuotes','MessagePrimitive','Markdown','MediaAttachments','MessageBubble','MessageDetails','MessageDaySeparator','MessageTimestamp','InactiveInteractionNotes','TaskReferenceSource','MessageQuotes','referencesOf','referenceKey','ResourceReferenceBlock','QuestionFlow','ApprovalCard','telegramLogo','wechatLogo','dingtalkLogo','SenderPopover','PopoverTrigger','PopoverContent',js)(
   require,exports,context=>context,'message-',undefined,scheduleMessageBody,
   selector=>selector({message:{metadata:{custom:metadata},content:[{type:'text',text:metadata.original?.text??''}]}}),value=>value.quotes??(value.quote?[value.quote]:[]),
   {Root:props=>React.createElement('article',props),Parts:()=>React.createElement('p',null,metadata.original?.text)},()=>null,
@@ -42,7 +43,8 @@ function render(metadata){
    calls.leadingCard=leadingCard;
    return React.createElement('blockquote',{key:index},quote.text,quote.annotation);
   })),
-  referencesOf,referenceKey,reference,QuestionFlow,ApprovalCard
+  referencesOf,referenceKey,reference,QuestionFlow,ApprovalCard,'telegram.svg','wechat.png','dingtalk.png',
+  React.Fragment,({children})=>children,()=>null
  );
  return{html:renderToStaticMarkup(React.createElement(exports.UserMessage)),calls};
 }
@@ -62,9 +64,14 @@ test('the channel label sits above the original and only uses projected account 
  const original={id:'synthetic-channel',role:'user',text,channelSource:{source:'telegram',entryLabel:'homer_work_bot'}};
  const metadata={messageId:original.id,original,media:[]};
  const {html,calls}=render(metadata);
- assert.match(html,/<div class="user-message-bubble"><p class="message-source-label">Telegram@homer_work_bot<\/p><div data-aui-quote-selectable/);
- assert.match(render({...metadata,original:{...original,channelSource:{source:'wechat',entryLabel:'wx-demo'}}}).html,
-   /<p class="message-source-label">微信@wx-demo<\/p>/);
+ assert.match(html,/aria-label="渠道消息"/);
+ assert.match(html,/<div class="message-source-label"><img [^>]*alt="Telegram"[^>]*\/> <bdi>homer_work_bot<\/bdi><\/div>/);
+ const wechat={source:'wechat',entryLabel:'wx-demo',entryState:'sole',sender:{id:'synthetic-id'}};
+ const single=render({...metadata,original:{...original,channelSource:wechat}}).html;
+ assert.match(single,/<div class="message-source-label"><img [^>]*alt="微信"[^>]*\/><\/div>/);
+ assert.doesNotMatch(single,/synthetic-id|wx-demo|发言人/);
+ const named=render({...metadata,original:{...original,channelSource:{...wechat,sender:{name:'林晓',id:'synthetic-id'}}}}).html;
+ assert.match(named,/aria-label="林晓的身份详情"/);
  assert.equal(calls.details.message.text,text);
  assert.doesNotMatch(render({...metadata,original:{...original,channelSource:undefined}}).html,/class="message-source-label"/);
 });
@@ -121,7 +128,7 @@ test('completed consultation retains original channel, quotes, media, references
  const quote={messageId:'source',text:'QUOTE_SENTINEL',annotation:'原注释'},media=[{assetId:'synthetic-file',revision:1,filename:'附件.txt'}];
  const original={id:'with-context',role:'user',text:'请结合附件',channelSource:{source:'telegram',entryLabel:'homer_work_bot'},interaction:{id:'exact',kind:'question',title:'请补充信息',answers:[{text:'请结合附件'}]}};
  const {html,calls}=render({messageId:original.id,original,media,quotes:[quote],resourceReferences:[reference],inputState:'uncertain'});
- for(const expected of ['Telegram@homer_work_bot','QUOTE_SENTINEL','原注释','附件.txt','合成引用','接收或结束结果待核实'])assert.ok(html.includes(expected),expected);
+ for(const expected of ['homer_work_bot','QUOTE_SENTINEL','原注释','附件.txt','合成引用','接收或结束结果待核实'])assert.ok(html.includes(expected),expected);
  assert.equal(calls.media.media,media);assert.equal(calls.quotes[0].quote,quote);assert.equal(calls.references[0],reference);
 });
 

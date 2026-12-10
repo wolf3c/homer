@@ -203,6 +203,11 @@ html[data-theme-pending] #homer-root{visibility:hidden}
 
 /* Publication position is derived from the existing delivery identity. */
 .message-source-label{font-size:13px;line-height:1.6;color:var(--muted);margin:0 0 10px;overflow-wrap:anywhere}
+.message-sender-name,.message-sender-trigger{color:var(--ink);font-weight:550}
+.message-sender-trigger{display:inline;padding:0;background:transparent;text-align:start;border-radius:2px;text-decoration:underline;text-decoration-color:var(--strong-line);text-underline-offset:3px;overflow-wrap:anywhere}
+.message-channel-icon{display:inline-block;width:13px;height:13px;vertical-align:-2px}
+.message-sender-details{z-index:50;width:max-content;max-width:min(280px,calc(100vw - 24px));padding:10px 13px;border:1px solid var(--line);border-radius:9px;background:var(--surface);color:var(--ink);font-size:13px;line-height:1.55;overflow-wrap:anywhere;box-shadow:0 3px 12px var(--shadow)}
+.message-sender-details>div{margin-top:3px;color:var(--muted)}
 .message-schedule-title,.message-task-title{max-width:var(--message-bubble-width,100%)}
 :is(.schedule-source,.message-task-open){display:flex;align-items:center;gap:7px;width:fit-content;max-width:100%;min-width:0;line-height:inherit}
 :is(.schedule-source,.message-task-open)>svg{flex:none}

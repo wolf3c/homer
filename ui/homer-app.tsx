@@ -16,6 +16,10 @@ import {isViewportAtBottom,observeContentResize} from '@assistant-ui/store/clien
 import {remarkPreviewMath} from './preview-selection';
 import {captureSourceQuoteSelection,completeSourceQuote,locateSourceQuote,resolveSourceQuote,sourceQuoteBody,visibleQuoteLine,type SourceQuoteSelection} from './message-source-selection';
 import {Popover} from '@base-ui/react/popover';
+import {Popover as SenderPopover,PopoverTrigger,PopoverContent} from './vendor/task-status/popover';
+import telegramLogo from '../assets/branding/chat-apps/telegram.svg';
+import wechatLogo from '../assets/branding/chat-apps/wechat.png';
+import dingtalkLogo from '../assets/branding/chat-apps/dingtalk.png';
 import {AnnotationCommentForm,AnnotationReadPopover} from './annotation-comment-form';
 import {createAnnotationDraft,useAnnotationDraft,annotationValidationReferences,withoutDraftImage,type AnnotationDraft,type AnnotationDraftState} from './annotation-draft';
 import {previewIntentTooLong} from '../src/user-intent';
@@ -416,6 +420,27 @@ function TaskReferenceSource({reference}:{reference:TaskReference}){
  return <ReferenceCard data-task-reference={reference.taskId} summary={{icon:<ListTodoIcon size={15} aria-hidden/>,title:reference.title,subtitle:'事项引用',
   open:openTask?{'aria-label':'查看引用事项：'+reference.title,onClick:event=>openTask(reference.taskId,event.currentTarget)}:undefined}}/>;
 }
+function ChannelSourceLabel({source}:{source:NonNullable<WebState['messages'][number]['channelSource']>}){
+  const channel=source.source==='telegram'?{name:'Telegram',icon:telegramLogo}
+    :source.source==='wechat'?{name:'微信',icon:wechatLogo}
+    :source.source==='dingtalk'?{name:'钉钉',icon:dingtalkLogo}:{name:source.source};
+  const {name,id}=source.sender??{};
+  const removed=source.entryState==='removed';
+  return <div className="message-source-label">
+    {name&&(id?<SenderPopover>
+      <PopoverTrigger asChild><button type="button" className="message-sender-trigger" aria-label={name+'的身份详情'}><bdi>{name}</bdi></button></PopoverTrigger>
+      <PopoverContent className="message-sender-details" align="start" collisionPadding={12} aria-label="发言人详情" aria-describedby={undefined}>
+        <bdi>{name}</bdi>
+        <div>发言人 ID <bdi>{id}</bdi></div>
+        <div>渠道入口 <bdi>{channel.name+'@'+source.entryLabel}</bdi>{removed&&'（已移除）'}</div>
+      </PopoverContent>
+    </SenderPopover>:<bdi className="message-sender-name">{name}</bdi>)}
+    {name&&<span aria-hidden="true"> · </span>}
+    {channel.icon?<img className="message-channel-icon" src={channel.icon} alt={channel.name}/>:channel.name}
+    {source.entryState!=='sole'&&<> <bdi>{source.entryLabel}</bdi>{removed&&'（已移除）'}</>}
+  </div>;
+}
+
 function UserMessage() {
   const prefix=useContext(MessageIdPrefixContext);
   const metadata = useAuiState(s => s.message.metadata.custom);
@@ -423,7 +448,6 @@ function UserMessage() {
   const openSchedule=useContext(ScheduleNavigationContext);
   const scheduleReference=original&&scheduleMessageBody(original.text,original.scheduleReference)!==undefined?original.scheduleReference:undefined;
   const channelSource=original?.channelSource;
-  const channelName=channelSource?.source==='wechat'?'微信':channelSource?.source==='telegram'?'Telegram':channelSource?.source==='dingtalk'?'钉钉':channelSource?.source;
   const hasText = useAuiState(s => s.message.content.some(part => part.type === 'text' && part.text.trim().length > 0));
   const quotes = draftQuotes(metadata as { quote?: MessageQuote; quotes?: AnnotatedQuote[] });
   const mainQuestion=original?.interaction?.mainQuestion?original.interaction.title:undefined;
@@ -431,7 +455,7 @@ function UserMessage() {
   const taskCard=original?.taskReference&&<TaskReferenceSource key="task-reference" reference={original.taskReference}/>;
   const shareReferenceRow=taskCard&&!interaction&&!mainQuestion&&quotes[0]?.whole===true;
   const body=<>
-    {channelSource&&<p className="message-source-label">{channelName+'@'+channelSource.entryLabel}</p>}
+    {channelSource&&<ChannelSourceLabel source={channelSource}/>}
     {scheduleReference&&<ScheduleChip value={scheduleReference} onOpen={openSchedule&& (trigger=>openSchedule(scheduleReference.scheduleId,trigger))}/>}
     {!shareReferenceRow&&taskCard}
     {mainQuestion&&<p className="message-source-label">回复 Homer 的问题：{mainQuestion}</p>}
@@ -443,7 +467,7 @@ function UserMessage() {
   const bubble=interaction
     ? <div data-kind={interaction.kind} role="group" aria-label={interaction.kind==='authorization'?'授权请求与用户决定':'咨询问题与用户回答'}>{body}</div>
     : <MessageBubble side="user" messageId={String(metadata.messageId)}>{body}</MessageBubble>;
-  return <><MessageDaySeparator messageId={String(metadata.messageId)}/><MessagePrimitive.Root id={prefix+String(metadata.messageId)} data-conversation-message={String(metadata.messageId)} tabIndex={-1} className={"message "+(interaction?"interaction-message":"user-message")} aria-label="你的消息">
+  return <><MessageDaySeparator messageId={String(metadata.messageId)}/><MessagePrimitive.Root id={prefix+String(metadata.messageId)} data-conversation-message={String(metadata.messageId)} tabIndex={-1} className={"message "+(interaction?"interaction-message":"user-message")} aria-label={channelSource?'渠道消息':'你的消息'}>
     {interaction&&original
       ? <>{bubble}<MessageDetails runtime message={original}/>{!original.text&&<MessageTimestamp messageId={String(metadata.messageId)}/>}</>
       : original ? <MessageDetails runtime message={original}>{bubble}</MessageDetails> : bubble}
