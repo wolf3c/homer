@@ -10,12 +10,16 @@ const provider=setting('model_provider')??'openai',model=setting('model');
 const state=()=>JSON.parse(readFileSync(join(home,'fixture.json'),'utf8'));
 const timers=new Set();let closed=false;
 const send=value=>{if(!closed)process.stdout.write(JSON.stringify(value)+'\n');};
-const record=(method,params)=>{const value={method,...(typeof params?.threadId==='string'?{threadId:params.threadId}:{}),...(method==='thread/memoryMode/set'?{mode:params.mode}:{}),...(method==='thread/resume'&&setting('openai_base_url')?{basePath:new URL(params.config?.openai_base_url??setting('openai_base_url')).pathname}:{})};appendFileSync(join(home,'calls.jsonl'),JSON.stringify(value)+'\n');};
+const record=(method,params)=>{const value={method,...(typeof params?.threadId==='string'?{threadId:params.threadId}:{}),...(method==='thread/memoryMode/set'?{mode:params.mode}:{}),...(method==='thread/name/set'?{name:params.name}:{}),...(method==='thread/resume'&&setting('openai_base_url')?{basePath:new URL(params.config?.openai_base_url??setting('openai_base_url')).pathname}:{})};appendFileSync(join(home,'calls.jsonl'),JSON.stringify(value)+'\n');};
 const row=id=>db.prepare('SELECT * FROM threads WHERE id=?').get(id);
 const thread=(value,includeTurns=false)=>({id:value.id,modelProvider:value.model_provider,status:{type:'notLoaded'},...(includeTurns?{turns:[]}: {})});
 const lines=createInterface({input:process.stdin});
 lines.on('close',()=>{closed=true;for(const timer of timers)clearTimeout(timer);db.close();});
 lines.on('line',line=>{void receive(JSON.parse(line));});
+async function holdAcknowledgement(){
+ writeFileSync(join(home,'fork-pending'),'1');
+ while(!closed&&!existsSync(join(home,'release-fork')))await new Promise(resolve=>{const timer=setTimeout(()=>{timers.delete(timer);resolve();},5);timers.add(timer);});
+}
 async function receive(message){
  if(message.id===undefined||!message.method)return;const params=message.params??{};record(message.method,params);let result={};
  try{
@@ -32,6 +36,13 @@ async function receive(message){
    db.prepare('INSERT INTO threads VALUES(?,?,?,?)').run('binding-clean',provider,'enabled','');
    result={thread:thread(row('binding-clean')),modelProvider:provider,approvalsReviewer:params.approvalsReviewer};
   }
+  if(message.method==='thread/name/set'){
+   const options=state();
+   if(options.rejectName)throw Error('synthetic_name_failed');
+   if(options.missingNameResult){send({id:message.id});return;}
+   if(options.holdName)await holdAcknowledgement();
+   if(closed)return;
+  }
   if(message.method==='thread/inject_items'){
    if(state().rejectInjection)throw Error('synthetic_injection_failed');
    db.prepare('UPDATE threads SET history=? WHERE id=?').run(JSON.stringify(params.items),params.threadId);
@@ -39,11 +50,8 @@ async function receive(message){
   if(message.method==='thread/fork'){
    const source=row(params.threadId),options=state(),id='binding-child';
    if(options.projection!=='missing')db.prepare('INSERT INTO threads VALUES(?,?,?,?)').run(id,provider,'enabled',source.history);
-   if(options.holdFork){
-    writeFileSync(join(home,'fork-pending'),'1');
-    while(!closed&&!existsSync(join(home,'release-fork')))await new Promise(resolve=>{const timer=setTimeout(()=>{timers.delete(timer);resolve();},5);timers.add(timer);});
-    if(closed)return;
-   }
+   if(options.holdFork)await holdAcknowledgement();
+   if(closed)return;
    const value={id,modelProvider:provider,forkedFromId:source.id};
    if(options.fault==='thread-provider')value.modelProvider='openai';
    if(options.fault==='parent')value.forkedFromId='foreign-thread';

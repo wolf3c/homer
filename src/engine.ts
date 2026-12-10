@@ -100,6 +100,7 @@ export type EngineOptions = {
   // Homer execution role, independent of native tool permissions/sub-agents.
   role?: ModelRole;
   threadId?: string;
+  initialThreadName?: string;
   interactionMcp?: { command: string; args: string[]; cwd: string; catalog?: Tool[] };
   onInteraction?: (request: NativeRequest) => Promise<InteractionResolution>;
   nativeTools?: "main" | "worker";
@@ -528,10 +529,16 @@ export class CodexEngine extends EventEmitter implements EngineLike {
     const sourceSnapshot=this.sourceSnapshot(this.config);
     const migration=this.migrationCommitted?undefined:this.options.threadMigration;
     const resume=!!this.options.threadId&&!migration&&!replaceEmpty;
+    const initialThreadName=!this.options.threadId&&!migration&&!replaceEmpty?this.options.initialThreadName:undefined;
+    const {model:initialModel,effort:initialEffort}=this.config;
     let forking=false;
     const isCurrent=()=>{
       if(this.startupOperation!==operation||this.closing||this.exited||this.stdoutEnded||this.stdinFailed||preparationSignal.aborted||this.options.isCurrent?.()===false||model&&!model.current()||(forking||migration)&&this.options.canFork?.()===false)return false;
-      try{return this.sourceSnapshot(effectiveModelConfig(this.sourceConfig,this.options.role))===sourceSnapshot;}catch{return false;}
+      try{
+        const current=effectiveModelConfig(this.sourceConfig,this.options.role);
+        return this.sourceSnapshot(current)===sourceSnapshot&&
+          (!initialThreadName||current.model===initialModel&&current.effort===initialEffort);
+      }catch{return false;}
     };
     const checkAccount=()=>{
       if(replaceEmpty&&model&&!model.current())throw new ChatGPTSelectionUnavailable('engine_account_status_unconfirmed');
@@ -864,7 +871,8 @@ export class CodexEngine extends EventEmitter implements EngineLike {
     if(forked&&!desktopAutoReview)Object.assign(params,{approvalsReviewer:effective.config.approvals_reviewer??'user',approvalPolicy:effective.config.approval_policy??'on-request'});
     if(forked)bindings!.beginFork(logical!,parentId!,this.config.baseUrl?'homer':'openai',isCurrent);
     const response=await this.nativeRequest(forked?'thread/fork':resume?'thread/resume':'thread/start',
-      resume?{...params,threadId:parentId,...(forked?{deferGoalContinuation:true}:{}),excludeTurns:true}:{...params,dynamicTools:this.options.tools});
+      resume?{...params,threadId:parentId,...(forked?{deferGoalContinuation:true}:{}),excludeTurns:true}:{...params,dynamicTools:this.options.tools},
+      initialThreadName?AbortSignal.any([preparationSignal,AbortSignal.timeout(15000)]):undefined);
     if(desktopAutoReview&&(response.approvalsReviewer!==approvalsReviewer||(approvalPolicy!==undefined&&JSON.stringify(response.approvalPolicy)!==JSON.stringify(approvalPolicy))))throw Error('engine_approval_config_mismatch');
     const actual=response.thread?.id;
     if(typeof actual!=='string'||resume&&!forked&&actual!==parentId)throw Error('engine_resume_thread_mismatch');
@@ -893,6 +901,15 @@ export class CodexEngine extends EventEmitter implements EngineLike {
         throw new Error("engine_interaction_tools_unavailable");
     }
     if(this.options.nativeTools){this.appliedVersion=effective.layers?.find((l:any)=>l.name?.type==="user"&&resolve(l.name.file)===resolve(this.config.codexHome,"config.toml"))?.version;await this.refreshBackground();}
+    if(initialThreadName){
+      checkStartup();
+      if(!actual||response.thread.name||bindings?.segment(actual))throw Error('engine_initial_thread_name_conflict');
+      // Naming persists the native thread before the desktop publishes its ID.
+      const result=await this.nativeRequest('thread/name/set',{threadId:actual,name:initialThreadName},
+        AbortSignal.any([preparationSignal,AbortSignal.timeout(15000)]));
+      if(!result||typeof result!=='object'||Array.isArray(result)||Object.keys(result).length)throw Error('engine_initial_thread_name_unconfirmed');
+      checkStartup();
+    }
     if(migration){
       if(this.nativeBusy||!isCurrent())throw Error('native_thread_owner_changed');
       await this.nativeRequest('thread/inject_items',{threadId:actual,items:[{type:'message',role:'user',content:[{type:'input_text',text:migration.handoff}]}]});

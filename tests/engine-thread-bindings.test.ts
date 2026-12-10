@@ -10,7 +10,7 @@ import{Store}from'../src/store.js';
 import{NativeThreadBindings}from'../src/native-thread-bindings.js';
 import type{Config}from'../src/config.js';
 const logical='binding-root',child='binding-child';
-type Call={method:string;threadId?:string;mode?:string;basePath?:string};
+type Call={method:string;threadId?:string;mode?:string;basePath?:string;name?:string};
 function fixture(t:TestContext,{mode='disabled',state={},registerRoot=true}:{mode?:'enabled'|'disabled';state?:Record<string,unknown>;registerRoot?:boolean}={}){
  const parent=resolve('.codex/scratch/engine-thread-bindings');mkdirSync(parent,{recursive:true});
  const root=realpathSync(mkdtempSync(join(parent,'case-'))),home=join(root,'codex');
@@ -34,6 +34,73 @@ function fixture(t:TestContext,{mode='disabled',state={},registerRoot=true}:{mod
  return{home,config,bindings,create,rows,parentRow,original,calls,unchanged,forkPending,release:()=>writeFileSync(join(home,'release-fork'),'1')};
 }
 async function pending(home:string){for(let attempt=0;attempt<300;attempt++){if(existsSync(join(home,'fork-pending')))return;await new Promise(resolve=>setTimeout(resolve,5));}throw Error('synthetic_fork_marker_timeout');}
+
+test('a named new main publishes only after its native name is saved and does not rename on resume',async t=>{
+ const f=fixture(t,{registerRoot:false}),engine=f.create('main',{threadId:undefined,initialThreadName:'荷马主对话'});
+ assert.equal(await engine.start(),'binding-clean');
+ assert.equal(f.bindings.current('binding-clean')?.nativeId,'binding-clean');
+ assert.equal(await engine.close(),true);
+ assert.equal(await f.create('main',{threadId:'binding-clean',initialThreadName:'荷马主对话'}).start(),'binding-clean');
+ assert.deepEqual(f.calls().filter(call=>call.method.startsWith('thread/')&&!call.method.includes('background')),[
+  {method:'thread/start'},{method:'thread/name/set',threadId:'binding-clean',name:'荷马主对话'},
+  {method:'thread/read',threadId:'binding-clean'},{method:'thread/resume',threadId:'binding-clean'},
+ ]);
+});
+
+test('failure to save a new main name leaves its native binding unpublished',async t=>{
+ const f=fixture(t,{registerRoot:false,state:{rejectName:true}});
+ const engine=f.create('main',{threadId:undefined,initialThreadName:'荷马主对话'});
+ await assert.rejects(engine.start(),/engine_rpc_failed/);
+ assert.equal(f.bindings.current('binding-clean'),undefined);
+ assert.equal(f.calls().filter(call=>call.method==='thread/name/set').length,1);
+});
+
+test('a name reply without a success result does not publish a binding',async t=>{
+ const f=fixture(t,{registerRoot:false,state:{missingNameResult:true}});
+ await assert.rejects(f.create('main',{threadId:undefined,initialThreadName:'荷马主对话'}).start(),/engine_initial_thread_name_unconfirmed/);
+ assert.equal(f.bindings.current('binding-clean'),undefined);
+ assert.equal(f.calls().filter(call=>call.method==='thread/name/set').length,1);
+});
+
+test('a name acknowledgement cannot publish after the startup owner changes',async t=>{
+ const f=fixture(t,{registerRoot:false,state:{holdName:true}});
+ let current=true;
+ const engine=f.create('main',{threadId:undefined,initialThreadName:'荷马主对话',isCurrent:()=>current});
+ const start=engine.start();
+ const rejected=assert.rejects(start,/native_thread_owner_changed/);
+ await pending(f.home);
+ assert.equal(f.bindings.current('binding-clean'),undefined);
+ current=false;
+ f.release();
+ await rejected;
+ assert.equal(f.bindings.current('binding-clean'),undefined);
+ assert.equal(f.calls().filter(call=>call.method==='thread/name/set').length,1);
+});
+
+test('a name acknowledgement cannot publish after the startup model changes',async t=>{
+ const f=fixture(t,{registerRoot:false,state:{holdName:true}});
+ const engine=f.create('main',{threadId:undefined,initialThreadName:'荷马主对话'});
+ const rejected=assert.rejects(engine.start(),/native_thread_owner_changed/);
+ await pending(f.home);
+ f.config.model='synthetic-replacement-model';
+ f.release();
+ await rejected;
+ assert.equal(f.bindings.current('binding-clean'),undefined);
+});
+
+test('a named main can change model and resume the same thread in another working directory',async t=>{
+ const f=fixture(t,{registerRoot:false});
+ const engine=f.create('main',{threadId:undefined,initialThreadName:'荷马主对话'});
+ const id=await engine.start();
+ assert.equal((await engine.turn('first synthetic round')).status,'completed');
+ f.config.model='synthetic-replacement-model';
+ const cwd=join(f.config.workspace,'another-project');
+ mkdirSync(cwd);
+ assert.equal((await engine.turn('next synthetic round',{cwd})).status,'completed');
+ assert.equal(engine.threadId,id);
+ assert.equal(f.calls().findLast(call=>call.method==='thread/resume')?.threadId,id);
+ assert.equal(f.calls().filter(call=>call.method==='thread/name/set').length,1);
+});
 
 test('tool migration creates a clean segment and cold resumes it under the original logical ID',async t=>{
  const f=fixture(t),engine=f.create('main',{nativeTools:'main',threadMigration:{handoff:'synthetic handoff',commit:()=>{}}});

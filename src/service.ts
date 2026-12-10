@@ -1330,6 +1330,7 @@ export class Homer {
   private createMain(cwd:string,savedThread?:string,tools=savedThread?this.mainTools():MAIN_DYNAMIC_TOOLS):EngineLike{
     if(!tools)throw Error('main_tools_migration_required');
     const threadMigration=savedThread?this.threadMigration('mainToolsHash',savedThread):undefined;
+    const initialThreadName=!savedThread&&this.config.desktopModelSource==='website'?'荷马主对话':undefined;
     let startupRevision=this.nativeRevision,lease:string|undefined;
     const engine = this.engine(
       {
@@ -1340,6 +1341,7 @@ export class Homer {
         threadMigration,
         nativeTools:"main",onInteraction:(request:NativeRequest)=>{if(this.main!==engine)throw Error('interaction_not_live');return this.nativeInteractionPower(engine,request,()=>this.openMainNativeInteraction(request));},
         threadId: savedThread,
+        initialThreadName,
         nativeThreads:this.nativeThreads,
         isCurrent:()=>!this.closing&&!this.closed&&this.main===engine&&startupRevision===this.nativeRevision&&!!lease&&this.store.meta('lease:main')===lease,
         canFork:()=>!!savedThread&&(threadMigration?this.nativeMigrationAllowed(savedThread):this.nativeForkAllowed(savedThread)),

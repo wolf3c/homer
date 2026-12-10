@@ -1,5 +1,7 @@
 # Homer 核心架构
 
+2026-12-10 [桌面空主线程复开](account-and-model-connection.md#桌面空主线程复开)已在源码接入固定 Codex 的空线程命名落盘。禁网合成资料已验证连续两次冷复开，独立代码复审通过。实际安装版界面和旧资料现场恢复待验。
+
 2026-12-09 [桌面 Office 统一批注交互](preview-architecture.md#桌面-office-统一批注交互)方案已确认。Word、Excel、PPT 共用就近按钮和浮动备注编辑框，分别沿原文选区、单元格范围和点选对象定位。源码已接入，定向 Chrome、Electron、离线验收与独立代码复审通过。
 
 2026-12-08 [PDF 预览底部入口简化方案](preview-architecture.md#pdf-预览底部入口简化方案)已接入源码候选。PDF 底部提示和专用收起按钮已移除。隔离 macOS Electron 四组通过，覆盖正文绘制、顶部收起、重开和标签关闭。安装版与其他平台待验。
