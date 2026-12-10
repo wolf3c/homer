@@ -4,6 +4,7 @@ import {basename,isAbsolute,relative,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {planBuild} from './github-build-plan.mjs';
 import {windowsRelease} from '../packaging/electron/forge.config.mjs';
+import {sparkleAppcast} from './build-macos-update.mjs';
 
 const json=value=>Buffer.from(JSON.stringify(value,null,2)+'\n');
 async function hashStream(stream){
@@ -13,6 +14,7 @@ async function hashStream(stream){
 }
 const bufferAsset=(name,body)=>({name,body,bytes:body.length,sha256:createHash('sha256').update(body).digest('hex')});
 const sameFile=(asset,file)=>asset.state==='uploaded'&&asset.size===file.bytes&&asset.digest==='sha256:'+file.sha256;
+const macFloors={arm64:{product:'27.0',kernel:'27.0.0'},x64:{product:'13.0',kernel:'22.0.0'}};
 
 export async function runReleaseDraft(mode,context,{fetch=globalThis.fetch,token,receiptPath,directory}={}){
  const {repository,sha,version,tag,build,runId,attempt,target}=context;
@@ -29,12 +31,17 @@ export async function runReleaseDraft(mode,context,{fetch=globalThis.fetch,token
  let ref=(await request(`${api}/git/ref/tags/${tag}`)).object;
  for(let depth=0;ref.type==='tag'&&depth<5;depth++)ref=(await request(`${api}/git/tags/${ref.sha}`)).object;
  if(ref.type!=='commit'||ref.sha!==sha)throw Error('release_tag_sha_mismatch');
- let release;
+ let release,sparklePublished=false;
  for(let page=1;;page++){
   const rows=await request(`${api}/releases?per_page=100&page=${page}`);
-  release=rows.find(row=>row.tag_name===tag);if(release||rows.length<100)break;
+  release??=rows.find(row=>row.tag_name===tag);
+  sparklePublished||=rows.some(row=>!row.draft&&!row.prerelease&&row.assets?.some(asset=>/^sparkle-(arm64|x64)\.xml$/.test(asset.name)));
+  if(rows.length<100||release&&(mode==='upload'||sparklePublished))break;
  }
  if(release&&!release.draft)throw Error('release_must_remain_draft');
+ const sparkleRequired=context.sparkleUpdates===true||sparklePublished;
+ if(mode!=='upload'&&sparkleRequired&&target!=='desktop-three')throw Error('release_sparkle_requires_all_desktop_targets');
+ if(mode==='check'&&sparklePublished&&context.sparkleUpdates!==true)throw Error('release_sparkle_feeds_required');
  const identity={version,build,repository,gitSha:sha,runId,attempt};
  const receiptName=platform=>`release-manifest-${platform}.json`;
  const remote=[];
@@ -66,6 +73,8 @@ export async function runReleaseDraft(mode,context,{fetch=globalThis.fetch,token
   const row=include[0],windows=row.platform==='win32',receipt=JSON.parse(readFileSync(receiptPath,'utf8'));
   const signature=windows?'unsigned Windows; native acceptance unverified':'Developer ID; notarized and stapled';
   if(receipt.version!==version||receipt.build!==build||receipt.gitSha!==sha||receipt.arch!==row.arch||(receipt.platform??'darwin')!==row.platform||receipt.preparation!==false||receipt.publishable!==true||receipt.appId!=='app.homer.desktop'||receipt.releaseChannel!=='stable'||receipt.signature!==signature||(!windows&&!/^\d+\.\d+$/.test(receipt.minimumMacOS??'')))throw Error('release_receipt_identity_invalid');
+  // Legacy static JSON clients cannot filter a package by the minimum OS.
+  if(!windows&&receipt.minimumMacOS!==macFloors[row.arch].product)throw Error('release_legacy_macos_floor_changed');
   const root=realpathSync(directory);
   async function artifact(name){
    const matches=receipt.artifacts.filter(file=>basename(file.path)===name);
@@ -87,7 +96,7 @@ export async function runReleaseDraft(mode,context,{fetch=globalThis.fetch,token
    if(legacyFeed?.currentRelease!==version||!Array.isArray(legacyFeed.releases)||legacyFeed.releases.length!==1||release?.version!==version||release.updateTo?.version!==version)throw Error('release_update_feed_invalid');
    const url=downloadBase+name;
    legacyFeed.releases[0].updateTo.url=url;
-   const feed={version,files:[{url,sha512:pkg.sha512,size:pkg.bytes}]};
+   const feed={version,files:[{url,sha512:pkg.sha512,size:pkg.bytes}],minimumSystemVersion:macFloors[row.arch].kernel};
    // JSON is a valid YAML document for the generic electron-updater provider.
    for(const file of [
     bufferAsset(`latest-${row.arch}-mac.yml`,json(feed)),
@@ -95,6 +104,15 @@ export async function runReleaseDraft(mode,context,{fetch=globalThis.fetch,token
    ]){
     const {body,...info}=file;
     uploads.push(file);updateFeeds.push({arch:row.arch,...info,url:downloadBase+info.name});
+   }
+   if(receipt.sparkleUpdate===1){
+    const feedName=`sparkle-${row.arch}.xml`,source=await artifact(feedName);
+    if(source.bytes>16384)throw Error('release_update_feed_invalid');
+    const body=readFileSync(source.path),text=body.toString('utf8');
+    const signature=text.match(/sparkle:edSignature="([A-Za-z0-9+/]{86}==)"/)?.[1];
+    if(text!==sparkleAppcast({version,build,minimumMacOS:receipt.minimumMacOS,url,bytes:pkg.bytes,signature}))throw Error('release_update_feed_invalid');
+    const {body:contents,...info}=bufferAsset(feedName,body);
+    uploads.push({...info,body:contents});updateFeeds.push({arch:row.arch,...info,url:downloadBase+feedName});
    }
   }else{
    const {load,dump}=(await import('js-yaml')).default,source=await artifact('latest.yml');
@@ -119,12 +137,20 @@ export async function runReleaseDraft(mode,context,{fetch=globalThis.fetch,token
   for(const row of include){
    const part=parts.get(find(receiptName(row.target)).name);
    const mac=row.platform==='darwin';
-   if(part.assets?.length!==1||part.assets[0].platform!==row.target||part.updateFeeds?.length!==(mac?2:1))throw Error('release_manifest_identity_invalid');
+   if(part.assets?.length!==1||part.assets[0].platform!==row.target||!Array.isArray(part.updateFeeds))throw Error('release_manifest_identity_invalid');
+   if(!(mac?[2,3]:[1]).includes(part.updateFeeds.length))throw Error('release_manifest_identity_invalid');
+   const sparkle=mac&&part.updateFeeds.length===3;
    const names=mac
-    ?[`Homer-mac-${row.arch}.zip`,`latest-${row.arch}-mac.yml`,`RELEASES-darwin-${row.arch}.json`]
+    ?[`Homer-mac-${row.arch}.zip`,`latest-${row.arch}-mac.yml`,`RELEASES-darwin-${row.arch}.json`,...(sparkle?[`sparkle-${row.arch}.xml`]:[])]
     :[`Homer-windows-${row.arch}.exe`,'latest.yml'];
    if(JSON.stringify([...part.assets,...part.updateFeeds].map(file=>file.name))!==JSON.stringify(names))throw Error('release_manifest_assets_invalid');
    manifests.push(part);
+  }
+  const macManifests=manifests.filter(part=>part.assets[0].platform.startsWith('macos-'));
+  if(new Set(macManifests.map(part=>part.updateFeeds.length)).size>1)throw Error('release_sparkle_arches_mismatch');
+  if(sparkleRequired||macManifests.some(part=>part.updateFeeds.length===3)){
+   if(target!=='desktop-three')throw Error('release_sparkle_requires_all_desktop_targets');
+   if(macManifests.some(part=>part.updateFeeds.length!==3))throw Error('release_sparkle_feeds_required');
   }
   manifest={...identity,assets:manifests.flatMap(part=>part.assets),updateFeeds:manifests.flatMap(part=>part.updateFeeds)};
   const files=[...manifest.assets,...manifest.updateFeeds],allowed=new Set([...files.map(file=>file.name),...include.map(row=>receiptName(row.target)),'SHA256SUMS','release-manifest.json']);
@@ -152,7 +178,7 @@ export async function runReleaseDraft(mode,context,{fetch=globalThis.fetch,token
 
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
  try{
-  const env=process.env,context={repository:env.GITHUB_REPOSITORY,sha:env.GITHUB_SHA,version:JSON.parse(readFileSync('package.json','utf8')).version,tag:env.HOMER_RELEASE_TAG,build:Number(env.HOMER_BUILD_NUMBER),runId:env.GITHUB_RUN_ID,attempt:Number(env.GITHUB_RUN_ATTEMPT),target:env.HOMER_BUILD_TARGET};
+  const env=process.env,context={repository:env.GITHUB_REPOSITORY,sha:env.GITHUB_SHA,version:JSON.parse(readFileSync('package.json','utf8')).version,tag:env.HOMER_RELEASE_TAG,build:Number(env.HOMER_BUILD_NUMBER),runId:env.GITHUB_RUN_ID,attempt:Number(env.GITHUB_RUN_ATTEMPT),target:env.HOMER_BUILD_TARGET,sparkleUpdates:env.HOMER_SPARKLE_UPDATES==='true'};
   const result=await runReleaseDraft(process.argv[2],context,{token:env.GH_TOKEN,receiptPath:env.HOMER_RELEASE_RECEIPT,directory:env.HOMER_RELEASE_DIRECTORY});
   console.log(process.argv[2]==='check'?'Release preflight passed':`Release draft ${result.releaseId}: ${process.argv[2]} complete`);
  }catch(error){console.error(error.message);process.exitCode=1;}

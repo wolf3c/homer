@@ -9,6 +9,63 @@ import {fileURLToPath} from 'node:url';
 import vm from 'node:vm';
 
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
+function sparkleQuitFixture(){
+ const source=readFileSync('packaging/electron/main.mjs','utf8');
+ const finish=source.slice(source.indexOf('function finishQuit(){'),source.indexOf("app.on('activate'"));
+ const confirmed=source.match(/^const updateConfirmed=.*$/m)?.[0];
+ assert.ok(finish&&confirmed);
+ const steps=[],events=new EventEmitter(),app=new EventEmitter();
+ events.stdout=new PassThrough();
+ app.quit=()=>{let prevented=false;app.emit('before-quit',{preventDefault:()=>{prevented=true;}});return !prevented;};
+ const state={allowQuit:false,quitPending:true,quitAuthorized:true,updateStopping:true,updateAcknowledged:true,
+  closed:true,exitCode:0,exitSignal:null,clearTimeout(){},stopTimer:undefined,windowsUpdater:undefined,
+  process:{platform:'darwin'},powerExitReady:false,powerExitChecking:false,powerUpdateReady:false,powerUpdatePending:undefined,
+  closeDesktopPower:async()=>{steps.push('wake-close');return true;},
+  preparePowerUpdate:async()=>{steps.push('wake-prepare');state.powerUpdateReady=true;},
+  app,cancelConnection(){},cancelDesktopCapture(){},child:undefined,
+  quitAction:'update',switchSource:undefined,macInstallAttempted:false,macSparkle:'synthetic-helper',
+  updateState:{version:'1.2.3',build:'300'},
+  updateFailed:code=>steps.push(code),recoverUpdateExit:async()=>steps.push('recover'),
+  spawn:(helper,args)=>{steps.push([helper,...args]);return events;}
+ };
+ vm.runInNewContext(confirmed+'\n'+finish,state);
+ return {state,steps,events,app};
+}
+test('Sparkle is started once and only after confirmed runtime exit and both wake steps',async()=>{
+ const {state,steps,events}=sparkleQuitFixture();
+ state.exitCode=1;
+ state.finishQuit();assert.deepEqual(steps,[]);
+ state.exitCode=0;state.updateAcknowledged=false;state.finishQuit();assert.deepEqual(steps,[]);
+ state.updateAcknowledged=true;state.exitSignal='SIGTERM';state.finishQuit();assert.deepEqual(steps,[]);
+ state.exitSignal=null;state.finishQuit();await tick();
+ state.finishQuit();await tick();
+ assert.deepEqual(steps,['wake-close','wake-prepare',['synthetic-helper','--install','1.2.3','300']]);
+ events.emit('error',Error('ENOENT'));events.emit('close');
+ assert.deepEqual(steps.slice(-2),['update_install_unconfirmed','recover']);
+});
+test('ordinary quit during a Sparkle download leaves the old shell running',async()=>{
+ const {state,steps,events,app}=sparkleQuitFixture();
+ state.finishQuit();await tick();
+ assert.equal(app.quit(),false);
+ assert.equal(state.allowQuit,false);
+ events.stdout.end();await tick();
+ assert.equal(app.quit(),false);
+ events.emit('close');
+ assert.deepEqual(steps.slice(-2),['update_install_unconfirmed','recover']);
+});
+test('ordinary quit while Sparkle awaits Install and Relaunch is blocked until its stage 2 receipt',async()=>{
+ const {state,events,app}=sparkleQuitFixture();
+ state.finishQuit();await tick();
+ assert.equal(app.quit(),false);
+ events.stdout.write('install-and-');
+ assert.equal(app.quit(),false);
+ let permitted=0;
+ const quit=app.quit;
+ app.quit=()=>{if(quit())permitted++;};
+ events.stdout.end('relaunch\n');await tick();
+ assert.equal(permitted,1);
+ assert.equal(state.allowQuit,true);
+});
 async function fixture({missingThread=false}={}){
  const events=[],sent=[],pending=[],children=[],locks=[],faults=[];
  const input=new PassThrough(),output=new Writable({write(_b,_e,done){done();}}),proc=new EventEmitter();

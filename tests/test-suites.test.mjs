@@ -78,6 +78,7 @@ const explicitSuites={
  "home-native": ["user-home.engine.test.mjs"],
  "live-transport": ["native-history-transport.live.test.mjs"],
  "desktop-codesign": ["desktop-update-codesign.test.mjs"],
+ "desktop-sparkle": ["desktop-update-sparkle.test.mjs"],
  "engine": [
   "member-code-mode.live.test.mjs",
   "native-thread-continuity.engine.test.ts",

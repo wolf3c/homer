@@ -7,7 +7,8 @@ const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 const macCode=['homer-image-decoder','homer-window-capture','node'].map(name=>'Contents/MacOS/'+name);
 const powerCode=['homer-power-client','homer-power-helper'].map(name=>'Contents/MacOS/'+name);
 const powerPlist='Contents/Library/LaunchDaemons/app.homer.desktop.power.plist';
-const macFiles=metadata=>metadata.powerWake===1?[...macCode,...powerCode,powerPlist]:macCode;
+const updateHelper='Contents/Helpers/HomerUpdate.app';
+const macFiles=metadata=>[...macCode,...(metadata.powerWake===1?[...powerCode,powerPlist]:[])];
 function desktopManifest(bundle,metadata){
  const windows=metadata.platform==='win32',resources=windows?join(bundle,'resources'):join(bundle,'Contents/Resources'),files=[];
  if(windows&&lstatSync(join(resources,'elevate.exe'),{throwIfNoEntry:false}))throw Error('desktop_elevation_helper_denied');
@@ -20,7 +21,7 @@ function desktopManifest(bundle,metadata){
   }
  }
  visit(resources);
- const codeFiles=(windows?['Homer.exe']:macFiles(metadata)).map(path=>({path,sha256:sha(readFileSync(join(bundle,path)))}));
+ const codeFiles=(windows?['Homer.exe']:[...macFiles(metadata),...(metadata.sparkleUpdate===1?[updateHelper+'/Contents/MacOS/homer-update']:[])]).map(path=>({path,sha256:sha(readFileSync(join(bundle,path)))}));
  return {...metadata,codeFiles,files};
 }
 export function writeDesktopManifest(bundle,metadata){
@@ -43,11 +44,12 @@ export default function forgeConfig({payload,metadata,icon,distribution}){
  }
  if(distribution&&(!/^[0-9A-Fa-f]{40}$/.test(distribution.identity??'')||!distribution.keychainProfile||metadata.preparation||metadata.localWorkingTree||metadata.publishable!==true||metadata.appId!=='app.homer.desktop'||metadata.releaseChannel!=='stable'||!['arm64','x64'].includes(metadata.arch)||!/^\d+\.\d+\.\d+$/.test(metadata.version??'')||!/^\d+\.\d+$/.test(metadata.minimumMacOS??'')||!Number.isSafeInteger(metadata.build)||metadata.build<1||!/^v?[0-9][A-Za-z0-9._-]*$/.test(distribution.releaseTag??'')))throw Error('desktop_distribution_inputs_required');
  if(!distribution&&metadata.releaseChannel==='stable')throw Error('desktop_distribution_inputs_required');
+ if(metadata.sparkleUpdate===1&&!/^[A-Za-z0-9+/]{43}=$/.test(distribution?.sparklePublicKey??''))throw Error('desktop_sparkle_distribution_inputs_required');
  const releaseBase=distribution?`https://github.com/wolf3c/homer/releases/download/${distribution.releaseTag}`:undefined;
  return {
   packagerConfig:{
    name:'Homer',executableName:'Homer',appBundleId:distribution?metadata.appId:'app.homer.desktop.candidate',appVersion:metadata.version,buildVersion:String(metadata.build),appCategoryType:'public.app-category.productivity',darwinDarkModeSupport:true,
-   extendInfo:{CFBundleDisplayName:'荷马',LSMinimumSystemVersion:metadata.minimumMacOS??'27.0',NSScreenCaptureUsageDescription:'截取你选择的窗口或区域，用于图片批注。',NSLocationUsageDescription:'当你允许预览中的网站使用位置时，荷马需要访问此 Mac 的位置。'},icon,asar:true,prune:false,
+   extendInfo:{CFBundleDisplayName:'荷马',LSMinimumSystemVersion:metadata.minimumMacOS??'27.0',NSScreenCaptureUsageDescription:'截取你选择的窗口或区域，用于图片批注。',NSLocationUsageDescription:'当你允许预览中的网站使用位置时，荷马需要访问此 Mac 的位置。',...(metadata.sparkleUpdate===1?{SUPublicEDKey:distribution.sparklePublicKey,SUFeedURL:`https://github.com/wolf3c/homer/releases/latest/download/sparkle-${metadata.arch}.xml`,SUEnableAutomaticChecks:false,SUAllowsAutomaticUpdates:false,SUVerifyUpdateBeforeExtraction:true}:{})},icon,asar:true,prune:false,
    extraResource:['homer','runtime','licenses',...(distribution?['app-update.yml']:[])].map(name=>join(payload,name)),
    tmpdir:join(payload,'../packager-tmp'),
    // Keep upstream executable signatures. The Cua SDK addons load inside Electron and need its team signature.
@@ -55,11 +57,16 @@ export default function forgeConfig({payload,metadata,icon,distribution}){
     optionsForFile:()=>distribution?{hardenedRuntime:true,timestamp:'http://timestamp.apple.com/ts01'}:{hardenedRuntime:false,timestamp:'none'},
     ignore:path=>path.includes('/Contents/Resources/runtime/')
       ?!/\/Contents\/Resources\/runtime\/cua\/(?:chrome-viewport$|node_modules\/.*\.(?:node|dylib)$)/.test(path)
-      :macFiles(metadata).some(file=>path.endsWith('/'+file))||lstatSync(path).isFile()&&!execFileSync('/usr/bin/file',['--brief',path],{encoding:'utf8'}).startsWith('Mach-O'),
+      :macFiles(metadata).some(file=>path.endsWith('/'+file))||path.includes('/'+updateHelper)||lstatSync(path).isFile()&&!execFileSync('/usr/bin/file',['--brief',path],{encoding:'utf8'}).startsWith('Mach-O'),
    },
    afterCopyExtraResources:[async({buildPath})=>{
     const bundle=join(buildPath,'Homer.app');
     for(const file of macFiles(metadata)){mkdirSync(join(bundle,file,'..'),{recursive:true});cpSync(join(payload,basename(file)),join(bundle,file));}
+    if(metadata.sparkleUpdate===1){
+     mkdirSync(join(bundle,'Contents/Helpers'),{recursive:true});
+     cpSync(join(payload,'HomerUpdate.app'),join(bundle,updateHelper),{recursive:true});
+     cpSync(join(payload,'Sparkle.framework'),join(bundle,'Contents/Frameworks/Sparkle.framework'),{recursive:true,verbatimSymlinks:true});
+    }
     writeDesktopManifest(bundle,metadata);
    }],
   },

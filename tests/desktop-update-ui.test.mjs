@@ -35,6 +35,14 @@ test('ready notice uses existing strip and only restart and close; preserves rea
  await dom.click(button(dom,'重启并更新'));assert.deepEqual(b.actions,['restart']);await dom.click(button(dom,'关闭更新提示'));assert.equal(dom.container.textContent,'');assert.deepEqual(b.actions,['restart','dismiss']);assert.ok(captures>=2&&restores>=2);
  await dom.remount();await dom.render(React.createElement(Notice));assert.equal(dom.container.textContent,'');assert.equal(b.unsubscribed,true);
 }));
+test('a Sparkle candidate offers download from the existing update action',async()=>withDom(async dom=>{
+ const b=bridge({...ready,downloadPending:true});
+ window.homerDesktopUpdate=b.api;
+ await dom.render(React.createElement(component()));
+ assert.match(dom.container.textContent,/发现新版本 0.2.0/);
+ await dom.click(button(dom,'下载并更新'));
+ assert.deepEqual(b.actions,['restart']);
+}));
 for(const value of [null,{status:'checking'}, {...ready,noticeHidden:true},{status:'ready',version:'invalid',noticeHidden:false}])test('no notice for absent, unfinished, hidden or invalid state '+JSON.stringify(value),async()=>withDom(async dom=>{
  window.homerDesktopUpdate=bridge(value).api;const Notice=component();await dom.render(React.createElement(Notice));assert.equal(dom.container.textContent,'');
 }));

@@ -32,6 +32,10 @@ name: Homer build
         required: true
         type: boolean
         default: true
+      sparkle_updates:
+        description: Build both Mac packages with Sparkle and appcasts carrying ZIP signatures
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -57,7 +61,11 @@ jobs:
           HOMER_EXPECTED_SHA: ${{ inputs.expected_sha }}
           HOMER_RELEASE_TAG: ${{ inputs.release_tag }}
           HOMER_BUILD_NUMBER: ${{ inputs.build_number }}
+          HOMER_SPARKLE_UPDATES: ${{ inputs.sparkle_updates }}
         run: |
+          if [[ "$HOMER_SPARKLE_UPDATES" == true ]]; then
+            [[ "$HOMER_BUILD_KIND" == desktop && "$HOMER_BUILD_TARGET" == desktop-three ]] || exit 1
+          fi
           if [[ "$HOMER_BUILD_KIND" == desktop ]]; then
             [[ "$HOMER_RELEASE_TAG" =~ ^v?[0-9][A-Za-z0-9._-]*$ ]] || exit 1
             [[ "$HOMER_BUILD_NUMBER" =~ ^[1-9][0-9]*$ ]] || exit 1
@@ -75,6 +83,7 @@ jobs:
           HOMER_BUILD_TARGET: ${{ inputs.target }}
           HOMER_RELEASE_TAG: ${{ inputs.release_tag }}
           HOMER_BUILD_NUMBER: ${{ inputs.build_number }}
+          HOMER_SPARKLE_UPDATES: ${{ inputs.sparkle_updates }}
         run: node scripts/github-release-draft.mjs check
   build:
     needs: plan
@@ -174,11 +183,22 @@ jobs:
           HOMER_BUILD_NUMBER: ${{ inputs.build_number }}
           HOMER_MAC_SIGNING_IDENTITY: ${{ secrets.HOMER_MAC_SIGNING_IDENTITY }}
           HOMER_NOTARY_KEYCHAIN_PROFILE: homer-ci
+          HOMER_SPARKLE_UPDATES: ${{ inputs.sparkle_updates && matrix.platform == 'darwin' }}
+          HOMER_SPARKLE_PUBLIC_KEY: ${{ vars.HOMER_SPARKLE_PUBLIC_KEY }}
+          HOMER_SPARKLE_SIGNING_KEY: ${{ inputs.sparkle_updates && matrix.platform == 'darwin' && secrets.HOMER_SPARKLE_SIGNING_KEY || '' }}
         run: |
           args=(--source-sha "$HOMER_BUILD_SHA" --maintenance "$GITHUB_WORKSPACE" --scratch "$GITHUB_WORKSPACE/.codex/scratch/github-build/desktop" --website-origin https://super-tree.com --gateway-origin https://models.super-tree.com --distribution --release-tag "$HOMER_RELEASE_TAG" --build-number "$HOMER_BUILD_NUMBER")
           if [[ "$HOMER_BUILD_PLATFORM" == win32 ]]; then args+=(--unsigned-windows); fi
-          if [[ "$HOMER_BUILD_PLATFORM" == darwin && "$HOMER_BUILD_ARCH" == x64 ]]; then args+=(--minimum-macos 14.0); fi
+          if [[ "$HOMER_BUILD_PLATFORM" == darwin && "$HOMER_BUILD_ARCH" == x64 ]]; then args+=(--minimum-macos 13.0); fi
           if [[ "$HOMER_BUILD_PLATFORM" == darwin && "$HOMER_BUILD_ARCH" == arm64 ]]; then args+=(--rtc-openssl-root "$(brew --prefix openssl@3)"); fi
+          if [[ "$HOMER_SPARKLE_UPDATES" == true ]]; then
+            [[ -n "$HOMER_SPARKLE_PUBLIC_KEY" && -n "$HOMER_SPARKLE_SIGNING_KEY" ]] || exit 1
+            key_file="$(mktemp "$RUNNER_TEMP/homer-sparkle.XXXXXXXX")"
+            trap 'rm -f "$key_file"' EXIT
+            printf '%s' "$HOMER_SPARKLE_SIGNING_KEY" > "$key_file"
+            args+=(--sparkle-public-key "$HOMER_SPARKLE_PUBLIC_KEY" --sparkle-signing-key-file "$key_file")
+          fi
+          unset HOMER_SPARKLE_SIGNING_KEY
           node scripts/build-desktop.mjs "${args[@]}"
       - name: Remove temporary Mac signing materials
         if: always() && inputs.kind == 'desktop' && matrix.platform == 'darwin'
@@ -246,4 +266,5 @@ jobs:
           HOMER_BUILD_TARGET: ${{ inputs.target }}
           HOMER_RELEASE_TAG: ${{ inputs.release_tag }}
           HOMER_BUILD_NUMBER: ${{ inputs.build_number }}
+          HOMER_SPARKLE_UPDATES: ${{ inputs.sparkle_updates }}
         run: node scripts/github-release-draft.mjs finalize

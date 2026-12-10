@@ -637,7 +637,7 @@ function registerDesktopCapture(profile){
 }
 let windowsUpdater,windowsCandidate,windowsPublishers,windowsInstall;
 function requestQuit(){if(windowsRecovery())void recoverUpdateExit();else app.quit();}
-let macUpdater,macInstallAttempted=false;
+let macUpdater,macSparkle,macInstallAttempted=false;
 const nativeUpdater=()=>windowsUpdater??macUpdater;
 function requestUpdate(){
  if(quitPending||updateState?.status!=='ready'||!updateState.version)return;
@@ -682,6 +682,21 @@ function checkUpdate(manual=false){
  if(!canCheckUpdate())return;
  clearUpdateCheck();
  updateManual=manual;updateState={status:'checking',noticeHidden:false};updateChanged();
+ if(macSparkle){
+  execFile(macSparkle,['--probe'],{encoding:'utf8',maxBuffer:4096,timeout:60000},(error,output)=>{
+   if(error){updateCheckFailed();return;}
+   let result;
+   try{result=JSON.parse(output);}catch{updateCheckFailed();return;}
+   if(result&&typeof result==='object'&&!Array.isArray(result)&&Object.keys(result).length===0){
+    if(updateManual)void dialog.showMessageBox(window,{type:'info',title:'荷马',message:'已是最新版本',buttons:['返回会话']});
+    updateState={status:'idle',noticeHidden:false,latest:true};scheduleUpdateCheck();
+   }else if(typeof result?.version==='string'&&/^\d+\.\d+\.\d+$/.test(result.version)&&typeof result.build==='string'&&/^[1-9]\d*$/.test(result.build)){
+    updateState={status:'ready',noticeHidden:false,version:result.version,build:result.build,downloadPending:true};
+   }else{updateCheckFailed();return;}
+   updateManual=false;updateChanged();
+  });
+  return;
+ }
  try{
   const checking=nativeUpdater().checkForUpdates();
   void Promise.resolve(checking).then(result=>{
@@ -721,30 +736,34 @@ async function setupDesktopUpdate(manifest,test){
    windowsUpdater.logger=null;
    Object.assign(windowsUpdater,{autoDownload:true,autoInstallOnAppQuit:false,allowPrerelease:false,allowDowngrade:false,disableDifferentialDownload:true,disableWebInstaller:true,verifyUpdateCodeSignature:verifyWindowsUpdate});
   }else{
-  execFileSync('/usr/bin/codesign',['--verify','--strict','-R','=anchor apple generic and identifier "app.homer.desktop" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists',bundle],{stdio:'ignore',timeout:30000});
-  const {MacUpdater}=(await import('electron-updater')).default;
-  macUpdater=new MacUpdater({provider:'generic',url:'https://github.com/wolf3c/homer/releases/latest/download/',channel:'latest-'+process.arch});
-  Object.assign(macUpdater,{logger:null,autoDownload:true,autoInstallOnAppQuit:false,allowPrerelease:false,allowDowngrade:false,disableDifferentialDownload:true});
+   execFileSync('/usr/bin/codesign',['--verify','--strict','-R','=anchor apple generic and identifier "app.homer.desktop" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists',bundle],{stdio:'ignore',timeout:30000});
+   if(manifest.sparkleUpdate===1){
+    macSparkle=join(bundle,'Contents/Helpers/HomerUpdate.app/Contents/MacOS/homer-update');
+   }else{
+    const {MacUpdater}=(await import('electron-updater')).default;
+    macUpdater=new MacUpdater({provider:'generic',url:'https://github.com/wolf3c/homer/releases/latest/download/',channel:'latest-'+process.arch});
+    Object.assign(macUpdater,{logger:null,autoDownload:true,autoInstallOnAppQuit:false,allowPrerelease:false,allowDowngrade:false,disableDifferentialDownload:true});
+   }
   }
-  nativeUpdater().on('checking-for-update',()=>{if(windowsRecovery())return;updateState={status:'checking',noticeHidden:false};updateChanged();});
-  nativeUpdater().on('update-available',()=>{
+  nativeUpdater()?.on('checking-for-update',()=>{if(windowsRecovery())return;updateState={status:'checking',noticeHidden:false};updateChanged();});
+  nativeUpdater()?.on('update-available',()=>{
    if(windowsRecovery())return;
    updateState={status:'downloading',noticeHidden:false};updateChanged();
   });
-  nativeUpdater().on('update-not-available',()=>{
+  nativeUpdater()?.on('update-not-available',()=>{
    if(windowsRecovery())return;
    updateState={status:'idle',noticeHidden:false,latest:true};updateChanged();
    if(updateManual)void dialog.showMessageBox(window,{type:'info',title:'荷马',message:'已是最新版本',buttons:['返回会话']});
    updateManual=false;scheduleUpdateCheck();
   });
-  nativeUpdater().on('update-downloaded',info=>{
+  nativeUpdater()?.on('update-downloaded',info=>{
    if(windowsUpdater){void windowsDownloaded(info);return;}
    const version=info?.version;
    if(updateState?.status==='ready'&&updateState.version===version)return;
    clearUpdateCheck();
    updateManual=false;updateState={status:'ready',noticeHidden:false,...(typeof version==='string'&&/^\d+\.\d+\.\d+$/.test(version)?{version}:{error:'update_metadata_unconfirmed'})};updateChanged();if(!updateState.version)void showError('更新版本信息未确认，请核对安装包。');
   });
-  nativeUpdater().on('error',updateCheckFailed);
+  nativeUpdater()?.on('error',updateCheckFailed);
   powerMonitor.on('suspend',()=>{updateSuspended=true;clearTimeout(updateCheckTimer);});
   powerMonitor.on('resume',()=>{
    updateSuspended=false;
@@ -1138,12 +1157,35 @@ function finishQuit(){
    if(windowsInstall)return;
    windowsInstall=(async()=>{const candidate=windowsCandidate;if(!candidate||await verifyWindowsUpdate(windowsPublishers,candidate.path,candidate)||candidate!==windowsCandidate||!updateConfirmed()){windowsUpdateFailed();return;}allowQuit=true;try{windowsUpdater.quitAndInstall(true,true);}catch{windowsUpdateFailed();}})().finally(()=>{windowsInstall=undefined;});return;
   }
+  if(updateStopping&&macSparkle){
+   if(macInstallAttempted)return;
+   macInstallAttempted=true;
+   const failed=()=>{allowQuit=false;updateFailed('update_install_unconfirmed');void recoverUpdateExit();};
+   try{const installer=spawn(macSparkle,['--install',updateState.version,updateState.build],{stdio:['ignore','pipe','ignore']});
+    const quitReceipt='install-and-relaunch\n';let receipt='';
+    installer.stdout.setEncoding('utf8');
+    installer.stdout.on('data',chunk=>{receipt=(receipt+chunk).slice(0,quitReceipt.length+1);});
+    installer.stdout.once('end',()=>{
+     // Sparkle has accepted "Install and Relaunch" and completed stage 2.
+     if(receipt!==quitReceipt||!updateStopping||!updateConfirmed())return;
+     allowQuit=true;app.quit();
+    });
+    installer.once('error',()=>{}); // close follows spawn errors as well as normal exits.
+    installer.once('close',failed);
+   }catch{failed();}
+   return;
+  }
   allowQuit=true;
   if(updateStopping){macInstallAttempted=true;try{macUpdater.quitAndInstall();}catch{allowQuit=false;updateFailed('update_install_unconfirmed');}}else app.quit();
  }
 }
 app.on('before-quit',event=>{
  cancelDesktopCapture();
+ if(macSparkle&&macInstallAttempted&&!allowQuit){
+  event.preventDefault();
+  if(!updateStopping)void recoverUpdateExit();
+  return;
+ }
  if(allowQuit||!child){cancelConnection();return;}
  event.preventDefault();
  if(windowsRecovery())return;
@@ -1171,7 +1213,7 @@ app.on('before-quit',event=>{
      const mayLeave=await contents.executeJavaScript("window.dispatchEvent(new Event('beforeunload',{cancelable:true}))");
      if(!mayLeave||window!==currentWindow||contents.isDestroyed()||navigation!==permissionNavigation){updateFailed('update_unsaved');return;}
     }
-    const options={type:'question',title:'荷马',message:stopped?'更新尚未确认，如何继续？':'重启并更新荷马？',detail:stopped?'服务已安全停止。可重试更新，或退出后重新打开荷马；退出也可能应用已暂存更新。':'荷马会正常停止当前回复和后台工作，确认资料可以接管后安装。',buttons:stopped?['取消','重试更新','退出荷马']:['稍后，继续使用','停止工作并更新'],defaultId:0,cancelId:0};
+    const options={type:'question',title:'荷马',message:stopped?'更新尚未确认，如何继续？':'重启并更新荷马？',detail:stopped?(macSparkle?'服务已安全停止。可重试更新，或退出后重新打开荷马。':'服务已安全停止。可重试更新，或退出后重新打开荷马；退出也可能应用已暂存更新。'):(macSparkle?'荷马会先安全停止当前工作，再下载并安装新版。':'荷马会正常停止当前回复和后台工作，确认资料可以接管后安装。'),buttons:stopped?['取消','重试更新','退出荷马']:['稍后，继续使用','停止工作并更新'],defaultId:0,cancelId:0};
     const {response}=await(contents?dialog.showMessageBox(currentWindow,options):dialog.showMessageBox(options));
     if(window!==currentWindow||contents?.isDestroyed()||navigation!==permissionNavigation){updateFailed(undefined);return;}
     if(stopped&&response===2){
@@ -1382,7 +1424,7 @@ function createWindow(){
 }
 function refreshMenu(){
  Menu.setApplicationMenu(Menu.buildFromTemplate([
-  {label:'荷马',submenu:[{role:'about'},...(updateState?[{id:'update',label:(windowsRecovery()||macInstallAttempted&&updateState.error)?'退出后重新打开以核对更新…':updateState.status==='ready'?'重启并更新…':updateState.status==='downloading'?'正在后台下载…':updateState.status==='checking'?'正在检查更新…':'检查更新…',enabled:!['checking','downloading'].includes(updateState.status)&&!quitPending&&!(updateState.status==='ready'&&!updateState.version),click:()=>windowsRecovery()?void recoverUpdateExit():updateState.status==='ready'?requestUpdate():checkUpdate(true)}]:[]), {type:'separator'},{label:'设置…',accelerator:'CmdOrCtrl+,',click:openSettings},{type:'separator'},{label:'关闭窗口',accelerator:'Command+W',click:()=>window.hide()},{role:'hide'},{type:'separator'},{id:'quit',label:'退出荷马',accelerator:'Command+Q',click:()=>windowsRecovery()?void recoverUpdateExit():app.quit()}]},
+  {label:'荷马',submenu:[{role:'about'},...(updateState?[{id:'update',label:(windowsRecovery()||macInstallAttempted&&updateState.error)?'退出后重新打开以核对更新…':updateState.status==='ready'?(updateState.downloadPending?'下载并更新…':'重启并更新…'):updateState.status==='downloading'?'正在后台下载…':updateState.status==='checking'?'正在检查更新…':'检查更新…',enabled:!['checking','downloading'].includes(updateState.status)&&!quitPending&&!(updateState.status==='ready'&&!updateState.version),click:()=>windowsRecovery()?void recoverUpdateExit():updateState.status==='ready'?requestUpdate():checkUpdate(true)}]:[]), {type:'separator'},{label:'设置…',accelerator:'CmdOrCtrl+,',click:openSettings},{type:'separator'},{label:'关闭窗口',accelerator:'Command+W',click:()=>window.hide()},{role:'hide'},{type:'separator'},{id:'quit',label:'退出荷马',accelerator:'Command+Q',click:()=>windowsRecovery()?void recoverUpdateExit():app.quit()}]},
   {label:'编辑',submenu:[{role:'undo'},{role:'redo'},{type:'separator'},{role:'cut'},{role:'copy'},{role:'paste'},{role:'selectAll'}]},
   {label:'显示',submenu:[{role:'zoomIn'},{role:'zoomOut'},{role:'resetZoom'},{label:'显示主窗口',accelerator:'Command+1',click:showWindow},
    ...(['darwin','win32'].includes(process.platform)?[{type:'separator'},{id:'capture-selection',label:'选取窗口或区域…',click:()=>captureDesktop(true)}]:[])]},

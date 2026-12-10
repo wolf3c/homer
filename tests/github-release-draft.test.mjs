@@ -5,6 +5,7 @@ import {mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {createServer} from 'node:http';
 import {join,resolve} from 'node:path';
 import {runReleaseDraft} from '../scripts/github-release-draft.mjs';
+import {sparkleAppcast} from '../scripts/build-macos-update.mjs';
 import yaml from 'js-yaml';
 
 const context={repository:'wolf3c/homer',sha:'a'.repeat(40),version:'1.2.3',tag:'v1.2.3',build:300,runId:'123',attempt:1,target:'desktop-three'};
@@ -13,12 +14,12 @@ const digest=data=>createHash('sha256').update(data).digest('hex');
 function fixture(t){
  const parent=resolve('.codex/scratch');mkdirSync(parent,{recursive:true});
  const root=mkdtempSync(join(parent,'release-draft-test-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
- let release;const files=new Map(),calls=[];let tagSha=context.sha,corruptDownload=false;
+ let release;const files=new Map(),calls=[],priorReleases=[];let tagSha=context.sha,corruptDownload=false;
  const fetch=async(url,options={})=>{
   const u=new URL(url),method=options.method??'GET';calls.push({path:u.pathname,method});
   const json=(value,status=200)=>new Response(JSON.stringify(value),{status,headers:{'content-type':'application/json'}});
   if(u.pathname.endsWith('/git/ref/tags/'+context.tag))return json({object:{type:'commit',sha:tagSha}});
-  if(u.pathname.endsWith('/releases')&&method==='GET')return json(release?[release]:[]);
+  if(u.pathname.endsWith('/releases')&&method==='GET')return json([...(release?[release]:[]),...priorReleases]);
   if(u.pathname.endsWith('/releases')&&method==='POST'){
    const body=JSON.parse(options.body);assert.equal(body.draft,true);assert.equal(body.make_latest,'false');
    release={...body,id:10,assets:[]};return json(release,201);
@@ -35,14 +36,19 @@ function fixture(t){
   if(asset&&method==='GET')return new Response(corruptDownload?Buffer.from('corrupt'):files.get(asset.name));
   throw Error('unexpected_request: '+method+' '+u.pathname);
  };
- function receipt(target){
+ function receipt(target,sparkle=false,minimumMacOS){
   const windows=target==='windows-x64',arch=target.endsWith('arm64')?'arm64':'x64';
   const directory=join(root,target);mkdirSync(directory,{recursive:true});
   const artifacts=[],add=(name,data)=>{const path=join(directory,name);writeFileSync(path,data);artifacts.push({path,bytes:Buffer.byteLength(data),sha256:digest(data)});};
   add(`Homer-${windows?'win32':'darwin'}-${arch}-${context.version}.${windows?'exe':'zip'}`,'synthetic sealed package '+target);
   if(windows){const name=`Homer-win32-x64-${context.version}.exe`,body=readFileSync(join(directory,name)),sha512=createHash('sha512').update(body).digest('base64');add('latest.yml',yaml.dump({version:context.version,files:[{url:name,sha512,size:body.length}],path:name,sha512}));}
   if(!windows)add('RELEASES.json',JSON.stringify({currentRelease:context.version,releases:[{version:context.version,updateTo:{version:context.version,pub_date:'2026-11-05T00:00:00Z',url:'https://example.invalid/old-name.zip'}}]}));
-  const value={version:context.version,build:context.build,gitSha:context.sha,arch,...(windows?{platform:'win32'}:{minimumMacOS:arch==='arm64'?'27.0':'14.0'}),preparation:false,publishable:true,appId:'app.homer.desktop',releaseChannel:'stable',signature:windows?'unsigned Windows; native acceptance unverified':'Developer ID; notarized and stapled',bundle:'/private/runner/app',artifacts};
+  const value={version:context.version,build:context.build,gitSha:context.sha,arch,...(windows?{platform:'win32'}:{minimumMacOS:minimumMacOS??(arch==='arm64'?'27.0':'13.0')}),preparation:false,publishable:true,appId:'app.homer.desktop',releaseChannel:'stable',signature:windows?'unsigned Windows; native acceptance unverified':'Developer ID; notarized and stapled',bundle:'/private/runner/app',artifacts};
+  if(sparkle){
+   value.sparkleUpdate=1;
+   add(`sparkle-${arch}.xml`,sparkleAppcast({...value,bytes:artifacts[0].bytes,
+    url:`https://github.com/${context.repository}/releases/download/${context.tag}/Homer-mac-${arch}.zip`,signature:'A'.repeat(86)+'=='}));
+  }
   const receiptPath=join(directory,'desktop-build-result.json');writeFileSync(receiptPath,JSON.stringify(value));
   return {directory,receiptPath,value};
  }
@@ -52,8 +58,49 @@ function fixture(t){
   Object.assign(asset,{size:body.length,digest:'sha256:'+digest(body)});files.set(name,body);
  }
  function removeAsset(name){files.delete(name);release.assets=release.assets.filter(file=>file.name!==name);}
- return {run,receipt,files,calls,transport:fetch,setAsset,removeAsset,published:()=>{release.draft=false;},wrongTag:()=>{tagSha='b'.repeat(40);},corrupt:()=>{corruptDownload=true;}};
+ return {run,receipt,files,calls,priorReleases,transport:fetch,setAsset,removeAsset,published:()=>{release.draft=false;},wrongTag:()=>{tagSha='b'.repeat(40);},corrupt:()=>{corruptDownload=true;}};
 }
+
+test('Sparkle adds both architecture feeds while preserving the two legacy macOS update feeds',async t=>{
+ const f=fixture(t);
+ for(const target of ['macos-arm64','macos-x64','windows-x64'])await f.run('upload',{target},f.receipt(target,target.startsWith('macos-')));
+ await f.run('finalize');
+ const manifest=JSON.parse(f.files.get('release-manifest.json'));
+ for(const arch of ['arm64','x64']){
+  const feed=f.files.get(`sparkle-${arch}.xml`).toString();
+  assert.ok(feed.includes('/releases/download/v1.2.3/Homer-mac-'+arch+'.zip'));
+  assert.ok(feed.includes('<sparkle:version>300</sparkle:version>'));
+  assert.ok(manifest.updateFeeds.some(file=>file.name===`sparkle-${arch}.xml`));
+  assert.ok(f.files.has(`latest-${arch}-mac.yml`)&&f.files.has(`RELEASES-darwin-${arch}.json`));
+ }
+});
+
+test('release refuses to enable Sparkle on only one macOS architecture',async t=>{
+ const f=fixture(t);
+ for(const target of ['macos-arm64','macos-x64','windows-x64'])await f.run('upload',{target},f.receipt(target,target==='macos-arm64'));
+ await assert.rejects(()=>f.run('finalize'),/release_sparkle_arches_mismatch/);
+ assert.ok(!f.files.has('release-manifest.json'));
+});
+
+test('prior public Sparkle release keeps both appcasts required even if Latest goes back',async t=>{
+ const f=fixture(t);
+ f.priorReleases.push(
+  {tag_name:'v1.0.0',draft:false,assets:[]},
+  {tag_name:'v1.1.0',draft:false,assets:[{name:'sparkle-arm64.xml'},{name:'sparkle-x64.xml'}]},
+ );
+ await assert.rejects(()=>f.run('check'),/release_sparkle_feeds_required/);
+ await assert.rejects(()=>f.run('check',{target:'macos-x64',sparkleUpdates:true}),/release_sparkle_requires_all_desktop_targets/);
+ await f.run('check',{sparkleUpdates:true});
+ for(const target of ['macos-arm64','macos-x64','windows-x64'])await f.run('upload',{target},f.receipt(target));
+ await assert.rejects(()=>f.run('finalize'),/release_sparkle_feeds_required/);
+ assert.ok(!f.files.has('release-manifest.json'));
+});
+
+test('macOS 14 Intel receipt cannot reach the Ventura legacy feeds',async t=>{
+ const f=fixture(t),target='macos-x64';
+ await assert.rejects(()=>f.run('upload',{target},f.receipt(target,false,'14.0')),/release_legacy_macos_floor_changed/);
+ assert.ok(f.calls.every(row=>row.method==='GET'));
+});
 
 test('preflight is read only and rejects a moved tag before building',async t=>{
  const f=fixture(t);await f.run('check');assert.ok(f.calls.every(row=>row.method==='GET'));
@@ -103,6 +150,7 @@ test('three targets upload unchanged packages and native feeds, then verify all 
    version:context.version,pub_date:'2026-11-05T00:00:00Z',url:feed.files[0].url,
   }}]);
   assert.equal(feed.version,context.version);
+  assert.equal(feed.minimumSystemVersion,arch==='x64'?'22.0.0':'27.0.0');
   assert.deepEqual(feed.files,[{url:`https://github.com/wolf3c/homer/releases/download/v1.2.3/Homer-mac-${arch}.zip`,size:zip.length,sha512:createHash('sha512').update(zip).digest('base64')}]);
  }
  const windowsFeed=yaml.load(f.files.get('latest.yml').toString()),windowsBody=f.files.get('Homer-windows-x64.exe');
@@ -253,6 +301,7 @@ test('native HTTP transport streams uploads and follows binary-download redirect
 
 test('workflow defaults to draft upload, retains a build-only option and verifies after all builds',()=>{
  const workflow=readFileSync('packaging/github/homer-build.yml.template','utf8');
+ assert.equal(readFileSync('.github/workflows/homer-build.yml','utf8'),workflow);
  assert.match(workflow,/upload_release_draft:[\s\S]*?type: boolean\n        default: true/);
  assert.match(workflow,/cancel-in-progress: false/);
  const largeArtifact=workflow.split('      - name: Upload desktop package\n')[1].split('\n      - ')[0];

@@ -3,7 +3,7 @@ import {readFileSync,writeFileSync,readdirSync,mkdirSync,cpSync,lstatSync,symlin
 import {resolve,join,dirname,relative} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {execFileSync} from 'node:child_process';
-import {createHash} from 'node:crypto';
+import {createHash,createPublicKey,verify} from 'node:crypto';
 import {prepareDependencies,CODEX_VERSION} from './prepare-desktop-dependencies.mjs';
 import {prepareDesktopSource} from './desktop-source.mjs';
 const root=resolve(dirname(fileURLToPath(import.meta.url)),'..');
@@ -27,6 +27,11 @@ const requestedBuild=option('--build-number');
 if(distribution&&(!/^[1-9][0-9]*$/.test(requestedBuild??'')||!Number.isSafeInteger(Number(requestedBuild))))throw Error('desktop_distribution_build_number_required');
 if(!distribution&&requestedBuild!==undefined)throw Error('desktop_candidate_build_number_not_allowed');
 if(distribution)distribution.build=Number(requestedBuild);
+const sparklePublicKey=option('--sparkle-public-key'),sparkleSigningKey=option('--sparkle-signing-key-file');
+if(sparklePublicKey||sparkleSigningKey){
+ if(windows||!distribution||!/^[A-Za-z0-9+/]{43}=$/.test(sparklePublicKey??'')||!sparkleSigningKey)throw Error('desktop_sparkle_distribution_inputs_required');
+ distribution.sparklePublicKey=sparklePublicKey;
+}
 const sourceSha=option('--source-sha'),scratch=resolve(option('--scratch')??join(root,'.codex/scratch/electron-desktop')),maintenance=option('--maintenance');
 if(!maintenance)throw Error('desktop_explicit_maintenance_required');
 if(!scratch.startsWith(join(root,'.codex/scratch/')))throw Error('desktop_build_scratch_required');
@@ -103,11 +108,17 @@ for(const [source,name]of [[join(dependencies.node,'LICENSE'),'Node-LICENSE'],[j
 cpSync(join(modules,'electron/LICENSE'),join(payload,'licenses/Electron-LICENSE'));
 cpSync(join(stage,'dist/office-preview/NOTICES.txt'),join(payload,'licenses/Office-Preview-NOTICES.txt'));
 cpSync(join(modules,'electron/dist/LICENSES.chromium.html'),join(payload,'licenses/Chromium-LICENSES.html'));
+let macUpdateSdk;
 if(windows){
  cpSync(join(stage,'packaging/windows/image-decoder.mjs'),join(payload,'homer-image-decoder.mjs'));
 }else{
  const {buildMacPower}=await import(pathToFileURL(join(stage,'scripts/build-macos-power.mjs')).href);
  buildMacPower({root:stage,output:payload,arch,minimumMacOS,identity:distribution?.identity??'-',run:(bin,args)=>bin==='/usr/bin/codesign'?execFileSync(bin,args,{stdio:'inherit'}):run(bin,args)});
+ if(sparklePublicKey){
+  const {buildMacUpdate}=await import(pathToFileURL(join(stage,'scripts/build-macos-update.mjs')).href);
+  macUpdateSdk=buildMacUpdate({root:stage,output:payload,scratch,archiveSource:option('--archive-source')?resolve(option('--archive-source')):undefined,arch,minimumMacOS,run});
+  execFileSync('/usr/bin/codesign',['--force','--sign',distribution.identity,'--timestamp=http://timestamp.apple.com/ts01','--options','runtime',join(payload,'HomerUpdate.app')],{stdio:'inherit'});
+ }
  for(const [name,source] of [['homer-image-decoder','ImageDecoder.swift'],['homer-window-capture','WindowCapture.swift']]){
   const executable=join(payload,name);
   run('/usr/bin/xcrun',['swiftc','-O',...(name==='homer-window-capture'?['-parse-as-library']:[]),'-target',`${arch==='arm64'?'arm64':'x86_64'}-apple-macos${minimumMacOS}`,'-module-cache-path',join(scratch,'native-build/module-cache'),join(stage,'packaging/macos',source),'-o',executable]);
@@ -124,7 +135,7 @@ const product=JSON.parse(readFileSync(join(stage,'package.json'))),electron=prod
 const build=distribution?.build??Number(execFileSync(git,['rev-list','--count',sourceSha],{cwd:root,encoding:'utf8'}));
 const {validateHomerOrigins}=await import(pathToFileURL(join(homer,'dist/homer-account.js')).href);
 const account=validateHomerOrigins({websiteOrigin,gatewayOrigin},provenance.preparation);
-const metadata={account,arch,minimumMacOS,powerWake:1,...(windows?{platform:'win32'}:{}),...(distribution?{appId:'app.homer.desktop',releaseChannel:'stable'}:{}),...(provenance.localWorkingTree?{localWorkingTree:true}:{}),format:2,version:product.version,build,gitSha:sourceSha,preparation:provenance.preparation,publishable:provenance.publishable,sourceHash,manifest,uiHash,schema:schemaHash(sourceSnapshot(stage)),toolsHash:MAIN_TOOLS_HASH,node:'22.22.0',codex:CODEX_VERSION,electron};
+const metadata={account,arch,minimumMacOS,powerWake:1,...(sparklePublicKey?{sparkleUpdate:1}:{}),...(windows?{platform:'win32'}:{}),...(distribution?{appId:'app.homer.desktop',releaseChannel:'stable'}:{}),...(provenance.localWorkingTree?{localWorkingTree:true}:{}),format:2,version:product.version,build,gitSha:sourceSha,preparation:provenance.preparation,publishable:provenance.publishable,sourceHash,manifest,uiHash,schema:schemaHash(sourceSnapshot(stage)),toolsHash:MAIN_TOOLS_HASH,node:'22.22.0',codex:CODEX_VERSION,electron};
 cpSync(join(stage,'packaging/electron/main.mjs'),join(shell,'main.mjs'));
 cpSync(join(stage,'packaging/electron/preload.cjs'),join(shell,'preload.cjs'));
 cpSync(join(stage,'packaging/electron/capture-panel-preload.cjs'),join(shell,'capture-panel-preload.cjs'));
@@ -148,6 +159,21 @@ let result;
 try{result=windows?await api.package({dir:shell,outDir:join(scratch,'forge'),platform:'win32',arch}):await api.make({dir:shell,outDir:join(scratch,'forge'),platform:'darwin',arch});}
 finally{utils.unregisterForgeConfigForDirectory(shell);}
 let artifacts=windows?[]:result.flatMap(item=>item.artifacts);const bundle=windows?join(scratch,'forge/Homer-win32-x64'):join(scratch,`forge/Homer-darwin-${arch}/Homer.app`);
+if(macUpdateSdk){
+ const zip=artifacts.find(path=>path.endsWith('.zip'));
+ if(!zip)throw Error('desktop_sparkle_archive_missing');
+ let signature;
+ try{signature=execFileSync(join(macUpdateSdk,'bin/sign_update'),['-p','--ed-key-file',resolve(sparkleSigningKey),zip],{encoding:'utf8',timeout:60000,stdio:['ignore','pipe','ignore']}).trim();}
+ catch{throw Error('desktop_sparkle_signing_failed');}
+ if(!/^[A-Za-z0-9+/]{86}==$/.test(signature))throw Error('desktop_sparkle_signature_invalid');
+ const publicKey=createPublicKey({key:{kty:'OKP',crv:'Ed25519',x:Buffer.from(sparklePublicKey,'base64').toString('base64url')},format:'jwk'});
+ if(!verify(null,readFileSync(zip),publicKey,Buffer.from(signature,'base64')))throw Error('desktop_sparkle_signature_invalid');
+ const feed=join(dirname(zip),`sparkle-${arch}.xml`);
+ const url=`https://github.com/wolf3c/homer/releases/download/${distribution.releaseTag}/Homer-mac-${arch}.zip`;
+ const {sparkleAppcast}=await import(pathToFileURL(join(stage,'scripts/build-macos-update.mjs')).href);
+ writeFileSync(feed,sparkleAppcast({version:metadata.version,build,minimumMacOS,url,bytes:statSync(zip).size,signature}));
+ artifacts.push(feed);
+}
 if(windows){
  const {build}=await import(pathToFileURL(join(modules,'electron-builder/out/index.js')).href);
  const output=join(scratch,'nsis');artifacts=await build({prepackaged:bundle,publish:'never',config:{...windowsInstallerConfig({metadata,distribution}),directories:{output,app:shell}}});

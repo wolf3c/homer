@@ -596,6 +596,8 @@ npm run test:windows-capture
 
 ### 桌面自动更新：源码离线检查
 
+Sparkle 候选恢复专项只需要 macOS、Xcode 命令行工具、项目 Node 和固定的 Sparkle 2.10.1 框架。运行 `HOMER_TEST_SPARKLE_FRAMEWORK=/绝对路径/Sparkle.framework node scripts/test.mjs --desktop-sparkle`。测试编译并调用产品的原生用户驱动，验证 Sparkle 恢复已暂存候选时拒绝错误版本、build 或架构，匹配后才进入标准交互。测试替代界面出口，不打开窗口、不启动 Homer，也不运行安装或重开。
+
 当前 Mac／Windows 更新源及官网下载入口为 GitHub Latest。未签名 Windows 正式包携带显式配置和 latest.yml，后台下载、确认后安全安装；ready 前及安装前流式复核普通文件、大小和 SHA-512，签名模式仍严格验签。复用原 VM／合成归档，不调用真实 PowerShell、安装器、产品构建或日常账号。真实原生升级仍待单独验收。
 
 2026-11-12 未签名 Windows 实施：关键行为用例先红后绿，提交前五文件离线回归 460/460 通过、0 失败、0 跳过；补充的读取期间路径替换用例覆盖两种签名模式及两个校验阶段。未签名构建显式禁用 electron-builder 的 signExecutable，避免环境证书意外启用签名。运行时夹具补齐了当前源码已导入的 readDesktopChatGPTConfig 和 chatgptModelConfig，复用真实模型配置函数，原停止断言保持。准确复验命令：

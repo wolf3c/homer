@@ -68,7 +68,7 @@ function DesktopNotificationSettings(){
 }
 
 type SettingsView='closed'|'settings'|'opening-tour'|'tour'|'returning-to-about';
-export type DesktopUpdateState={status:'idle'|'checking'|'downloading'|'ready'|'error';version?:string;noticeHidden:boolean;error?:string;latest?:true}|null;
+export type DesktopUpdateState={status:'idle'|'checking'|'downloading'|'ready'|'error';version?:string;noticeHidden:boolean;error?:string;latest?:true;downloadPending?:true}|null;
 type AboutUpdateProps={desktopUpdate?:DesktopUpdateState;onDesktopUpdate?:(action:'check'|'restart')=>void};
 
 export function DesktopSettings({ref,onVisibilityChange,onCaptureRecordingChange,startFeedback,desktopUpdate,onDesktopUpdate}:{ref?:Ref<{openAccount:()=>void;openMobile:(id:string)=>void;close:()=>void}>;onVisibilityChange?:(open:boolean)=>void;onCaptureRecordingChange?:(recording:boolean)=>void;startFeedback?:StartFeedback}&AboutUpdateProps={}){
@@ -158,8 +158,8 @@ function DesktopAbout({openLink,startFeedback,closeSettings,tourEntry,onTour,des
  if(checking){label='正在检查更新…';message='正在检查更新';}
  else if(downloading){label='正在后台下载…';message='发现新版本，下载完成后可重启更新。';}
  else if(ready){
-  label='重启并更新';
-  message=stagedVersion?`新版本 ${stagedVersion} 已准备好`:'更新版本信息未确认，请核对安装包。';
+  label=desktopUpdate.downloadPending?'下载并更新':'重启并更新';
+  message=stagedVersion?(desktopUpdate.downloadPending?`发现新版本 ${stagedVersion}`:`新版本 ${stagedVersion} 已准备好`):'更新版本信息未确认，请核对安装包。';
   if(stagedVersion&&error)message=error==='update_busy'?'当前工作尚未结束，请稍后重试。'
    :error==='update_unsaved'?'请先保存未提交的编辑，再重试。':'未能确认重启更新，请重试。';
  }else if(recovery){

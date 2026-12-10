@@ -16,6 +16,7 @@ const suites={
  desktop:['desktop-service-startup.test.mjs','main-tools-resume-compatibility.test.mjs','macos-desktop-runtime.test.mjs','electron-desktop.test.mjs','native-main-tools-resume.test.mjs'],
  'cua-windows':['windows-cua-package.test.mjs'],
  'desktop-codesign':['desktop-update-codesign.test.mjs'],
+ 'desktop-sparkle':['desktop-update-sparkle.test.mjs'],
  'prompt-resume':['native-main-tools-resume.test.mjs','native-main-prompt-resume.test.mjs'],
  'directory-native':['worker-directory-context.engine.test.mjs'],
  'home-native':['user-home.engine.test.mjs'],
@@ -55,7 +56,7 @@ const files=(['browser','power-browser','history-performance'].includes(suite)?s
 if(!files.length)throw Error('test_suite_empty: '+suite);
 if(suite==='core'){
  console.error('[homer-tests] Local media integration: not run / unverified. Run npm run test:local-media with the documented local tools.');
- console.error('[homer-tests] Other explicit suites not run / unverified: '+Object.keys(suites).filter(name=>name!=='local-media').map(name=>name.startsWith('power-')||['browser','history-performance','cua-windows','desktop-codesign','directory-native','home-native'].includes(name)?'node scripts/test.mjs --'+name:'npm run test:'+(name==='desktop'?'desktop:acceptance':name)).join(', '));
+ console.error('[homer-tests] Other explicit suites not run / unverified: '+Object.keys(suites).filter(name=>name!=='local-media').map(name=>name.startsWith('power-')||['browser','history-performance','cua-windows','desktop-codesign','desktop-sparkle','directory-native','home-native'].includes(name)?'node scripts/test.mjs --'+name:'npm run test:'+(name==='desktop'?'desktop:acceptance':name)).join(', '));
 }else console.error('[homer-tests] Explicit '+suite+' suite: skipped or not-run checks remain unverified; exit 0 alone is not acceptance.');
 const preload=['--import',new URL('../tests/fixtures/synthetic-home.mjs',import.meta.url).href,...(suite==='core'?['--import',new URL('../tests/fixtures/core-system-proxy.mjs',import.meta.url).href]:[])];
 const env={...process.env};
