@@ -190,7 +190,7 @@ test('text and file route to one bound employee and separate refusal from an amb
   const second={...account,accountKey:'dt-BBBBBBBBBBBBBBBBBBBBBB',appKey:'dingSecondFixture',appSecret:'second-synthetic-secret',userId:'second',conversationId:'second-cid'};
   writeDingtalkAccounts(runtime,[account,second]);
   const calls:Record<string,unknown>[]=[];
-  let outcome:'ok'|'refused'|'ambiguous'='ok';
+  let outcome:'ok'|'refused'|'ambiguous'|'provider-unknown'='ok';
   const adapter=new DingtalkChannel(runtime,async (url,init)=>{
     const path=new URL(String(url)).pathname;
     if(path==='/v1.0/oauth2/accessToken'){
@@ -208,6 +208,7 @@ test('text and file route to one bound employee and separate refusal from an amb
     calls.push(payload);
     assert.equal(new Headers(init?.headers).get('x-acs-dingtalk-access-token'),payload.robotCode+'-token');
     if(outcome==='ambiguous')throw Error('connection lost');
+    if(outcome==='provider-unknown')return Response.json({code:'unknown.send.result'},{status:400});
     return Response.json(outcome==='refused'?{invalidStaffIdList:payload.userIds}:{processQueryKey:'receipt'});
   },()=>{throw Error('outbox must not open Stream');});
   assert.equal(applyBindings(adapter).length,2);
@@ -226,7 +227,9 @@ test('text and file route to one bound employee and separate refusal from an amb
   assert.equal((await send({kind:'text',text:'refused'})).state,'failed');
   outcome='ambiguous';
   assert.equal((await send({kind:'text',text:'unknown'})).state,'unknown');
-  assert.equal(calls.length,5);
+  outcome='provider-unknown';
+  assert.equal((await send({kind:'text',text:'provider unknown'})).state,'unknown');
+  assert.equal(calls.length,6);
 });
 
 test('authorized group traffic uses its original active-send address and rechecks after getting a token',async t=>{

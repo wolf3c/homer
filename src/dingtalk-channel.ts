@@ -334,7 +334,8 @@ export class DingtalkChannel implements ChannelAdapter{
         if(error.credentialsInvalid)this.health.set(account.accountKey,'reauthorize');
         if(error.status===401||error.code==='InvalidAuthentication')this.tokens.delete(account.accountKey);
       }
-      return {state:!dispatch||error instanceof DingtalkRejected?'failed':'unknown'};
+      const rejected=error instanceof DingtalkRejected&&error.code!=='unknown.send.result';
+      return {state:!dispatch||rejected?'failed':'unknown'};
     }
   }
 }
