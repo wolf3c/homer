@@ -71,27 +71,49 @@ async function flushStateInvalidation(){
   catch{stateInvalidationPending=true;stateInvalidationRetry=setTimeout(()=>{stateInvalidationRetry=undefined;void flushStateInvalidation();},500);stateInvalidationRetry.unref();}
   finally{stateInvalidationSending=false;if(stateInvalidationPending&&!stateInvalidationRetry)invalidateState();}
 }
-let desktop=false,chatReady=false,desktopRetryBlocked=false;
+let desktop=false,chatReady=false,desktopRetryBlocked=false,waitingForDesktopAccount=false;
 let desktopChatStarting:Promise<void>|undefined;
+const desktopAccountRetryDelays=[500,1500,3000] as const;
+let desktopAccountRetries=0;
+let desktopAccountRetry:ReturnType<typeof setTimeout>|undefined;
 async function announceReady(restoring:boolean){
   if(webUploadProtocol)app!.webHistoryPages();
   await send({kind:'ready',thread:app!.store.meta('mainThread'),restoring,stateInvalidationProtocol:1,webHistoryProtocol:3,model:app!.modelConfig.model,effort:effectiveEffort(app!.modelConfig.effort),engine:codexVersion(app!.config.codexBin)});
 }
-async function startDesktopChat(){
-  if(!desktop||!app||stopping||chatReady||desktopRetryBlocked)return;
+async function startDesktopChat(accountConfirmed=false){
+  if(accountConfirmed){
+    // A second account read can finish while the first attempt is publishing its error.
+    await desktopChatStarting;
+    if(!waitingForDesktopAccount)return;
+  }
+  if(!desktop||!app||frozen||stopping||chatReady||desktopRetryBlocked)return;
   if(desktopChatStarting)return desktopChatStarting;
+  clearTimeout(desktopAccountRetry);
+  desktopAccountRetry=undefined;
   desktopChatStarting=(async()=>{
     const config=app!.modelConfig;
     if(config.keyEnv){
       // BYOK is configured independently of native ChatGPT account/read.
       // Presence permits local startup; only a real response proves validity.
       if(!config.baseUrl||!process.env[config.keyEnv]){await send({kind:'chat_unavailable',code:'desktop_account_required'});invalidateState();return;}
-    }else{
+    }else if(!accountConfirmed){
       const account=await app!.manageNativeAccount({action:'account_state'});
       if(stopping)return;
-      if(!account.connected){await send({kind:'chat_unavailable',code:'desktop_account_required'});invalidateState();return;}
+      if(!account.connected){
+        waitingForDesktopAccount=true;
+        const delay=desktopAccountRetryDelays[desktopAccountRetries];
+        // An existing chat can outlast a transient native account read failure.
+        if(account.account==='unknown'&&app!.config.desktopModelSource==='codex'&&app!.store.meta('mainThread')&&delay!==undefined){
+          desktopAccountRetries++;
+          desktopAccountRetry=setTimeout(()=>{void startDesktopChat();},delay);
+          desktopAccountRetry.unref();
+          return;
+        }
+        await send({kind:'chat_unavailable',code:'desktop_account_required'});invalidateState();return;
+      }
     }
     if(stopping)return;
+    waitingForDesktopAccount=false;
     const restoring=!!app!.store.meta('mainThread');
     starting=app!.start({keepManagementOnFailure:true});
     try{
@@ -104,7 +126,9 @@ async function startDesktopChat(){
       if(blocked)desktopRetryBlocked=true;
       await send({kind:'chat_unavailable',code});
     }finally{starting=undefined;invalidateState();}
-  })().finally(()=>{desktopChatStarting=undefined;});
+  })().catch(async()=>{
+    if(!stopping)try{await send({kind:'chat_unavailable',code:'desktop_chat_unavailable'});}catch{}
+  }).finally(()=>{desktopChatStarting=undefined;});
   return desktopChatStarting;
 }
 let webUploadProtocol=false;
@@ -130,6 +154,7 @@ async function output(message: Message) {
 async function stop(stopWork=false, signal?: 'SIGINT' | 'SIGTERM') {
   if (stopping) return;
   stopping = true;
+  clearTimeout(desktopAccountRetry);
   for(const call of browserRequests.values()){clearTimeout(call.timer);call.reject(Error(call.lostReceipt));}browserRequests.clear();
   clearInterval(powerTimer);powerTimer=undefined;
   for(const finish of powerAcks.values())finish();
@@ -168,7 +193,7 @@ process.on("message", (raw: unknown) => {
 });
 const pairedWebCalls=new Map<string,AbortController>();
 async function receive(raw: unknown) {
-  const m = raw as { desktop?:boolean; desktopHistory?:true; stopWork?:boolean; kind: string; pairedDeviceId?:string; config: Config; buildHash?:string; terminalDeltas?:boolean;webUploadProtocol?:number;diagnosticSession?:string;thread?: string; id: string; text: string; method: string; input: any };
+  const m = raw as { desktop?:boolean; desktopHistory?:true; stopWork?:boolean; withoutThread?:boolean; kind: string; pairedDeviceId?:string; config: Config; buildHash?:string; terminalDeltas?:boolean;webUploadProtocol?:number;diagnosticSession?:string;thread?: string; id: string; text: string; method: string; input: any };
   if(m.kind==='web_cancel'){
     pairedWebCalls.get(m.id)?.abort(Error('mobile_device_denied'));
   } else if (m.kind === "written") {
@@ -260,7 +285,7 @@ async function receive(raw: unknown) {
       frozen=false;
       await send({kind:'management_ready',stateInvalidationProtocol:1,webHistoryProtocol:3});
       if(desktopRetryBlocked){await send({kind:'chat_unavailable',code:'main_tools_migration_required'});return;}
-      void startDesktopChat().catch(async()=>{try{await send({kind:'chat_unavailable',code:'desktop_chat_unavailable'});}catch{}});
+      void startDesktopChat();
       return;
     }
     const restoring = !!app.store.meta("mainThread");
@@ -315,6 +340,7 @@ async function receive(raw: unknown) {
       if(!['state','connect','cancel'].includes(m.method))throw Error('desktop_account_forbidden');
       const state=await app.manageNativeAccount({action:'account_state'});
       const value=m.method==='connect'?await app.manageNativeAccount({action:'account_login',approve:true}):m.method==='cancel'&&state.loginId?await app.manageNativeAccount({action:'account_cancel',approve:true,loginId:state.loginId}):state;
+      if(value.connected&&app.config.desktopModelSource==='codex')void startDesktopChat(true);
       await send({kind:'web_result',id:m.id,value});
     }catch(error){await send({kind:'web_result',id:m.id,error:engineError(error)});}
   } else if (m.kind === "web") {
@@ -427,14 +453,16 @@ async function receive(raw: unknown) {
     await send({kind: "upgrade_probe", id: m.id, safe});
   } else if (m.kind === "prepare") {
     if (!app || frozen) return;
-    frozen = true;
     const stopWork=desktop&&m.stopWork===true;
-    if (!stopWork && !app.upgradeStatus().safe) {
-      frozen = false;
+    const withoutThread=m.withoutThread===true;
+    const thread=app.store.meta("mainThread");
+    if ((!stopWork && !app.upgradeStatus().safe)||
+        (withoutThread&&(!stopWork||thread!==undefined||chatReady||desktopChatStarting||starting))) {
       await send({ kind: "busy" });
       return;
     }
-    const handoff=send({ kind: "handoff", thread: app.store.meta("mainThread") });
+    frozen = true;
+    const handoff=send({ kind: "handoff", thread:withoutThread?null:thread });
     // Begin closing before awaiting IPC so the host also stops taking new work.
     if(stopWork)await Promise.all([handoff,stop(true)]);
     else {await handoff;await stop();}

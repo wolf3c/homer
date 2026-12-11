@@ -255,6 +255,14 @@
 
 2026-12-07 [模型与来源切换后的队列续接](account-and-model-connection.md#模型与来源切换后的队列续接)已接入源码。同一实例和主会话恢复就绪后自动领取有效待处理消息，定时计划照常投递。隔离回归及独立代码复审通过，实际双向切换和安装版待验。
 
+2026-12-07 [ChatGPT 冷启动恢复](account-and-model-connection.md#chatgpt-登录确认后恢复主会话)已在 Mac ARM 隔离候选验证。暂时读不到账号状态后能够自动恢复原会话和历史。
+
+2026-12-07 [来源切换的旧命令回执核对](account-and-model-connection.md#切换来源时核对旧命令回执)已在 Mac ARM 隔离候选验证。ChatGPT 与荷马会员双向切换后，首次启动均恢复原主会话和历史。待真实账号验收。
+
+2026-12-06 [正常停服后的来源切换](account-and-model-connection.md#正常停服后的来源切换)已修正。macOS 隔离包用合成账号验证保存 ChatGPT 来源、重启和主对话显示。修复待发布。
+
+2026-12-06 [ChatGPT 登录确认后恢复主会话](account-and-model-connection.md#chatgpt-登录确认后恢复主会话)已接入源码。macOS ARM 隔离 Electron 验证首次查询失败、随后确认登录时，原会话和输入框在同一进程恢复。修复待发布。
+
 桌面普通重启已在 `41a24f7` 的隔离 macOS App 中用真实 ChatGPT 验证原线程、原回执和不重放边界。旧首启轮退役合入 `4aa2612` 后，隔离 macOS 包 `a9ddfb0` 用真实 ChatGPT 验证首启零模型轮、只取消从未领取的旧输入、未知轮次不重放，以及普通排队消息沿原线程执行一次。见[重启验证](main-worker-chat-architecture.md#重启后原任务怎样继续)与[精简方案基线](homer-simplification-plan.md#1-从现状继续精简)。
 
 2026-12-04 [Composer Skill 选择](main-worker-chat-architecture.md#composer-skill-选择)进入隔离源码候选。真实 Composer 组件使用本地合成数据完成宽窄屏检查，固定 Codex 回环验证原路径输入及已有能力刷新回包。已接入工作区外多根发现、macOS 分根 Spotlight 查询及 Windows Search，合成目录和伪索引覆盖范围与回退。启用 Spotlight 后的实机命中、Windows 实机索引、真实模型、配对真机和安装版待验。

@@ -138,6 +138,7 @@ async function fixture(args=['Homer','--test-profile','/synthetic/profile'],open
   Math:Object.assign(Object.create(Math),{random:()=>0.5}),
   setTimeout:(callback,ms)=>{timer=callback;timers.set(++timerId,{at:clock+ms,callback});return timerId;},clearTimeout:id=>timers.delete(id)});
  context.process.argv=args;context.process.platform=platform;
+ context.process.getSystemVersion=()=>native.systemVersion??'27.0.0';
  const path=resolve('packaging/electron/main.mjs');
  // Lifecycle controls exist only in this VM copy, never in the product entry.
  async function synthetic(name){const exports=modules[name]??createRequire(import.meta.url)(name);const m=new vm.SyntheticModule(Object.keys(exports),function(){for(const [key,value]of Object.entries(exports))this.setExport(key,value);},{context});await m.link(()=>{});await m.evaluate();return m;}
@@ -1552,6 +1553,23 @@ async function windowsPanel(native={},useMenu=false){
  assert.equal(panel.hidden,false);
  return {f,event,panel,fromPanel,ready};
 }
+test('Ventura uses the existing source picker and requires screen recording access',async()=>{
+ for(const status of ['denied','granted']){
+  const f=await permissionFixture({systemVersion:'13.7.8',captureSources:winGetSources,screen:()=>status,
+   capture:()=>assert.fail('Ventura cannot use the macOS 14 capture helper')});
+  await f.handlers.get(captureReady)(permissionEvent(f),captureScope,true);
+  f.handlers.get(captureShortcut)();await f.tick();
+  if(status==='denied'){assert.equal(f.windows.length,1);continue;}
+  assert.equal(f.windows.length,2);
+  const panel=f.windows[1],fromPanel=panelEvent(panel);
+  assert.deepEqual(plain(await winBridge(f,'read')(fromPanel)),{windows:[{id:winTargetA.id,name:winTargetA.name},{id:winTargetB.id,name:winTargetB.name}]});
+  await winBridge(f,'choose-source')(fromPanel,winTargetA.id);
+  assert.deepEqual(plain(requestCapture(f,panel)),{video:winTargetA});
+  assert.equal(requestCapture(f,panel),null);
+  const result=await winBridge(f,'accept-image')(fromPanel,winPng(),null);
+  assert.equal(Buffer.from(result.png).toString('base64'),capturePng);
+ }
+});
 test('Windows window capture grants one trusted source and uses the existing direct-send handoff',async()=>{
  const {f,event,panel,fromPanel}=await windowsPanel();
  const choose=winBridge(f,'choose-source'),accept=winBridge(f,'accept-image');
@@ -1821,13 +1839,14 @@ test('a shortcut conflict is reported to the draft, and cancel or malformed outp
 });
 test('capture panel preload forwards annotations alone on macOS and Windows and stays absent in subframes',async()=>{
  const source=readFileSync('packaging/electron/capture-panel-preload.cjs','utf8');
- for(const platform of ['darwin','win32'])for(const isMainFrame of [true,false]){
+ for(const [platform,argv] of [['darwin',[]],['darwin',['--homer-capture-sources']],['win32',[]]])for(const isMainFrame of [true,false]){
   const exposed={},calls=[];
-  vm.runInNewContext(source,{process:{platform,isMainFrame},require:()=>({
+  vm.runInNewContext(source,{process:{platform,isMainFrame,argv},require:()=>({
    contextBridge:{exposeInMainWorld:(name,api)=>exposed[name]=api},
    ipcRenderer:{invoke:async(...args)=>calls.push(args)},
   })});
   if(!isMainFrame){assert.equal(exposed.homerCapturePanel,undefined);continue;}
+  assert.equal(typeof exposed.homerCapturePanel.chooseSource==='function',platform==='win32'||argv.length>0);
   const notes=[{id:'note',region:{x:0,y:0,width:1,height:1},comment:'Synthetic note'}];
   await exposed.homerCapturePanel.finish(notes);
   assert.deepEqual(calls,[['homer:capture-panel:finish',notes]]);

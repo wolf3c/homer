@@ -28,7 +28,7 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
   const stateTraceIds=new WeakMap();
   const cachedHistoryStates=new Map();
   let web, webHistoryProtocol=0, finishing = false, desktopStoppedConfirmed=false,desktopChatError,desktopHostStarted=false,desktopStartupError;
-  let review, approvedSourceHash, acceptedSnapshot, pendingUi, drainingReads=false, updateStopId, updateStopWork=false, updateStopped=false;
+  let review, approvedSourceHash, acceptedSnapshot, pendingUi, drainingReads=false, updateStopId, updateStopWork=false, updateStopWithoutThread=false, updateStopped=false;
   let recoveryCode;
   let journal, unlockGateway, uiCurrent, observedHash, rejectedUiHash;
   const uiBuilds = new Map(), ingressSending = new Set(), ingressWaiters = new Map(), ownedBuilds = new Set();
@@ -70,7 +70,10 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
     return {filename,mime,bytes:Buffer.from(data,'base64'),sourceLine,sha256,attachment,hasOriginal};
   };
   const prepareWhenDrained=()=>{
-    if(drainingReads&&phase==='preparing'&&!webRequests.size){drainingReads=false;send(updateStopWork?{kind:'prepare',stopWork:true}:{kind:'prepare'});}
+    if(drainingReads&&phase==='preparing'&&!webRequests.size){
+      drainingReads=false;
+      send({kind:'prepare',...(updateStopWork?{stopWork:true}:{}),...(updateStopWithoutThread?{withoutThread:true}:{})});
+    }
   };
   const invokeWeb = async (method, request = {}, pinnedChild, refresh, paired, desktopHistory=false) => {
     const signal=paired?.signal;
@@ -138,12 +141,13 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
   });
   // UI adoption keeps the same executor and transport. Read-only refreshes
   // cannot starve it; mutations must settle before adopting trusted assets.
-  const canStopForUpdate=()=>!stopped&&phase==='running'&&!!journal&&!inFlight.size&&!hasWebMutation()&&!queue.length&&!journal.pending().length;
-  const updateBusy=()=>{updateStopId=undefined;updateStopWork=false;upgradeProbe=false;desktop?.onEvent?.({kind:'update-busy'});};
+  const canStopForUpdate=(withoutThread=false)=>!stopped&&(phase==='running'||withoutThread)&&!!journal&&!inFlight.size&&!hasWebMutation()&&!queue.length&&!journal.pending().length;
+  const updateBusy=()=>{updateStopId=undefined;updateStopWork=false;updateStopWithoutThread=false;upgradeProbe=false;desktop?.onEvent?.({kind:'update-busy'});};
   desktop?.bindUpdateStop?.((stopWork=false)=>{
     if(updateStopId)return;
-    if(!canStopForUpdate()||upgradeProbe||!child?.connected){updateBusy();return;}
-    updateStopId=randomUUID();updateStopWork=stopWork===true;
+    const withoutThread=stopWork===true&&phase==='management'&&desktopChatError==='desktop_account_required'&&expectedThread===undefined;
+    if(!canStopForUpdate(withoutThread)||upgradeProbe||!child?.connected){updateBusy();return;}
+    updateStopId=randomUUID();updateStopWork=stopWork===true;updateStopWithoutThread=withoutThread;
     if(updateStopWork){phase='preparing';publish();drainingReads=true;prepareWhenDrained();return;}
     upgradeProbe=true;
     if(!send({kind:'probe',id:updateStopId}))updateBusy();
@@ -330,7 +334,8 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
         hostCleanupConfirmed, hostStopSignal, fatalCode,
       });
       clearTimeout(readyTimer); child = undefined;
-      desktop?.onEvent?.({kind:'native-account-disconnected'});
+      // The desktop shell handles a confirmed ordinary stop after the runtime exits.
+      if(!(stopped&&desktopStoppedConfirmed&&code===0&&!exitSignal))desktop?.onEvent?.({kind:'native-account-disconnected'});
       void exited(code, exitSignal);
     });
     own.send({ kind: "init", desktop:!!desktop, config: build.config, buildHash:build.hash,terminalDeltas:json,webUploadProtocol:webPort===undefined?0:1, diagnosticSession:refreshTimings?.session,thread: expectedThread });
@@ -413,8 +418,9 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
           phase = "preparing";publish();drainingReads=true;prepareWhenDrained();
         }
       } else if (m.kind === "busy") {
+        phase=updateStopWithoutThread?'management':'running';
         if(updateStopId)updateBusy();
-        phase = "running";publish();
+        publish();
         flush();
       } else if (m.kind === "handoff") handoffThread = m.thread;
     }
@@ -424,7 +430,10 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
       ingressSending.clear(); upgradeProbe = false;
       if (stopped || phase === "stopping") return finish();
       if(updateStopId){
-        if(phase==='preparing'&&typeof handoffThread==='string'&&!!handoffThread&&handoffThread===expectedThread&&desktopStoppedConfirmed&&code===0&&!exitSignal&&!inFlight.size&&!existsSync(join(current.config.runtime,'cli.lock'))){
+        const threadConfirmed=updateStopWithoutThread
+          ? expectedThread===undefined&&handoffThread===null
+          : typeof handoffThread==='string'&&!!handoffThread&&handoffThread===expectedThread;
+        if(phase==='preparing'&&threadConfirmed&&desktopStoppedConfirmed&&code===0&&!exitSignal&&!inFlight.size&&!existsSync(join(current.config.runtime,'cli.lock'))){
           updateStopped=true;stopped=true;return finish();
         }
         return recoveryRequired('dev_child_exit_unconfirmed');

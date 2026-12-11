@@ -89,7 +89,8 @@ import { ConversationHistory, conversationInput, type ConversationInput, type Co
 import { MediaStore,type AttachmentRef } from './media-store.js';
 import { MEDIA_TOOLS,WORKER_FILE_TOOLS } from './media-tools.js';
 import {progressLabel,type MainProgress} from './main-progress.js';
-import {MainProcessHistory,indexWorkingMainProcesses,unconfirmedNativeEffectsSql,type ProcessNode} from './main-process.js';
+import {MainProcessHistory,indexWorkingMainProcesses,unconfirmedNativeEffectsSql,unresolvedMainForkEffects,type ProcessNode} from './main-process.js';
+import {nativeCommandsEnded} from './native-command-receipts.js';
 import {NativeThreadBindings,readWorkerTerminals} from './native-thread-bindings.js';
 import {webUpload} from './web-upload.js';
 import {MediaWorkQueue} from './media-work.js';
@@ -1360,7 +1361,7 @@ export class Homer {
         initialThreadName,
         nativeThreads:this.nativeThreads,
         isCurrent:()=>!this.closing&&!this.closed&&this.main===engine&&startupRevision===this.nativeRevision&&!!lease&&this.store.meta('lease:main')===lease,
-        canFork:()=>!!savedThread&&(threadMigration?this.nativeMigrationAllowed(savedThread):this.nativeForkAllowed(savedThread)),
+        canFork:()=>!!savedThread&&(threadMigration?this.nativeMigrationAllowed(savedThread):this.nativeForkAllowed(savedThread,undefined,true)),
         interactionMcp: this.mcpOptions(this.interactionMcp!),
       },
       (c) => {if(this.main!==engine)throw Error('tool_scope_denied');return this.mainActivity(c.tool,()=>this.mainTool(c),c.arguments);},
@@ -1469,7 +1470,7 @@ export class Homer {
     engine.on("spawn", () => {if(this.main===engine){startupRevision=this.nativeRevision;lease=this.lease("main", engine);}});
     return engine;
   }
-  private nativeForkAllowed(threadId:string,currentRun?:string){
+  private nativeForkAllowed(threadId:string,currentRun?:string,mainSourceSwitch=false){
     if(this.nativeThreads.hasUnconfirmedWorkerEffects(threadId))return false;
     if(this.store.db.prepare("SELECT 1 FROM runs WHERE threadId=? AND id<>? AND startedAt IS NOT NULL AND coalesce(json_extract(checkpointJson,'$.workerExitConfirmed'),0)<>1 LIMIT 1").get(threadId,currentRun??''))return false;
     if(this.store.db.prepare(`SELECT 1 FROM agent_messages m JOIN runs r ON r.id=m.senderRunId WHERE m.kind='worker_reply'
@@ -1477,6 +1478,16 @@ export class Homer {
     if(this.store.db.prepare(`SELECT 1 FROM worker_interactions i LEFT JOIN runs r ON r.id=i.runId
       WHERE (i.threadId=? OR r.threadId=?) AND i.source='native' AND
       (i.state IN ('pending_main','pending_user') OR i.state IN ('approved','answered') AND i.deliveredAt IS NULL) LIMIT 1`).get(threadId,threadId))return false;
+    if(mainSourceSwitch){
+      const commands:{nativeId:string;turnId:string;itemId:string}[]=[];
+      for(const {turnId,itemId} of unresolvedMainForkEffects(this.store.db,threadId)){
+        if(!turnId||!itemId)return false;
+        const owner=this.nativeThreads.turn(threadId,turnId);
+        if(!owner)return false;
+        commands.push({nativeId:owner.nativeId,turnId,itemId});
+      }
+      return !commands.length||nativeCommandsEnded(this.config.codexHome,commands);
+    }
     return !this.store.db.prepare(`SELECT 1 FROM meta p WHERE p.key GLOB 'publicMainNode:v1:*'
       AND json_extract(p.value,'$.threadId')=? AND ${unconfirmedNativeEffectsSql('p')} LIMIT 1`).get(threadId);
   }
