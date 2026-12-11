@@ -366,7 +366,7 @@ export function CanvasPanel({tabs,activeId,scheduleContent,favoriteContent,taskC
               if(imageControl.current?.canLeave()===false)return;
               focusSelectedTab.current=tab.id===selected||event.currentTarget===document.activeElement;
               if(tab.id===selected&&next&&tab.returnTo===next.id&&tab.returnMessageId&&'kind'in tab&&tab.kind==='task')
-                returnFocus.current={tab:next.id,selector:'[data-conversation-message='+CSS.escape(tab.returnMessageId)+'] [data-task-reference='+CSS.escape(tab.task.id)+'] button'};
+                returnFocus.current={tab:next.id,selector:'[data-conversation-message='+CSS.escape(tab.returnMessageId)+'] :is([data-task-reference='+CSS.escape(tab.task.id)+'] button, [data-message-task='+CSS.escape(tab.task.id)+'])'};
               onCloseArtifact?.(tab.id);
             }}><XIcon size={14} aria-hidden/></button>
           </div>;

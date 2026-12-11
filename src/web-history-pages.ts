@@ -7,6 +7,7 @@ import {projectConversation,isLinkTransferCandidate,remainingMessageLinks,type D
 import type {FavoriteCursor,FavoritePageQuery} from './web-contract.js';
 import type {ChannelPlugin} from './channel-plugin.js';
 import {previewQuoteText} from './message-quote.js';
+import {publicActivityName} from './activity-facts.js';
 export type HistoryPageRequest={limit?:number;before?:string;after?:string;around?:string;taskId?:string;range?:string;favoriteOrigin?:true;messageLink?:true};
 type Identity={id:string;threadId:string;messageId:string;replyId:string|null;requestId:string|null;sourceKind:string;position:number|null};
 // A user row can be projected immediately before its first process. Retained
@@ -78,6 +79,7 @@ export class WebHistoryPages{
   const start=performance.now(),db=this.db;
   let lastSource='',lastText='';
   db.function('web_ordinary_text_append',()=>this.processes.ordinaryTextAppendPhase());
+  db.function('web_has_public_activity_name',{deterministic:true},title=>publicActivityName(title)?1:0);
   db.function('web_search_text',{deterministic:true},(source,ignoreEmphasis)=>{
    if(typeof source!=='string')return source;
    if(!/[\r\n\\&<`\[\]$|]/.test(source)){
@@ -109,8 +111,8 @@ export class WebHistoryPages{
     CREATE TEMP TABLE IF NOT EXISTS web_dirty_tasks(taskId TEXT PRIMARY KEY);
     CREATE TEMP TABLE IF NOT EXISTS web_active_inputs(messageId TEXT PRIMARY KEY,seq INTEGER);
     CREATE INDEX IF NOT EXISTS temp.web_active_order ON web_active_inputs(seq);
-    CREATE TEMP TABLE IF NOT EXISTS web_read_revision(id INTEGER PRIMARY KEY,revision INTEGER,taskOverviewRevision INTEGER,favoriteVisibilityRevision INTEGER,taskCommonRevision INTEGER);
-    INSERT OR IGNORE INTO web_read_revision VALUES(1,0,0,0,0);
+    CREATE TEMP TABLE IF NOT EXISTS web_read_revision(id INTEGER PRIMARY KEY,revision INTEGER,taskOverviewRevision INTEGER,favoriteVisibilityRevision INTEGER,taskCommonRevision INTEGER,taskTitleRevision INTEGER);
+    INSERT OR IGNORE INTO web_read_revision VALUES(1,0,0,0,0,0);
     CREATE TEMP TABLE IF NOT EXISTS web_task_revision(taskId TEXT PRIMARY KEY,revision INTEGER);`);
   for(const table of [...Object.keys(overviewFields) as (keyof typeof overviewFields)[],'meta' as const]){
    if(!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table))continue;
@@ -190,12 +192,23 @@ export class WebHistoryPages{
     UPDATE web_read_revision SET revision=revision+1,taskCommonRevision=${event==='UPDATE'?`CASE WHEN ${hiddenPlainReply} THEN taskCommonRevision ELSE revision+1 END`:'revision+1'}${event==='DELETE'?',favoriteVisibilityRevision=favoriteVisibilityRevision+1':event==='UPDATE'?',favoriteVisibilityRevision=favoriteVisibilityRevision+(old.revokedAt IS NOT new.revokedAt)':''};END;`);
    for(const table of ['tasks','runs']){
     const ids=oldAndNew(event,table==='tasks'?'id':'taskId');
+    const historyIds=table==='tasks'&&event==='UPDATE'
+     ?`SELECT taskId FROM (${ids}) WHERE NOT (old.title IS NOT new.title AND
+       old.id IS new.id AND old.headVersion IS new.headVersion AND old.notes IS new.notes AND
+       old.state IS new.state AND old.historyState IS new.historyState AND old.createdAt IS new.createdAt AND
+       web_has_public_activity_name(old.title)=web_has_public_activity_name(new.title))`
+     :ids;
     execute(`CREATE TEMP TRIGGER IF NOT EXISTS web_dirty_${table}_${event.toLowerCase()} AFTER ${event} ON main.${table} BEGIN
      INSERT OR IGNORE INTO web_dirty_tasks SELECT taskId FROM (${ids}) WHERE taskId IS NOT NULL;
-     ${table==='tasks'?advanceTasks(ids):common}END;`);
+     ${table==='tasks'?advanceTasks(historyIds):common}END;`);
    }
+   const messageRefs=event==='UPDATE'?['old','new']:[ref];
+   const membershipIds=[oldAndNew(event,'taskId'),...messageRefs.map(row=>
+    `SELECT r.taskId FROM conversation_message_tasks r JOIN conversation_messages m ON m.id=r.messageId
+     WHERE r.messageId=${row}.messageId AND m.role='assistant' AND m.revokedAt IS NULL AND m.status!='cancelled'
+      AND m.threadId=(SELECT value FROM meta WHERE key='mainThread')`)].join(' UNION ');
    execute(`CREATE TEMP TRIGGER IF NOT EXISTS web_revision_task_membership_${event.toLowerCase()} AFTER ${event} ON main.conversation_message_tasks
-    BEGIN ${advanceTasks(oldAndNew(event,'taskId'))} END;`);
+    BEGIN ${advanceTasks(membershipIds)} END;`);
   }
   for(const table of ['conversation_inputs','task_versions','worker_interactions','conversation_attachments','media_assets','media_derivatives','operations']){
    if(!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table))continue;
@@ -210,12 +223,12 @@ export class WebHistoryPages{
   }
   // Match the whitespace trimmed by taskName when it falls back to the current goal.
   const titleWhitespace="char(9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288,65279)";
-  execute(`CREATE TEMP TRIGGER IF NOT EXISTS web_favorite_task_title AFTER UPDATE OF title,headVersion ON main.tasks
+  execute(`CREATE TEMP TRIGGER IF NOT EXISTS web_task_title AFTER UPDATE OF title,headVersion ON main.tasks
    WHEN (old.title IS NOT new.title OR nullif(trim(new.title,${titleWhitespace}),'') IS NULL AND old.headVersion IS NOT new.headVersion)
-   AND EXISTS(SELECT 1 FROM conversation_message_tasks r
+   BEGIN UPDATE web_read_revision SET taskTitleRevision=taskTitleRevision+1,
+    favoriteVisibilityRevision=favoriteVisibilityRevision+EXISTS(SELECT 1 FROM conversation_message_tasks r
      JOIN conversation_favorites f ON f.messageId=r.messageId JOIN conversation_messages m ON m.id=f.messageId
-     WHERE r.taskId=new.id AND m.role='assistant' AND m.revokedAt IS NULL)
-   BEGIN UPDATE web_read_revision SET favoriteVisibilityRevision=favoriteVisibilityRevision+1; END;`);
+     WHERE r.taskId=new.id AND m.role='assistant' AND m.revokedAt IS NULL); END;`);
   for(const event of ['INSERT','UPDATE','DELETE']){
    const keys=oldAndNew(event,'key');
    execute(`CREATE TEMP TRIGGER IF NOT EXISTS web_revision_visibility_${event.toLowerCase()} AFTER ${event} ON main.meta
@@ -273,6 +286,7 @@ export class WebHistoryPages{
   return {common,byTask:Object.fromEntries(entries.map(row=>[String(row.taskId),Number(row.revision)])) as Record<string,number>};
  }
  get favoriteVisibilityRevision(){return Number(this.db.prepare('SELECT favoriteVisibilityRevision FROM web_read_revision WHERE id=1').get()!.favoriteVisibilityRevision);}
+ get taskTitleRevision(){return Number(this.db.prepare('SELECT taskTitleRevision FROM web_read_revision WHERE id=1').get()!.taskTitleRevision);}
  get taskOverviewRevision(){return Number(this.db.prepare('SELECT taskOverviewRevision FROM web_read_revision WHERE id=1').get()!.taskOverviewRevision);}
  searchWindow(threadId:string,upper?:number){
   const row=this.db.prepare(`SELECT min(position) first,count(*) count FROM (
@@ -535,4 +549,4 @@ export class WebHistoryPages{
   const node=this.processes.exact(id);if(!node||node.threadId!==threadId)throw Error('history_process_not_found');return node;
  }
 }
-export type HistoryPage=ReturnType<WebHistoryPages['read']>&{taskRevision?:number;scope?:{taskId:string;range:string;tail:string};artifacts?:import('./web-contract.js').WebArtifact[];inactiveInteractions?:import('./web-contract.js').InactiveInteraction[];inactiveMore?:boolean};
+export type HistoryPage=ReturnType<WebHistoryPages['read']>&{taskRevision?:number;taskTitleRevision?:number;scope?:{taskId:string;range:string;tail:string};artifacts?:import('./web-contract.js').WebArtifact[];inactiveInteractions?:import('./web-contract.js').InactiveInteraction[];inactiveMore?:boolean};

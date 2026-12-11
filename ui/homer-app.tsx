@@ -415,8 +415,7 @@ function CompletedInteractionCard({item}:{item:NonNullable<WebState['messages'][
   choice={Object.fromEntries(item.answers.map((_,index)=>[String(index),['answer']]))}/>;
 }
 function TaskReferenceSource({reference}:{reference:TaskReference}){
- const openPreviewTask=useContext(TaskPreviewNavigationContext);
- const openTask=useContext(TaskReceiptNavigationContext)??openPreviewTask;
+ const openTask=useContext(TaskPreviewNavigationContext);
  return <ReferenceCard data-task-reference={reference.taskId} summary={{icon:<ListTodoIcon size={15} aria-hidden/>,title:reference.title,subtitle:'事项引用',
   open:openTask?{'aria-label':'查看引用事项：'+reference.title,onClick:event=>openTask(reference.taskId,event.currentTarget)}:undefined}}/>;
 }
@@ -476,7 +475,6 @@ function UserMessage() {
 }
 const ScheduleNavigationContext=createContext<((id:string,trigger:HTMLElement)=>void)|undefined>(undefined);
 const TaskPreviewNavigationContext=createContext<((id:string,trigger:HTMLElement)=>void)|undefined>(undefined);
-const TaskReceiptNavigationContext=createContext<((id:string,trigger:HTMLElement)=>void)|undefined>(undefined);
 const ProcessMessagesContext=createContext<ReadonlyMap<string,WebState['messages'][number]>>(new Map());
 function singleReplyTask(message:WebState['messages'][number],hasBody:boolean){
   if(message.role!=='assistant'||!hasBody||message.source||
@@ -519,7 +517,6 @@ function AssistantMessage() {
   const parts=useProcessParts();
   const openSchedule=useContext(ScheduleNavigationContext);
   const openTask=useContext(TaskPreviewNavigationContext);
-  const openReceiptTask=useContext(TaskReceiptNavigationContext)??openTask;
   // A synthetic runtime reply has no projected message.
   if(!original||!isVisibleConversationMessage(original))return null;
   const process=original?.process;
@@ -534,7 +531,7 @@ function AssistantMessage() {
   const completed=!!process&&confirmedTerminal(process)&&process.status==='completed';
   const titles=original.associatedTasks;
   const taskTitle=openTask&&!!titles?.length&&(hasBubble||internal&&process.turnIds.length>0&&!completed)&&<div className="message-task-title">
-    {titles.map(({taskId,title})=><button key={taskId} type="button" className="message-task-open" title={title}
+    {titles.map(({taskId,title})=><button key={taskId} type="button" className="message-task-open" data-message-task={taskId} title={title}
       onClick={event=>openTask(taskId,event.currentTarget)}><ListTodoIcon size={15} aria-hidden/><span>{title}</span></button>)}
   </div>;
   const receipts=[
@@ -543,7 +540,7 @@ function AssistantMessage() {
   ];
   const receiptRows=receipts.length>0&&<div className="message-created-tasks">
     {receipts.map(({key,kind,status,title,targetId})=>{
-      const open=kind==='schedule'?openSchedule:openReceiptTask;
+      const open=kind==='schedule'?openSchedule:openTask;
       const Icon=kind==='schedule'?Clock3:ListTodoIcon;
       const contents=<><CornerDownRight size={14} strokeWidth={1.75} aria-hidden/>
         <span className="message-created-task-label">{status}</span>
@@ -3477,14 +3474,15 @@ function HomerApp() {
   }
   async function openTaskConversation(taskId:string,trigger:HTMLElement,summary?:OverviewTask){
     if(!state.history)return;
-    const current=claimPreviewOpen();if(!current)return;
+    const current=claimPreviewOpen();if(!current||canvasOpen&&activePreviewTab?.id==='task:'+taskId)return;
     const unavailable='暂时无法打开事项，请重试。';
     setPageNotice(notice=>notice===unavailable?'':notice);
     setTaskOpenFailure(undefined);
     const id='task:'+taskId;
     const origin=trigger.closest('#canvas-panel')?activePreviewTab?.id:undefined;
     const returnTo=origin===id?undefined:origin;
-    const returnMessageId=trigger.closest<HTMLElement>('[data-task-reference]')?.closest<HTMLElement>('[data-conversation-message]')?.dataset.conversationMessage;
+    const returnMessageId=trigger.closest('[data-task-reference], #canvas-panel [data-message-task]')
+      ?.closest<HTMLElement>('[data-conversation-message]')?.dataset.conversationMessage;
     const existing=previewTabs.tabs.find(tab=>tab.id===id);
     let task=existing&&'kind'in existing&&existing.kind==='task'?existing.task:summary;
     if(!task){
@@ -3959,11 +3957,11 @@ function HomerApp() {
        const taskRevision=versions?.byTask&&Number.isSafeInteger(versions.common)&&versions.common>=0?
         Math.max(versions.common,Object.hasOwn(versions.byTask,tab.task.id)?versions.byTask[tab.task.id]!:0):undefined;
        return <TaskConversation key={historyKey} cache={cache} readEpoch={state.history.readEpoch} threadId={state.threadId}
-        revision={history.current.revision} taskRevision={taskRevision} overviewRevision={state.taskOverviewRevision} connected={connected} hostStateFrame={hostStateFrame.current}
+        revision={history.current.revision} taskRevision={taskRevision} taskTitleRevision={state.taskTitleRevision} overviewRevision={state.taskOverviewRevision} connected={connected} hostStateFrame={hostStateFrame.current}
         onTask={task=>setPreviewTabs(old=>({...old,tabs:old.tabs.map(item=>item.id===tab.id&&'kind'in item&&item.kind==='task'&&(item.task.revision!==task.revision||item.title!==taskName(task).text)?{...item,task,title:taskName(task).text}:item)}))}
-        onOriginal={original} render={(page,view,locate,task,refresh,onScroll,onRows)=><TaskReceiptNavigationContext.Provider value={canOpenTask?openTaskConversation:undefined}><TaskReader key={task.id} page={page} view={view} locate={(id,quote)=>{invalidatePosition();locate(id,quote);}}
+        onOriginal={original} render={(page,view,locate,task,refresh,onScroll,onRows)=><TaskPreviewNavigationContext.Provider value={canOpenTask?openTaskConversation:undefined}><TaskReader key={task.id} page={page} view={view} locate={(id,quote)=>{invalidatePosition();locate(id,quote);}}
          original={(id,source,onUnavailable)=>locateMessage(id,undefined,{generation:previewScope.current.generation,source,onUnavailable})} task={task} state={state}
-         connected={connected} onSend={sendInput} submitScoped={(...args)=>scopedSend.current?scopedSend.current(...args):args[3](false)} taskUploads={uploads} desktopDraft={desktopDraft} scopeReceipts={scopeReceipts} refresh={refresh} onScroll={onScroll} onRows={onRows} openFile={openArtifact} openLink={openBrowserLink}/></TaskReceiptNavigationContext.Provider>}/>;
+         connected={connected} onSend={sendInput} submitScoped={(...args)=>scopedSend.current?scopedSend.current(...args):args[3](false)} taskUploads={uploads} desktopDraft={desktopDraft} scopeReceipts={scopeReceipts} refresh={refresh} onScroll={onScroll} onRows={onRows} openFile={openArtifact} openLink={openBrowserLink}/></TaskPreviewNavigationContext.Provider>}/>;
       }} favoriteContent={<TaskPreviewNavigationContext.Provider value={canOpenTask?openTaskConversation:undefined}>
         <FavoriteReader openFile={openArtifact} openLink={openBrowserLink} original={(id,source,onUnavailable,quote)=>
           locateMessage(id,quote?.whole===true?undefined:quote,{generation:previewScope.current.generation,source,onUnavailable,favorite:quote?undefined:true})}/>

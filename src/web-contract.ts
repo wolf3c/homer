@@ -73,6 +73,7 @@ export type TaskHistoryRevisions={common:number;byTask:Record<string,number>};
 export type WebState = {
   observedAtMs?:number;
   taskOverviewRevision?:number;
+  taskTitleRevision?:number;
   taskHistoryRevisions?:TaskHistoryRevisions;
   favoriteVisibilityRevision?:number;
   history?:{protocol:3;readEpoch:string;page:Omit<import('./web-history-pages.js').HistoryPage,'messages'|'queue'>;moreQueue:number|null;moreInteractions:number|null};

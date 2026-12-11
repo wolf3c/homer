@@ -761,7 +761,8 @@ export function homerWebBridge(app: Homer,{draftUpload=true,reportTaskSource}:{d
           ...(message.attachments?{media:message.attachments.map(ref=>app.media.view(ref))}:{}),
           ...(message.source?.attachments?{source:{...message.source,media:message.source.attachments.map(ref=>app.media.view(ref))}}:{})}));
         if(input.request.around&&!messages.some(message=>message.id===input.request.around))throw Error('history_message_not_found');
-        return {...result,messages:withMessageSkills(messages,thread,desktop),artifacts:files(messages)};
+        return {...result,taskTitleRevision:pageReader().taskTitleRevision,
+          messages:withAssociatedTasks(db,withMessageSkills(messages,thread,desktop),thread),artifacts:files(messages)};
       },
       process:async input=>{
         epoch(input.readEpoch);const thread=app.store.meta('mainThread')!,node=pageReader().process(input.id,thread);
@@ -847,7 +848,7 @@ export function homerWebBridge(app: Homer,{draftUpload=true,reportTaskSource}:{d
           const receipt=recent.messages.find(message=>message.process?.id===activity.processId)?.process;
           if(receipt)activity.finalText=app.liveReceiptText(receipt);
         }
-        return {...current,threadId,messages:recent.messages,queue:queue.items,artifacts,inactiveInteractions,work:[],interactions,elicitationInteractions,elicitationReceipt,conversationView:CONVERSATION_VIEW,acceptedRequestIds:[],processNodes:[],taskOverviewRevision:pageReader().taskOverviewRevision,taskHistoryRevisions:pageReader().taskRevisions(),
+        return {...current,threadId,messages:recent.messages,queue:queue.items,artifacts,inactiveInteractions,work:[],interactions,elicitationInteractions,elicitationReceipt,conversationView:CONVERSATION_VIEW,acceptedRequestIds:[],processNodes:[],taskOverviewRevision:pageReader().taskOverviewRevision,taskTitleRevision:pageReader().taskTitleRevision,taskHistoryRevisions:pageReader().taskRevisions(),
         composerSkillContext:createHash('sha256').update(app.store.meta('mainWorkingDirectory')??'').digest('hex'),
         favoriteVisibilityRevision:pageReader().favoriteVisibilityRevision,queueDispatch:app.inputs.dispatchSummary(),runningTaskIds:app.runningTaskIds?.(),features:{historyMessageLink:1,composerSkills:1,messageFavorites:1,pairedFile:1,pairedHtml:1,pairedOffice:1,pdfAnnotations:1,pairedTransfer:1,draftUpload,taskOverview:true,taskRecentOrder:1,taskConversation:1,taskArchive:2,taskReference:1,scheduleReference:1,workerEventCards:1,queueDispatch:1,queueSources:1,nativeQuestionAnswers:1,previewReferences:1,previewReferenceCollections:2},upgrade:{phase:'running'},
         history:{protocol:3,readEpoch:app.webReadEpoch,page:pageInfo,moreQueue:queue.after,moreInteractions:pending.after}};

@@ -3,6 +3,7 @@ import type {HistoryPage,HistoryPageRequest} from '../src/web-history-pages';
 import type {OverviewTask,OverviewWorker,TaskDetail} from '../src/task-overview';
 import type {MessageQuote} from '../src/web-history';
 import {taskName} from '../src/task-presentation';
+import {publicActivityName} from '../src/activity-facts';
 import {beginTaskReadTiming,connectionFetch,type TaskReadMode as ReadMode} from './web-connection-client';
 import {locateSourceQuote} from './message-source-selection';
 import {TaskRunningIcon} from './task-running-icon';
@@ -15,10 +16,10 @@ const edgeThreshold=300, scanLimit=3, wheelIdleMs=180;
 export type TaskConversationWindow={
  pages:HistoryPage[]; before:string|null; revision:number; details:boolean; detached?:boolean; task:OverviewTask;
  anchor?:Anchor; continueBefore?:boolean; recoveryRequired?:boolean;
- versionKind?:VersionKind; taskObserved?:number; globalObserved?:number; forceGlobal?:boolean;
+ versionKind?:VersionKind; summaryTitleRevision?:number; taskObserved?:number; globalObserved?:number; forceGlobal?:boolean;
 };
 type Props={
- cache:TaskConversationWindow; threadId:string; readEpoch:string; revision:number; taskRevision?:number; overviewRevision?:number; connected:boolean; hostStateFrame:number;
+ cache:TaskConversationWindow; threadId:string; readEpoch:string; revision:number; taskRevision?:number; taskTitleRevision?:number; overviewRevision?:number; connected:boolean; hostStateFrame:number;
  onTask:(task:OverviewTask)=>void; onOriginal:(id:string,quote?:MessageQuote)=>void;
  render:(page:Pick<HistoryPage,'messages'|'artifacts'>,view:RefObject<HTMLDivElement|null>,locate:(id:string,quote?:MessageQuote)=>void,task:OverviewTask,refresh:()=>void,onScroll:()=>void,onRows:()=>void)=>ReactNode;
 };
@@ -52,7 +53,7 @@ function capture(view:HTMLElement,remaining?:ReadonlySet<string>):Anchor{
   bottom:view.scrollHeight-view.clientHeight-view.scrollTop<4,viewportTop:top};
 }
 
-export function TaskConversation({cache,threadId,readEpoch,revision,taskRevision,overviewRevision,connected,hostStateFrame,onTask,onOriginal,render}:Props){
+export function TaskConversation({cache,threadId,readEpoch,revision,taskRevision,taskTitleRevision=0,overviewRevision,connected,hostStateFrame,onTask,onOriginal,render}:Props){
  const {task,details}=cache;
  const view=useRef<HTMLDivElement>(null), request=useRef<{controller:AbortController;mode:ReadMode}|null>(null);
  const detailsRequest=useRef<{controller:AbortController;pending:boolean}|null>(null);
@@ -78,7 +79,8 @@ export function TaskConversation({cache,threadId,readEpoch,revision,taskRevision
   restoreActionFocus.current=false;
   if(document.activeElement===document.body)(historyAction.current??view.current)?.focus({preventScroll:true});
  });
- const latest=useRef({onOriginal,onTask,revision,taskRevision});latest.current={onOriginal,onTask,revision,taskRevision};
+ const latest=useRef({onOriginal,onTask,revision,taskRevision,taskTitleRevision});
+ latest.current={onOriginal,onTask,revision,taskRevision,taskTitleRevision};
  const versionKind=():VersionKind=>!cache.forceGlobal&&latest.current.taskRevision!==undefined?'task':'global';
  const observed=(kind:VersionKind)=>kind==='task'?
   Math.max(cache.taskObserved??-1,latest.current.taskRevision??-1):Math.max(cache.globalObserved??-1,latest.current.revision);
@@ -105,12 +107,13 @@ export function TaskConversation({cache,threadId,readEpoch,revision,taskRevision
    detailsRequest.current.controller.abort();
   }
   const controller=new AbortController();
+  const titleRevision=latest.current.taskTitleRevision;
   const current={controller,pending:false};detailsRequest.current=current;
   void connectionFetch('/api/tasks/'+encodeURIComponent(taskId)+'/summary',{signal:controller.signal}).then(async response=>{
    const result:TaskDetail=await response.json();
    if(controller.signal.aborted)return;
    if(!response.ok||result.overview?.id!==taskId)throw Error('task_overview_unavailable');
-   cache.task=result.overview;latest.current.onTask(result.overview);setDetailNotice('');setDetailVerified(readingDetails);bump();
+   cache.task=result.overview;cache.summaryTitleRevision=titleRevision;latest.current.onTask(result.overview);setDetailNotice('');setDetailVerified(readingDetails);bump();
   }).catch(()=>{
    if(controller.signal.aborted)return;
    setDetailVerified(false);setDetailNotice('事项资料暂未刷新，当前显示上次记录。');
@@ -317,7 +320,45 @@ export function TaskConversation({cache,threadId,readEpoch,revision,taskRevision
  for(const page of cache.pages)for(const message of page.messages){ordered.delete(message.id);ordered.set(message.id,message);}
  const owners=new Map(cache.pages.flatMap(page=>page.messages.map(message=>[message.id,page] as const)));
  const artifactMap=new Map(cache.pages.flatMap(page=>(page.artifacts??[]).filter(file=>owners.get(file.messageId)===page)).map(file=>[file.id,file]));
- const messages=[...ordered.values()];
+ const titleReads=useRef(new Map<string,{revision:number;title:string}>());
+ const staleTitles=[...ordered.values()].filter(message=>(owners.get(message.id)?.taskTitleRevision??0)<taskTitleRevision);
+ const foreignTitleIds=[...new Set(staleTitles.flatMap(message=>(message.associatedTasks??[])
+  .filter(link=>link.taskId!==task.id).map(link=>link.taskId)))].sort().join(',');
+ useEffect(()=>{
+  if(!connected||details||!foreignTitleIds)return;
+  const controller=new AbortController();
+  void (async()=>{
+   for(const id of foreignTitleIds.split(',')){
+    if(controller.signal.aborted)return;
+    if(titleReads.current.get(id)?.revision===taskTitleRevision)continue;
+    try{
+     const response=await connectionFetch('/api/tasks/'+encodeURIComponent(id)+'/summary',{signal:controller.signal});
+     if(!response.ok)continue;
+     const {overview}=await response.json() as TaskDetail;
+     if(controller.signal.aborted||overview?.id!==id)continue;
+     titleReads.current.set(id,{revision:taskTitleRevision,title:taskName(overview).text});
+     update(value=>value+1);
+    }catch{/* Keep the previously verified title when the summary is unavailable. */}
+   }
+  })();
+  return ()=>controller.abort();
+ },[connected,details,foreignTitleIds,taskTitleRevision]);
+ const messages=[...ordered.values()].map(message=>{
+  const pageRevision=owners.get(message.id)?.taskTitleRevision??0;
+  if(taskTitleRevision<=pageRevision)return message;
+  // Task history restricts task receipts to the current task. A rename which
+  // changes whether a receipt can be shown takes the normal history refresh path.
+  const refreshed=(cache.summaryTitleRevision??0)>pageRevision;
+  const receiptTitle=refreshed?publicActivityName(task.title):undefined;
+  return {...message,
+   createdTasks:receiptTitle?message.createdTasks?.map(entry=>({...entry,title:receiptTitle})):message.createdTasks,
+   receipts:receiptTitle?message.receipts?.map(entry=>entry.kind==='task'&&entry.targetId===task.id?{...entry,title:receiptTitle}:entry):message.receipts,
+   associatedTasks:message.associatedTasks?.map(link=>{
+   const read=titleReads.current.get(link.taskId);
+   const title=link.taskId===task.id&&refreshed?taskName(task).text:read&&read.revision>pageRevision?read.title:link.title;
+   return title===link.title?link:{...link,title};
+  })};
+ });
  useEffect(()=>{
   if(!cache.details&&!cache.detached&&cache.pages.length>0&&!messages.length)readEdge('before');
  },[cache,read,connected,revision,frame,busy]);

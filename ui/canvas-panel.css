@@ -36,7 +36,7 @@
 .canvas-panel :is(.canvas-tab,.canvas-tab-close):focus-visible{outline:1px solid var(--focus);outline-offset:-1px}
 .canvas-web-narrow-note{display:none}
 .canvas-tools{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-.canvas-panel button,.canvas-panel a{font:inherit;overflow-wrap:anywhere}
+.canvas-panel button,.canvas-panel a{overflow-wrap:anywhere}
 .canvas-panel :is(.canvas-tools,.canvas-frame-exit,.canvas-read-error) button{cursor:pointer;min-height:44px;padding:8px 12px;background:var(--soft);color:var(--ink)}
 .canvas-panel :is(button,a,input):focus-visible{outline:1px solid var(--focus);outline-offset:1px}
 .canvas-panel iframe{color-scheme:light dark;flex:1;flex-shrink:0;min-height:360px;width:100%;border:1px solid var(--line);background:var(--surface)}

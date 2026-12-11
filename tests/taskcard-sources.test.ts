@@ -578,7 +578,7 @@ test('legacy Worker answers with verified receipts are backfilled into normal ta
  }finally{f.close();}
 });
 
-test('main and favorites read confirmed message membership and invalidate only affected favorites',async()=>{
+test('main, task views and favorites read confirmed message membership',async()=>{
  const f=chatFixture();try{
   const {db}=f.store,threadId=f.actor.threadId!,readEpoch='membership';
   const a=f.tasks.createTask(f.actor,{operationId:'first',title:'同名事项',goal:'first'}).taskId;
@@ -593,6 +593,7 @@ test('main and favorites read confirmed message membership and invalidate only a
   processes.finish(id,'completed','membership-terminal');
   f.history.finish(id,'Public answer','completed');
   const read=async()=> (await bridge.history!.page({readEpoch,request:{around:id,limit:1}})).messages.find(m=>m.id===id);
+  const taskRead=async(taskId:string)=> (await bridge.history!.page({readEpoch,request:{taskId,around:id,limit:1}})).messages.find(m=>m.id===id);
   const scope={threadId,readEpoch};
   const favorite=async()=> (await bridge.favorites!.page(scope)).items.find(m=>m.messageId===id)?.message;
   assert.equal((await read())?.id,id);
@@ -610,12 +611,22 @@ test('main and favorites read confirmed message membership and invalidate only a
   const byId=(rows:typeof expected)=>rows?.slice().sort((a,b)=>a.taskId.localeCompare(b.taskId));
   assert.deepEqual(byId((await read())!.associatedTasks!),byId(expected));
   assert.deepEqual(byId((await favorite())!.associatedTasks!),byId(expected));
-  const renamed='macOS / Windows 安装检查';
+  assert.deepEqual(byId((await taskRead(a))!.associatedTasks!),byId(expected));
+  assert.deepEqual(byId((await taskRead(b))!.associatedTasks!),byId(expected));
+  const beforeRename=reader.taskRevision(a);
+  const renamed='macOS 和 Windows 安装检查';
   db.prepare('UPDATE tasks SET title=? WHERE id=?').run(renamed,a);
   assert.equal(reader.favoriteVisibilityRevision,revision+3);
+  assert.equal(reader.taskRevision(a),beforeRename,'renaming only must not invalidate task history');
+  const beforeRemoval=reader.taskRevision(a);
+  const unrelated=reader.taskRevision('unrelated');
   assert.deepEqual((await favorite())?.associatedTasks?.find(m=>m.taskId===a),{taskId:a,title:renamed});
   db.prepare('DELETE FROM conversation_message_tasks WHERE taskId=? AND messageId=?').run(b,id);
   assert.equal(reader.favoriteVisibilityRevision,revision+4);
+  assert.ok(reader.taskRevision(a)>beforeRemoval,'a surviving member must refresh its other titles');
+  assert.equal(reader.taskRevision('unrelated'),unrelated);
+  assert.deepEqual((await taskRead(a))?.associatedTasks,[{taskId:a,title:renamed}]);
+  await assert.rejects(()=>taskRead(b),/history_message_outside_task/);
   assert.deepEqual((await favorite())?.associatedTasks,[{taskId:a,title:renamed}]);
   member.run('missing-task',id);
   assert.deepEqual((await read())?.associatedTasks,[{taskId:a,title:renamed}]);
@@ -624,7 +635,9 @@ test('main and favorites read confirmed message membership and invalidate only a
   member.run(a,'private-thread-message');
   await assert.rejects(()=>bridge.history!.page({readEpoch,request:{around:'private-thread-message',limit:1}}),/history_message_not_found/);
   await assert.rejects(()=>bridge.favorites!.page({...scope,threadId:'other-thread'}),/favorite_scope_changed/);
+  const beforeHiddenReceipt=reader.taskRevision(a);
   db.prepare('UPDATE tasks SET title=? WHERE id=?').run('\t\u00a0',a);
+  assert.ok(reader.taskRevision(a)>beforeHiddenReceipt,'a name rejected in receipts can change history shape');
   const beforeGoal=reader.favoriteVisibilityRevision;
   f.tasks.updateTask(f.actor,{operationId:'change-current-goal',taskId:a,expectedRevision:1,patch:{goal:'New fallback title'}});
   assert.equal(reader.favoriteVisibilityRevision,beforeGoal+1);
