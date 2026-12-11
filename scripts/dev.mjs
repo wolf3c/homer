@@ -55,6 +55,28 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
     child.send(message, error => { if (error) void notice("dev_ipc_send_failed；已提交请求执行结果不确定，不自动重放。"); });
     return true;
   };
+  let hostGeneration=0, pendingSample;
+  const finishSample=(request,sample)=>{
+    if(pendingSample!==request)return;
+    pendingSample=undefined;
+    refreshTimings?.event('node_window',{id:request.id,target:request.target,generation:request.generation,
+      requestedMs:request.requestedMs,result:sample?'measured':'missing',...sample});
+    desktop.onEvent?.({kind:'performance_sample_result',id:request.id,sample});
+  };
+  desktop?.bindPerformanceSample?.(({id,target,requestedMs})=>{
+    if(stopped||!current||pendingSample||target==='host'&&!child?.connected){
+      desktop.onEvent?.({kind:'performance_sample_result',id});
+      return;
+    }
+    const request=pendingSample={id,target,requestedMs,owner:target==='host'?child:undefined,generation:target==='host'?hostGeneration:0};
+    if(request.owner){
+      try{request.owner.send({kind:'performance_sample',id,requestedMs},error=>{if(error)finishSample(request);});}
+      catch{finishSample(request);}
+    }else{
+      void import(pathToFileURL(join(current.directory,'dist/node-diagnostic-window.js')).href)
+        .then(({sampleNodeWindow})=>sampleNodeWindow(requestedMs)).then(sample=>finishSample(request,sample),()=>finishSample(request));
+    }
+  });
   const isWebMutation=item=>item.commit||!item.method.startsWith("history.")&&!["composer.skills","favorites.status","favorites.page","schedules.read","channel-state","taskOverview.progress", "taskOverview.list","taskOverview.detail", "taskOverview.summary", "taskOverview.origin","media.origin","media.read","media.file","media.transfer","media.transferClose","media.preview","preview.messageFile","preview.messageFileInfo","preview.readPreviewOriginal"].includes(item.method);
   const hasWebMutation=()=>[...webRequests.values()].some(isWebMutation);
   const expireWebRequest=(id,error)=>{
@@ -308,6 +330,7 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
     });
     desktopHostStarted=true;desktop?.onHostSpawn?.();
     child = own;
+    hostGeneration++;
     // Do not kill a timed-out startup: it may still own an engine lease/lock.
     readyTimer = setTimeout(() => void notice("dev_start_waiting；启动尚未确认，输入继续保留，未宣称升级生效。"), 20000);
     own.on("message", raw => {
@@ -315,6 +338,7 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
     });
     own.on("error", () => { void notice("dev_child_spawn_failed"); });
     own.on("disconnect", () => {
+      if(pendingSample?.owner===own)finishSample(pendingSample);
       if(own!==child||(phase!=='running'&&phase!=='management'))return;
       for(const [id,request] of webRequests)if(request.method==='history.state'){
         clearTimeout(request.timeout);expireWebRequest(id,'service_disconnected');
@@ -322,6 +346,7 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
       publish();
     });
     own.on("exit", (code, exitSignal) => {
+      if(pendingSample?.owner===own)finishSample(pendingSample);
       if(own!==child)return;
       desktopFaultLog?.writeDesktopFault(build.config.runtime, 'host-exit', {
         at: Date.now(), version: build.version, pid: own.pid ?? null, startedAt, phase,
@@ -336,6 +361,10 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
     own.send({ kind: "init", desktop:!!desktop, config: build.config, buildHash:build.hash,terminalDeltas:json,webUploadProtocol:webPort===undefined?0:1, diagnosticSession:refreshTimings?.session,thread: expectedThread });
     async function receive(m) {
       if(own!==child)return;
+      if(m.kind==='performance_sample_result'){
+        if(pendingSample?.owner===own&&pendingSample.id===m.id)finishSample(pendingSample,m.sample);
+        return;
+      }
       if(desktop&&m.kind==='desktop_notification'){desktop.onEvent?.(m);return;}
       if(desktop&&(m.kind==='power_state'||m.kind==='power_acquire')){desktop.onEvent?.({kind:m.kind,...(m.kind==='power_acquire'?{id:m.id}:{}),facts:m.facts});return;}
       if(desktop&&m.kind==='desktop_stopped'){

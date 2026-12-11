@@ -67,6 +67,7 @@ async function fixture(args=['Homer','--test-profile','/synthetic/profile'],open
   unregister:key=>handlers.delete('shortcut:'+key),
  },ipcMain:{handle:(name,cb)=>{assert.equal(handlers.has(name),false);handlers.set(name,cb);}},systemPreferences:{isTrustedAccessibilityClient:prompt=>{nativeCalls.push(['ax',prompt]);return native.ax?native.ax(prompt):false;},getMediaAccessStatus:kind=>{nativeCalls.push(['screen',kind]);return native.screen?native.screen(kind):'not-determined';}},Menu:{buildFromTemplate:value=>value,setApplicationMenu:value=>handlers.set('menu',value)},dialog:{showMessageBox:async(_window,options)=>{const o=options??_window;messages.push({...o,parent:options?_window:undefined});return {response:typeof native.response==='function'?await native.response(o):native.response??1};}},shell:{openExternal:url=>{nativeCalls.push(['external',url]);return native.external?native.external(url):openExternal(url);},openPath:path=>{nativeCalls.push(['open',path]);return native.open?native.open(path):Promise.resolve('');}}};
  electron.desktopCapturer={getSources:async options=>{nativeCalls.push(['capture-sources',options]);return native.captureSources?.(options)??[];}};
+ electron.contentTracing=native.contentTracing;
  const fs={readFileSync:path=>Buffer.from(JSON.stringify(String(path).endsWith('app-update.yml')?{publisherName:native.publisher??['CN=Homer, O=Homer, C=CN'],...native.updateConfig}:({format:2,preparation:!native.published,localWorkingTree:native.localWorkingTree,publishable:native.publishable,version:'0.1.0',build:5,account:{websiteOrigin:'https://website.example.invalid',gatewayOrigin:'https://models.super-tree.com'},...native.manifest}))),existsSync:()=>true,mkdirSync(){},realpathSync:value=>value};
  const readUpdateConfig=fs.readFileSync;
  fs.readFileSync=path=>{if(String(path).endsWith('app-update.yml')&&native.missingUpdateConfig)throw Object.assign(Error('private_update_config'),{code:'ENOENT'});return readUpdateConfig(path);};
@@ -91,6 +92,7 @@ async function fixture(args=['Homer','--test-profile','/synthetic/profile'],open
  }};
  modules['../homer/dist/preview-text.js']=await import('../src/preview-text.ts');
  modules['./office-preview.mjs']=await import('../packaging/electron/office-preview.mjs');
+ modules['./performance-trace.mjs']=await import('../packaging/electron/performance-trace.mjs');
  modules['../homer/dist/preview-reference.js']=await import('../src/preview-reference.ts');
  modules['../homer/dist/browser-preview.js']=await import('../src/browser-preview.ts');
  modules['../homer/dist/preview-local-html.js']=await import('../src/preview-local-html.ts');
@@ -137,7 +139,7 @@ async function fixture(args=['Homer','--test-profile','/synthetic/profile'],open
   Date:class extends Date{static now(){return clockStart+clock;}},
   Math:Object.assign(Object.create(Math),{random:()=>0.5}),
   setTimeout:(callback,ms)=>{timer=callback;timers.set(++timerId,{at:clock+ms,callback});return timerId;},clearTimeout:id=>timers.delete(id)});
- context.process.argv=args;context.process.platform=platform;
+ context.process.argv=args;context.process.platform=platform;context.process.hrtime=process.hrtime;
  const path=resolve('packaging/electron/main.mjs');
  // Lifecycle controls exist only in this VM copy, never in the product entry.
  async function synthetic(name){const exports=modules[name]??createRequire(import.meta.url)(name);const m=new vm.SyntheticModule(Object.keys(exports),function(){for(const [key,value]of Object.entries(exports))this.setExport(key,value);},{context});await m.link(()=>{});await m.evaluate();return m;}
@@ -1281,6 +1283,25 @@ test('startup and replacement navigation cancellation remain in the full audit w
 });
 const settingsItem=f=>f.handlers.get('menu')[0].submenu.find(item=>item.label==='设置…');
 const settingsReady=(f,w=f.windows.at(-1),...args)=>f.handlers.get('homer:settings:ready')({sender:w.webContents,senderFrame:w.webContents.mainFrame},...args);
+test('native diagnostics menu sends one selected Node sample and no renderer IPC',async()=>{
+ const f=await permissionFixture();
+ const menu=()=>f.handlers.get('menu').find(item=>item.label==='性能诊断').submenu;
+ const nodeItems=()=>menu().filter(item=>item.label.startsWith('采样'));
+ assert.equal([...f.handlers.keys()].some(name=>name.startsWith('homer:performance')),false);
+ assert.ok(nodeItems().every(item=>item.enabled));
+ nodeItems()[1].click();
+ nodeItems()[0].click();
+ const messages=f.sent.map(line=>JSON.parse(line)).filter(m=>m.kind==='performance_sample');
+ assert.equal(messages.length,1);
+ assert.equal(messages[0].target,'host');
+ assert.ok(Number.isSafeInteger(messages[0].requestedMs));
+ assert.ok(nodeItems().every(item=>!item.enabled));
+ f.event({kind:'performance_sample_result',id:messages[0].id+1});
+ assert.ok(nodeItems().every(item=>!item.enabled));
+ f.event({kind:'performance_sample_result',id:messages[0].id});
+ assert.ok(nodeItems().every(item=>item.enabled));
+ assert.equal(f.messages.at(-1).message,'业务宿主性能采样');
+});
 test('desktop about reads the running app version only from the trusted main page',async()=>{
  const f=await permissionFixture(),event=permissionEvent(f),version=f.handlers.get('homer:settings:version');
  assert.equal(await version(event),'0.1.0');

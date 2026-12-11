@@ -145,7 +145,7 @@ try{
  const {readMobileConfig}=await import(pathToFileURL(join(homer,'dist/mobile-gateway.js')).href);
  const mobileConfig=readMobileConfig(join(profile,'mobile.json'));
  const input=new PassThrough(),output=new Writable({write(_chunk,_encoding,done){done();}});
- let quitting=false,nativeAccount,updateStop,power,browserReply;
+ let quitting=false,nativeAccount,updateStop,power,browserReply,performanceSample;
  const quit=()=>{if(quitting)return;quitting=true;input.write('/quit\n');};
  const reader=createInterface({input:process.stdin});
  reader.on('line',line=>{
@@ -155,6 +155,9 @@ try{
    if(line.length>4096)return;
    if(value.kind==='browser_permission'){browserReply?.(value);return;}
    if(value.kind==='quit')quit();
+   else if(value.kind==='performance_sample'&&Number.isSafeInteger(value.id)&&value.id>0&&['gateway','host'].includes(value.target)&&Number.isSafeInteger(value.requestedMs)){
+    if(!quitting&&performanceSample)performanceSample(value);
+   }
    else if(value.kind==='power_ack'&&Number.isSafeInteger(value.id)&&value.id>0){void power?.('ack',{id:value.id});}
    else if(value.kind==='power_resume'&&Number.isSafeInteger(value.id)&&value.id>0&&(value.afterSleep===undefined||typeof value.afterSleep==='boolean')){
     void (async()=>{try{if(quitting||!power)throw Error('power_recheck_unconfirmed');if(value.afterSleep===undefined)await power('resume');else await power('resume',{afterSleep:value.afterSleep});await send({kind:'power_result',id:value.id});}catch{await send({kind:'power_result',id:value.id,error:'power_recheck_unconfirmed'});}})();
@@ -166,7 +169,7 @@ try{
   }catch{}
  });
  reader.on('close',quit);
- const result=await runDev({root:homer,input,output,...mobileConfig,mobileTurnAccount,json:false,webPort:0,fixedBuild:build,desktop:{bindBrowserReply:callback=>{browserReply=callback;},bindAccount:callback=>{nativeAccount=callback;},bindPower:callback=>{power=callback;},bindUpdateStop:callback=>{updateStop=callback;},onHostSpawn:()=>{hostStarted=true;},onEvent:value=>{const sent=send(value);if(['desktop_notification','native-account-changed','native-account-disconnected','member-models-changed'].includes(value.kind))void sent.catch(()=>{});}}});
+ const result=await runDev({root:homer,input,output,...mobileConfig,mobileTurnAccount,json:false,webPort:0,fixedBuild:build,desktop:{bindBrowserReply:callback=>{browserReply=callback;},bindAccount:callback=>{nativeAccount=callback;},bindPower:callback=>{power=callback;},bindUpdateStop:callback=>{updateStop=callback;},bindPerformanceSample:callback=>{performanceSample=callback;},onHostSpawn:()=>{hostStarted=true;},onEvent:value=>{const sent=send(value);if(['desktop_notification','native-account-changed','native-account-disconnected','member-models-changed','performance_sample_result'].includes(value.kind))void sent.catch(()=>{});}}});
  reader.close();input.destroy();process.stdin.pause();
  if(!result?.stoppedConfirmed&&!result?.noHostStarted)throw Error('desktop_stop_unconfirmed');
  // A successful host close includes all main/control/Worker/MCP owner evidence.

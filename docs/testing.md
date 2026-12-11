@@ -1723,3 +1723,9 @@ HOMER_TEST_CODEX_BIN=/absolute/path/to/codex node --import tsx --test tests/nati
 使用项目 Node 22 在隔离候选运行 `node --import tsx --test tests/preview-office.test.ts tests/web-service.test.ts tests/mobile-session.test.ts`。夹具使用合成压缩包、本地文件和模拟 Main，检查 Word 显式换行偏移、PPT 表格索引、Excel 可见表及范围、原件摘要、换版、撤回，以及后台校验期间取消配对请求或在入库前撤销设备。
 
 移动资源验收沿现有 development 专项中的 `tests/mobile-ui-build.test.mjs`。针对 Office 时使用 `node --test --test-name-pattern='Office mobile assets' tests/mobile-ui-build.test.mjs`，检查 Android 拆分 WASM、iOS 内联脚本哈希与两端许可内容。此项不启动设备，真机、安装包和真实 Composer 的验收证据见 [Preview 架构](architecture/preview-architecture.md#源码接线与复验2026-12-05)。
+
+## 桌面按需性能录制专项
+
+用项目 Node 22 与锁定的 Electron，在桌面会话运行。将 `HOMER_TRACE_PROCESSOR` 指向已有的本地 Perfetto Trace Processor 可执行文件，然后运行 `node scripts/test.mjs --performance-electron`。专项只使用隔离 profile 与合成窗口，离线核对 Browser、主 renderer 和独立 Preview renderer 的事件、文件大小、权限、丢包和负载开销。覆盖手动结束、启动回执缺失且 renderer 退出后的自动到期、录制状态未确认时的正常退出、不可用的录制目录，以及 macOS 强退缺失录制。完成后回收夹具和合成文件。
+
+生命周期、Node 采样短窗及原生菜单的定向检查用 `node --import tsx --experimental-vm-modules --test tests/desktop-performance-trace.test.mjs tests/node-diagnostic-window.test.ts`，另以 `--test-name-pattern='native diagnostics menu'` 运行 `tests/electron-shell.test.mjs`。正式安装和系统级采样另行验收。

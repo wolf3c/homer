@@ -8,6 +8,7 @@ const candidates=readdirSync('tests').filter(file=>/\.test\.(ts|mjs)$/.test(file
 const suites={
  'history-performance':['web-history-performance.browser.mjs','task-conversation-refresh-performance.browser.mjs'],
  'preview-electron':['browser-preview.electron.test.mjs'],
+ 'performance-electron':['desktop-performance.electron.test.mjs'],
  'power-macos':['macos-power-native.test.mjs'],
  'power-windows':['windows-power.windows.test.mjs'],
  'power-browser':['desktop-power-ui.browser.mjs'],

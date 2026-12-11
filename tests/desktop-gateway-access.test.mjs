@@ -20,11 +20,13 @@ test('desktop gateway authenticates Preview and privately supplies a fresh key o
  copyFileSync('scripts/windows-security.mjs',join(buildDir,'scripts/windows-security.mjs'));
  writeFileSync(join(buildDir,'package.json'),'{"type":"module"}');writeFileSync(join(buildDir,'package-lock.json'),'{}');
  writeFileSync(join(buildDir,'dist/dev-host.js'),`
+ import {sampleNodeWindow} from './node-diagnostic-window.js';
  let credentialPassedToHost=false;
  const state={threadId:'synthetic-gateway',messages:[],isRunning:false,activeMessageId:null,work:[],interactions:[],upgrade:{phase:'running'}};
  process.on('message',m=>{
   credentialPassedToHost ||= /desktopAccessToken|x-homer-desktop-access/i.test(JSON.stringify(m));
   if(m.kind==='init')process.send({kind:'ready',thread:state.threadId,stateInvalidationProtocol:1,webHistoryProtocol:3});
+  if(m.kind==='performance_sample')void sampleNodeWindow(m.requestedMs,140).then(sample=>process.send({kind:'performance_sample_result',id:m.id,sample}));
   if(m.kind==='web'){
    let value={...state,credentialPassedToHost};
    if(['history.state','history.page','favorites.page'].includes(m.method))value.desktopHistory=m.desktopHistory===true;
@@ -54,8 +56,12 @@ test('desktop gateway authenticates Preview and privately supplies a fresh key o
   const input=new PassThrough();let text='',ready;
   const urlEvent=new Promise(r=>{ready=r;});
   const output=new Writable({write(chunk,_encoding,done){text+=String(chunk);done();}});
-  let account;
-  const done=runDev({root:buildDir,input,output,fixedBuild:build,webPort:0,desktop:{bindAccount:callback=>{account=callback;},onEvent:event=>{if(event.kind==='url')ready(event);}}});
+  let account, sample;
+  const sampleResults=new Map();
+  const done=runDev({root:buildDir,input,output,fixedBuild:build,webPort:0,desktop:{
+   bindAccount:callback=>{account=callback;},bindPerformanceSample:callback=>{sample=callback;},
+   onEvent:event=>{if(event.kind==='url')ready(event);else if(event.kind==='performance_sample_result')sampleResults.set(event.id,event.sample);}
+  }});
   let timer;
   try{
    const event=await Promise.race([urlEvent,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('synthetic_desktop_gateway_timeout: '+text)),15000);})]);clearTimeout(timer);
@@ -105,6 +111,35 @@ test('desktop gateway authenticates Preview and privately supplies a fresh key o
    assert.ok(sse?.refreshId);
    assert.ok(rows.some(row=>row.event==='state_refresh'&&row.id===sse.refreshId&&row.phase==='dispatch'));
    assert.doesNotMatch(log,/PRIVATE-BROWSER-CONTENT|synthetic-gateway|desktopAccessToken/);
+   if(i===0){
+    const now=()=>Number(process.hrtime.bigint()/1_000_000n);
+    const requestedMs=now();
+    sample({id:1,target:'host',requestedMs});
+    sample({id:2,target:'gateway',requestedMs});
+    assert.equal(sampleResults.has(2),true);
+    assert.equal(sampleResults.get(2),undefined);
+    for(let attempt=0;attempt<80&&!sampleResults.has(1);attempt++)await delay(25);
+    const measured=sampleResults.get(1);
+    assert.ok(measured?.pid>0&&measured.pid!==process.pid);
+    assert.ok(measured.startedMs>=requestedMs&&measured.endedMs>=measured.startedMs+125);
+    sample({id:3,target:'host',requestedMs:now()-2_001});
+    for(let attempt=0;attempt<80&&!sampleResults.has(3);attempt++)await delay(25);
+    assert.equal(sampleResults.has(3),true);
+    assert.equal(sampleResults.get(3),undefined);
+    sample({id:4,target:'gateway',requestedMs:now()-2_001});
+    for(let attempt=0;attempt<80&&!sampleResults.has(4);attempt++)await delay(25);
+    assert.equal(sampleResults.has(4),true);
+    assert.equal(sampleResults.get(4),undefined);
+    let samples=[];
+    for(let attempt=0;attempt<80&&samples.length<3;attempt++){
+     await delay(25);
+     samples=readFileSync(join(directory,'runtime/gateway/performance.log'),'utf8').trim().split('\n')
+      .map(line=>JSON.parse(line)).filter(row=>row.event==='node_window');
+    }
+    assert.deepEqual(samples.map(row=>[row.id,row.target,row.generation,row.result]),[
+     [1,'host',1,'measured'],[3,'host',1,'missing'],[4,'gateway',0,'missing']
+    ]);
+   }
    const post=path=>fetch(event.url+path,{method:'POST',headers:{Connection:'close',Origin:event.url,'Content-Type':'application/json','X-Homer-Desktop-Access':event.desktopAccessToken},body:'{}'});
    const file=await post('/api/preview/message-file');
    assert.equal(file.status,200);assert.equal(file.headers.get('Content-Type'),'text/markdown');assert.match(file.headers.get('Content-Disposition'),/%E9%A2%84%E8%A7%88\.md/);assert.equal(await file.text(),'# Preview');

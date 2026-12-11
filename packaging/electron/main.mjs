@@ -1,5 +1,5 @@
 import {decodePreviewText} from '../homer/dist/preview-text.js';
-import {app,BrowserWindow,Menu,dialog,shell,ipcMain,systemPreferences,globalShortcut,screen,desktopCapturer,powerSaveBlocker,powerMonitor,Notification,nativeTheme} from 'electron';
+import {app,BrowserWindow,Menu,dialog,shell,ipcMain,systemPreferences,globalShortcut,screen,desktopCapturer,powerSaveBlocker,powerMonitor,Notification,nativeTheme,contentTracing} from 'electron';
 import {readFileSync,existsSync,mkdirSync,createReadStream} from 'node:fs';
 import {lstat,writeFile} from 'node:fs/promises';
 import {isAbsolute,join,resolve,win32} from 'node:path';
@@ -10,6 +10,7 @@ import {randomUUID,createHash} from 'node:crypto';
 import {types} from 'node:util';
 import{registerOfficePreview,officePreviewAddress,pdfPreviewAddress}from'./office-preview.mjs';
 import{registerPreviewScheme,createBrowserPreview}from'./preview-pages.mjs';
+import {createDesktopPerformanceTrace} from './performance-trace.mjs';
 registerPreviewScheme();
 // This entry is copied to Resources/app.asar/main.mjs by Forge.
 import {prepareDesktopProfile,recoverDesktopOwner,assertDesktopControlPaths,readDesktopModelSource,saveDesktopModelSource,readDesktopChatGPTConfig,readDesktopCaptureShortcut,saveDesktopCaptureShortcut,readDesktopPowerConfig,saveDesktopPowerConfig,readDesktopNotificationPreferences,saveDesktopNotificationPreferences,readMainComposerDraft,saveMainComposerDraft,readDesktopAppearance,saveDesktopAppearance,isDesktopOperationMode,readDesktopOperationMode,saveDesktopOperationMode} from '../homer/scripts/desktop-profile.mjs';
@@ -29,7 +30,13 @@ import {validateHomerOrigins,readHomerConnection,authorizeHomerConnection,discon
 
 const resources=process.resourcesPath,bundle=process.platform==='win32'?resolve(resources,'..'):resolve(resources,'../..');
 let window,child,origin,acknowledged=false,startupRefused=false,closed=false,exitCode,exitSignal,quitPending=false,quitAuthorized=false,quitSent=false,allowQuit=false,stopTimer,permissionNavigation=0,browserPreview;
-app.on('will-quit',()=>browserPreview?.close());
+let performanceTrace, tracePrompt=false, traceExiting=false;
+let nodeSample, nodeSampleId=0;
+app.on('will-quit',()=>{
+ traceExiting=true;
+ void performanceTrace?.stop();
+ browserPreview?.close();
+});
 let deepseek=false;
 let desktopAccessToken;
 let power,powerWakeAdapter,powerProfile,powerConfiguration,powerPreferenceError,powerAuthorizationOffering=false,powerExitReady=false,powerExitChecking=false,powerUpdateReady=false,powerUpdatePending;
@@ -1440,12 +1447,78 @@ function createWindow(){
  });
  refreshMenu();
 }
+async function startPerformanceTrace(){
+ if(tracePrompt||quitPending||performanceTrace.state!=='idle')return;
+ tracePrompt=true;
+ try{
+  const {response}=await dialog.showMessageBox({
+   type:'info',message:'录制桌面性能？',
+   detail:'请在开始后复现问题。录制会自动结束，也可以从菜单手动结束。原始文件可能包含网址、文件路径或其他敏感信息，仅保存在本机。',
+   buttons:['开始录制','取消'],defaultId:1,cancelId:1
+  });
+  if(response===0&&!quitPending&&!traceExiting)void performanceTrace.start();
+ }finally{tracePrompt=false;}
+}
+function reportPerformanceTrace(result){
+ if(quitPending||traceExiting)return;
+ if(result.status==='saved'){
+  const coverage=result.startedMs===undefined?'启动回执未确认。':'启动确认至请求结束约 '+((result.stoppedMs-result.startedMs)/1000).toFixed(1)+' 秒。';
+  void dialog.showMessageBox({
+   type:'info',message:'性能录制已保存',
+   detail:coverage+'各进程的实际覆盖以录制文件为准。原始录制可能含敏感信息，请在本机查看。',
+   buttons:['定位文件','关闭'],defaultId:1,cancelId:1
+  }).then(({response})=>{if(response===0)shell.showItemInFolder(result.file);}).catch(()=>{});
+ }else{
+  const detail=result.status==='unconfirmed'?'录制状态尚未确认。请等候后续结果，如需退出可正常退出荷马。':'本次录制未能保存。';
+  void dialog.showMessageBox({type:'warning',message:'桌面性能录制',detail,buttons:['关闭']}).catch(()=>{});
+ }
+}
+function performanceTraceMenu(){
+ if(!performanceTrace)return [];
+ const {state,canStop}=performanceTrace;
+ const label=canStop?(state==='recording'?'结束性能录制':'尝试结束性能录制'):
+  {idle:'录制桌面性能…',starting:'正在准备性能录制…',stopping:'正在保存性能录制…',unconfirmed:'性能录制尚未确认'}[state];
+ return [{id:'performance-trace',label,enabled:!quitPending&&(state==='idle'||canStop),
+  click:()=>canStop?void performanceTrace.stop():void startPerformanceTrace().catch(()=>{})}];
+}
+function reportNodeSample(value){
+ if(!nodeSample||nodeSample.id!==value.id)return;
+ const pending=nodeSample;
+ clearTimeout(pending.timer);
+ nodeSample=undefined;
+ if(quitPending||traceExiting)return;
+ refreshMenu();
+ const sample=value.sample;
+ const detail=sample
+  ? '实际采样 '+((sample.endedMs-sample.startedMs)/1000).toFixed(1)+' 秒（进程 '+sample.pid+'）。事件循环峰值延迟 '+sample.loopMaxMs.toFixed(1)+' ms，CPU 时间 '+(sample.cpuMicros/1000).toFixed(0)+' ms。'
+  : '没有取得选定进程的采样结果。进程可能已退出，或采样指令未及时送达。';
+ void dialog.showMessageBox({type:sample?'info':'warning',message:pending.name+'性能采样',detail,buttons:['关闭']}).catch(()=>{});
+}
+function startNodeSample(target,name){
+ if(nodeSample||!origin||!child?.stdin?.writable||closed||quitPending)return;
+ const id=++nodeSampleId;
+ const timer=setTimeout(()=>{
+  if(quitPending||traceExiting)return;
+  void dialog.showMessageBox({
+   type:'warning',message:name+'性能采样尚未确认',
+   detail:'请等候采样结果。如需退出，可正常退出荷马。',buttons:['关闭']
+  }).catch(()=>{});
+ },20_000);
+ timer.unref?.();
+ nodeSample={id,name,timer};
+ refreshMenu();
+ const requestedMs=Number(process.hrtime.bigint()/1_000_000n);
+ child.stdin.write(JSON.stringify({kind:'performance_sample',id,target,requestedMs})+'\n',error=>{if(error)reportNodeSample({id});});
+}
 function refreshMenu(){
  Menu.setApplicationMenu(Menu.buildFromTemplate([
   {label:'荷马',submenu:[{role:'about'},...(updateState?[{id:'update',label:(windowsRecovery()||macInstallAttempted&&updateState.error)?'退出后重新打开以核对更新…':updateState.status==='ready'?(updateState.downloadPending?'下载并更新…':'重启并更新…'):updateState.status==='downloading'?'正在后台下载…':updateState.status==='checking'?'正在检查更新…':'检查更新…',enabled:!['checking','downloading'].includes(updateState.status)&&!quitPending&&!(updateState.status==='ready'&&!updateState.version),click:()=>windowsRecovery()?void recoverUpdateExit():updateState.status==='ready'?requestUpdate():checkUpdate(true)}]:[]), {type:'separator'},{label:'设置…',accelerator:'CmdOrCtrl+,',click:openSettings},{type:'separator'},{label:'关闭窗口',accelerator:'Command+W',click:()=>window.hide()},{role:'hide'},{type:'separator'},{id:'quit',label:'退出荷马',accelerator:'Command+Q',click:()=>windowsRecovery()?void recoverUpdateExit():app.quit()}]},
   {label:'编辑',submenu:[{role:'undo'},{role:'redo'},{type:'separator'},{role:'cut'},{role:'copy'},{role:'paste'},{role:'selectAll'}]},
   {label:'显示',submenu:[{role:'zoomIn'},{role:'zoomOut'},{role:'resetZoom'},{label:'显示主窗口',accelerator:'Command+1',click:showWindow},
    ...(['darwin','win32'].includes(process.platform)?[{type:'separator'},{id:'capture-selection',label:'选取窗口或区域…',click:()=>captureDesktop(true)}]:[])]},
+  {label:'性能诊断',submenu:[...performanceTraceMenu(),...[
+    ['gateway','网关'],['host','业务宿主'],
+   ].map(([target,name])=>({label:'采样'+name,enabled:!!origin&&!closed&&!quitPending&&!nodeSample,click:()=>startNodeSample(target,name)}))]},
  ]));
 }
 try{
@@ -1491,6 +1564,10 @@ try{
   const accountActions=registerDesktopAccount();
   registerMainDraft(profile);
   app.setAboutPanelOptions({applicationName:'荷马',applicationVersion:app.getVersion(),version:String(manifest.build),copyright:'本机候选 · Electron / Node 22.22.0 / Codex 0.171.0-alpha.7'});
+  if(contentTracing)performanceTrace=createDesktopPerformanceTrace({
+   tracing:contentTracing,directory:join(userData,'performance-traces'),
+   changed:()=>{if(!traceExiting)refreshMenu();},report:reportPerformanceTrace
+  });
   createWindow();
   if(dailyTokenFile){try{await loadWebsiteConnection();}catch(error){connectionError=accountCode(error);}activeConnection=connectionReady(connection)?connection:null;}
   if(daily&&modelSource==='website'&&activeConnection&&accountOrigins)void accountActions.refresh();
@@ -1515,6 +1592,7 @@ try{
     else if(value.kind==='power_result'){
      const pending=powerRequests.get(value.id);if(pending){clearTimeout(pending.timer);powerRequests.delete(value.id);value.error?pending.reject(Error('power_recheck_unconfirmed')):pending.resolve();}
     }
+    else if(value.kind==='performance_sample_result')reportNodeSample(value);
     else if(value.kind==='power_state'||value.kind==='power_acquire'){
      try{
       if(!power||closed)continue;
@@ -1547,6 +1625,7 @@ try{
      }
      desktopAccessToken=value.desktopAccessToken;
      origin=url.origin;
+     refreshMenu();
      void updateReady.then(enabled=>{
       if(!enabled||closed||quitSent)return;
       updateState={status:'idle',noticeHidden:false};updateChanged();
@@ -1562,6 +1641,7 @@ try{
    for(const pending of nativeRequests.values()){clearTimeout(pending.timer);pending.reject(Error('native_account_unconfirmed'));}nativeRequests.clear();
    desktopAccessToken=undefined;
    closed=true;browserPreview?.expirePermissions();browserPreview?.releaseAll();exitCode=status;exitSignal=signal;clearUpdateCheck();
+   if(nodeSample)reportNodeSample({id:nodeSample.id});
    for(const pending of powerRequests.values()){clearTimeout(pending.timer);pending.reject(Error('power_recheck_unconfirmed'));}powerRequests.clear();
    void closeDesktopPower();
    cancelDesktopCapture();

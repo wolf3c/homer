@@ -168,8 +168,13 @@ process.on("message", (raw: unknown) => {
 });
 const pairedWebCalls=new Map<string,AbortController>();
 async function receive(raw: unknown) {
-  const m = raw as { desktop?:boolean; desktopHistory?:true; stopWork?:boolean; kind: string; pairedDeviceId?:string; config: Config; buildHash?:string; terminalDeltas?:boolean;webUploadProtocol?:number;diagnosticSession?:string;thread?: string; id: string; text: string; method: string; input: any };
-  if(m.kind==='web_cancel'){
+  const m = raw as { desktop?:boolean; desktopHistory?:true; stopWork?:boolean; withoutThread?:boolean; kind: string; pairedDeviceId?:string; config: Config; buildHash?:string; terminalDeltas?:boolean;webUploadProtocol?:number;diagnosticSession?:string;thread?: string; id: string; text: string; method: string; input: any };
+  if(m.kind==='performance_sample'){
+    if(!desktop||stopping)return;
+    const {requestedMs}=raw as {requestedMs:number};
+    void import('./node-diagnostic-window.js').then(({sampleNodeWindow})=>sampleNodeWindow(requestedMs))
+      .catch(()=>undefined).then(sample=>send({kind:'performance_sample_result',id:m.id,sample})).catch(()=>{});
+  } else if(m.kind==='web_cancel'){
     pairedWebCalls.get(m.id)?.abort(Error('mobile_device_denied'));
   } else if (m.kind === "written") {
     const pending=receipts.get(m.id);
