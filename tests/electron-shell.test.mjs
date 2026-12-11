@@ -1429,7 +1429,7 @@ for(const outcome of ['cancelled','applied','navigation','restore','no-ack'])tes
  const choice=outcome==='restore'?'approve-for-me':'full-access';
  apply(event,choice);await f.tick();
  assert.equal(f.messages.at(-1).message,'重启荷马？');
- assert.match(f.messages.at(-1).detail,outcome==='restore'?/Approve for me/:/Full access/);
+ assert.match(f.messages.at(-1).detail,outcome==='restore'?/重启后将应用「代为审批」/:/重启后将应用「完全访问」/);
  assert.equal(native.operationMode,prior);
  assert.equal(f.sent.some(message=>JSON.parse(message).kind==='quit'),confirm===1);
  if(confirm===1){

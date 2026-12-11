@@ -1030,7 +1030,7 @@ function registerDesktopAppearance(profile){
   return appearance;
  });
 }
-const operationModeNames={'full-access':'Full access','approve-for-me':'Approve for me'};
+const operationModeNames={'full-access':'完全访问','approve-for-me':'代为审批'};
 function registerDesktopSettings(profile){
  ipcMain.handle('homer:settings:ready',async(event,...args)=>{
   if(args.length!==1||typeof args[0]!=='boolean'||!permissionCaller(event,event.senderFrame))throw Error('desktop_settings_forbidden');
@@ -1256,7 +1256,7 @@ app.on('before-quit',event=>{
  }
  const disconnecting=quitAction==='disconnect',restarting=quitAction==='restart';
  const options={type:'question',title:'荷马',message:disconnecting?'退出本机登录？':restarting?'重启荷马？':'退出荷马？',detail:(disconnecting?'将先停止当前回复和后台工作，请先保存草稿。退出仅清除本机登录凭据，保留历史对话、任务和文件；不会注销网站账号。':restarting?'将先停止当前回复和后台工作，请先保存草稿。重启后应用已保存的配置，保留历史对话、任务和文件。':'退出会停止当前回复和后台工作。请先核对并保存草稿。'),buttons:['取消，继续使用',disconnecting?'退出登录并重启':restarting?'重启并应用':'退出并停止工作'],defaultId:0,cancelId:0};
- if(switchSource?.operationMode!==undefined)options.detail='重启后将选择 '+operationModeNames[switchSource.operationMode]+'。'+options.detail;
+ if(switchSource?.operationMode!==undefined)options.detail='重启后将应用「'+operationModeNames[switchSource.operationMode]+'」。'+options.detail;
  void (window&&!window.isDestroyed()?dialog.showMessageBox(window,options):dialog.showMessageBox(options)).then(async({response})=>{
   if(!quitPending)return;
   const target=switchSource;

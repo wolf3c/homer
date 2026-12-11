@@ -152,8 +152,8 @@ export function DesktopSettings({ref,onVisibilityChange,onCaptureRecordingChange
 }
 
 const operationModes={
- 'full-access':{label:'Full access',description:'可使用系统和托管策略允许的文件与网络。'},
- 'approve-for-me':{label:'Approve for me',description:'沿用已配置的 Codex 权限及荷马审批流程。切回并续办旧线程时，无法确认默认权限则使用只读沙箱。'},
+ 'full-access':{label:'完全访问',description:'可使用系统和托管策略允许的文件与网络。'},
+ 'approve-for-me':{label:'代为审批',description:'沿用已配置的 Codex 权限及荷马审批流程。切回并续办旧线程时，无法确认默认权限则使用只读沙箱。'},
 } satisfies Record<OperationMode,{label:string;description:string}>;
 function OperationModeSettings({bridge}:{bridge:OperationModeBridge}){
  const [saved,setSaved]=useState<OperationMode>(),[choice,setChoice]=useState<OperationMode>();
@@ -172,10 +172,12 @@ function OperationModeSettings({bridge}:{bridge:OperationModeBridge}){
  }
  return <fieldset className="appearance-settings" disabled={saved===undefined||busy} aria-busy={busy}>
   <legend>操作权限</legend>
-  {saved!==undefined&&<p className="permission-intro">{'当前档位选择：'+operationModes[saved].label}</p>}
   <div className="settings-list">
    {(Object.keys(operationModes) as OperationMode[]).map(mode=><label className="settings-row" key={mode}>
-    <span className="settings-row-label">{operationModes[mode].label}<br/><small>{operationModes[mode].description}</small></span>
+    <span className="settings-row-label">{operationModes[mode].label}
+     {choice!==saved&&(mode===saved||mode===choice)&&<small> · {mode===saved?'当前生效':'待应用'}</small>}
+     <br/><small>{operationModes[mode].description}</small>
+    </span>
     <input type="radio" name={name} checked={choice===mode} onChange={()=>setChoice(mode)}/>
    </label>)}
   </div>
