@@ -799,12 +799,19 @@ async function runPreview(mode='.'){
    };
    await annotationMode(true);
    await focusNativePage();
+   const pageInput=page.getByRole('textbox',{name:'任务输入'});
+   await pageInput.fill('网页原输入');
+   await pageInput.evaluate(element=>element.addEventListener('blur',()=>{element.dataset.blurred='yes';},{once:true}));
    await page.locator('#target').click();
    const small=await fittingEditor();
    assert.ok(Math.abs(small.top-(await page.locator('#target').evaluate(element=>element.getBoundingClientRect().bottom))-8)<2);
-   await input.fill('普通网页对照');
+   assert.ok(await input.evaluate(element=>element.getRootNode().activeElement===element),'new annotation focuses its textarea');
+   assert.equal(await pageInput.getAttribute('data-blurred'),'yes');
+   await page.keyboard.insertText('普通网页对照');
+   assert.equal(await input.inputValue(),'普通网页对照');
+   assert.equal(await pageInput.inputValue(),'网页原输入');
    await focusNativePage();
-   await input.press('Enter');
+   await page.keyboard.press('Enter');
    await host.locator('.annotation-chip').filter({hasText:'普通网页对照'}).waitFor();
    const composer=host.getByRole('textbox',{name:'给荷马发消息'});
    await until(()=>composer.evaluate(element=>document.hasFocus()&&element.contains(document.activeElement)));
@@ -873,11 +880,18 @@ async function runPreview(mode='.'){
    await input.waitFor({state:'detached'});
    assert.equal(await host.locator('.annotation-chip').filter({hasText:'边缘位置的草稿'}).count(),0);
    await longTarget.evaluate(element=>{
-    element.textContent='底边短目标';
-    element.style.cssText='position:fixed;bottom:0;left:0;width:120px;height:26px;margin:0;padding:0';
+    element.textContent='底部长摘录'.repeat(40);
+    element.style.cssText='position:fixed;bottom:0;left:0;width:120px;height:26px;margin:0;padding:0;overflow:hidden';
+    scrollTo(0,420);
    });
    await longTarget.click();
    const bottomEdge=await fittingEditor();
+   assert.ok(await input.evaluate(element=>element.getRootNode().activeElement===element));
+   assert.ok(await input.evaluate(element=>{
+    const input=element.getBoundingClientRect(),form=element.form.getBoundingClientRect();
+    return input.top>=form.top&&input.bottom<=form.bottom;
+   }),'the textarea opens fully visible even below a long excerpt');
+   assert.equal(await page.evaluate(()=>scrollY),420);
    await cancel.click();
    await input.waitFor({state:'detached'});
    await electron.evaluate((_,size)=>{
@@ -902,7 +916,8 @@ async function runPreview(mode='.'){
    const modalAnchorBottom=await page.locator('#modal-target').evaluate(element=>element.getBoundingClientRect().bottom);
    assert.ok(Math.abs(modalBounds.top-modalAnchorBottom-8)<2,JSON.stringify({modalBounds,modalAnchorBottom}));
    const modalInput=modalHost.getByRole('textbox',{name:'网页元素批注'});
-   await modalInput.click();await modalInput.fill('下层草稿不可丢失');
+   await page.keyboard.insertText('下层草稿不可丢失');
+   assert.equal(await modalInput.inputValue(),'下层草稿不可丢失');
    await page.screenshot({path:join(out,'web-modal-editor.png')});
    await page.evaluate(()=>document.querySelector('#annotation-upper').showModal());
    assert.equal(await page.evaluate(()=>document.activeElement?.textContent),'上层网页模态');
@@ -930,7 +945,12 @@ async function runPreview(mode='.'){
    assert.equal(await host.locator('.annotation-chip').filter({hasText:'下层草稿不可丢失'}).count(),0);
    await modalHost.getByRole('button',{name:'保存',exact:true}).click();
    await host.locator('.annotation-chip').filter({hasText:'下层草稿不可丢失'}).waitFor();
-   await modalHost.getByRole('button',{name:'批注 2',exact:true}).click();await modalInput.fill('替换目标后仍保留草稿');
+   await focusNativePage();
+   await modalHost.getByRole('button',{name:'批注 2',exact:true}).click();
+   await fittingEditor();
+   assert.ok(await modalInput.evaluate(element=>element.getRootNode().activeElement===element),'editing an existing annotation focuses its textarea');
+   await page.keyboard.press('ControlOrMeta+A');
+   await page.keyboard.insertText('替换目标后仍保留草稿');
    await page.evaluate(()=>{const target=document.querySelector('#modal-target');const replacement=target.cloneNode(true);replacement.textContent='替换后的内容';target.replaceWith(replacement);});
    assert.equal(await modalInput.inputValue(),'替换目标后仍保留草稿');
    assert.equal(await modalHost.locator('blockquote').textContent(),'模态内的原始内容');

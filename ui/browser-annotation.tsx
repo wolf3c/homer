@@ -1,4 +1,4 @@
-import React,{useEffect,useLayoutEffect,useState}from'react';
+import React,{useCallback,useEffect,useLayoutEffect,useState}from'react';
 import './annotation-marker.css';
 import{createRoot}from'react-dom/client';
 import{Popover}from'@base-ui/react/popover';
@@ -77,6 +77,19 @@ function App(){
   :active&&hovered?.isConnected?modalOf(hovered):modalOf(historyTarget)??(active||notes.length?modalOf(host.parentElement):null);
  const inScope=(element:Element|null|undefined)=>!modal||modalOf(element)===modal;
  useLayoutEffect(()=>mountIn(modal),[modal]);
+ const focusComment=useCallback((input:HTMLTextAreaElement|null)=>{
+  if(!input)return;
+  // Focus after mountIn has moved the portal into the current dialog.
+  const frame=requestAnimationFrame(()=>{
+   input.focus({preventScroll:true});
+   const form=input.form;
+   if(!form)return;
+   // Keep the input and its focus outline visible in short popups.
+   const clippedBottom=input.getBoundingClientRect().bottom+2-form.getBoundingClientRect().bottom;
+   if(clippedBottom>0)form.scrollTop+=clippedBottom;
+  });
+  return ()=>cancelAnimationFrame(frame);
+ },[]);
  useEffect(()=>{
   let frame=0;const schedule=()=>{cancelAnimationFrame(frame);frame=requestAnimationFrame(()=>notify());};
   const ro=new ResizeObserver(schedule);ro.observe(document.body);
@@ -128,7 +141,7 @@ function App(){
  const hoverRect=active&&!editor&&hovered?.isConnected?hovered.getBoundingClientRect():null;
  const historyRect=historyTarget?.getBoundingClientRect();
  return <>{historyRect&&inScope(historyTarget)&&<><span className="outline annotation-outline" style={{left:historyRect.left,top:historyRect.top,width:historyRect.width,height:historyRect.height}}/>
- <span aria-hidden="true" className="marker annotation-marker" style={{left:Math.max(0,historyRect.left-14),top:Math.max(0,historyRect.top-14),pointerEvents:'none'}}>{historyNumber??1}</span></>}{historyNote&&!historyTarget&&<p role="status" style={{position:'fixed',top:8,left:8,background:'white',color:'black',zIndex:2147483646}}>当前页面无法定位此批注，原备注已保留。</p>}{hoverRect&&<span className="outline annotation-outline annotation-hover-outline" style={{left:hoverRect.left,top:hoverRect.top,width:hoverRect.width,height:hoverRect.height,borderStyle:'dashed'}}/>}{notes.map((n,i)=>{const el=target(n);if(!el||!inScope(el))return null;const r=el.getBoundingClientRect();return <React.Fragment key={n.id}><span className="outline annotation-outline" style={{left:r.left,top:r.top,width:r.width,height:r.height}}/><button className="marker annotation-marker" aria-label={'批注 '+(i+1)} style={{left:Math.max(0,r.left-14),top:r.top-14}} onClick={()=>void edit(n,el)}>{i+1}</button></React.Fragment>;})}<Popover.Root open={!!editor} onOpenChange={(open,details)=>{if(open||busy)return;if(editorBinding?.modal&&(details.reason!=='escape-key'||!shadow.activeElement)){details.cancel();details.allowPropagation();return;}editor=undefined;notify();}}><Popover.Portal container={mount}><Popover.Positioner className="editor" anchor={anchor} positionMethod="fixed" side="bottom" sideOffset={8} collisionPadding={12} collisionBoundary={modal?[]:undefined} collisionAvoidance={{side:'shift',align:'shift'}} sticky><Popover.Popup initialFocus={false} finalFocus={false}>{editor&&<AnnotationCommentForm trustedInput title="网页元素批注" excerpt={editor.element} value={editor.comment} busy={busy} error={error} onChange={v=>{if(editor){const original=editorElements.get(editor);editor={...editor,comment:v};if(original)editorElements.set(editor,original);}notify();}} onSave={()=>void save()} onCancel={()=>{editor=undefined;notify();}} onDelete={notes.some(n=>n.id===editor?.id)?()=>void save(true):undefined}/>}</Popover.Popup></Popover.Positioner></Popover.Portal></Popover.Root></>;
+ <span aria-hidden="true" className="marker annotation-marker" style={{left:Math.max(0,historyRect.left-14),top:Math.max(0,historyRect.top-14),pointerEvents:'none'}}>{historyNumber??1}</span></>}{historyNote&&!historyTarget&&<p role="status" style={{position:'fixed',top:8,left:8,background:'white',color:'black',zIndex:2147483646}}>当前页面无法定位此批注，原备注已保留。</p>}{hoverRect&&<span className="outline annotation-outline annotation-hover-outline" style={{left:hoverRect.left,top:hoverRect.top,width:hoverRect.width,height:hoverRect.height,borderStyle:'dashed'}}/>}{notes.map((n,i)=>{const el=target(n);if(!el||!inScope(el))return null;const r=el.getBoundingClientRect();return <React.Fragment key={n.id}><span className="outline annotation-outline" style={{left:r.left,top:r.top,width:r.width,height:r.height}}/><button className="marker annotation-marker" aria-label={'批注 '+(i+1)} style={{left:Math.max(0,r.left-14),top:r.top-14}} onClick={()=>void edit(n,el)}>{i+1}</button></React.Fragment>;})}<Popover.Root open={!!editor} onOpenChange={(open,details)=>{if(open||busy)return;if(editorBinding?.modal&&(details.reason!=='escape-key'||!shadow.activeElement)){details.cancel();details.allowPropagation();return;}editor=undefined;notify();}}><Popover.Portal container={mount}><Popover.Positioner className="editor" anchor={anchor} positionMethod="fixed" side="bottom" sideOffset={8} collisionPadding={12} collisionBoundary={modal?[]:undefined} collisionAvoidance={{side:'shift',align:'shift'}} sticky><Popover.Popup initialFocus={false} finalFocus={false}>{editor&&<AnnotationCommentForm key={editor.id} ref={focusComment} trustedInput title="网页元素批注" excerpt={editor.element} value={editor.comment} busy={busy} error={error} onChange={v=>{if(editor){const original=editorElements.get(editor);editor={...editor,comment:v};if(original)editorElements.set(editor,original);}notify();}} onSave={()=>void save()} onCancel={()=>{editor=undefined;notify();}} onDelete={notes.some(n=>n.id===editor?.id)?()=>void save(true):undefined}/>}</Popover.Popup></Popover.Positioner></Popover.Portal></Popover.Root></>;
 }
 const unsubscribe=bridge.subscribe(sync);
 dispose=()=>{cancelAnimationFrame(hoverFrame);document.removeEventListener('pointermove',move,true);document.removeEventListener('pointerout',leave,true);unsubscribe();root.unmount();host.remove();document.removeEventListener('click',click,true);for(const t of ['pointerdown','mousedown','mouseup'])document.removeEventListener(t,suppress,true);};
