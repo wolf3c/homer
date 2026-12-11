@@ -67,3 +67,11 @@
 .homer-task-status button.status-task-row:active{background:var(--soft)}
 [data-theme="dark"] .homer-task-status button.status-task-row[aria-current="true"]{background:var(--selected);box-shadow:inset 0 0 0 1px var(--selected-edge)}
 .homer-task-status button.status-task-row:focus-visible{outline:2px solid var(--focus);outline-offset:-2px}
+
+.status-empty{display:grid;justify-items:center;gap:6px;padding:23px 3px 20px;text-align:center}
+.status-empty img{width:min(219px,100%);height:118px;object-fit:contain;margin-bottom:7px}
+.status-empty h2{margin:0;font-size:1rem;line-height:1.4;font-weight:640;letter-spacing:.035em}
+.status-empty p{margin:0;color:var(--muted);font-size:.8125rem;line-height:1.65}
+.status-aside .status-list[data-empty="true"]>section{display:grid;align-content:center;min-height:100%}
+.status-popover .status-empty{padding-block:9px 14px}
+.status-popover .status-empty img{width:min(198px,100%);height:106px}

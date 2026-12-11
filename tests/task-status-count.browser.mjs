@@ -5,11 +5,12 @@ import {createServer} from 'node:http';
 import {mkdtemp,readFile,writeFile,mkdir,rm} from 'node:fs/promises';
 import {resolve,join} from 'node:path';
 import {build} from 'esbuild';
+import {openBrowser} from './helpers/image-zoom-browser.mjs';
 import {overviewTask as task} from './task-status-browser-data.mjs';
 const destination=resolve(process.env.HOMER_BROWSER_EVIDENCE??'.codex/scratch/task-status-count');
 await mkdir(destination,{recursive:true});
 const scratch=await mkdtemp(join(destination,'fixture-'));
-const checks=[],errors=[];let browser,server,page,performanceEvidence;
+const checks=[],errors=[];let chrome,server,page,performanceEvidence;
 const roots=n=>({tasks:Array.from({length:n},(_,i)=>task('root-'+i,{creationOrder:49-i}))});
 const ordinary=task('ordinary',{title:'整理采购要求',creationOrder:52,goal:'不应显示的目标',notes:'不应显示的工作笔记',workers:[]});
 const mixed=task('mixed',{title:'核对供应商报价',creationOrder:51,hasExecutingWorker:true}),active=mixed.workers[0];
@@ -20,23 +21,27 @@ const archived=task('archived',{title:'去年报价',creationOrder:70,state:'pau
 const olderTitle='需要完整阅读的已归档事项标题'.repeat(4);
 let snapshot={tasks:[ordinary,mixed,stopping],nextCursor:50},fail=false;
 const paths=[],archivePath='/api/tasks/list/archived';
-let historyMode='normal',releaseArchive,liveTasks,failedPath,beforeLiveRead,recentTasks,recentRevision=1;
+let historyMode='normal',releaseArchive,archiveReadHeld,liveTasks,failedPath,beforeLiveRead,recentTasks,recentRevision=1;
 
 try{
- const {chromium}=await import(process.env.HOMER_PLAYWRIGHT_MODULE??'playwright-core');
  const entry=`import React,{useState} from 'react';import {createRoot} from 'react-dom/client';import {MessageCircle,Settings,PanelRight} from 'lucide-react';import {TaskStatusPopover} from './ui/task-status';import './ui/homer-styles.css';
  function Fixture(){const [connection,setConnection]=useState(true),[state,setState]=useState({threadId:'synthetic',interactions:[]}),[aside,setAside]=useState(null),[pinned,setPinned]=useState(true),[location,setLocation]=useState();window.statusFixture={revision:state.taskOverviewRevision,update:(connected=true,taskOverviewRevision,recent)=>{setConnection(connected);setState(s=>({...s,taskOverviewRevision,...(recent===undefined?{}:{features:recent?{taskRecentOrder:1}:{},history:{readEpoch:'epoch-fixture'}})}));},locate:taskId=>setLocation({taskId,threadId:'synthetic',readEpoch:'epoch-fixture'})};return <div className="conversation-workspace" style={{height:"100dvh"}}><div className="conversation conversation-panel"><header className="conversation-header"><span>荷马</span><div className="header-actions"><button aria-label="聊天"><MessageCircle/></button><button aria-label="设置"><Settings/></button><TaskStatusPopover wide={innerWidth>=700} pinned={pinned} onPinnedChange={setPinned} previewModal={false} state={state} location={location} onLocated={()=>setLocation(undefined)} refreshKey={state} connected={connection} asideContainer={aside} onBeforeLayoutChange={()=>{}}/><button aria-label="侧栏"><PanelRight/></button></div></header><main style={{padding:24,color:'#67645f'}}>合成任务验证 · 实际产品组件与读取逻辑</main></div><div className="status-aside-slot" ref={setAside}/></div>};createRoot(document.getElementById('root')).render(<Fixture/>);`;
- await build({stdin:{contents:entry,resolveDir:process.cwd(),sourcefile:'task-count-fixture.tsx',loader:'tsx'},bundle:true,outfile:join(scratch,'app.js'),platform:'browser',format:'esm',jsx:'automatic',logLevel:'silent'});
+ await build({stdin:{contents:entry,resolveDir:process.cwd(),sourcefile:'task-count-fixture.tsx',loader:'tsx'},bundle:true,outfile:join(scratch,'app.js'),platform:'browser',format:'esm',jsx:'automatic',loader:{'.webp':'dataurl'},logLevel:'silent'});
  const assets=new Map([['/',Buffer.from('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><link rel="stylesheet" href="/app.css"><div id="root"></div><script type="module" src="/app.js"></script>')],['/app.js',await readFile(join(scratch,'app.js'))],['/app.css',await readFile(join(scratch,'app.css'))]]);
  server=createServer((req,res)=>{res.setHeader('Content-Type',req.url==='/'?'text/html; charset=utf-8':req.url==='/app.css'?'text/css':'text/javascript');if(assets.has(req.url))res.end(assets.get(req.url));else{res.statusCode=404;res.end();}});
  await new Promise(done=>server.listen(0,'127.0.0.1',done));const origin='http://127.0.0.1:'+server.address().port;
  // Exactly one launch attempt. An environment failure is recorded and never retried.
- browser=await chromium.launch({channel:'chrome',headless:true,args:['--use-mock-keychain']});
+ chrome=await openBrowser(scratch,{mockKeychain:true});
  const routeFixture=async route=>{
   const url=new URL(route.request().url()),path=url.pathname;
   if(url.origin!==origin||route.request().method()!=='GET'){errors.push('unexpected_request');return route.abort();}
   if(!path.startsWith('/api/'))return route.continue();paths.push(path);
   if(recentTasks){
+   const summary=path.match(/^\/api\/tasks\/([\w-]+)\/summary$/);
+   if(summary){
+    const item=recentTasks.find(task=>task.id===summary[1]);
+    return route.fulfill({json:{historyState:item?.historyState}});
+   }
    const match=path.match(/^\/api\/tasks\/list\/visible\/recent(?:\/before\/(\d+)-(\d+))?$/);
    if(path.startsWith('/api/tasks/list/around/')){
     const id=path.slice('/api/tasks/list/around/'.length),item=recentTasks.find(t=>t.id===id);
@@ -66,15 +71,16 @@ try{
   }
   if(path==='/api/tasks/list/visible/before/50')return route.fulfill({json:roots(20)});
   if(path===archivePath){
-   if(historyMode==='hold')await new Promise(resolve=>{releaseArchive=resolve;});
-   if(historyMode==='error')return route.fulfill({status:503});
-   return route.fulfill({json:historyMode==='empty'?{tasks:[]}:{tasks:[archived],nextCursor:70}});
+   const mode=historyMode;
+   if(mode==='hold'||mode==='hold-empty')await new Promise(resolve=>{releaseArchive=resolve;archiveReadHeld?.();archiveReadHeld=undefined;});
+   if(mode==='error')return route.fulfill({status:503});
+   return route.fulfill({json:mode==='empty'||mode==='hold-empty'?{tasks:[]}:{tasks:[archived],nextCursor:70}});
   }
   if(path===archivePath+'/before/70')return route.fulfill({json:{tasks:[task('older',{title:olderTitle,creationOrder:69,historyState:'archived'})]}});
   errors.push('unexpected_read '+path);return route.abort();
  };
  const createPage=async (hasTouch,width=1440)=>{
-  const context=await browser.newContext({viewport:{width,height:850},deviceScaleFactor:2,hasTouch});
+  const context=await chrome.browser.newContext({viewport:{width,height:850},deviceScaleFactor:2,hasTouch});
   await context.route('**/*',routeFixture);
   const next=await context.newPage();next.setDefaultTimeout(10000);
   next.on('pageerror',error=>errors.push(error.message));
@@ -85,13 +91,14 @@ try{
  let trigger=page.locator('#task-status-trigger'),panel=page.locator('#task-status-panel');
  const ok=(value,name)=>{assert.ok(value,name);checks.push(name);};
  const refresh=()=>page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+ const holdArchive=mode=>{historyMode=mode;return new Promise(resolve=>{archiveReadHeld=resolve;});};
  for(const width of [1440,390,320]){
   if(width===390){
    await page.context().close();page=await createPage(true,width);
    trigger=page.locator('#task-status-trigger');panel=page.locator('#task-status-panel');
   }
   await page.setViewportSize({width,height:850});await trigger.waitFor();
-  await page.waitForFunction(w=>document.querySelector('#task-status-trigger')?.hasAttribute('aria-haspopup')===(w<1120),width);
+  await page.waitForFunction(w=>document.querySelector('#task-status-trigger')?.hasAttribute('aria-haspopup')===(w<700),width);
   if(await trigger.getAttribute('aria-expanded')!=='true'){await trigger.focus();await page.keyboard.press('Enter');}
   const current=panel.getByRole('region',{name:'当前事项',exact:true}),archive=panel.getByRole('region',{name:'已归档事项',exact:true});
   const toggle=panel.getByRole('button',{name:'已归档',exact:true}),normal=current.locator('[data-todo-id="ordinary"] [data-slot="task-status-row"]');
@@ -105,6 +112,7 @@ try{
   if(width===1440)await normal.click();else await normal.tap();
   ok(await rowHeight()===height&&await current.getByText(/完整标题|不应显示的|执行记录/).count()===0,'pressing the row reveals no content '+width);
   ok(await normal.evaluate(el=>el.tagName==='DIV'&&el.tabIndex===-1&&!el.hasAttribute('aria-pressed')),'current row has no disclosure control '+width);
+  await toggle.waitFor();
   ok(await toggle.getAttribute('aria-expanded')==='false'&&await archive.count()===0,'archive starts collapsed '+width);
   const layout=await toggle.evaluate(button=>{
    const row=button.closest('.status-list').querySelector('[data-slot="task-status-row"]');
@@ -121,7 +129,7 @@ try{
   });
   ok(Math.abs(layout.alignment)<1&&Math.abs(layout.gap-4)<1,'archive label aligns with task titles and the arrow follows 4px after it '+width);
   ok(Math.abs(layout.width-layout.rowWidth)<1&&layout.height>=44&&layout.rotation==='none','collapsed archive spans the row with a right arrow '+width);
-  if(width===1440)ok(paths.every(path=>!path.startsWith(archivePath)),'default loads only current matters');
+  if(width===1440)ok(paths.filter(path=>path.startsWith(archivePath)).join(',')===archivePath,'opening reads only the first archive batch');
   for(const task of [mixed,stopping]){
    const row=current.locator('[data-todo-id="'+task.id+'"] [data-slot="task-status-row"]');
    const count=row.getByRole('img',{name:task.workers.length+' 个 Worker',exact:true});
@@ -146,33 +154,92 @@ try{
   const older=archive.getByText(olderTitle,{exact:true});
   await older.waitFor();
   ok(await older.evaluate(el=>getComputedStyle(el).whiteSpace==='normal'&&el.offsetHeight>21&&el.scrollHeight===el.offsetHeight),'archived long title remains readable '+width);
-  ok(paths.slice(start).filter(path=>path.startsWith(archivePath)).join(',')===[archivePath,archivePath+'/before/70'].join(','),'archives read each batch once '+width);
+  ok(paths.slice(start).filter(path=>path.startsWith(archivePath)).join(',')===archivePath+'/before/70','archives read each batch once '+width);
   await toggle.press('Space');await archive.waitFor({state:'hidden'});
   ok(await current.locator('[data-todo-id]').count()===23&&Math.abs(await scroll()-position)<=1,'current rows and scroll retained '+width);
   const reopened=paths.length;
   await toggle.click({position:{x:layout.width-8,y:layout.height/2}});await history.waitFor();
-  ok(paths[reopened]===archivePath,'reopens archive at its first batch '+width);
+  ok(paths.length===reopened&&await older.isVisible(),'reopens archive using the already loaded batches '+width);
   const historicalRow=history.locator('[data-slot="task-status-row"]');await historicalRow.click();
   ok(await historicalRow.getByText('去年报价',{exact:true}).isVisible()&&await historicalRow.getByRole('img',{name:'1 个 Worker'}).isVisible()&&await historicalRow.locator('button, [aria-expanded], .status-task-running').count()===0,'archived row shows count without execution or disclosure '+width);
   await page.screenshot({path:join(destination,'archived-'+width+'.png')});
   await toggle.click();await normal.scrollIntoViewIfNeeded();
+  if(width===1440){
+   const held=holdArchive('hold');
+   await refresh();await held;
+   await toggle.click();
+   const oldRow=archive.locator('[data-todo-id="older"]');
+   await oldRow.focus();
+   await list.evaluate(el=>el.scrollTop=el.scrollHeight);
+   const following=page.waitForResponse(r=>new URL(r.url()).pathname===archivePath+'/before/70');
+   historyMode='normal';releaseArchive();
+   await following;await page.waitForFunction(()=>document.activeElement?.dataset.todoId==='older');
+   ok(await oldRow.isVisible(),'reopening during folded refresh retains the old page and its focus');
+   await toggle.click();await normal.scrollIntoViewIfNeeded();
+  }
   ok(await page.evaluate(()=>document.documentElement.scrollWidth)===width,'no horizontal overflow '+width);
   await page.screenshot({path:join(destination,'current-'+width+'.png')});
-  if(width<1120){await page.keyboard.press('Escape');await panel.waitFor({state:'hidden'});await page.waitForFunction(()=>document.activeElement?.id==='task-status-trigger');ok(await trigger.evaluate(el=>el===document.activeElement),'Escape restores focus '+width);}
+  if(width<700){await page.keyboard.press('Escape');await panel.waitFor({state:'hidden'});await page.waitForFunction(()=>document.activeElement?.id==='task-status-trigger');ok(await trigger.evaluate(el=>el===document.activeElement),'Escape restores focus '+width);}
  }
- await trigger.click();fail=true;await refresh();await panel.getByRole('button',{name:'重试'}).waitFor();fail=false;await panel.getByRole('button',{name:'重试'}).click();await panel.getByRole('button',{name:'重试'}).waitFor({state:'hidden'});
- const toggle=panel.getByRole('button',{name:'已归档',exact:true}),archive=panel.getByRole('region',{name:'已归档事项',exact:true});
- historyMode='hold';const started=page.waitForRequest(r=>new URL(r.url()).pathname===archivePath);
- await toggle.click();await started;await toggle.click();releaseArchive();await Promise.all([page.waitForResponse(r=>new URL(r.url()).pathname==='/api/tasks'),refresh()]);
- const reads=paths.filter(path=>path===archivePath).length;
- ok(await toggle.getAttribute('aria-expanded')==='false'&&await archive.count()===0,'late archive response cannot reopen history');
- await Promise.all([page.waitForResponse(r=>new URL(r.url()).pathname==='/api/tasks'),refresh()]);ok(paths.filter(path=>path===archivePath).length===reads,'collapsed history stops reading');
- historyMode='error';await toggle.click();const retry=archive.getByRole('button',{name:'重试'});await retry.waitFor();
- ok(await panel.getByText('整理采购要求',{exact:true}).isVisible(),'archive failure isolated from current matters');
- historyMode='empty';await retry.click();await archive.getByText('暂无已归档事项。',{exact:true}).waitFor();await toggle.click();
- snapshot={tasks:[]};await refresh();await panel.getByText('暂无当前事项。',{exact:true}).waitFor();
- historyMode='normal';await toggle.click();await archive.getByText('去年报价',{exact:true}).waitFor();await toggle.click();
- ok(true,'empty current list still opens archive');
+ await trigger.click();
+ const currentFailure=()=>panel.getByRole('region',{name:'当前事项',exact:true}).getByText('事项记录暂时无法读取。',{exact:false});
+ fail=true;await refresh();await currentFailure().waitFor();
+ ok(await panel.getByRole('button',{name:'重试'}).count()===0,'current refresh failure has no manual recovery control');
+ fail=false;await currentFailure().waitFor({state:'hidden'});
+ const toggle=()=>panel.getByRole('button',{name:'已归档',exact:true}),archive=()=>panel.getByRole('region',{name:'已归档事项',exact:true});
+ await toggle().waitFor();
+ await toggle().click();
+ await archive().getByText('去年报价',{exact:true}).waitFor();
+ const staleStarted=holdArchive('hold-empty');
+ await page.evaluate(()=>window.statusFixture.update(true,1));await staleStarted;
+ historyMode='normal';
+ await page.evaluate(()=>window.statusFixture.update(true,2));
+ await page.waitForFunction(()=>window.statusFixture.revision===2);
+ const freshArchive=page.waitForRequest(r=>new URL(r.url()).pathname===archivePath);
+ releaseArchive();await (await freshArchive).response();
+ ok(await toggle().getAttribute('aria-expanded')==='true'&&await archive().getByText('去年报价',{exact:true}).isVisible(),'superseded empty archive response preserves opened archive');
+ await toggle().click();
+ const started=holdArchive('hold');
+ await refresh();await started;await page.waitForFunction(()=>document.querySelector('.status-archive-toggle'));
+ await toggle().click();await toggle().click();releaseArchive();
+ ok(await toggle().getAttribute('aria-expanded')==='false'&&await archive().count()===0,'late archive response cannot reopen history');
+ historyMode='error';await refresh();
+ await toggle().click();await archive().getByText('事项记录暂时无法读取。',{exact:false}).waitFor();
+ ok(await panel.getByText('整理采购要求',{exact:true}).isVisible()&&await archive().getByText('去年报价',{exact:true}).isVisible(),'archive failure preserves known archive and current rows');
+ ok(await panel.getByRole('button',{name:'重试'}).count()===0,'archive refresh failure has no manual recovery control');
+ historyMode='empty';await toggle().focus();await toggle().waitFor({state:'hidden'});
+ ok(await panel.locator('.status-list').evaluate(el=>el===document.activeElement),'focus moves to list when archive disappears');
+
+ snapshot={tasks:[]};await refresh();const empty=()=>panel.getByRole('heading',{name:'暂无事项',exact:true});
+ await empty().waitFor();
+ await panel.locator('[data-empty="true"]').waitFor();
+ const artwork=panel.locator('.status-empty img');
+ await artwork.evaluate(img=>img.decode());
+ ok(await artwork.evaluate(img=>img.alt===''&&img.naturalWidth>0)&&await toggle().count()===0,'confirmed empty shows decorative artwork without archive entry');
+ await page.screenshot({path:join(destination,'empty-320.png')});
+ await page.context().close();
+ page=await createPage(true);
+ trigger=page.locator('#task-status-trigger');panel=page.locator('#task-status-panel');
+ await panel.locator('[data-empty="true"]').waitFor();
+ await panel.locator('.status-empty img').evaluate(img=>img.decode());
+ await page.screenshot({path:join(destination,'empty-desktop.png')});
+ await page.evaluate(()=>window.statusFixture.update(false));
+ await empty().waitFor({state:'hidden'});
+ ok(await toggle().count()===0&&!await empty().isVisible(),'disconnect invalidates a prior empty reading');
+
+ // Retry the first read of each list without treating an error as empty().
+ historyMode='error';fail=true;
+ await page.context().close();page=await createPage(true);
+ trigger=page.locator('#task-status-trigger');panel=page.locator('#task-status-panel');
+ await currentFailure().waitFor();
+ ok(await empty().count()===0&&await toggle().count()===0,'first current failure does not show confirmed empty or archive entry');
+ fail=false;
+ await panel.getByText('归档记录暂时无法读取。',{exact:true}).waitFor();
+ ok(await empty().count()===0,'unknown archive stays distinct from confirmed empty');
+ historyMode='normal';await toggle().click();await archive().getByText('去年报价',{exact:true}).waitFor();
+ await page.screenshot({path:join(destination,'empty-current-with-archive.png')});
+ await toggle().click();
+ ok(await empty().isVisible(),'confirmed empty current remains compatible with archive');
  const longTitle='已有事项完整标题'.repeat(15);
  snapshot={tasks:[task('long',{title:longTitle,hasExecutingWorker:true})]};
  await refresh();
@@ -196,10 +263,11 @@ try{
  await page.evaluate(()=>window.statusFixture.update());
  await loading.waitFor();
  ok(true,'background state refresh removes and restores the badge');
- await page.evaluate(()=>window.statusFixture.update(false));await panel.getByText(/显示上次记录/).waitFor();ok(await row.isVisible()&&await loading.count()===0,'offline snapshot retains the row and hides the running icon');
- const offlineReads=paths.length;await toggle.click();await archive.getByRole('status').waitFor();
- ok((await archive.getByRole('status').innerText()).includes('等待连接')&&paths.length===offlineReads,'opening history offline waits for connection without reading');
- await page.evaluate(()=>window.statusFixture.update(true));await archive.getByText('去年报价',{exact:true}).waitFor();
+ await page.evaluate(()=>window.statusFixture.update(false));await panel.getByRole('region',{name:'当前事项'}).getByText(/显示上次记录/).waitFor();ok(await row.isVisible()&&await loading.count()===0,'offline snapshot retains the row and hides the running icon');
+ const offlineReads=paths.length;await toggle().click();await archive().getByRole('status').waitFor();
+ ok((await archive().getByRole('status').innerText()).includes('显示上次记录')&&paths.length===offlineReads,'opening history offline waits for connection without reading');
+ const reconnected=page.waitForResponse(response=>new URL(response.url()).pathname===archivePath);
+ await page.evaluate(()=>window.statusFixture.update(true));await reconnected;await archive().getByText('去年报价',{exact:true}).waitFor();
  ok(paths.slice(offlineReads).includes(archivePath),'history loads when connection returns');
  ok(paths.includes('/api/tasks/list/visible/before/50')&&paths.includes(archivePath+'/before/70')&&paths.every(path=>path==='/api/tasks'||path.startsWith('/api/tasks/list/')),'pages read only the list endpoints');
  await page.context().close();
@@ -218,6 +286,7 @@ try{
  const unfocusedToggle=panel.getByRole('button',{name:'已归档',exact:true});
  const pointerArchive=task('pointer-archive',{creationOrder:201,historyState:'archived',workers:[]});
  liveTasks.unshift(pointerArchive);
+ await notify();await unfocusedToggle.waitFor();
  const beforeOpen=requestPaths().length;
  await unfocusedToggle.evaluate(el=>el.click());
  await panel.getByText(pointerArchive.title,{exact:true}).waitFor();
@@ -229,20 +298,14 @@ try{
  failedPath='/api/tasks/list/visible/before/181';
  await scrollList.focus();
  await page.keyboard.press('End');
- const tailRetry=current.getByRole('button',{name:'重试'});
- await tailRetry.waitFor();
- ok(await rows.count()===20&&await current.getByText(/无法读取更多事项/).count()===1,'keyboard reaches tail and failed read preserves rows');
- const retryPath=requestPaths().at(-1),failedReads=requestPaths().filter(path=>path===retryPath).length;
- liveTasks[0].title='尾部失败后仍更新已读行';
- await notify();
- await current.getByText('尾部失败后仍更新已读行',{exact:true}).waitFor();
- ok(await tailRetry.count()===1&&requestPaths().filter(path=>path===retryPath).length===failedReads,'tail failure preserves retry while existing rows refresh');
+ const tailFailure=current.getByText(/无法读取更多事项/);
+ await tailFailure.waitFor();
+ ok(await rows.count()===20&&await current.getByRole('button',{name:'重试'}).count()===0,'failed append preserves rows without a manual recovery control');
+ const retryPath=requestPaths().at(-1);
  failedPath=undefined;
- const retried=page.waitForRequest(r=>new URL(r.url()).pathname.startsWith('/api/tasks'));
- await tailRetry.press('Enter');
- assert.equal(new URL((await retried).url()).pathname,retryPath);
- await rows.nth(39).waitFor();
- ok(retryPath==='/api/tasks/list/visible/before/181','retry reads the same cursor');
+ const retried=page.waitForRequest(r=>new URL(r.url()).pathname===retryPath);
+ await retried;await rows.nth(39).waitFor();
+ ok(retryPath==='/api/tasks/list/visible/before/181','automatic append recovery reads the same cursor');
  await rows.nth(10).scrollIntoViewIfNeeded();
  await scrollList.evaluate(el=>el.scrollTop=el.querySelector('[data-todo-id="live-10"]').offsetTop);
  const beforeOffset=await offset('live-10');
@@ -275,11 +338,11 @@ try{
  await bottom();await rows.nth(197).waitFor();
  const deepCount=await rows.count();
  ok(deepCount===199,'reads all available rows in the 200-item fixture');
- const readStart=paths.length,rebaseStart=performance.now();
+ const readStart=requestPaths().length,rebaseStart=performance.now();
  liveTasks[0].title='深读刷新后的新标题';
  await notify();
  await current.getByText('深读刷新后的新标题',{exact:true}).waitFor();
- performanceEvidence={loadedRows:deepCount,refreshReads:paths.length-readStart,elapsedMs:Math.round(performance.now()-rebaseStart)};
+ performanceEvidence={loadedRows:deepCount,refreshReads:requestPaths().length-readStart,elapsedMs:Math.round(performance.now()-rebaseStart)};
  ok(performanceEvidence.refreshReads===10,'one read per covered batch during deep refresh');
  const exhausted=paths.length;await bottom();
  await page.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
@@ -298,10 +361,12 @@ try{
  restored.historyState='visible';restored.revision++;
  await notify();
  await current.locator('[data-todo-id="live-2"]').waitFor();
- await liveArchive.getByText('暂无已归档事项。').waitFor();
+ await archiveButton.waitFor({state:'hidden'});
  ok(await panel.locator('[data-todo-id="live-2"]').count()===1,'restored task reappears once in the current list');
- await archiveButton.click();
- ok(savedPosition&&Math.abs(await offset(savedPosition.id)-savedPosition.offset)<=1,'collapse restores the same current row after an insertion above it');
+ const actualOffset=await offset(savedPosition.id);
+ const atBottom=await scrollList.evaluate(el=>Math.abs(el.scrollHeight-el.clientHeight-el.scrollTop)<=1);
+ ok(Math.abs(actualOffset-savedPosition.offset)<=1||atBottom&&actualOffset>savedPosition.offset,
+  'archive removal preserves the current anchor within the remaining scroll range');
  const revision=(value,connected=true)=>page.evaluate(([value,connected])=>window.statusFixture.update(connected,value),[value,connected]);
  liveTasks[0].title='版本变更后的事项';
  await revision(1);
@@ -313,7 +378,7 @@ try{
  await new Promise(resolve=>setTimeout(resolve,2100));
  ok(paths.length===stable,'progress frames with the same overview revision do not reread the list');
  await revision(1,false);
- await panel.getByText(/显示上次记录/).waitFor();
+ await panel.getByRole('region',{name:'当前事项'}).getByText(/显示上次记录/).waitFor();
  liveTasks[0].title='重连后核对的事项';
  await revision(1);
  await current.getByText('重连后核对的事项',{exact:true}).waitFor();
@@ -350,7 +415,7 @@ try{
  await page.evaluate(()=>window.statusFixture.locate('recent-210'));
  const back=panel.getByRole('button',{name:'返回事项列表'});
  await back.waitFor();
- ok(await panel.locator('[data-todo-id="recent-210"]').count()===1&&paths.at(-1)==='/api/tasks/list/around/recent-210','deep reference uses one ID read');
+ ok(await panel.locator('[data-todo-id="recent-210"]').count()===1&&paths.filter(path=>path==='/api/tasks/list/around/recent-210').length===1,'deep reference uses one ID read');
  await back.click();
  let releaseLocation,enterLocation;
  const locationEntered=new Promise(resolve=>{enterLocation=resolve;});
@@ -368,5 +433,11 @@ try{
  beforeLiveRead=undefined;
  ok(errors.length===0,'no page errors or business writes');
 }catch(error){errors.push(String(error.stack??error));process.exitCode=1;}
-finally{await writeFile(join(destination,'browser-results.json'),JSON.stringify({synthetic:true,checks,errors,performance:performanceEvidence,realBrowserVerified:checks.length>0&&errors.length===0},null,2));await browser?.close();await new Promise(done=>server?server.close(done):done());await rm(scratch,{recursive:true,force:true});}
+finally{
+ const exit=await chrome?.finish();
+ if(exit&&(!exit.confirmed||exit.code!==0||exit.watchdog||exit.forced)){errors.push('isolated Chrome did not exit normally');process.exitCode=1;}
+ await writeFile(join(destination,'browser-results.json'),JSON.stringify({synthetic:true,checks,errors,performance:performanceEvidence,chrome:exit,realBrowserVerified:!!exit&&errors.length===0},null,2));
+ await new Promise(done=>server?server.close(done):done());
+ await rm(scratch,{recursive:true,force:true});
+}
 console.log(JSON.stringify({checks:checks.length,errors:errors.length,destination}));

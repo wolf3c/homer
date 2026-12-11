@@ -14,6 +14,7 @@ import {createPortal} from 'react-dom';
 import './vendor/task-status/components.css';
 import {TaskRunningIcon} from './task-running-icon';
 import './task-status.css';
+import emptyNotebook from './task-status-empty.webp';
 function archiveReason(reason:string){
  switch(reason){
   case 'interaction_unresolved':return '仍有待答问题或待审批操作。';
@@ -58,20 +59,21 @@ function TaskStatusRow({label,workerCount,running,archived,active,onReference,on
 type TaskLocation={taskId:string;threadId:string;readEpoch?:string};
 type ListProps={activeTaskId?:string;connected:boolean;refreshKey:unknown;running?:ReadonlySet<string>;onReference?:(value:TaskReference)=>void;location?:TaskLocation;onLocated?:()=>void;onOpen?:(task:OverviewTask,trigger:HTMLElement)=>void};
 type TaskRead=ReturnType<typeof useTaskStatusData>;
-function TaskSection({archived,activeTaskId,connected,read,tasks,tail,running,onReference,onOpen,onArchive,archiving}:{
+function TaskSection({archived,activeTaskId,connected,read,tasks,tail,running,onReference,onOpen,onArchive,archiving,showEmpty}:{
  archived:boolean;activeTaskId?:string;connected:boolean;read:TaskRead;tasks:OverviewTask[];tail:React.RefObject<HTMLDivElement|null>;
  running?:ReadonlySet<string>;onReference?:ListProps['onReference'];onOpen?:ListProps['onOpen'];
- onArchive?:(task:OverviewTask)=>void;archiving?:ReadonlySet<string>;
+ onArchive?:(task:OverviewTask)=>void;archiving?:ReadonlySet<string>;showEmpty?:boolean;
 }){
- const {data,reading,failure,stale,retry}=read;
- const retryButton=failure&&<button type="button" className={ghostButton} disabled={!!reading||!connected} onClick={event=>{
-  if(document.activeElement===event.currentTarget)event.currentTarget.closest('section')?.focus({preventScroll:true});
-  retry();
- }}>重试</button>;
+ const {data,reading,failure,stale,confirmedEmpty}=read;
+ const hasRows=!!data?.tasks.length;
  return <section tabIndex={-1} aria-label={archived?'已归档事项':'当前事项'}>
-  {(failure==='refresh'||stale&&data)&&<div role="status">{failure==='refresh'?'任务记录暂时无法读取。':'连接尚未确认。'}{data?' 显示上次记录。':''}{failure==='refresh'&&retryButton}</div>}
-  {!data&&!failure&&<p role="status">{connected?'正在读取事项记录…':'等待连接后读取事项记录。'}</p>}
-  {data&&!data.tasks.length&&<p>{archived?'暂无已归档事项。':'暂无当前事项。'}</p>}
+  {(failure==='refresh'||stale&&hasRows)&&<p role="status">{failure==='refresh'?'事项记录暂时无法读取。':'连接尚未确认。'}{hasRows?' 显示上次记录。':''}</p>}
+  {!hasRows&&!confirmedEmpty&&!failure&&<p role="status">{connected?'正在读取事项记录…':'等待连接后读取事项记录。'}</p>}
+  {showEmpty&&<div className="status-empty">
+   <img src={emptyNotebook} alt="" width={219} height={118}/>
+   <h2>暂无事项</h2>
+   <p>在对话里告诉荷马你想办的事。</p>
+  </div>}
   <div className="flex flex-col gap-1">{tasks.map(task=>{
    const title=taskName(task).text;
    const executing=!archived&&connected&&(running?running.has(task.id):!stale&&task.hasExecutingWorker===true);
@@ -84,9 +86,9 @@ function TaskSection({archived,activeTaskId,connected,read,tasks,tail,running,on
     {archived&&task.archiveReviewIssue&&<p className="status-archive-notice" role="status">{task.archiveReviewIssue==='failed'?'归档复核失败，事项已归档。':'归档复核结果待确认。'}</p>}
    </section>;
   })}</div>
-  {reading==='append'&&<p role="status">正在读取更多事项…</p>}
-  {failure==='append'&&<div role="status">暂时无法读取更多事项。{retryButton}</div>}
   <div ref={tail} className="status-list-tail" aria-hidden="true"/>
+  {reading==='append'&&<p role="status">正在读取更多事项…</p>}
+  {failure==='append'&&reading!=='append'&&<p role="status">暂时无法读取更多事项。</p>}
  </section>;
 }
 
@@ -139,13 +141,20 @@ function TaskList({activeTaskId,connected,refreshKey,running,onReference,onOpen,
   if(!target&&!anchor.current&&list.current?.scrollTop)anchor.current=readAnchor(archived);
  }
 
- const current=useTaskStatusData(false,true,connected,listRefreshKey,()=>{
+ const current=useTaskStatusData(false,connected,listRefreshKey,()=>{
   const focus=document.activeElement;
   const archiveFocused=focus instanceof HTMLElement&&archiveGroup.current?.contains(focus)&&isVisible(focus);
   return !target&&!archiveFocused&&!(archived&&isVisible(archiveToggle.current))&&isVisible(currentTail.current);
  },captureAnchor,recentEpoch,overviewRevision);
  latestOverviewRevision.current=Math.max(overviewRevision??0,current.data?.revision??0);
- const history=useTaskStatusData(true,archived,connected,listRefreshKey,()=>!target&&isVisible(archiveTail.current),captureAnchor);
+ const history=useTaskStatusData(true,connected,listRefreshKey,()=>archived&&!target&&isVisible(archiveTail.current),page=>{
+  captureAnchor();
+  if(!page.tasks.length&&page.nextCursor===undefined&&archiveGroup.current?.contains(document.activeElement)){
+   list.current?.focus({preventScroll:true});
+  }
+ },undefined,undefined,archived);
+ const archiveAvailable=!!history.data?.tasks.length||history.data?.nextCursor!==undefined;
+ useLayoutEffect(()=>{if(archived&&!archiveAvailable)setArchived(false);},[archived,archiveAvailable]);
  const wakeCurrent=current.wake,wakeHistory=history.wake;
  const currentReady=!!(current.data||current.failure);
 
@@ -278,16 +287,19 @@ function TaskList({activeTaskId,connected,refreshKey,running,onReference,onOpen,
  const currentRevisions=new Map(currentTasks.map(task=>[task.id,task.revision]));
  const archivedRevisions=new Map(archivedTasks.map(task=>[task.id,task.revision]));
  return <div className="status-list" ref={list} role="region" aria-label="事项列表" tabIndex={0}
+  data-empty={!target&&current.confirmedEmpty&&history.confirmedEmpty||undefined}
   onFocusCapture={wakeCurrent} onBlurCapture={wakeCurrent} onScroll={wakeCurrent}>
   {locationError&&<p role="status">暂时无法定位所引用的事项。</p>}
   {target?<><button type="button" className={ghostButton+' min-h-11 px-2 text-xs'} onClick={()=>{setTarget(null);list.current?.focus({preventScroll:true});}}>返回事项列表</button>
-   <TaskSection activeTaskId={activeTaskId} archived={target.view==='archived'} connected={connected} read={{...current,data:target.data,reading:null,failure:null,stale:!connected}}
+   <TaskSection activeTaskId={activeTaskId} archived={target.view==='archived'} connected={connected} read={{...current,data:target.data,reading:null,failure:null,stale:!connected,confirmedEmpty:false}}
     tasks={target.data.tasks} tail={currentTail}
     running={running} onReference={onReference} onOpen={onOpen} onArchive={onArchive} archiving={archiving}/>
   </>:<>
   <TaskSection activeTaskId={activeTaskId} archived={false} connected={connected} read={current} tail={currentTail} running={running} onReference={onReference} onOpen={onOpen}
-   onArchive={onArchive} archiving={archiving} tasks={currentTasks.filter(task=>task.revision>=(archivedRevisions.get(task.id)??-1))}/>
-  <div ref={archiveGroup}>
+   showEmpty={current.confirmedEmpty&&(archiveAvailable||history.confirmedEmpty)} onArchive={onArchive} archiving={archiving} tasks={currentTasks.filter(task=>task.revision>=(archivedRevisions.get(task.id)??-1))}/>
+  {!archiveAvailable&&!history.confirmedEmpty&&connected&&(current.confirmedEmpty||currentTasks.length>0)&&
+   <p className="status-archive-notice" role="status">{history.failure?'归档记录暂时无法读取。':'正在读取归档记录…'}</p>}
+  {archiveAvailable&&<div ref={archiveGroup}>
    <Collapsible.Root open={archived} onOpenChange={value=>{if(value)beforeArchive.current=readAnchor();setArchived(value);}}>
     <Collapsible.Trigger ref={archiveToggle} className={ghostButton+' status-archive-toggle min-h-11 w-full gap-1 px-1.5 text-xs'}>
      已归档<ChevronRightIcon aria-hidden="true" className={cn('size-3',archived&&'rotate-90')}/>
@@ -295,7 +307,7 @@ function TaskList({activeTaskId,connected,refreshKey,running,onReference,onOpen,
     <Collapsible.Panel>{archived&&<TaskSection activeTaskId={activeTaskId} archived connected={connected} read={history} tail={archiveTail} onReference={onReference} onOpen={onOpen}
      tasks={archivedTasks.filter(task=>task.revision>(currentRevisions.get(task.id)??-1))}/>}</Collapsible.Panel>
    </Collapsible.Root>
-  </div></>}
+  </div>}</>}
  </div>;
 }
 export function TaskStatusPopover({state,activeTaskId,connected,refreshKey,asideContainer,wide,collisionBoundary,pinned,onPinnedChange,previewModal,onBeforeLayoutChange,onReference,onOpen,location,onLocated}:Omit<ListProps,'running'|'onReference'> & {state:WebState;asideContainer:HTMLElement|null;wide:boolean;collisionBoundary?:Element;pinned:boolean;onPinnedChange:(open:boolean)=>void;previewModal:boolean;onBeforeLayoutChange:()=>void;onReference?:(value:TaskReference)=>boolean}){

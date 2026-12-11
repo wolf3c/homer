@@ -3,38 +3,41 @@ import type {TaskOverview} from '../src/task-overview';
 import {connectionFetch} from './web-connection-client';
 
 type ReadMode='refresh'|'append';
+const readDelay=2000;
 
 export function useTaskStatusData(
- archived:boolean, enabled:boolean, connected:boolean, refreshKey:unknown,
- canAppend:()=>boolean, beforeCommit:()=>void, readEpoch?:string, knownRevision?:number,
+ archived:boolean, connected:boolean, refreshKey:unknown,
+ canAppend:()=>boolean, beforeCommit:(page:TaskOverview)=>void, readEpoch?:string, knownRevision?:number, keepDepth=true,
 ){
- const options=useRef({canAppend,beforeCommit,knownRevision});
- options.current={canAppend,beforeCommit,knownRevision};
+ const options=useRef({canAppend,beforeCommit,knownRevision,refreshKey,keepDepth});
+ options.current={canAppend,beforeCommit,knownRevision,refreshKey,keepDepth};
  const [data,setData]=useState<TaskOverview|null>(null);
  const [failure,setFailure]=useState<ReadMode|null>(null);
  const [reading,setReading]=useState<ReadMode|null>(null);
  const [stale,setStale]=useState(true);
+ const [lastSuccess,setLastSuccess]=useState<{key:unknown}>();
  const life=useRef({
-  data:null as TaskOverview|null, active:false, dirty:false, preferAppend:false, retryAppend:false,
+  data:null as TaskOverview|null, active:false, dirty:false, preferAppend:false,
   failure:null as ReadMode|null, controller:null as AbortController|null,
-  timer:undefined as ReturnType<typeof setTimeout>|undefined,lastRefresh:0,
+  timer:undefined as ReturnType<typeof setTimeout>|undefined,lastRefresh:0,lastFailure:0,
  });
 
  const wake=useCallback(function wake(){
   const current=life.current;
-  if(!current.active||document.hidden||current.controller||current.failure==='refresh')return;
-  const tailVisible=!current.failure&&!!current.data&&(current.data.nextRecentCursor??current.data.nextCursor)!==undefined&&(current.retryAppend||options.current.canAppend());
+  if(!current.active||document.hidden||current.controller)return;
+  const tailVisible=current.failure!=='refresh'&&!!current.data&&(current.data.nextRecentCursor??current.data.nextCursor)!==undefined&&options.current.canAppend();
   const mode:ReadMode=current.dirty&&!(current.preferAppend&&tailVisible)?'refresh':'append';
   if(mode==='append'&&!tailVisible){clearTimeout(current.timer);return;}
   clearTimeout(current.timer);
-  const wait=mode==='refresh'?Math.max(0,2000-(Date.now()-current.lastRefresh)):0;
+  const lastRead=Math.max(mode==='refresh'?current.lastRefresh:0,current.failure?current.lastFailure:0);
+  const wait=Math.max(0,readDelay-(Date.now()-lastRead));
   current.timer=setTimeout(async()=>{
-   if(!current.active||document.hidden||current.controller||current.failure==='refresh')return;
+   if(!current.active||document.hidden||current.controller)return;
    const previous=current.data;
-   if(mode==='append'&&!current.retryAppend&&!options.current.canAppend()){wake();return;}
+   if(mode==='append'&&!options.current.canAppend()){wake();return;}
    if(mode==='refresh')current.dirty=false;
    current.preferAppend=false;
-   current.retryAppend=false;
+   const requestedKey=options.current.refreshKey;
    const controller=new AbortController();
    current.controller=controller;
    setReading(mode);
@@ -79,18 +82,28 @@ export function useTaskStatusData(
       if(!page.nextRecentCursor||oldCount===undefined||tasks.size>=oldCount)break;
       page=await read(page.nextRecentCursor);
      }else{
-      if(oldTail===undefined||page.nextCursor===undefined||page.nextCursor<=oldTail)break;
+      if(!options.current.keepDepth||oldTail===undefined||page.nextCursor===undefined||page.nextCursor<=oldTail)break;
       page=await read(page.nextCursor);
      }
     }
     if(current.controller!==controller)return;
-    options.current.beforeCommit();
-    current.data={...page,tasks:[...tasks.values()]};
-    setData(current.data);
+    const next={...page,tasks:[...tasks.values()]};
+    // A response for the previous refresh must not remove the last known list.
+    if(!next.tasks.length&&next.nextCursor===undefined&&next.nextRecentCursor===undefined&&
+       !Object.is(requestedKey,options.current.refreshKey)){
+     invalidated=true;
+     current.dirty=true;
+     return;
+    }
+    options.current.beforeCommit(next);
+    current.data=next;
+    setData(next);
+    current.failure=null;
+    setFailure(null);
     if(mode==='refresh'){
      current.preferAppend=true;
      setStale(false);
-     if(current.failure==='append'&&(page.nextRecentCursor??page.nextCursor)===undefined){current.failure=null;setFailure(null);}
+     setLastSuccess({key:requestedKey});
     }
    }catch{
     if(current.controller!==controller)return;
@@ -100,15 +113,16 @@ export function useTaskStatusData(
      setFailure(null);
     }else{
      current.failure=mode;
+     current.lastFailure=Date.now();
      setFailure(mode);
-     if(mode==='refresh')setStale(true);
+     if(mode==='refresh'){current.dirty=true;setStale(true);}
     }
    }finally{
     if(current.controller===controller){
      current.controller=null;
      if(mode==='refresh')current.lastRefresh=Date.now();
      setReading(null);
-     if(invalidated)wake();
+     if(invalidated||current.failure)wake();
      // The component checks the tail again after the new rows are laid out.
     }
    }
@@ -122,11 +136,11 @@ export function useTaskStatusData(
    current.controller?.abort();
    current.controller=null;
    current.preferAppend=false;
-   current.retryAppend=false;
   }
   function resume(){
    current.failure=null;
    current.lastRefresh=0;
+   current.lastFailure=0;
    current.dirty=true;
    setFailure(null);
    wake();
@@ -135,10 +149,9 @@ export function useTaskStatusData(
    if(document.hidden){stop();setStale(true);setReading(null);}
    else resume();
   }
-  current.active=enabled&&connected;
+  current.active=connected;
   setReading(null);
   setStale(true);
-  if(!enabled){current.data=null;current.failure=null;setData(null);setFailure(null);}
   if(current.active)resume();
   if(current.active)document.addEventListener('visibilitychange',visibility);
   return()=>{
@@ -146,27 +159,14 @@ export function useTaskStatusData(
    stop();
    document.removeEventListener('visibilitychange',visibility);
   };
- },[enabled,connected,wake]);
+ },[connected,wake]);
 
  useLayoutEffect(()=>{
   life.current.dirty=true;
   wake();
  },[refreshKey,wake]);
 
- function retry(){
-  const current=life.current;
-  if(!current.active||!current.failure)return;
-  const mode=current.failure;
-  current.failure=null;
-  if(mode==='refresh'){current.dirty=true;current.lastRefresh=0;}
-  else {
-   current.preferAppend=true;
-   // The user explicitly requested this batch, even if layout has shifted.
-   current.retryAppend=true;
-  }
-  setFailure(null);
-  wake();
- }
-
- return {data,reading,failure,stale:stale||!connected,wake,retry};
+ const confirmedEmpty=connected&&!stale&&!failure&&lastSuccess!==undefined&&Object.is(lastSuccess.key,refreshKey)&&
+  data?.tasks.length===0&&data.nextCursor===undefined&&data.nextRecentCursor===undefined;
+ return {data,reading,failure,stale:stale||!connected,confirmedEmpty,wake};
 }

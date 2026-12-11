@@ -10,7 +10,7 @@ import type {TaskOverview,OverviewTask} from '../src/task-overview.js';
 
 // Real component + React SSR; only the async data-hook boundary is controlled.
 // This checks rendered semantics, not layout, focus, browser or hook scheduling.
-const output=await build({entryPoints:['ui/task-status.tsx'],bundle:true,write:false,platform:'node',format:'cjs',packages:'external',jsx:'automatic',loader:{'.css':'empty'},plugins:[{name:'snapshot-boundary',setup(b){b.onLoad({filter:/task-status-data\.ts$/},()=>({contents:'export function useTaskStatusData(){return globalThis.snapshot;}',loader:'ts'}));}}]});
+const output=await build({entryPoints:['ui/task-status.tsx'],bundle:true,write:false,platform:'node',format:'cjs',packages:'external',jsx:'automatic',loader:{'.css':'empty','.webp':'dataurl'},plugins:[{name:'snapshot-boundary',setup(b){b.onLoad({filter:/task-status-data\.ts$/},()=>({contents:'export function useTaskStatusData(){return globalThis.snapshot;}',loader:'ts'}));}}]});
 const context={module:{exports:{}},require:createRequire(new URL('../ui/task-status.tsx',import.meta.url)),EventTarget,TextEncoder,snapshot:{} as Record<string,unknown>};
 runInNewContext(output.outputFiles[0]!.text,context);
 const Component=(context.module.exports as {TaskStatusPopover:ComponentType<Record<string,unknown>>}).TaskStatusPopover;

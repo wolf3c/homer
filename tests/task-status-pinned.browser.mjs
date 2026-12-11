@@ -30,7 +30,8 @@ export async function pinnedPerformance(page){
    return performance.now()-window.__statusOpenStart;
   });
   assert.equal(await rows.count(),20);
-  assert.ok(reads.length>0&&reads.every(path=>path==='/api/tasks'),'opening reads only the current list');
+  await panel.getByRole('button',{name:'已归档',exact:true}).waitFor();
+  assert.deepEqual(new Set(reads),new Set(['/api/tasks','/api/tasks/list/archived']),'opening reads just the two first pages');
   const archive=panel.getByRole('region',{name:'已归档事项',exact:true});
   await panel.getByRole('button',{name:'已归档',exact:true}).click();
   await archive.getByText('合成任务 archive-0',{exact:true}).waitFor();
@@ -266,11 +267,11 @@ export async function pinnedData(page,{destination}={}){
  await panel.waitFor();const original=await page.evaluate(async()=>await(await fetch('/api/tasks')).json());
  await panel.getByText('采购选型方案',{exact:true}).waitFor();
  await page.route('**/api/tasks',route=>route.fulfill({status:503,body:'synthetic_overview_failure'}));
- await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));await panel.getByRole('button',{name:'重试',exact:true}).waitFor();
- const retry=panel.getByRole('button',{name:'重试',exact:true});
+ await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));const failure=panel.getByText('事项记录暂时无法读取。',{exact:false});await failure.waitFor();
  ok(await panel.locator('[data-item-row]').count()===original.tasks.length&&await panel.locator('.status-footer').count()===0,'宽屏总览错误保留已知事项且无常驻刷新栏');
- await page.unroute('**/api/tasks');await retry.click();await retry.waitFor({state:'hidden'});
- ok(true,'就地重试恢复总览');
+ ok(await panel.getByRole('button',{name:'重试',exact:true}).count()===0,'读取失败没有手动重试入口');
+ await page.unroute('**/api/tasks');await failure.waitFor({state:'hidden'});
+ ok(true,'自动重试恢复总览');
  const tasks=Array.from({length:35},(_,i)=>cloneTask(original.tasks[0],'-'+i,{title:'完整中文事项标题用于窄屏截断检查'.repeat(4)+' '+i,creationOrder:100-i}));
  await page.route('**/api/tasks',route=>route.fulfill({json:{tasks:tasks.slice(0,20),nextCursor:81}}));
  await page.route('**/api/tasks/list/visible/before/81',route=>route.fulfill({json:{tasks:tasks.slice(20)}}));
