@@ -351,7 +351,8 @@ function Client({initialPreference}:{initialPreference:Preference}){
  const privacyLink=<Pressable accessibilityRole="link" onPress={openPrivacy} style={styles.privacyLink}><Text style={styles.privacyText}>隐私政策</Text></Pressable>;
  const screen=connectionScreen(status,wasConnected);
  const showWeb=screen==='chat'&&appearanceApplied&&!webFailed;
- const chatNotice:Partial<Record<ConnectionStatus,string>>={connecting:'正在连接电脑…',pending:'请在电脑确认绑定这台设备。',denied:'设备未获批准或已停用，请在电脑检查设备状态。',version:'App 与电脑版本不匹配，请更新后重试。',unavailable:'暂时无法连接电脑，正在自动重试。','invitation-expired':'二维码已失效，请在电脑重新生成后扫码。','approval-timeout':'等待确认已超时，请在电脑重新生成二维码后扫码。','pairing-busy':'已有待确认请求，请在电脑处理后重新生成二维码并扫码。'};
+ const chatWaiting=status==='connecting'||status==='unavailable'||status==='pending';
+ const chatNotice:Partial<Record<ConnectionStatus,string>>={connecting:'正在连接电脑…',pending:'请在电脑确认绑定这台设备。',denied:'设备未获批准或已停用，请在电脑检查设备状态。',version:'App 与电脑版本不匹配，请更新后重试。',unavailable:'暂时无法连接电脑，正在自动重试。请确认电脑上的 Homer 正在运行。','invitation-expired':'二维码已失效，请在电脑重新生成后扫码。','approval-timeout':'等待确认已超时，请在电脑重新生成二维码后扫码。','pairing-busy':'已有待确认请求，请在电脑处理后重新生成二维码并扫码。'};
  return <SafeAreaView style={styles.page} edges={['top','bottom','left','right']}>
   <StatusBar barStyle={theme==='dark'?'light-content':'dark-content'}/>
   {(screen!=='chat'||webFailed)&&<View style={styles.toolbar}><View style={styles.brand}>{screen!=='chat'&&<Image source={require('../assets/branding/odysseus-20261030/homer-odysseus-64.png')} accessible={false} style={styles.brandImage}/>}<Text style={styles.title}>Homer</Text></View>{screen==='chat'&&<Pressable accessibilityRole="button" onPress={beginScan} style={({pressed})=>[styles.scanButton,pressed&&styles.scanButtonPressed]}><Text style={styles.scanButtonText}>重新扫码</Text></Pressable>}</View>}
@@ -372,12 +373,12 @@ function Client({initialPreference}:{initialPreference:Preference}){
    {screen==='welcome'&&<View style={styles.flow}><Text accessibilityRole="header" style={styles.heading}>连接你的电脑</Text><Text style={styles.description}>还没有绑定电脑，扫码连接后即可使用 Homer。</Text><View style={styles.bottomAction}>{primary('开始扫码',beginScan)}</View></View>}
    {screen==='connecting'&&<View style={styles.flow}><Text accessibilityRole="header" style={styles.heading}>正在连接电脑</Text><Text style={styles.description}>请保持电脑上的 Homer 运行。</Text><View style={styles.stateBox}><ActivityIndicator size="small" color={colors.ink}/><Text style={styles.stateText}>正在连接</Text></View></View>}
    {screen==='pending'&&<View style={styles.flow}><Text style={styles.eyebrow}>已扫码 · 还差一步</Text><Text accessibilityRole="header" style={styles.heading}>请在电脑确认绑定</Text><Text style={styles.description}>请在电脑上查看设备名称并确认绑定。</Text><View style={styles.stateBox}><ActivityIndicator size="small" color={colors.ink}/><Text style={styles.stateText}>正在等待电脑确认</Text></View>{button('重新扫码',beginScan)}</View>}
-   {screen==='denied'&&<View style={styles.flow}><Text accessibilityRole="header" style={styles.heading}>设备未获批准或已停用</Text><Text style={styles.description}>请在电脑的「设置 → 移动设备」中检查设备状态，或重新生成二维码后扫码。</Text>{primary('重新扫码',beginScan)}</View>}
-   {screen==='invitation-expired'&&<View style={styles.flow}><Text accessibilityRole="header" style={styles.heading}>二维码已失效</Text><Text style={styles.description}>请在电脑的「设置 → 移动设备」中重新生成二维码，然后扫码。</Text>{primary('重新扫码',beginScan)}</View>}
-   {screen==='approval-timeout'&&<View style={styles.flow}><Text accessibilityRole="header" style={styles.heading}>等待确认已超时</Text><Text style={styles.description}>请在电脑的「设置 → 移动设备」中重新生成二维码，然后扫码。</Text>{primary('重新扫码',beginScan)}</View>}
-   {screen==='pairing-busy'&&<View style={styles.flow}><Text accessibilityRole="header" style={styles.heading}>已有待确认请求</Text><Text style={styles.description}>请在电脑的「设置 → 移动设备」中处理已有请求，或重新生成二维码。要连接这台手机，请扫描新的二维码。</Text>{primary('重新扫码',beginScan)}</View>}
-   {screen==='unavailable'&&<View style={styles.flow}><Text accessibilityRole="header" style={styles.heading}>暂时无法连接电脑</Text><Text style={styles.description}>请确认电脑上的 Homer 正在运行，并检查手机和电脑的网络。</Text><View style={styles.stateBox}><ActivityIndicator size="small" color={colors.ink}/><Text style={styles.stateText}>正在自动重试</Text></View><View style={styles.bottomAction}><Pressable accessibilityRole="button" onPress={beginScan} style={styles.secondary}><Text style={styles.secondaryText}>重新扫码</Text></Pressable></View></View>}
-   {screen==='version'&&<View style={styles.flow}><Text accessibilityRole="header" style={styles.heading}>版本不匹配</Text><Text style={styles.description}>App 与电脑上的 Homer 版本不匹配，请更新后重试。</Text>{button('重新扫码',beginScan)}</View>}
+   {screen==='denied'&&<View style={styles.flow}><Text accessibilityRole="header" style={[styles.heading,styles.connectionErrorText]}>设备未获批准或已停用</Text><Text style={styles.description}>请在电脑的「设置 → 移动设备」中检查设备状态，或重新生成二维码后扫码。</Text>{primary('重新扫码',beginScan)}</View>}
+   {screen==='invitation-expired'&&<View style={styles.flow}><Text accessibilityRole="header" style={[styles.heading,styles.connectionErrorText]}>二维码已失效</Text><Text style={styles.description}>请在电脑的「设置 → 移动设备」中重新生成二维码，然后扫码。</Text>{primary('重新扫码',beginScan)}</View>}
+   {screen==='approval-timeout'&&<View style={styles.flow}><Text accessibilityRole="header" style={[styles.heading,styles.connectionErrorText]}>等待确认已超时</Text><Text style={styles.description}>请在电脑的「设置 → 移动设备」中重新生成二维码，然后扫码。</Text>{primary('重新扫码',beginScan)}</View>}
+   {screen==='pairing-busy'&&<View style={styles.flow}><Text accessibilityRole="header" style={[styles.heading,styles.connectionErrorText]}>已有待确认请求</Text><Text style={styles.description}>请在电脑的「设置 → 移动设备」中处理已有请求，或重新生成二维码。要连接这台手机，请扫描新的二维码。</Text>{primary('重新扫码',beginScan)}</View>}
+   {screen==='unavailable'&&<View style={styles.flow}><Text accessibilityRole="header" style={styles.heading}>暂时无法连接电脑</Text><Text style={styles.description}>请确认电脑上的 Homer 正在运行，并检查手机和电脑的网络。</Text><View style={[styles.stateBox,styles.retryNotice]}><ActivityIndicator size="small" color={colors.warning}/><Text accessibilityLiveRegion="polite" style={[styles.stateText,styles.retryText]}>正在自动重试</Text></View><View style={styles.bottomAction}><Pressable accessibilityRole="button" onPress={beginScan} style={styles.secondary}><Text style={styles.secondaryText}>重新扫码</Text></Pressable></View></View>}
+   {screen==='version'&&<View style={styles.flow}><Text accessibilityRole="header" style={[styles.heading,styles.connectionErrorText]}>版本不匹配</Text><Text style={styles.description}>App 与电脑上的 Homer 版本不匹配，请更新后重试。</Text>{button('重新扫码',beginScan)}</View>}
    {screen==='saving'&&<View style={styles.flow}><Text accessibilityRole="header" style={styles.heading}>正在保存连接</Text><Text style={styles.description}>电脑已确认，请稍候。</Text><ActivityIndicator size="small" color={colors.ink}/></View>}
    {screen==='save-error'&&<View style={styles.flow}><Text accessibilityRole="header" style={styles.heading}>连接信息未能保存</Text><Text style={styles.description}>请重试保存，成功后即可继续。{canRestore?'也可以返回原连接。':''}</Text>{primary('重新保存',()=>void saveApproved(true))}</View>}
    {screen==='cancelling'&&<View style={styles.flow}><Text accessibilityRole="header" style={styles.heading}>正在取消绑定</Text><Text style={styles.description}>正在等待新电脑确认，请稍候。</Text><ActivityIndicator size="small" color={colors.ink}/></View>}
@@ -387,7 +388,12 @@ function Client({initialPreference}:{initialPreference:Preference}){
    {screen==='restore-error'&&<View style={styles.flow}><Text accessibilityRole="header" style={styles.heading}>无法读取连接信息</Text><Text style={styles.description}>请重试，或重新打开 App。</Text>{primary('重试',()=>{setStatus('restoring');void restore();})}</View>}
    {canRestore&&!['saving','cancelling','cancel-error','cancel-approved','cancel-manual'].includes(screen)&&button('返回原连接',()=>void cancelReplacement())}
   </View>
-  {screen==='chat'&&!!chatNotice[status]&&<View style={styles.notice}><Text accessibilityRole="alert" style={styles.message}>{chatNotice[status]}</Text></View>}
+  {screen==='chat'&&chatNotice[status]&&(!showWeb||status!=='connecting'&&status!=='unavailable')&&
+   <View style={[styles.notice,status==='unavailable'&&styles.retryNotice,!chatWaiting&&styles.connectionError]}>
+    <Text accessibilityRole={chatWaiting?undefined:'alert'} accessibilityLiveRegion={chatWaiting?'polite':undefined}
+     style={[styles.message,status==='unavailable'&&styles.retryText,!chatWaiting&&styles.connectionErrorText]}>{chatNotice[status]}</Text>
+    {!chatWaiting&&button('重新扫码',beginScan)}
+   </View>}
   {!!error&&<View style={styles.notice}><Text accessibilityRole="alert" style={styles.message}>{error}</Text>{button('重试',()=>{loaded.current=false;documentId.current=undefined;setAppearanceApplied(false);setError('');setPage(value=>value+1);})}</View>}
   {(screen!=='chat'||webFailed)&&privacyLink}
   {html&&HtmlView&&<Modal visible onRequestClose={closeHtml}>
@@ -426,11 +432,13 @@ function Client({initialPreference}:{initialPreference:Preference}){
  </SafeAreaView>;
 }
 const palettes={
- light:{canvas:'#f6f5f2',surface:'#fff',navigation:'#f6f5f2',ink:'#292825',muted:'#67645f',line:'#dedbd5',outline:'#cbc7bf',soft:'#eeece8',control:'#30302e',controlInk:'#fff'},
- dark:{canvas:'#000000',surface:'#151514',navigation:'#0c0c0b',ink:'#eeeae3',muted:'#b9b1a6',line:'#2b2a27',outline:'#6e6960',soft:'#151514',control:'#e8dfd2',controlInk:'#26221d'},
+ light:{canvas:'#f6f5f2',surface:'#fff',navigation:'#f6f5f2',ink:'#292825',muted:'#67645f',line:'#dedbd5',outline:'#cbc7bf',soft:'#eeece8',control:'#30302e',controlInk:'#fff',warning:'#77521e',warningBackground:'#f7eddf',error:'#922c3d',errorBackground:'#fff0f2'},
+ dark:{canvas:'#000000',surface:'#151514',navigation:'#0c0c0b',ink:'#eeeae3',muted:'#b9b1a6',line:'#2b2a27',outline:'#6e6960',soft:'#151514',control:'#e8dfd2',controlInk:'#26221d',warning:'#d7ba8f',warningBackground:'#33281e',error:'#f0a4af',errorBackground:'#321e23'},
 };
 const createAppearanceStyles=(colors:typeof palettes.light)=>StyleSheet.create({
  transparent:{opacity:0},
+ retryNotice:{backgroundColor:colors.warningBackground},retryText:{color:colors.warning},
+ connectionError:{backgroundColor:colors.errorBackground},connectionErrorText:{color:colors.error},
  privacyLink:{minHeight:44,paddingHorizontal:16,alignItems:'center',justifyContent:'center'},privacyText:{fontSize:13,color:colors.muted,textDecorationLine:'underline'},
  updateNotice:{backgroundColor:colors.soft,borderBottomWidth:StyleSheet.hairlineWidth,borderColor:colors.line},updateRow:{flexDirection:"row",flexWrap:"wrap",alignItems:"center",paddingLeft:16},updateText:{fontSize:14,color:colors.ink,flexGrow:1,flexShrink:1},updateClose:{minWidth:44,minHeight:44,alignItems:"center",justifyContent:"center"},updateError:{fontSize:14,color:colors.muted,paddingHorizontal:16,paddingBottom:10},
  scanButton:{minHeight:44,paddingHorizontal:12,borderWidth:1,borderColor:colors.outline,borderRadius:10,backgroundColor:colors.surface,justifyContent:'center',alignItems:'center'},scanButtonPressed:{backgroundColor:colors.soft},scanButtonText:{fontSize:15,color:colors.ink},

@@ -1,5 +1,5 @@
 import {mobileFetch} from './mobile-request.js';
-import {markMobileRecovery,mobileEvents,mobileCall,mobileConnected} from './mobile-connection.js';
+import {markMobileRecovery,mobileEvents,mobileCall,mobileConnected,mobileTransportError} from './mobile-connection.js';
 export const mobileView=typeof document!=='undefined'&&document.querySelector?.('meta[name="homer-mobile"]')?.getAttribute('content')==='true';
 // Desktop uses its local HTTP owner; the bundled App uses the same chat contract over RTC.
 export const connectionFetch:typeof globalThis.fetch=(input,init)=>{
@@ -105,28 +105,33 @@ export class ConnectionEvents extends EventTarget {
     if(['history_protocol_required','mobile_device_denied','route_not_found'].includes(code)){
      this.onerror?.(code);return;
     }
-    if(code!=='state_refresh_delayed')this.onerror?.(code==='service_not_ready'?code:'web_state_unavailable');
+    this.onerror?.(code==='service_not_ready'||code==='state_refresh_delayed'?code:'web_state_unavailable');
     if(visible()){
      retry=setTimeout(refresh,retryMs);
      retryMs=Math.min(retryMs*2,10000);
     }
    }finally{if(pending===read)pending=undefined;}
   };
+  const transportStatus=()=>{
+   if(!this.controller.signal.aborted)this.onerror?.(mobileConnected()?'service_not_ready':mobileTransportError());
+  };
   const connection=()=>{
    if(this.controller.signal.aborted)return;
    if(mobileConnected()){void refresh();return;}
    pending=undefined;clearRetry();retryMs=500;
-   this.onerror?.('mobile_not_connected');
+   transportStatus();
   };
   mobileEvents.addEventListener('state',forward);
   mobileEvents.addEventListener('unavailable',forward);
   mobileEvents.addEventListener('connection',connection);
+  mobileEvents.addEventListener('transport-status',transportStatus);
   mobileEvents.addEventListener('foreground',refresh);
   this.controller.signal.addEventListener('abort',()=>{
    pending=undefined;clearRetry();
    mobileEvents.removeEventListener('state',forward);
    mobileEvents.removeEventListener('unavailable',forward);
    mobileEvents.removeEventListener('connection',connection);
+   mobileEvents.removeEventListener('transport-status',transportStatus);
    mobileEvents.removeEventListener('foreground',refresh);
   },{once:true});
   queueMicrotask(connection);
@@ -134,7 +139,7 @@ export class ConnectionEvents extends EventTarget {
  private async read(path:string){
   const timing=new AbortController();
   try{
-   const response=await connectionFetch(path,{signal:this.controller.signal});
+   const response=await connectionFetch(path,{signal:this.controller.signal}).catch(()=>{throw Error('web_state_unavailable');});
    if(!response.ok){
     const value=await response.json().catch(()=>null);
     throw Error(typeof value?.error==='string'&&/^[a-z][a-z0-9_]{1,70}$/.test(value.error)?value.error:'web_state_unavailable');

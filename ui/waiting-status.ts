@@ -45,3 +45,18 @@ export function showMainProcessing(state:WebState,connected:boolean):boolean{
   const approvalOwner=state.generation?.generationId??activity?.processId;
   return !approvalOwner||!state.interactions.some(item=>item.runId==='main-native:'+approvalOwner);
 }
+
+export type ConnectionNotice = {tone:'waiting'|'retrying'|'error';text:string;refresh?:true};
+
+export function connectionRecoveryNotice(code:string,hasThread:boolean,mobile:boolean):ConnectionNotice|null{
+  if(code==='mobile_native_notice')return null;
+  if(code==='mobile_retrying')return {tone:'retrying',text:'暂时无法连接电脑，正在自动重试。请确认电脑上的 Homer 正在运行。'};
+  if(['state_refresh_delayed','web_state_unavailable','service_disconnected'].includes(code)){
+    return {tone:'retrying',text:'暂未加载主对话，正在自动重试。'};
+  }
+  return {tone:'waiting',text:code==='service_not_ready'?'正在加载主对话…':hasThread?'正在重新连接…':mobile?'正在连接电脑…':'正在加载主对话…'};
+}
+
+export function connectionFeedback(connection:ConnectionNotice|null,error:string):ConnectionNotice|null{
+  return error&&!connection?.refresh?{tone:'error',text:error}:connection;
+}

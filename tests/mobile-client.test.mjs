@@ -206,15 +206,19 @@ test('other authorization failures still use the existing reconnect path',async(
   build.onLoad({filter:/channel/,namespace:'fake'},()=>({contents:'export const mobileChannel=(_port,receive)=>({send:async packet=>queueMicrotask(()=>receive({id:packet.id,error:"mobile_request_busy"})),close(){}});'}));
   build.onLoad({filter:/signal/,namespace:'fake'},()=>({contents:'export async function openMobileSignal(){return {call:async()=>{},close(){}}}'}));
  }}]})).outputFiles[0].text;
- const messages=[],window=new EventTarget(),document=new EventTarget(),module={exports:{}};let peer,retry;
+ const messages=[],window=new EventTarget(),document=new EventTarget(),module={exports:{}};let peer,retry,beginRetry;
  class Peer{constructor(){peer=this;}close(){}}
  window.ReactNativeWebView={postMessage:value=>messages.push(JSON.parse(value))};
- const schedule=(fn,ms)=>{const timer=setTimeout(fn,ms);if(ms===3000)retry=timer;return timer;};
+ const schedule=(fn,ms)=>{const timer=setTimeout(fn,ms);if(ms===3000){retry=timer;beginRetry=fn;}return timer;};
  Function('window','document','RTCPeerConnection','setTimeout','module','exports',source)(window,document,Peer,schedule,module,module.exports);
  window.dispatchEvent(new CustomEvent('homer-mobile-connect',{detail:{signalOrigin:'https://signal.example',routeId:'a'.repeat(64),invitation:'b'.repeat(43)}}));
  const channel={close(){},send(){},bufferedAmount:0,readyState:'open'};peer.ondatachannel({channel});channel.onopen();
  await new Promise(resolve=>setImmediate(resolve));
  assert.equal(messages.filter(item=>item.type==='connection-status').at(-1)?.code,'unavailable');assert.ok(retry);clearTimeout(retry);
+ assert.equal(module.exports.mobileTransportError(),'mobile_retrying');
+ beginRetry();
+ assert.equal(module.exports.mobileTransportError(),'mobile_retrying','a retry attempt keeps the retry hint visible');
+ window.dispatchEvent(new CustomEvent('homer-mobile-connect',{detail:null}));
 });
 
 test('mobile cancellation uses the candidate credential and reports the desktop receipt',async()=>{
@@ -273,6 +277,7 @@ test('mobile foreground recovery keeps one peer and ignores a state read superse
   transport.receive({id:transport.packets.at(-1).id,result:{protocol:WEB_PROTOCOL,status:'active'}});
   await flush();
   assert.deepEqual(transport.packets.map(packet=>packet.op),['status','history.state']);
+  assert.equal(errors.at(-1),'service_not_ready','authorization hands off to a visible first-snapshot wait');
   const firstRead=transport.packets.at(-1);
   transport.receive({event:'state',value:{revision:2}});
   transport.receive({id:firstRead.id,error:'web_receipt_unconfirmed'});
@@ -281,6 +286,7 @@ test('mobile foreground recovery keeps one peer and ignores a state read superse
   assert.equal(errors.includes('web_state_unavailable'),false,'an older failed read must not undo the applied push');
   visibility('hidden');visibility('visible');foreground();
   assert.equal(transport.packets.length,3,'one read on a later foreground with the healthy channel');
+  assert.equal(errors.filter(code=>code==='service_not_ready').length,1,'healthy foreground reads do not reset the loading hint');
   const secondRead=transport.packets.at(-1);
   transport.receive({event:'state',value:{revision:4}});
   transport.receive({id:secondRead.id,result:{revision:3}});
@@ -288,6 +294,7 @@ test('mobile foreground recovery keeps one peer and ignores a state read superse
   assert.deepEqual(states,[{revision:2},{revision:4}]);
   visibility('hidden');
   channel.onclose();
+  assert.equal(errors.at(-1),'mobile_not_connected','a previously healthy connection starts with a neutral hint');
   foreground();assert.equal(peers.length,1);
   visibility('visible');foreground();
   assert.equal(peers.length,2,'foreground skips the transport timer for a disconnected binding');
@@ -301,5 +308,14 @@ test('mobile foreground recovery keeps one peer and ignores a state read superse
   assert.equal(transport.packets.at(-1).op,'history.state');
   oldReceive({event:'state',value:{revision:5}});
   assert.deepEqual(states,[{revision:2},{revision:4}],'the disconnected peer cannot publish state');
+  transport.receive({id:transport.packets.at(-1).id,result:{revision:6}});
+  await flush();
+  assert.deepEqual(states,[{revision:2},{revision:4},{revision:6}]);
+  bind({signalOrigin:'https://signal.example',routeId:'b'.repeat(64),credential:'d'.repeat(43)});
+  assert.equal(errors.at(-1),'mobile_not_connected','a new binding starts in the neutral waiting state');
+  peers[2].ondatachannel({channel:replacement});replacement.onopen();
+  transport.receive({id:transport.packets.at(-1).id,result:{protocol:WEB_PROTOCOL,status:'denied'}});
+  await flush();
+  assert.equal(errors.at(-1),'mobile_native_notice','the native app owns an actionable pairing denial');
  }finally{events.close();bind(null);await flush();}
 });

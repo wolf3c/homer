@@ -24,6 +24,8 @@
 
 2026-12-06 [Preview 弹层与原生网页叠放优化](preview-architecture.md#preview-弹层与原生网页叠放优化)已接入隔离源码候选。局部浮层按实际交叠让位，全窗模态沿用原有遮罩，恢复同一个原生页。macOS Electron 验证了局部浮层过渡和关键帧中间交叠、取消、卸载及静止测量。「更多」复跑通过，完整专项与平台待验范围见正文。
 
+2026-12-11 [连接提示与恢复](mobile-device-pairing-architecture.md#连接提示与恢复)已接入桌面与移动端，区分启动等待、自动重试及需处理的阻断。验证范围见正文。
+
 2026-12-04 [Android 聊天软键盘避让](mobile-device-pairing-architecture.md#android-聊天软键盘避让)已按独立方案复审接入源码。复用 AndroidX 缩高聊天 WebView，聚焦时仅在极矮窗口让输入区贴底。独立代码复审、Chrome 富草稿触控与隔离 RN 原生接线验证通过，旧 Android、较新 WebView 和配对真机待验。
 
 2026-12-04 [配对手机 Preview 顶部安全区](preview-architecture.md#配对手机-preview-顶部安全区)已在隔离源码候选复用 App 标记调整窄屏顶部内边距。移动内嵌页面、合成 inset、网页开关及原生壳组件回归通过。Pixel 实际 inset 读回和 Android／iOS 安装候选验收待办。

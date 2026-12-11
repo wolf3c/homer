@@ -109,11 +109,11 @@ test('superseded browser stream cannot mark a newer valid state unavailable',()=
  const effect=find(tree,n=>ts.isCallExpression(n)&&n.expression.getText(tree)==='useEffect'&&n.arguments[0]?.getText(tree).includes('let disposed = false'));
  assert.ok(effect,'production connection effect exists');
  const js=ts.transpileModule('const effect='+effect.arguments[0].getText(tree),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
- const streams=[],timers=[];let connected=false,changes=0;
- class Events extends EventTarget{constructor(){super();streams.push(this);}close(){}}
+ const streams=[],timers=[];let connected=false,changes=0,notice;
+ class Events extends EventTarget{constructor(){super();streams.push(this);}close(){}stateApplied(){}}
  const noop=()=>{},verifiedThread={current:undefined},loadedVersion={current:undefined};
  const reader={current:{connected:false}},history={current:new HistoryWindow()},activePages={current:{queue:new ActiveReadPage(),interactions:new ActiveReadPage()}};
- const context={ConnectionEvents:Events,CONVERSATION_VIEW,setConnected:value=>{connected=value;changes++;},setConnectionError:noop,setState:noop,verifiedThread,loadedVersion,setUiUpdate:noop,setError:noop,
+ const context={ConnectionEvents:Events,CONVERSATION_VIEW,setConnected:value=>{connected=value;changes++;},setConnectionNotice:value=>{notice=typeof value==='function'?value(notice):value;},connectionRecoveryNotice:waiting.connectionRecoveryNotice,setState:noop,verifiedThread,loadedVersion,setUiUpdate:noop,setError:noop,
   setTimeout:fn=>{timers.push(fn);return timers.length;},clearTimeout:noop,document:new EventTarget(),mobileView:false,reader,history,activePages,
   activeReads:{current:{controllers:new Set(),timers:new Set()}},anchor:{current:null},navigation:{current:0},userScroll:{current:0},
   invalidatePosition:noop,setPageNotice:noop,readingPins:()=>new Set(),observeContent:noop,prepareLatest:noop,
@@ -125,5 +125,29 @@ test('superseded browser stream cannot mark a newer valid state unavailable',()=
  const count=changes;streams[0].dispatchEvent(new MessageEvent('unavailable',{data:'{}'}));assert.equal(connected,true);assert.equal(changes,count);
  streams[1].onerror('state_refresh_delayed');assert.equal(connected,true);assert.equal(changes,count);
  timers.shift()();send(streams[2]);assert.equal(connected,true);
- streams[2].dispatchEvent(new MessageEvent('unavailable',{data:'{}'}));assert.equal(connected,false);close();
+ streams[2].dispatchEvent(new MessageEvent('unavailable',{data:'{}'}));assert.equal(connected,false);
+ streams[2].dispatchEvent(new MessageEvent('state',{data:JSON.stringify({...JSON.parse(data),conversationView:0})}));
+ assert.equal(notice.refresh,true);
+ streams[2].dispatchEvent(new MessageEvent('unavailable',{data:'{}'}));
+ assert.equal(notice.refresh,true,'a transient state outage cannot remove the required refresh');
+ streams[2].onerror('web_events_closed');
+ assert.equal(notice.refresh,true,'a transient reconnect cannot remove the required refresh');
+ timers.shift()();send(streams[3]);assert.equal(connected,true);assert.equal(notice,undefined);
+ close();
+});
+
+test('connection notice distinguishes startup, transport retry and native mobile ownership',()=>{
+ const notice=waiting.connectionRecoveryNotice;
+ assert.deepEqual(notice('service_not_ready',false,false),{tone:'waiting',text:'正在加载主对话…'});
+ assert.deepEqual(notice('web_events_closed',true,false),{tone:'waiting',text:'正在重新连接…'});
+ assert.equal(notice('state_refresh_delayed',false,false).tone,'retrying');
+ assert.match(notice('mobile_retrying',true,true).text,/正在自动重试.*电脑/);
+ assert.equal(notice('mobile_native_notice',true,true),null);
+});
+
+test('a required refresh keeps its action even when an ordinary error is still present',()=>{
+ const error='发送回执未确认';
+ const protocol={tone:'error',text:'对话界面版本不匹配',refresh:true};
+ assert.deepEqual(waiting.connectionFeedback(protocol,error),protocol);
+ assert.deepEqual(waiting.connectionFeedback(null,error),{tone:'error',text:error});
 });

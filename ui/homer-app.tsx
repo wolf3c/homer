@@ -41,7 +41,7 @@ import {ImageRoot,ImagePreview,ImageZoom} from './vendor/assistant-ui/image';
 import {FileRoot,FileIconDisplay,FileName,FileSize,FileDownload} from './vendor/assistant-ui/file';
 import './media-attachments.css';
 import {ApprovalCard} from './vendor/assistant-ui/approval-card';
-import {showMainProcessing,serviceActivityNotice} from './waiting-status';
+import {showMainProcessing,serviceActivityNotice,connectionRecoveryNotice,connectionFeedback,type ConnectionNotice} from './waiting-status';
 import {connectionFetch as fetch,ConnectionEvents,mobileView} from "./web-connection-client";
 import {markMobileRecovery} from "./mobile-connection";
 import {FileList} from './file-list';
@@ -3066,7 +3066,7 @@ function HomerApp() {
   });
   const queueOperations=useQueueOperations(state,connected);
   const [stateRefresh,setStateRefresh]=useState(0);
-  const [connectionError, setConnectionError] = useState("");
+  const [connectionNotice,setConnectionNotice]=useState<ConnectionNotice|null>();
   const [uiUpdate, setUiUpdate] = useState(false);
   const [desktopUpdate,setDesktopUpdate]=useState<DesktopUpdateState>(null);
   useLayoutEffect(()=>{
@@ -3123,6 +3123,11 @@ function HomerApp() {
   useEffect(() => {
     let disposed = false, retryMs = 500;
     let activeEvents: ConnectionEvents | undefined, retryTimer: ReturnType<typeof setTimeout> | undefined;
+    const showRecovery=(code:string,hasThread=!!verifiedThread.current)=>{
+      const notice=connectionRecoveryNotice(code,hasThread,mobileView);
+      // A temporary read or transport failure cannot resolve an incompatible view.
+      setConnectionNotice(previous=>notice&&previous?.refresh?previous:notice);
+    };
     const connect = () => {
     if (disposed) return;
     const events = new ConnectionEvents("/api/history/events"); activeEvents = events;
@@ -3132,14 +3137,18 @@ function HomerApp() {
       latestElicitations.current=undefined;
       if (!next.threadId || next.upgrade.phase==='management') {
         if(next.upgrade.phase==='management')setState(next);
-        reader.current.connected=false;setConnected(false);setConnectionError(next.upgrade.code==='desktop_account_required'?'荷马尚未连接账号，请完成账号连接后重新打开。':next.upgrade.code==='desktop_operation_mode_unavailable'?'所选操作权限无法生效。请在设置中切换操作权限并重启。':next.upgrade.code==='main_tools_migration_required'?'原主会话使用旧版工具。请用原版本继续，或使用独立资料目录开始新会话。原记录已保留。':next.upgrade.code?'荷马启动未完成，请核对后重新打开。':'服务尚未就绪，正在等待主对话。');return;
+        reader.current.connected=false;setConnected(false);
+        const startupError=next.upgrade.code==='desktop_account_required'?'荷马尚未连接账号，请完成账号连接后重新打开。':next.upgrade.code==='desktop_operation_mode_unavailable'?'所选操作权限无法生效。请在设置中切换操作权限并重启。':next.upgrade.code==='main_tools_migration_required'?'原主会话使用旧版工具。请用原版本继续，或使用独立资料目录开始新会话。原记录已保留。':next.upgrade.code?'荷马启动未完成，请核对后重新打开。':'';
+        if(startupError)setConnectionNotice({tone:'error',text:startupError});
+        else showRecovery('service_not_ready',false);
+        return;
       }
       if (verifiedThread.current && next.threadId !== verifiedThread.current) {
         for(const controller of activeReads.current.controllers)controller.abort();for(const timer of activeReads.current.timers)clearTimeout(timer);activeReads.current.timers.clear();
         activePages.current.queue.invalidate();activePages.current.interactions.invalidate();
-        invalidatePosition();anchor.current=null;setError("主对话标识发生变化，已暂停发送。请检查服务配置。"); reader.current.connected=false;setConnected(false); disposed = true; events.close(); return;
+        invalidatePosition();anchor.current=null;setConnectionNotice(null);setError("主对话标识发生变化，已暂停发送。请检查服务配置。"); reader.current.connected=false;setConnected(false); disposed = true; events.close(); return;
       }
-      if(next.history?.protocol!==3||next.conversationView!==CONVERSATION_VIEW){reader.current.connected=false;setConnected(false);setConnectionError('对话显示合同已更新，请保存草稿后使用“刷新界面”。');setUiUpdate(true);return;}
+      if(next.history?.protocol!==3||next.conversationView!==CONVERSATION_VIEW){reader.current.connected=false;setConnected(false);setConnectionNotice({tone:'error',text:'对话界面版本不匹配，请保存草稿后刷新界面。',refresh:true});return;}
       retryMs = 500;
       const uiVersion = next.upgrade.uiVersion ?? next.upgrade.version;
       if (uiVersion) {
@@ -3164,24 +3173,25 @@ function HomerApp() {
       hostStateFrame.current++;
       setState({...next,queue:activePages.current.queue.items,interactions:activePages.current.interactions.items,messages:history.current.messages,artifacts:history.current.artifacts,inactiveInteractions:history.current.inactiveInteractions,history:{...next.history,moreQueue:activePages.current.queue.more,moreInteractions:activePages.current.interactions.more}});
       for(const kind of ['queue','interactions'] as const)if((kind!=='queue'||!next.features?.queueDispatch)&&activePages.current[kind].needsRead)void readActivePage(kind);
-      setConnected(true); setConnectionError("");
+      setConnected(true);setConnectionNotice(undefined);
       events.stateApplied();
       // Neither an inactive callback nor absence from a bounded page erases
       // user drafts or immutable unconfirmed requests. Recovery is explicit.
 
     });
-    events.addEventListener("unavailable", () => { if(disposed||activeEvents!==events)return; reader.current.connected=false;setConnected(false); setConnectionError("服务暂不可用，正在等待恢复；已有消息和草稿会保留。"); });
+    events.addEventListener("unavailable", () => { if(disposed||activeEvents!==events)return; reader.current.connected=false;setConnected(false); showRecovery("web_state_unavailable"); });
     events.onerror = code => {
       if (disposed || activeEvents !== events) return;
       if(code==='state_refresh_delayed'){
+        if(!reader.current.connected)showRecovery(code);
         if(mobileView)return;
         events.close();activeEvents=undefined;
         retryTimer=setTimeout(connect,retryMs);retryMs=Math.min(retryMs*2,10000);
         return;
       }
-      if(code==='history_protocol_required'||code==='route_not_found'){setUiUpdate(true);setConnectionError('网页读取版本不匹配，请保存草稿后刷新界面。');reader.current.connected=false;setConnected(false);events.close();return;}
-      if(code==='mobile_device_denied'){reader.current.connected=false;setConnected(false);setConnectionError('此设备未获授权或已停用。请在主端核对，或在 App 中重新扫码。草稿已保留。');if(!mobileView){events.close();activeEvents=undefined;retryTimer=setTimeout(connect,10000);}return;}
-      reader.current.connected=false;setConnected(false); setConnectionError(code==="service_not_ready"?"服务尚未就绪，正在等待主对话。":"暂未连接到荷马，正在自动重连。已有消息和草稿会保留。");
+      if(code==='history_protocol_required'||code==='route_not_found'){setConnectionNotice({tone:'error',text:'对话界面版本不匹配，请保存草稿后刷新界面。',refresh:true});reader.current.connected=false;setConnected(false);events.close();return;}
+      if(code==='mobile_device_denied'){reader.current.connected=false;setConnected(false);setConnectionNotice({tone:'error',text:'此设备未获授权或已停用。请在主端核对，或在 App 中重新扫码。草稿已保留。'});if(!mobileView){events.close();activeEvents=undefined;retryTimer=setTimeout(connect,10000);}return;}
+      reader.current.connected=false;setConnected(false); showRecovery(code);
       if(mobileView)return;
       events.close(); activeEvents = undefined;
       retryTimer = setTimeout(connect, retryMs); retryMs = Math.min(retryMs * 2, 10000);
@@ -3818,7 +3828,9 @@ function HomerApp() {
   const processingInline=processing&&!history.current.archived;
   const indicator=useMainProcessingIndicator(processing,processingInline,viewport,messageList);
   const featureTour = mobileView ? undefined : window.homerDesktopFeatureTour;
-  const feedback = error || (!accountRequired&&!connected ? connectionError || (state.threadId ? "与荷马的连接暂时中断，正在自动重连。草稿已保留。" : "正在恢复主对话…") : "");
+  const currentConnectionNotice=connected||accountRequired?null:
+    connectionNotice===undefined?connectionRecoveryNotice('',!!state.threadId,mobileView):connectionNotice;
+  const feedback=connectionFeedback(currentConnectionNotice,error);
   const nativeFileBridge=useSyncExternalStore(subscribePairedBridge,pairedBridgeReady,()=>false);
   const pairedFile=mobileView&&connected&&state.features?.pairedFile===1;
   useEffect(()=>{
@@ -3855,8 +3867,13 @@ function HomerApp() {
       <div className="conversation-workspace"><main className="conversation">
         {state.orderWarning&&<div className="upgrade-banner" role="status">{state.orderWarning}</div>}
         {state.upgrade.reviewRequired && <div className="upgrade-banner" role="status">更新涉及用户身份或私有运行数据，当前版本继续可用。<a href="/settings/update">审阅更新</a></div>}
-        {uiUpdate && <div className="upgrade-banner" role="status">界面更新已就绪，当前工作继续。<button type="button" onClick={()=>window.location.reload()}>刷新界面</button></div>}
-        {feedback && <div className="error-banner" role="alert"><span>{feedback}</span>{error && <button onClick={() => setError("")} aria-label="关闭错误提示">×</button>}</div>}
+        {uiUpdate && !feedback?.refresh && <div className="upgrade-banner" role="status">界面更新已就绪，当前工作继续。<button type="button" onClick={()=>window.location.reload()}>刷新界面</button></div>}
+        {feedback && <div className={feedback.tone==='error'?'error-banner':'connection-banner'} data-tone={feedback.tone} role={feedback.tone==='error'?undefined:'status'}>
+          {feedback.tone==='waiting'&&<LoaderCircle size={15} aria-hidden/>}
+          <span role={feedback.tone==='error'?'alert':undefined}>{feedback.text}</span>
+          {feedback.refresh&&<button className="connection-refresh" onClick={()=>window.location.reload()}>刷新界面</button>}
+          {error&&!feedback.refresh&&<button onClick={()=>setError("")} aria-label="关闭错误提示">×</button>}
+        </div>}
         {state.threadId && state.upgrade.phase !== "running" && <div className="upgrade-banner" role="status">{serviceActivityNotice(state.upgrade)}</div>}
         <ComposerInputFocusContext.Provider value={focusEditor}><ThreadPrimitive.Root className="thread" onPointerDownCapture={noteOutsideReaderGesture} onKeyDownCapture={noteOutsideReaderGesture}>
           <div ref={viewport} className="thread-viewport" tabIndex={-1} style={{overflowAnchor:'none'}} onScroll={recordReaderScroll} onWheel={noteReaderGesture} onTouchStart={noteReaderGesture} onTouchMove={noteReaderGesture} onPointerDown={noteReaderGesture} onKeyDown={noteReaderGesture}
@@ -3954,7 +3971,7 @@ function HomerApp() {
         const composer=previewComposer.current;
         if(!composer)return '暂时无法输入，请稍后重试。';
         return composer.insertScheduleExample(example,narrowPreview?()=>{canvasTrigger.current=null;closeCanvas();}:undefined);
-      }} onReference={value=>{if(previewComposer.current?.selectSchedule(value)&&narrowPreview){canvasTrigger.current=null;closeCanvas();}}}/>:<p role="status" className="schedule-note">{connectionError||"正在连接荷马…"}</p>} notice={taskOpenFailure&&taskOpenFailure===activePreviewTab?.id?'暂时无法打开事项，请重试。':undefined} artifact={canvasArtifact} onSelectArtifact={selectArtifact} onCloseArtifact={closeArtifact} isCurrent={isCurrentPreview} onOpenLink={openDocumentLink} onSourceView={openBrowserSource} onNativeFile={page=>showBrowser(page,annotationFocus,false,activePreviewTab?.returnTo,activePreviewTab?.trigger)} annotationFocus={annotationFocus} onLocationApproval={id=>{if(narrowPreview)closeCanvas();void readActivePage('interactions',activePages.current.interactions.cursor,id).then(found=>{if(found===true)setInteractionFocus(id);else setPageNotice('原请求已处理或失效。');});}} onClose={closeCanvas} imageControl={imagePreviewControl} captureImageDraft={captureImageDraft} returnFocusTo={()=>canvasTrigger.current??false} onReference={addPreviewReference} referencesEnabled={!!state.features?.previewReferenceCollections} pdfAnnotations={!!state.features?.pdfAnnotations}/></Panel></>}</Group>
+      }} onReference={value=>{if(previewComposer.current?.selectSchedule(value)&&narrowPreview){canvasTrigger.current=null;closeCanvas();}}}/>:<p role="status" className="schedule-note">{connectionNotice?.text||"主对话暂不可用。"}</p>} notice={taskOpenFailure&&taskOpenFailure===activePreviewTab?.id?'暂时无法打开事项，请重试。':undefined} artifact={canvasArtifact} onSelectArtifact={selectArtifact} onCloseArtifact={closeArtifact} isCurrent={isCurrentPreview} onOpenLink={openDocumentLink} onSourceView={openBrowserSource} onNativeFile={page=>showBrowser(page,annotationFocus,false,activePreviewTab?.returnTo,activePreviewTab?.trigger)} annotationFocus={annotationFocus} onLocationApproval={id=>{if(narrowPreview)closeCanvas();void readActivePage('interactions',activePages.current.interactions.cursor,id).then(found=>{if(found===true)setInteractionFocus(id);else setPageNotice('原请求已处理或失效。');});}} onClose={closeCanvas} imageControl={imagePreviewControl} captureImageDraft={captureImageDraft} returnFocusTo={()=>canvasTrigger.current??false} onReference={addPreviewReference} referencesEnabled={!!state.features?.previewReferenceCollections} pdfAnnotations={!!state.features?.pdfAnnotations}/></Panel></>}</Group>
     </div>
     {connected&&state.history&&<ScheduleDetail threadId={state.threadId} readEpoch={state.history.readEpoch} refreshKey={hostStateFrame.current} scheduleId={scheduleSelection?.readEpoch===state.history.readEpoch?scheduleSelection?.id:undefined} onClose={()=>setScheduleSelection(undefined)} finalFocus={()=>scheduleTrigger.current?.isConnected?scheduleTrigger.current:document.querySelector<HTMLElement>('.canvas-tab[aria-selected=true], .header-actions button[aria-label="定时任务"]')}/>}
   </PreviewActionsContext.Provider></MessageLinkNavigation.Provider></AssistantRuntimeProvider></ArtifactsContext.Provider></ScheduleNavigationContext.Provider></QuoteNavigationContext.Provider></BrowserPreviewContext.Provider></FavoritesProvider>;

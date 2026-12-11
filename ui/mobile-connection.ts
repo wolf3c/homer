@@ -11,7 +11,19 @@ let binding:Binding|undefined,dispose:(()=>void)|undefined,retry:ReturnType<type
 let request:((op:string,input:unknown)=>Promise<any>)|undefined,connected=false,foregroundHandled=false,manualRescanRequired=false;
 let preferMobileRelay=false;
 let cancelPairing:(()=>Promise<'cancelled'|'absent'|'approved'>)|undefined;
-function notice(code:string,nonce=window.__homerMobileNonce){window.ReactNativeWebView?.postMessage(JSON.stringify({type:'connection-status',code,nonce}));}
+let transportStatus='connecting';
+function notice(code:string,nonce=window.__homerMobileNonce,chatStatus=code){
+ window.ReactNativeWebView?.postMessage(JSON.stringify({type:'connection-status',code,nonce}));
+ // A new attempt can be in progress while the connection is still unavailable.
+ if(chatStatus===transportStatus||chatStatus==='connecting'&&transportStatus==='unavailable')return;
+ transportStatus=chatStatus;
+ mobileEvents.dispatchEvent(new Event('transport-status'));
+}
+export function mobileTransportError(){
+ if(transportStatus==='unavailable')return 'mobile_retrying';
+ if(['connecting','active','scan'].includes(transportStatus))return 'mobile_not_connected';
+ return 'mobile_native_notice';
+}
 function changed(){mobileEvents.dispatchEvent(new Event('connection'));}
 export function mobileConnected(){return connected;}
 const recoveryStages=['foreground','authorized','state-applied','send-ready'] as const;
@@ -41,16 +53,16 @@ export function mobileTransferConnection(){
 function start(){
  dispose?.();if(retry)clearTimeout(retry);retry=undefined;connected=false;request=undefined;cancelPairing=undefined;changed();
  const current=binding,nonce=window.__homerMobileNonce;if(!current){notice('scan',nonce);return;}
- const update=(code:string)=>notice(code,nonce);
+ const update=(code:string,chatStatus?:string)=>notice(code,nonce,chatStatus);
  const abort=new AbortController(),pc=new RTCPeerConnection({iceServers:[{urls:['stun:120.27.120.125:3478','stun:stun.l.google.com:19302']}]});
  const hasIcePath=()=>{const state=pc.iceConnectionState;return state==='connected'||state==='completed';};
  const started=performance.now();
  let relayAvailable=false;
  let ended=false,sessionId:string|undefined,sequence=0,link:Awaited<ReturnType<typeof openMobileSignal>>|undefined,channel:ReturnType<typeof mobileChannel>|undefined,poll:ReturnType<typeof setTimeout>|undefined;
  const pending=new Map<string,{resolve:(v:any)=>void;reject:(e:Error)=>void;timer:ReturnType<typeof setTimeout>}>();
- const finish=(reconnect=true)=>{if(ended)return;ended=true;dispose=undefined;abort.abort();if(poll)clearTimeout(poll);clearTimeout(deadline);link?.close();channel?.close();pc.close();connected=false;request=undefined;for(const value of pending.values()){clearTimeout(value.timer);value.reject(Error('web_receipt_unconfirmed'));}pending.clear();changed();if(reconnect&&binding===current){
+ const finish=(reconnect=true)=>{if(ended)return;const wasConnected=connected;ended=true;dispose=undefined;abort.abort();if(poll)clearTimeout(poll);clearTimeout(deadline);link?.close();channel?.close();pc.close();connected=false;request=undefined;for(const value of pending.values()){clearTimeout(value.timer);value.reject(Error('web_receipt_unconfirmed'));}pending.clear();changed();if(reconnect&&binding===current){
   if(!channel&&relayAvailable&&!preferMobileRelay){preferMobileRelay=true;retry=setTimeout(start,0);return;}
-  update('unavailable');retry=setTimeout(start,3000);
+  update('unavailable',wasConnected?'connecting':undefined);retry=setTimeout(start,3000);
  }};
  dispose=()=>finish(false);
  let deadline=setTimeout(()=>finish(),30000);
@@ -136,7 +148,7 @@ function start(){
 if(typeof window!=='undefined')window.addEventListener?.('homer-mobile-connect',event=>{
  const next=(event as CustomEvent).detail as Binding|undefined;
  if(next&&(!/^[a-f0-9]{64}$/.test(next.routeId)||typeof next.signalOrigin!=='string'))return;
- binding=next?{...next}:undefined;manualRescanRequired=false;preferMobileRelay=false;start();
+ binding=next?{...next}:undefined;transportStatus='connecting';manualRescanRequired=false;preferMobileRelay=false;start();
 });
 if(typeof window!=='undefined')window.addEventListener?.('homer-mobile-cancel',()=>{
  const nonce=window.__homerMobileNonce,cancel=cancelPairing;

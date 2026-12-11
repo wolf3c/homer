@@ -306,7 +306,7 @@ test('replacement preserves the previous binding until approval and successful s
   reset();tree=await boot(ctx);await scan(tree);await act(async()=>credential(tree,ctx));await act(async()=>send(tree,ctx,{type:'connection-status',code:'pending'}));await act(async()=>tree.unmount());ctx.injections=[];tree=await boot(ctx);assert.match(ctx.injections.at(-1),/old\.example/,'restart during approval must restore the previous binding');await act(async()=>tree.unmount());
   reset();tree=await boot(ctx);await scan(tree);await act(async()=>credential(tree,ctx));fail=true;await act(async()=>send(tree,ctx,{type:'connection-status',code:'active'}));assert.deepEqual(JSON.parse(stored),old);assert.match(text(tree),/连接信息未能保存/);await cancelAndReturn(tree,ctx);assert.match(ctx.injections.at(-1),/old\.example/);await act(async()=>tree.unmount());
   reset();tree=await boot(ctx);await scan(tree);await act(async()=>credential(tree,ctx));assert.deepEqual(JSON.parse(stored),old);await act(async()=>send(tree,ctx,{type:'connection-status',code:'active'}));assert.deepEqual(JSON.parse(stored),next);assert.doesNotMatch(text(tree),/返回原连接/);await act(async()=>tree.unmount());
-  reset();tree=await boot(ctx);await scan(tree);await act(async()=>credential(tree,ctx));delay=true;await act(async()=>send(tree,ctx,{type:'connection-status',code:'active'}));assert.match(text(tree),/正在保存连接/);assert.doesNotMatch(text(tree),/返回原连接/);await act(async()=>send(tree,ctx,{type:'connection-status',code:'unavailable'}));await act(async()=>releaseWrite());assert.deepEqual(JSON.parse(stored),next);assert.match(text(tree),/正在自动重试/,'disconnect while saving must remain visible');await act(async()=>tree.unmount());
+  reset();tree=await boot(ctx);await scan(tree);await act(async()=>credential(tree,ctx));delay=true;await act(async()=>send(tree,ctx,{type:'connection-status',code:'active'}));assert.match(text(tree),/正在保存连接/);assert.doesNotMatch(text(tree),/返回原连接/);await act(async()=>send(tree,ctx,{type:'connection-status',code:'unavailable'}));await act(async()=>releaseWrite());assert.deepEqual(JSON.parse(stored),next);assert.doesNotMatch(text(tree),/正在自动重试/,'visible chat owns the reconnect notice after saving');await act(async()=>tree.unmount());
   reset();stored=null;await act(async()=>{tree=Renderer.create(React.createElement(App));await Promise.resolve();});await act(async()=>web(tree).props.onLoadEnd(navigationEvent(false)));await act(async()=>press(tree,'开始扫码'));await act(async()=>{tree.root.findByType('CameraView').props.onBarcodeScanned({data:qr});await Promise.resolve();});await act(async()=>send(tree,ctx,{type:'connection-status',code:'pairing-busy'}));assert.match(text(tree),/已有待确认请求/);assert.doesNotMatch(text(tree),/返回原连接/);await act(async()=>press(tree,'重新扫码'));assert.equal(tree.root.findAllByType('CameraView').length,1);await act(async()=>tree.unmount());
  }finally{delete globalThis.__rebindTest;delete globalThis.IS_REACT_ACT_ENVIRONMENT;}
 });
@@ -337,7 +337,7 @@ test('first binding waits for secure storage and can retry a failed save after a
   await act(async()=>releaseWrite());
   assert.deepEqual(JSON.parse(stored),next);
   assert.equal(tree.root.findAllByType('View').find(node=>node.props.accessibilityElementsHidden===false)?.props.pointerEvents,'auto','chat is available once the approved binding is saved');
-  assert.match(text(tree),/正在自动重试/,'the latest disconnected state remains visible');
+  assert.doesNotMatch(text(tree),/正在自动重试/,'visible chat owns the latest disconnected state');
  }finally{if(tree)await act(async()=>tree.unmount());delete globalThis.__rebindTest;delete globalThis.IS_REACT_ACT_ENVIRONMENT;}
 });
 
@@ -635,4 +635,27 @@ test('native HTML preview accepts only the trusted main frame and retires previo
   assert.equal(preview().length,0);
   assert.match(ctx.injections.at(-1),/homer-html-closed/);
  }finally{await act(async()=>tree?.unmount());delete globalThis.__rebindTest;}
+});
+
+test('visible chat owns automatic reconnection and the native shell retains blocking actions',async()=>{
+ globalThis.IS_REACT_ACT_ENVIRONMENT=true;
+ let serial=0,tree;
+ const ctx={injections:[],uuid:()=>`connection-notice-${++serial}`,read:async()=>JSON.stringify(old)};
+ globalThis.__rebindTest=ctx;
+ try{
+  tree=await boot(ctx,App,false);
+  await act(async()=>send(tree,ctx,{type:'connection-status',code:'unavailable'}));
+  const fallback=tree.root.findAllByType('Text').find(node=>node.children.join('').includes('正在自动重试'));
+  assert.equal(fallback?.props.accessibilityLiveRegion,'polite','hidden WebView leaves a native retry hint');
+  assert.equal(fallback?.props.accessibilityRole,undefined);
+  await act(async()=>send(tree,ctx,{type:'appearance-applied',document:appearanceSnapshot(ctx).document},null));
+  assert.doesNotMatch(text(tree),/正在自动重试/,'visible WebView owns the retry hint');
+  await act(async()=>send(tree,ctx,{type:'connection-status',code:'connecting'}));
+  assert.doesNotMatch(text(tree),/正在连接电脑/,'visible WebView owns short waits too');
+  await act(async()=>send(tree,ctx,{type:'connection-status',code:'denied'}));
+  const denied=tree.root.findAllByType('Text').find(node=>node.children.join('').includes('已停用'));
+  assert.equal(denied?.props.accessibilityRole,'alert');
+  await act(async()=>press(tree,'重新扫码'));
+  assert.equal(tree.root.findAllByType('CameraView').length,1);
+ }finally{if(tree)await act(async()=>tree.unmount());delete globalThis.__rebindTest;delete globalThis.IS_REACT_ACT_ENVIRONMENT;}
 });
