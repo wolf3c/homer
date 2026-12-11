@@ -10,20 +10,91 @@ declare global {
 
 export type SavedAnswerDraft = { text: string; revision: string };
 
-export async function openDesktopComposerDrafts(bridge: DraftBridge, threadId: string, report: (saved: boolean) => void) {
+type DraftIssue = 'save' | 'cleanup';
+export type PendingDraftIssue = [key: string, issue: DraftIssue];
+
+export async function openDesktopComposerDrafts(bridge: DraftBridge, threadId: string) {
   const records = new Map(Object.entries(await bridge.read(threadId)));
   const dirty = new Map<string, Change>();
-  let lastWrite = Promise.resolve(true), reportedFailure = false;
+  const failed = new Set<string>();
+  let confirmedPending = records.get('pending');
+  let pendingWrite = 0, confirmedPendingWrite = 0;
+  const pendingKeys = new Set<string>();
+  const pendingIssues = new Map<string, DraftIssue>();
+  let failedPendingIssues: ReadonlyMap<string, DraftIssue> = new Map();
+  const inFlight = new Map<Change, Promise<boolean>>();
+  const listeners = new Set<() => void>();
+
+  function writeBatch(keys: string[], retry: boolean) {
+    const selected = new Set(keys);
+    if (selected.has('pending') || keys.some(key => pendingKeys.has(key))) {
+      selected.add('pending');
+      for (const key of pendingKeys) selected.add(key);
+    }
+    const batch = [...selected].flatMap(key => {
+      const change = dirty.get(key);
+      return change ? [change] : [];
+    });
+    if (!batch.length) return Promise.resolve(true);
+    if (!retry) {
+      const write = inFlight.get(batch[0]!);
+      return write && batch.every(change => inFlight.get(change) === write) ? write : Promise.resolve(false);
+    }
+
+    const pendingChange = batch.find(([key]) => key === 'pending');
+    const pendingVersion = pendingChange ? ++pendingWrite : 0;
+    // The bridge applies batches in invocation order; replies may arrive out of order.
+    const write = bridge.write(threadId, batch).catch(() => false).then(saved => {
+      if (saved && pendingChange && pendingVersion > confirmedPendingWrite) {
+        confirmedPending = pendingChange[1] ?? undefined;
+        confirmedPendingWrite = pendingVersion;
+      }
+      for (const change of batch) {
+        if (inFlight.get(change) === write) inFlight.delete(change);
+        const [key] = change;
+        if (dirty.get(key) !== change) continue;
+        if (saved) {
+          dirty.delete(key);
+          failed.delete(key);
+          pendingKeys.delete(key);
+          if (key === 'pending') {
+            pendingKeys.clear();
+            pendingIssues.clear();
+            failedPendingIssues = new Map();
+          }
+        } else {
+          failed.add(key);
+          if (key === 'pending') failedPendingIssues = new Map(pendingIssues);
+        }
+      }
+      for (const listener of listeners) listener();
+      return saved;
+    });
+    for (const change of batch) inFlight.set(change, write);
+    return write;
+  }
+
   return {
     read<T>(key: string) { return records.get(key) as T | undefined; },
+    readConfirmedPending<T>() { return confirmedPending as T | undefined; },
     answers() {
       return [...records].flatMap(([key, value]) => key.startsWith('answer:')
         ? [{id:key.slice('answer:'.length), ...(value as SavedAnswerDraft)}] : []);
     },
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    issue(key: string): DraftIssue | undefined {
+      const pendingIssue = failedPendingIssues.get(key);
+      if (failed.has(key) && (pendingIssue !== 'cleanup' || records.has(key))) return 'save';
+      return pendingIssue;
+    },
     write(key: string, value: object | undefined) {
       return this.update([[key, value ?? null]]);
     },
-    update(changes: Change[]) {
+    update(changes: Change[], issues: PendingDraftIssue[] = []) {
+      const keys = changes.map(([key]) => key);
       let changed = false;
       for (const [key, value] of changes) {
         if (JSON.stringify(records.get(key) ?? null) === JSON.stringify(value)) continue;
@@ -32,28 +103,19 @@ export async function openDesktopComposerDrafts(bridge: DraftBridge, threadId: s
         dirty.set(key, [key, value]);
         changed = true;
       }
-      return changed ? this.flush() : dirty.size ? lastWrite : Promise.resolve(true);
+      if (keys.includes('pending') && dirty.has('pending')) {
+        for (const key of keys) if (key !== 'pending' && dirty.has(key)) pendingKeys.add(key);
+        for (const [key, issue] of issues) {
+          if (pendingIssues.get(key) !== 'save') pendingIssues.set(key, issue);
+        }
+      }
+      return writeBatch(keys, changed);
     },
     confirm(key: string) {
-      return dirty.has(key)?this.flush():Promise.resolve(true);
+      return writeBatch([key], true);
     },
-    flush() {
-      if (!dirty.size) return Promise.resolve(true);
-      const batch = [...dirty.values()];
-      // Invocations share one renderer frame. The main process applies each
-      // batch synchronously, before handling the next invocation.
-      const write = bridge.write(threadId, batch).catch(() => false).then(saved => {
-        if (saved) for (const change of batch) if (dirty.get(change[0]) === change) dirty.delete(change[0]);
-        // Another reply can confirm the same set of changes even if the
-        // most recently started invocation failed to return a receipt.
-        if (lastWrite === write || (reportedFailure && !dirty.size)) {
-          reportedFailure = dirty.size > 0;
-          report(!reportedFailure);
-        }
-        return saved;
-      });
-      lastWrite = write;
-      return write;
+    retry(key: string) {
+      return writeBatch(pendingIssues.has(key) ? [key, 'pending'] : [key], true);
     },
   };
 }
