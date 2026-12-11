@@ -322,11 +322,14 @@ try{
     const comment='#canvas-panel .annotation-comment-form textarea';
     await exists(comment);
     await insert(comment,'只写入事项草稿的图片批注');
-    await key('Enter',13);
-    await exists('#canvas-panel .image-region-number');
-    check(await page.evaluate(()=>document.activeElement?.matches('.image-annotation')), 'saving keeps focus in the image preview');
-    await click('#canvas-panel .canvas-tab-close[aria-label="关闭事项图片.png"]');
-    await exists(draft);
+    const enter={key:'Enter',code:'Enter',windowsVirtualKeyCode:13};
+    await page.command('Input.dispatchKeyEvent',{type:'keyDown',...enter,text:'\r'});
+    await focused(draft);
+    await page.command('Input.dispatchKeyEvent',{type:'keyDown',...enter,text:'\r',autoRepeat:true});
+    check(submitted.length===0,'saving and holding Enter do not submit the task draft');
+    await page.command('Input.dispatchKeyEvent',{type:'keyUp',...enter});
+    check(!await page.evaluate(()=>document.querySelector('.task-conversation')?.closest('[hidden]')), 'saving reveals the owning task tab');
+    check(!await page.evaluate(()=>document.querySelector('#canvas-panel [role=tab][aria-label="事项图片.png"]')), 'saving closes the task attachment tab');
     check((await text('.task-conversation .composer-context')).includes('只写入事项草稿的图片批注')&&
      !(await text('.preview-main-panel .composer-context'))?.includes('只写入事项草稿的图片批注'),
      'saving a task draft image updates only that draft');
@@ -350,7 +353,7 @@ try{
      f.mediaOwner.readAttachment(ref);
      assert.fail('the invalid original should be rejected');
     };
-    await click('.task-conversation .send-button');
+    await key('Enter',13);
     await page.until(()=>document.querySelector('.task-conversation .draft-notice')?.textContent.includes('消息未获接收'),7000);
     check(submitted.length===1&&submitted[0].taskReference.taskId===a&&submitted[0].resourceReferences[0].annotations.length===1,
      'the actual task submit preserved the intended annotation before confirmed rejection');

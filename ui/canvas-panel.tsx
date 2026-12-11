@@ -59,7 +59,7 @@ class PatchPreviewBoundary extends Component<{children:ReactNode;fallback:ReactN
 
 export type CanvasArtifact = {id:string;title:string;messageId:string;assetId:string;revision:number;sha256:string;size?:number;resource?:string;destination?:string;localOriginal?:true;sourceView?:true;nativeSource?:{pageId:string;document:number};imageHistory?:ImagePreviewNotes};
 type MessageFileTab={kind:'message-file';id:string;title:string;messageId:string;destination:string;reload:number;resource?:string;sourceView?:true;localPicked?:true;nativeSource?:{pageId:string;document:number};navigation?:PreviewFileNavigation;provider?:true;inlineImage?:true};
-export type DraftImageTab={kind:'draft-image';id:string;title:string;read:(signal:AbortSignal)=>Promise<Blob>;annotationDraft:AnnotationDraft;image:{assetId:string;revision:number};highlight?:string;save:SaveImageNotes};
+export type DraftImageTab={kind:'draft-image';id:string;title:string;read:(signal:AbortSignal)=>Promise<Blob>;annotationDraft:AnnotationDraft;image:{assetId:string;revision:number};highlight?:string;save:SaveImageNotes;focusDraft:()=>void;draftCurrent:PreviewImportGuard};
 export const previewHomeTab={kind:'home',id:'preview-home',title:'打开内容'} as const;
 export type PreviewTab=typeof previewHomeTab|DraftImageTab|{kind:'linked-image';id:string;title:string;src:string}|{kind:'task';id:string;title:string;task:import('../src/task-overview').OverviewTask}|CanvasArtifact|MessageFileTab|{kind:'schedules';id:'schedules';title:string}|{kind:'favorites';id:'favorites';title:string}|{kind:'browser';id:string;title:string;page:BrowserPage};
 type LocalFileInfo=Extract<MessageFileInfo,{kind:'local'}>;
@@ -166,7 +166,7 @@ const markdownComponents:Components={
  img:LazyMarkdownImage,
  a:({href,children})=><a href={href} target="_blank" rel="noopener noreferrer">{children}</a>,
 };
-type CanvasPanelProps={annotationDraft:AnnotationDraft;annotationFocus?:{key:string;id:string;nonce:string;history?:PreviewRequest};artifact:CanvasArtifact|null;webSource?:WebPreviewSource;onClose:()=>void;onLocationApproval?:(id:string)=>void;onSourceView?:(page:BrowserPage)=>void;onNativeFile?:(page:BrowserPage)=>void;returnFocusTo?:HTMLElement|null|(()=>HTMLElement|false|null);onReference:SavePreviewReference;referencesEnabled?:boolean;pdfAnnotations?:boolean;threadId?:string;tabs?:readonly (PreviewTab&{returnTo?:string;returnMessageId?:string})[];activeId?:string|null;scheduleContent?:ReactNode;favoriteContent?:ReactNode;taskContent?:(tab:Extract<PreviewTab,{kind:'task'}>)=>ReactNode;onSelectArtifact?:(id:string)=>void;onCloseArtifact?:(id:string)=>void;onOpenLink?:(source:PreviewSource,href?:string,sourceCurrent?:()=>Promise<boolean>)=>void;isCurrent?:PreviewImportGuard;captureImageDraft?:()=>PreviewImportGuard};
+type CanvasPanelProps={annotationDraft:AnnotationDraft;annotationFocus?:{key:string;id:string;nonce:string;history?:PreviewRequest};artifact:CanvasArtifact|null;webSource?:WebPreviewSource;onClose:()=>void;onLocationApproval?:(id:string)=>void;onSourceView?:(page:BrowserPage)=>void;onNativeFile?:(page:BrowserPage)=>void;returnFocusTo?:HTMLElement|null|(()=>HTMLElement|false|null);onReference:SavePreviewReference;referencesEnabled?:boolean;pdfAnnotations?:boolean;threadId?:string;tabs?:readonly (PreviewTab&{returnTo?:string;returnMessageId?:string})[];activeId?:string|null;scheduleContent?:ReactNode;favoriteContent?:ReactNode;taskContent?:(tab:Extract<PreviewTab,{kind:'task'}>)=>ReactNode;onSelectArtifact?:(id:string)=>void;onCloseArtifact?:(id:string)=>void;onOpenLink?:(source:PreviewSource,href?:string,sourceCurrent?:()=>Promise<boolean>)=>void;isCurrent?:PreviewImportGuard;captureImageDraft?:()=>PreviewImportGuard;draftImageHandoff?:(tab:DraftImageTab,returnTo?:string)=>PreviewSaveHandoff|undefined};
 
 type PreviewHomeActions={
   schedules?:(trigger:HTMLElement)=>void;
@@ -310,7 +310,12 @@ export function CanvasPanel({tabs,activeId,scheduleContent,favoriteContent,taskC
   const webHistory=readerProps.annotationFocus?.history?.kind==='web'?readerProps.annotationFocus.history:undefined;
   const historyIndex=webHistory?.annotations.findIndex(note=>note.id===readerProps.annotationFocus?.id)??-1;
   const reader=showHome?<PreviewHome {...homeActions}/>:imageTab&&'kind'in imageTab&&(imageTab.kind==='draft-image'||imageTab.kind==='linked-image')?
-    <ImageTabReader key={imageTab.id} tab={imageTab} actions={actions} control={imageControl} enabled={!!readerProps.referencesEnabled}/>:selected==='schedules'?scheduleContent:selected==='favorites'?favoriteContent:browser&&'kind'in browser&&browser.kind==='browser'&&!fileReader?<BrowserPreview onLocationApproval={readerProps.onLocationApproval} onSourceView={readerProps.onSourceView&&(page=>{focusNextView.current=true;readerProps.onSourceView?.(page);})} page={browser.page} annotationDraft={readerProps.annotationDraft} onReference={readerProps.onReference} enabled={!!readerProps.referencesEnabled} isCurrent={readerProps.isCurrent} focusId={readerProps.annotationFocus?.id} focusKey={readerProps.annotationFocus?.key} focusRequest={readerProps.annotationFocus?.nonce} historySha256={readerProps.annotationFocus?.history?.source.kind==='message-file'?readerProps.annotationFocus.history.source.sha256:undefined} historyNote={webHistory?.annotations[historyIndex]} historyNumber={historyIndex+1}/>:<CanvasReader {...readerProps} artifact={nativeArtifact} local={local} threadId={threadId} key={JSON.stringify([threadId,local?.id??artifact?.id??(webSource?[webSource.messageId,webSource.sourceId,webSource.url]:'empty')])} actions={actions} moreActions={moreActions} onSourceTransition={pageId=>{focusNextView.current=pageId;}} imageControl={imageControl}/>;
+    <ImageTabReader key={imageTab.id} tab={imageTab} actions={actions} control={imageControl}
+      save={imageTab.kind==='draft-image'&&readerProps.referencesEnabled?async(notes,size,current)=>{
+        const handoff=readerProps.draftImageHandoff?.(imageTab,imageTab.returnTo);
+        await imageTab.save(notes,size,current);
+        return handoff;
+      }:undefined}/>:selected==='schedules'?scheduleContent:selected==='favorites'?favoriteContent:browser&&'kind'in browser&&browser.kind==='browser'&&!fileReader?<BrowserPreview onLocationApproval={readerProps.onLocationApproval} onSourceView={readerProps.onSourceView&&(page=>{focusNextView.current=true;readerProps.onSourceView?.(page);})} page={browser.page} annotationDraft={readerProps.annotationDraft} onReference={readerProps.onReference} enabled={!!readerProps.referencesEnabled} isCurrent={readerProps.isCurrent} focusId={readerProps.annotationFocus?.id} focusKey={readerProps.annotationFocus?.key} focusRequest={readerProps.annotationFocus?.nonce} historySha256={readerProps.annotationFocus?.history?.source.kind==='message-file'?readerProps.annotationFocus.history.source.sha256:undefined} historyNote={webHistory?.annotations[historyIndex]} historyNumber={historyIndex+1}/>:<CanvasReader {...readerProps} artifact={nativeArtifact} local={local} threadId={threadId} key={JSON.stringify([threadId,local?.id??artifact?.id??(webSource?[webSource.messageId,webSource.sourceId,webSource.url]:'empty')])} actions={actions} moreActions={moreActions} onSourceTransition={pageId=>{focusNextView.current=pageId;}} imageControl={imageControl}/>;
   const activeTitle=webSource?.title??tabs?.find(tab=>tab.id===selected)?.title??artifact?.title??'预览';
   const nativeBrowser=!!browser&&!fileReader;
   const loadingNative=browser&&'kind'in browser&&browser.kind==='browser'&&browser.page.loading;
@@ -381,8 +386,8 @@ export function CanvasPanel({tabs,activeId,scheduleContent,favoriteContent,taskC
   </Dialog.Portal></Dialog.Root></div>;
 }
 
-function ImageTabReader({tab,actions,control,enabled}:{
- tab:DraftImageTab|Extract<PreviewTab,{kind:'linked-image'}>;actions:HTMLElement|null;control:RefObject<ImagePreviewControl|null>;enabled:boolean;
+function ImageTabReader({tab,actions,control,save}:{
+ tab:DraftImageTab|Extract<PreviewTab,{kind:'linked-image'}>;actions:HTMLElement|null;control:RefObject<ImagePreviewControl|null>;save?:SaveImageNotes;
 }){
  const [image,setImage]=useState<{tab:DraftImageTab;url:string;mime:string}>();
  const [failed,setFailed]=useState<typeof tab>();
@@ -399,19 +404,19 @@ function ImageTabReader({tab,actions,control,enabled}:{
  return <CanvasSplitBody className="canvas-image-body">
   {failed===tab?<p role="alert">原图不可用，已保存的备注仍可在原有位置查看。</p>:!url?<p role="status">正在读取图片…</p>:
    tab.kind==='draft-image'&&image&&editableImage(image.mime)&&actions?
-   <DraftImageEditor url={url} tab={tab} actions={actions} control={control} enabled={enabled}/>:
+   <DraftImageEditor url={url} tab={tab} actions={actions} control={control} save={save}/>:
    <PreviewImageViewport actions={actions}><ImageRoot className="canvas-image-root"><ImagePreview src={url} draggable={false}
     alt={tab.title} onStatusChange={status=>{if(status==='error')setFailed(tab);}}/></ImageRoot></PreviewImageViewport>}
  </CanvasSplitBody>;
 }
 
-function DraftImageEditor({url,tab,actions,control,enabled}:{
- url:string;tab:DraftImageTab;actions:HTMLElement;control:RefObject<ImagePreviewControl|null>;enabled:boolean;
+function DraftImageEditor({url,tab,actions,control,save}:{
+ url:string;tab:DraftImageTab;actions:HTMLElement;control:RefObject<ImagePreviewControl|null>;save?:SaveImageNotes;
 }){
  const state=useAnnotationDraft(tab.annotationDraft);
  const reference=referencesOf(state).find(item=>item.kind==='image'&&item.image.assetId===tab.image.assetId&&item.image.revision===tab.image.revision);
  const draft=reference?.kind==='image'?{width:reference.width,height:reference.height,notes:imageNotes(reference),highlight:tab.highlight}:undefined;
- return <PreviewImageEditor url={url} title={tab.title} actions={actions} control={control} draft={draft} save={enabled?tab.save:undefined}/>;
+ return <PreviewImageEditor url={url} title={tab.title} actions={actions} control={control} draft={draft} save={save}/>;
 }
 
 function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,local,webSource,threadId='',onClose,onReference:saveReference,onOpenLink,onNativeFile,referencesEnabled:referenceCapability=false,pdfAnnotations=false,isCurrent=()=>true,actions,moreActions,onSourceTransition,imageControl,captureImageDraft}:CanvasPanelProps&{local?:MessageFileTab;actions:HTMLElement|null;moreActions:HTMLElement|null;onSourceTransition:(pageId:string|undefined)=>void;imageControl:RefObject<ImagePreviewControl|null>}) {
@@ -1023,9 +1028,9 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
       imagePreview?isImage&&imageActions&&(displayedImageHistory||canReference&&source&&imageFile)?<PreviewImageEditor key={file.url+':'+(annotationFocus?.nonce??'')} url={file.url} title={source?.title??file.name}
         actions={imageActions} control={imageControl} history={displayedImageHistory}
         draft={imageReference?.kind==='image'?{width:imageReference.width,height:imageReference.height,notes:imageNotes(imageReference),highlight:focusId}:undefined}
-        captureDraft={captureImageDraft} save={canReference&&source&&imageFile?async(annotations,size,current)=>{
-          await onReference({kind:'image',source,...size,annotations},annotationDraft.imageFile(noteKey,imageFile),current);
-        }:undefined} onLoadError={onImageError}/>:<PreviewImageViewport key={file.url} actions={imageActions}><ImageRoot className="canvas-image-root"><ImagePreview draggable={false} onStatusChange={status=>{if(status==='error')onImageError();}} src={file.url} alt={local?file.name:artifact?.title??'成果图片'}/></ImageRoot></PreviewImageViewport>:
+        captureDraft={captureImageDraft} save={canReference&&source&&imageFile?(annotations,size,current)=>
+          onReference({kind:'image',source,...size,annotations},annotationDraft.imageFile(noteKey,imageFile),current)
+        :undefined} onLoadError={onImageError}/>:<PreviewImageViewport key={file.url} actions={imageActions}><ImageRoot className="canvas-image-root"><ImagePreview draggable={false} onStatusChange={status=>{if(status==='error')onImageError();}} src={file.url} alt={local?file.name:artifact?.title??'成果图片'}/></ImageRoot></PreviewImageViewport>:
       file.mime==='application/pdf'?pdfAnnotations&&!mobileView&&window.homerBrowserPreview&&source&&!artifact?.resource&&!local?.resource?
         <PdfPreview key={file.url} blob={file.blob} fallback={file.url+(localFile?'#toolbar=0':'')} actions={actions}
           enabled={referencesEnabled&&!!file.sha256} notes={textReference?.kind==='text'?textReference.annotations?.filter(note=>note.pdf)??[]:[]}

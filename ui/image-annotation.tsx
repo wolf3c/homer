@@ -9,13 +9,14 @@ import {previewImageAnnotations,type PreviewImageAnnotation} from '../src/previe
 import '@annotorious/react/annotorious-react.css';
 import './image-annotation.css';
 import {PreviewImageViewport} from './preview-image-viewport';
+import type {PreviewSaveHandoff} from './preview-reference';
 
 // The composer owns saved notes and File identity; the native store is only
 // the current projection plus temporary drawing/handle edits.
 export type ImageAnnotationControl={escape:()=>boolean;cancel:()=>void;editing:()=>boolean;canLeave:()=>boolean;cancelKeyboardSelection:()=>boolean};
 type Pending={cancel:()=>void;busy:()=>boolean;canLeave:()=>boolean};
 type Current=()=>boolean;
-type SaveRegions=(items:PreviewImageAnnotation[],current:Current)=>Promise<void>;
+type SaveRegions=(items:PreviewImageAnnotation[],current:Current)=>Promise<PreviewSaveHandoff|void>;
 type Point={x:number;y:number};
 const note=(a:NativeAnnotation)=>String(a.bodies.find(b=>b.purpose==='commenting')?.value??'');
 const saved=(items:NativeAnnotation[])=>items.filter(a=>note(a).trim()&&a.properties?.homerOrder).sort((a,b)=>a.properties!.homerOrder-b.properties!.homerOrder);
@@ -63,13 +64,14 @@ function RegionComment({popup,anno,pending,onDone,title,image,onSave,onRemove,ca
   catch{setError('区域或备注超出限制，请调整后保存。最多20处，每处16000字，总计48000字。');return;}
   saving.current=true;setBusy(true);setError('');
   try{
-   await onSave(notes,()=>draftCurrent()&&!ended.current);
+   const handoff=await onSave(notes,()=>draftCurrent()&&!ended.current);
    if(ended.current)return;
    // The canonical draft projects bodies and final bounds through the native
    // public store. Do not write a second saved snapshot through popup callbacks.
    const active=document.activeElement;
    ended.current=true;
-   finish(active===document.body||!!textarea.current?.form?.contains(active));
+   finish(!handoff&&(active===document.body||!!textarea.current?.form?.contains(active)));
+   handoff?.focus();
   }catch(error){if(!ended.current)setError(error instanceof Error?error.message:'批注保存失败，请重试。');}
   finally{saving.current=false;setBusy(false);}
 
@@ -87,7 +89,7 @@ function RegionComment({popup,anno,pending,onDone,title,image,onSave,onRemove,ca
    finally{saving.current=false;setBusy(false);}
   }:undefined}/>;
 }
-type Props={toolbarAction?:ReactNode;startWithKeyboard?:boolean;session?:boolean;expectedSize?:{width:number;height:number};numbers?:readonly number[];readOnlyHighlight?:string;readOnlyRequest?:object;preview?:boolean;initialEnabled?:boolean;readOnly?:boolean;url:string;title:string;actions?:HTMLElement;control:MutableRefObject<ImageAnnotationControl|null>;notes:readonly PreviewImageAnnotation[];onSave:(notes:PreviewImageAnnotation[],size:{width:number;height:number},isCurrent:()=>boolean)=>Promise<void>;onRemove:(id:string,size:{width:number;height:number},isCurrent:Current)=>void|Promise<void>;captureDraft?:()=>Current;focusAnnotation?:string;focusRequest?:string;onLoadError?:()=>void};
+type Props={toolbarAction?:ReactNode;startWithKeyboard?:boolean;session?:boolean;expectedSize?:{width:number;height:number};numbers?:readonly number[];readOnlyHighlight?:string;readOnlyRequest?:object;preview?:boolean;initialEnabled?:boolean;readOnly?:boolean;url:string;title:string;actions?:HTMLElement;control:MutableRefObject<ImageAnnotationControl|null>;notes:readonly PreviewImageAnnotation[];onSave:(notes:PreviewImageAnnotation[],size:{width:number;height:number},isCurrent:Current)=>Promise<PreviewSaveHandoff|void>;onRemove:(id:string,size:{width:number;height:number},isCurrent:Current)=>void|Promise<void>;captureDraft?:()=>Current;focusAnnotation?:string;focusRequest?:string;onLoadError?:()=>void};
 function Regions({toolbarAction,preview=false,session=false,startWithKeyboard=false,expectedSize,numbers,initialEnabled=true,readOnly=false,url,title,actions,control,notes,onSave,onRemove,captureDraft,focusAnnotation,focusRequest,onLoadError,readOnlyHighlight,readOnlyRequest}:Props){
  const anno=useAnnotator<Annotator>(),annotations=useAnnotations<NativeAnnotation>(),regions=saved(annotations);
  const image=useRef<HTMLImageElement>(null),stage=useRef<HTMLDivElement>(null),toggle=useRef<HTMLButtonElement>(null),pending=useRef<Pending|null>(null),mounted=useRef(true);
@@ -164,10 +166,10 @@ function Regions({toolbarAction,preview=false,session=false,startWithKeyboard=fa
    else stage.current?.querySelector<SVGElement>('.a9s-annotationlayer')?.focus({preventScroll:true});
   }
  },[leave,preview,session]);
- const commit=useCallback(async<T,>(value:T,current:Current,write:(value:T,size:{width:number;height:number},current:Current)=>void|Promise<void>)=>{
+ const commit=useCallback(<T,Result>(value:T,current:Current,write:(value:T,size:{width:number;height:number},current:Current)=>Result)=>{
   if(!current())throw Error('当前草稿已变化，请取消后重新打开。');
   if(!image.current)throw Error('原图尚未读取完成，请重试。');
-  await write(value,{width:image.current.naturalWidth,height:image.current.naturalHeight},()=>mounted.current&&current());
+  return write(value,{width:image.current.naturalWidth,height:image.current.naturalHeight},()=>mounted.current&&current());
  },[]);
  const popup=useCallback((props:PopupProps)=><RegionComment key={props.annotation.id} popup={props} anno={anno} pending={pending} onDone={done} title={title} image={image.current} onSave={(items,current)=>commit(items,current,onSave)} onRemove={(id,current)=>commit(id,current,onRemove)} canonical={canonical} captureDraft={captureDraft}/>,[anno,done,title,commit,onSave,onRemove,canonical,captureDraft]);
  function keyboardBounds(){

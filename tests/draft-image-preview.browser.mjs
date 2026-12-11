@@ -7,7 +7,7 @@ import {openBrowser} from './helpers/image-zoom-browser.mjs';
 
 const dir=resolve(process.env.HOMER_BROWSER_EVIDENCE??'.codex/scratch/draft-preview-browser');
 mkdirSync(dir,{recursive:true});
-const fixture=await queueBrowserFixture('dist/web',0,join(dir,'host'));
+const fixture=await queueBrowserFixture(process.env.HISTORY_FOLLOWUP_BUILD??'dist/web',0,join(dir,'host'));
 let chrome,exit;
 try{
  chrome=await openBrowser(dir,{mockKeychain:true});
@@ -50,7 +50,12 @@ try{
     }
     const form=preview.locator('.annotation-comment-form');
     await form.locator('textarea').fill(text);
-    if(save){await form.locator('button[type=submit]').click();await form.waitFor({state:'hidden'});}
+    if(save){
+     await form.locator('button[type=submit]').click();
+     await form.waitFor({state:'hidden'});
+     await page.waitForFunction(()=>document.activeElement?.matches('.composer-input [contenteditable=true]'));
+     if(width===390)await preview.waitFor({state:'hidden'});
+    }
     return form;
    };
    await open();
@@ -75,6 +80,7 @@ try{
    assert.equal(await preview.locator('.image-region-number').count(),0);
    await draw('改标题',.12);
    assert.equal(await page.locator('.composer-area .annotation-chips').count(),1);
+   if(width===390){await open();await enter();}
    await draw('改底色',.57);
    assert.equal(await page.locator('.composer-area .annotation-chips').count(),2);
    assert.equal(await preview.getByRole('button',{name:'完成',exact:true}).count(),0);
@@ -135,7 +141,6 @@ try{
     assert.equal(await unsaved.locator('textarea').inputValue(),'发送时未保存的备注');
    }else{
     await draw('历史图的新一轮意见',.17);
-    await preview.getByRole('button',{name:'收起预览'}).click();
    }
    assert.match(await page.locator('.composer-area .annotation-chips').first().innerText(),/历史图的新一轮意见/);
    assert.equal(uploadCount(),count+1);

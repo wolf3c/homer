@@ -160,17 +160,21 @@ async function consumers(chrome){
     for(let i=0;i<200&&!releaseUpload;i++)await new Promise(resolve=>setTimeout(resolve,10));
     assert.ok(releaseUpload);
     await click('.conversation-panel .thread-viewport');
-    await ev(()=>document.querySelector('.conversation-panel .thread-viewport').focus());
+    await ev(()=>document.activeElement.blur());
+    assert.equal(await ev(()=>document.activeElement===document.body),true);
     releaseUpload();
     await savedRegion(1);
-    assert.equal(await ev(()=>document.activeElement?.matches('.thread-viewport')),true);
-    record('image',width,'a newer focus wins while Save waits for the original');
-   }else await savedRegion(1);
+    await ev(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+    assert.equal(await ev(()=>document.activeElement===document.body),true);
+    record('image',width,'a newer pointer gesture prevents focus transfer even if focus is on the body');
+   }else await saved(beforeImage+1);
+   const reopenImage=async()=>{if(compact){await open(1);await click('.image-annotation-toggle');}};
+   await reopenImage();
    const first=await ev(()=>document.querySelector('.image-region-number').dataset.annotationId);
    const edit=async()=>{await click('.a9s-annotation[data-id="'+first+'"] .a9s-inner');await until(()=>!!document.querySelector('.annotation-comment-form'));};
-   await edit();await fill('图片两行');await key('Enter',8);assert.equal(await ev(()=>document.querySelector('.annotation-comment-form textarea').value),'图片两行\n');await ime();await invalid(beforeImage+1);await fill('图片已修改');await key();await savedRegion(1);
-   await draw(.6,.9);await fill('图片第二注');await key();await savedRegion(2);
-   await edit();await fill('鼠标更新图片');await click('.annotation-comment-form button[type=submit]');await savedRegion(2);
+   await edit();await fill('图片两行');await key('Enter',8);assert.equal(await ev(()=>document.querySelector('.annotation-comment-form textarea').value),'图片两行\n');await ime();await invalid(beforeImage+1);await fill('图片已修改');await key();await saved(beforeImage+1);await reopenImage();
+   await draw(.6,.9);await fill('图片第二注');await key();await saved(beforeImage+2);await reopenImage();
+   await edit();await fill('鼠标更新图片');await click('.annotation-comment-form button[type=submit]');await saved(beforeImage+2);await reopenImage();
    await edit();await fill('图片取消');await p.screenshot('image-'+width+'.png');await click('.annotation-comment-form .quiet:not([aria-label])');await savedRegion(2);
    await until("document.querySelectorAll('.annotation-chip').length==="+String(beforeImage+2));
    const image=(await draft()).resourceReferences.find(r=>r.kind==='image');
@@ -185,44 +189,46 @@ async function consumers(chrome){
    record('image',width,'Enter and mouse save each note into the draft, Shift+Enter/IME/invalid retain input');
    assert.equal(f.submitted.length,0);assert.equal(f.fakeEngine.invocations,0);assert.equal(p.requests.filter(x=>x.path==='/api/messages').length,0);assert.deepEqual(p.errors,[]);assert.deepEqual(p.blocked,[]);assert.equal(await ev(()=>document.documentElement.scrollWidth>innerWidth),false);
    record('owners',width,'saving did not send a message or call a model, request external resources or cause horizontal overflow');
-   await open(2);
-   await click('.html-annotation-toggle');
-   await until(()=>document.querySelector('.html-annotation-toggle')?.getAttribute('aria-pressed')==='true');
-   const frame=await inspectHtmlFrame(chrome,p,'!!document.querySelector("agentation-toolbar")?.shadowRoot');
-   const frameClick=async selector=>{
-    const target=await frame.evaluate(`__q(${JSON.stringify(selector)}).getBoundingClientRect().toJSON()`);
-    const parent=await ev(()=>document.querySelector('iframe[title="隔离 HTML 成果"]').getBoundingClientRect().toJSON());
-    await actualClick(p,{...target,x:target.x+parent.x,y:target.y+parent.y});
-   };
-   await frameClick('h1');
-   await frame.until('!!__q("textarea[placeholder^=What]")');
-   await frameClick('textarea[placeholder^=What]');
-   await chrome.command('Input.insertText',{text:'HTML 保存回焦'},frame.sessionId);
-   await frame.evaluate('__all("button").find(button=>button.textContent==="Add").setAttribute("data-test-save","")');
-   await frameClick('[data-test-save]');
-   const beforeSubmit=beforeImage+3;
-   await until(()=>document.querySelectorAll('.annotation-chip').length>=3&&[...document.querySelectorAll('.annotation-chip')].some(chip=>chip.textContent.includes('HTML 保存回焦')));
-   await saved(beforeSubmit);
-   record('html',width,'isolated HTML acknowledges the commit and returns keyboard focus');
+   let beforeSubmit=beforeImage+2;
+   if(process.env.HOMER_ENTER_TEST_SURFACE!=='image'){
+    await open(2);
+    await click('.html-annotation-toggle');
+    await until(()=>document.querySelector('.html-annotation-toggle')?.getAttribute('aria-pressed')==='true');
+    const frame=await inspectHtmlFrame(chrome,p,'!!document.querySelector("agentation-toolbar")?.shadowRoot');
+    const frameClick=async selector=>{
+     const target=await frame.evaluate(`__q(${JSON.stringify(selector)}).getBoundingClientRect().toJSON()`);
+     const parent=await ev(()=>document.querySelector('iframe[title="隔离 HTML 成果"]').getBoundingClientRect().toJSON());
+     await actualClick(p,{...target,x:target.x+parent.x,y:target.y+parent.y});
+    };
+    await frameClick('h1');
+    await frame.until('!!__q("textarea[placeholder^=What]")');
+    await frameClick('textarea[placeholder^=What]');
+    await chrome.command('Input.insertText',{text:'HTML 保存回焦'},frame.sessionId);
+    await frame.evaluate('__all("button").find(button=>button.textContent==="Add").setAttribute("data-test-save","")');
+    await frameClick('[data-test-save]');
+    beforeSubmit++;
+    await until(()=>document.querySelectorAll('.annotation-chip').length>=3&&[...document.querySelectorAll('.annotation-chip')].some(chip=>chip.textContent.includes('HTML 保存回焦')));
+    await saved(beforeSubmit);
+    record('html',width,'isolated HTML acknowledges the commit and returns keyboard focus');
+   }
    await open(1);await click('.image-annotation-toggle');
    await edit();await fill('按键交接');
    const enter={key:'Enter',code:'Enter',windowsVirtualKeyCode:13};
    await p.command('Input.dispatchKeyEvent',{type:'keyDown',...enter,text:'\r'});
    await until(()=>!document.querySelector('.annotation-comment-form'));
    assert.equal(await count(),beforeSubmit);
-   assert.equal(await ev(()=>document.activeElement?.matches('.image-annotation')),true);
+   await until(()=>document.activeElement?.matches('.composer-input [contenteditable=true], .composer-input[contenteditable=true]'));
    await p.command('Input.dispatchKeyEvent',{type:'keyDown',...enter,text:'\r',autoRepeat:true});
    assert.equal(p.requests.filter(x=>x.path==='/api/messages').length,0);
    await p.command('Input.dispatchKeyEvent',{type:'keyUp',...enter});
-   await click('.canvas-collapse');
-   await ev(()=>document.querySelector('.composer-input [contenteditable=true], .composer-input[contenteditable=true]').focus());
+   assert.equal(await ev(()=>!!document.querySelector('#canvas-panel')), !compact);
    const sends=f.submitted.length;
    await key();
    await until(()=>!document.querySelector('.annotation-chip'));
    for(let i=0;i<200&&f.submitted.length===sends;i++)await new Promise(resolve=>setTimeout(resolve,10));
    assert.equal(f.submitted.length,sends+1);
    assert.equal(p.requests.filter(x=>x.path==='/api/messages').length,1);
-   record('owners',width,'Save retains image focus; repeated Enter never sends; a composer press submits once');
+   record('owners',width,'Save focuses the composer; repeated Enter never sends; a fresh Enter submits once');
   }catch(error){await p.screenshot('failure-'+width+'.png');writeFileSync(join(destination,'failure.json'),JSON.stringify({width,error:String(error)},null,2));throw error;}
   finally{await p.close();await f.close();}
  }
@@ -234,4 +240,4 @@ try{
  if(mode!=='owners'){await sharedForm(chrome);await screenshotReturnFocus(chrome);}
  if(mode!=='shared')await consumers(chrome);
  writeFileSync(join(destination,'results.json'),JSON.stringify({passed:true,checks},null,2));
-}finally{await chrome.close();}
+}finally{const exit=await chrome.close();assert.equal(exit.code,0);assert.equal(exit.watchdog,false);}

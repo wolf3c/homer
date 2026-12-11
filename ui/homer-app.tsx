@@ -26,7 +26,7 @@ import {previewIntentTooLong} from '../src/user-intent';
 import {Group,Panel,Separator} from 'react-resizable-panels';
 import {BookOpen,Bookmark,Clock3,CornerDownRight,ListTodoIcon,LoaderCircle,MessageCirclePlus,PanelRightIcon,Play,Square} from 'lucide-react';
 import {isDraftImageReference,parseResourceReference,parseResourceReferences,referenceKey,referencesOf,webScreenshotIds,type DraftImageReference,type PreviewImageAnnotation,type ResourceReference,type WindowAXNode} from '../src/preview-reference';
-import {PreviewActionsContext,ResourceReferenceBlock,AnnotationCard,AnnotationChips,imageNotes,type PreviewComposer,type PreviewRequest,type SavePreviewReference} from './preview-reference';
+import {PreviewActionsContext,ResourceReferenceBlock,AnnotationCard,AnnotationChips,imageNotes,type PreviewComposer,type PreviewRequest,type PreviewSaveHandoff,type SavePreviewReference} from './preview-reference';
 import {TaskStatusPopover} from './task-status';
 import {MobileSettings} from './mobile-settings';
 import type {StartFeedback} from './settings-about';
@@ -1458,6 +1458,8 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
       item.kind==='image'&&item.image.assetId===image.assetId&&item.image.revision===image.revision);
     openDraftImage({kind:'draft-image',id:JSON.stringify(['draft-image',scope.requestId,image.assetId,image.revision]),title:attachment.name,
       annotationDraft,image,highlight:focusAnnotation,
+      focusDraft:focusInput,
+      draftCurrent:()=>!!attached()&&!quoteEditorRef.current&&!screenshotRef.current&&!annotationDraft.read().frozen,
       read:signal=>{
         const item=attached();
         if(!item)throw Error('原图不可用。');
@@ -2696,20 +2698,19 @@ function HomerApp() {
     const changed=(event:Event)=>{if(!(event instanceof KeyboardEvent&&event.repeat))previewFocusGesture.current++;};
     document.addEventListener('pointerdown',changed,true);
     document.addEventListener('keydown',changed,true);
+    document.addEventListener('wheel',changed,{capture:true,passive:true});
     const off=window.homerBrowserPreview?.onNativePointer?.(()=>{previewFocusGesture.current++;});
     return ()=>{
       document.removeEventListener('pointerdown',changed,true);
       document.removeEventListener('keydown',changed,true);
+      document.removeEventListener('wheel',changed,true);
       off?.();
     };
   },[]);
-  const addPreviewReference:SavePreviewReference=async(reference,file,isCurrent=()=>true,htmlNotes,capture,preview)=>{
-    const composer=previewComposer.current;
-    if(!composer)throw Error('输入框尚未就绪，请重试。');
+  function previewSaveHandoff(draftIsCurrent:()=>boolean,focus:()=>void,returnTo?:string):PreviewSaveHandoff|undefined{
+    if(mobileView)return;
     const generation=previewScope.current.generation,gesture=previewFocusGesture.current;
-    const draftIsCurrent=composer.annotationFocusScope(),startingFocus=document.activeElement;
-    const saved=await composer.add(reference,file,()=>generation===previewScope.current.generation&&isCurrent(),htmlNotes,capture,preview);
-    if(!saved||mobileView)return;
+    const startingFocus=document.activeElement;
     const current=()=>{
       const active=document.activeElement;
       return generation===previewScope.current.generation&&gesture===previewFocusGesture.current&&draftIsCurrent()
@@ -2718,12 +2719,21 @@ function HomerApp() {
     };
     return {current,focus:()=>requestAnimationFrame(()=>{
       if(!document.hasFocus()||!current()||document.activeElement?.matches('.office-preview iframe'))return;
-      if(document.querySelector('#canvas-panel[aria-modal="true"]')){
+      if(returnTo&&activePreviewTab)flushSync(()=>{void closeArtifact(activePreviewTab.id);});
+      else if(document.querySelector('#canvas-panel[aria-modal="true"]')){
         canvasTrigger.current=null;
         flushSync(closeCanvas);
       }
-      focusEditor.current?.();
+      focus();
     })};
+  }
+  const addPreviewReference:SavePreviewReference=async(reference,file,isCurrent=()=>true,htmlNotes,capture,preview)=>{
+    const composer=previewComposer.current;
+    if(!composer)throw Error('输入框尚未就绪，请重试。');
+    const generation=previewScope.current.generation;
+    const handoff=previewSaveHandoff(composer.annotationFocusScope(),()=>focusEditor.current?.());
+    const saved=await composer.add(reference,file,()=>generation===previewScope.current.generation&&isCurrent(),htmlNotes,capture,preview);
+    return saved?handoff:undefined;
   };
   const latestElicitations=useRef<WebState['elicitationInteractions']>(undefined);
   const [elicitationReceipt,setElicitationReceipt]=useState<{id:string;text:string}>();
@@ -3969,7 +3979,7 @@ function HomerApp() {
         const composer=previewComposer.current;
         if(!composer)return '暂时无法输入，请稍后重试。';
         return composer.insertScheduleExample(example,narrowPreview?()=>{canvasTrigger.current=null;closeCanvas();}:undefined);
-      }} onReference={value=>{if(previewComposer.current?.selectSchedule(value)&&narrowPreview){canvasTrigger.current=null;closeCanvas();}}}/>:<p role="status" className="schedule-note">{connectionNotice?.text||"主对话暂不可用。"}</p>} notice={taskOpenFailure&&taskOpenFailure===activePreviewTab?.id?'暂时无法打开事项，请重试。':undefined} artifact={canvasArtifact} onSelectArtifact={selectArtifact} onCloseArtifact={closeArtifact} isCurrent={isCurrentPreview} onOpenLink={openDocumentLink} onSourceView={openBrowserSource} onNativeFile={page=>showBrowser(page,annotationFocus,false,activePreviewTab?.returnTo,activePreviewTab?.trigger)} annotationFocus={annotationFocus} onLocationApproval={id=>{if(narrowPreview)closeCanvas();void readActivePage('interactions',activePages.current.interactions.cursor,id).then(found=>{if(found===true)setInteractionFocus(id);else setPageNotice('原请求已处理或失效。');});}} onClose={closeCanvas} imageControl={imagePreviewControl} captureImageDraft={captureImageDraft} returnFocusTo={()=>canvasTrigger.current??false} onReference={addPreviewReference} referencesEnabled={!!state.features?.previewReferenceCollections} pdfAnnotations={!!state.features?.pdfAnnotations}/></Panel></>}</Group>
+      }} onReference={value=>{if(previewComposer.current?.selectSchedule(value)&&narrowPreview){canvasTrigger.current=null;closeCanvas();}}}/>:<p role="status" className="schedule-note">{connectionNotice?.text||"主对话暂不可用。"}</p>} notice={taskOpenFailure&&taskOpenFailure===activePreviewTab?.id?'暂时无法打开事项，请重试。':undefined} artifact={canvasArtifact} onSelectArtifact={selectArtifact} onCloseArtifact={closeArtifact} isCurrent={isCurrentPreview} onOpenLink={openDocumentLink} onSourceView={openBrowserSource} onNativeFile={page=>showBrowser(page,annotationFocus,false,activePreviewTab?.returnTo,activePreviewTab?.trigger)} annotationFocus={annotationFocus} onLocationApproval={id=>{if(narrowPreview)closeCanvas();void readActivePage('interactions',activePages.current.interactions.cursor,id).then(found=>{if(found===true)setInteractionFocus(id);else setPageNotice('原请求已处理或失效。');});}} onClose={closeCanvas} imageControl={imagePreviewControl} captureImageDraft={captureImageDraft} draftImageHandoff={(tab,returnTo)=>previewSaveHandoff(tab.draftCurrent,tab.focusDraft,returnTo)} returnFocusTo={()=>canvasTrigger.current??false} onReference={addPreviewReference} referencesEnabled={!!state.features?.previewReferenceCollections} pdfAnnotations={!!state.features?.pdfAnnotations}/></Panel></>}</Group>
     </div>
     {connected&&state.history&&<ScheduleDetail threadId={state.threadId} readEpoch={state.history.readEpoch} refreshKey={hostStateFrame.current} scheduleId={scheduleSelection?.readEpoch===state.history.readEpoch?scheduleSelection?.id:undefined} onClose={()=>setScheduleSelection(undefined)} finalFocus={()=>scheduleTrigger.current?.isConnected?scheduleTrigger.current:document.querySelector<HTMLElement>('.canvas-tab[aria-selected=true], .header-actions button[aria-label="定时任务"]')}/>}
   </PreviewActionsContext.Provider></MessageLinkNavigation.Provider></AssistantRuntimeProvider></ArtifactsContext.Provider></ScheduleNavigationContext.Provider></QuoteNavigationContext.Provider></BrowserPreviewContext.Provider></FavoritesProvider>;

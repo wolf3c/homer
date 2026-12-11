@@ -1,11 +1,11 @@
 import {lazy,Suspense,useLayoutEffect,useRef,useState,type RefObject} from 'react';
 import {AnnotationButton} from './annotation-button';
 import type {ImageAnnotationControl} from './image-annotation';
-import type {PreviewImportGuard} from './preview-reference';
+import type {PreviewImportGuard,PreviewSaveHandoff} from './preview-reference';
 import type {PreviewImageAnnotation} from '../src/preview-reference';
 
 export type ImagePreviewNotes={width:number;height:number;notes:readonly PreviewImageAnnotation[];numbers?:readonly number[];highlight?:string};
-export type SaveImageNotes=(notes:PreviewImageAnnotation[],size:{width:number;height:number},current:PreviewImportGuard)=>Promise<void>;
+export type SaveImageNotes=(notes:PreviewImageAnnotation[],size:{width:number;height:number},current:PreviewImportGuard)=>Promise<PreviewSaveHandoff|void>;
 export type ImagePreviewControl={canLeave:()=>boolean;escape:()=>boolean};
 export const editableImage=(mime:string)=>['image/png','image/jpeg','image/webp','image/gif'].includes(mime);
 const ImageAnnotation=lazy(()=>import('./image-annotation'));
@@ -52,7 +52,7 @@ export function PreviewImageEditor({url,title,actions,control,history,draft,save
     onLoadError={()=>{setFailed(true);if(onLoadError)onLoadError();else setNotice('图片加载失败，已有备注仍可查看。');}}
     onSave={async(notes,size,current)=>{
      if(!save)throw Error('当前草稿无法保存批注。');
-     await save(notes,size,current);
+     return save(notes,size,current);
     }}
     onRemove={async(id,size,current)=>{
      if(!save)throw Error('当前草稿无法保存批注。');
