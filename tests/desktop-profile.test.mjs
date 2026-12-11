@@ -13,6 +13,32 @@ import {prepareDesktopProfile,acquireDesktopOwner,assertDesktopControlPaths,read
 const parent=resolve('.codex/scratch/macos-desktop-application/profile-unit-tests');mkdirSync(parent,{recursive:true});
 const make=()=>mkdtempSync(join(parent,'synthetic-'));
 const version={format:1,schema:'synthetic-schema',codex:'0.163.0'};
+test('new desktop defaults to full access while an upgraded profile keeps its own permission configuration',t=>{
+ const fresh=make(),upgraded=make(),fixture=make();
+ for(const root of [fresh,upgraded,fixture])t.after(()=>rmSync(root,{recursive:true,force:true}));
+ prepareDesktopProfile(fresh,version,{initialize:true});
+ assert.equal(desktopProfile.readDesktopOperationMode(fresh),'full-access');
+ const previous={...version,test:false,modelSource:'website'};
+ writeFileSync(join(upgraded,'desktop-profile.json'),JSON.stringify(previous),{mode:0o600});
+ const original=prepareDesktopProfile(upgraded,version);
+ writeFileSync(join(original.codexHome,'config.toml'),'sandbox_mode = "read-only"\n',{mode:0o600});
+ assert.equal(desktopProfile.readDesktopOperationMode(upgraded),undefined);
+ assert.deepEqual(JSON.parse(readFileSync(join(upgraded,'desktop-profile.json'))),previous);
+ writeFileSync(join(fixture,'.homer-desktop-test-profile'),'{"format":1}');
+ prepareDesktopProfile(fixture,version,{test:true});
+ assert.equal(desktopProfile.readDesktopOperationMode(fixture),undefined);
+ const legacy={...previous,operationMode:'ask-for-approval'};
+ writeFileSync(join(upgraded,'desktop-profile.json'),JSON.stringify(legacy),{mode:0o600});
+ assert.equal(desktopProfile.readDesktopOperationMode(upgraded),undefined);
+ assert.deepEqual(JSON.parse(readFileSync(join(upgraded,'desktop-profile.json'))),legacy);
+ for(const mode of ['full-access','approve-for-me']){
+  desktopProfile.saveDesktopOperationMode(upgraded,mode);
+  assert.equal(desktopProfile.readDesktopOperationMode(upgraded),mode);
+ }
+ assert.equal(readFileSync(join(original.codexHome,'config.toml'),'utf8'),'sandbox_mode = "read-only"\n');
+ assert.throws(()=>desktopProfile.saveDesktopOperationMode(upgraded,'unknown'),/desktop_operation_mode_invalid/);
+ assert.equal(desktopProfile.readDesktopOperationMode(upgraded),'approve-for-me');
+});
 test('profile writers merge only after acquiring the existing exclusive pending file',()=>{
  const root=make();prepareDesktopProfile(root,version,{initialize:true});const marker=join(root,'desktop-profile.json'),open=fs.openSync;
  desktopProfile.saveDesktopCaptureShortcut(root,'Control+Shift+A');let interleaved=false;

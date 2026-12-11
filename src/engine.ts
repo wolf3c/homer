@@ -13,7 +13,7 @@ import { createInterface } from "node:readline";
 import {hostWorkStart, recordHostTrace, recordHostWork} from './host-state-timing.js';
 import { setImmediate as yieldToHost } from "node:timers/promises";
 import { EventEmitter, once } from "node:events";
-import { mkdirSync, existsSync, realpathSync, readFileSync, statSync } from "node:fs";
+import { mkdirSync, existsSync, realpathSync, readFileSync, statSync, lstatSync } from "node:fs";
 import { dirname, join, resolve, isAbsolute } from "node:path";
 import type { Config } from "./config.js";
 import { effectiveEffort, effectiveFast, type ChatGPTModelConfig,type ModelRole } from "./model-config.js";
@@ -249,6 +249,24 @@ export function codexProxyEnvironment(
   }
   return proxy;
 }
+// Check the configured cwd and a regular Git root. Unresolved roots fall back
+// to read-only, including linked worktrees without an explicit cwd entry.
+function desktopProjectTrust(cwd:string,projects:Record<string,{trust_level?:string}>|undefined){
+  if(!projects||process.platform==='win32')return;
+  try{
+    const canonical=realpathSync(cwd);
+    const local=projects[canonical]??projects[cwd];
+    if(local)return local.trust_level;
+    for(let dir=canonical;;dir=dirname(dir)){
+      const dotGit=join(dir,'.git');
+      const marker=lstatSync(dotGit,{throwIfNoEntry:false});
+      if(marker?.isFile()||marker?.isSymbolicLink())return;
+      if(marker?.isDirectory()&&existsSync(join(dotGit,'HEAD')))return projects[dir]?.trust_level;
+      if(dirname(dir)===dir)return;
+    }
+  }catch{return;}
+}
+
 export class CodexEngine extends EventEmitter implements EngineLike {
   private readonly sourceConfig:Config;
   private chatgptAccountRevision?:number;
@@ -818,11 +836,14 @@ export class CodexEngine extends EventEmitter implements EngineLike {
         }
       }catch{/* Unconfirmed routing continues on the existing compatibility path. */}
     }
+    const fullAccess=this.config.operationMode==='full-access';
     const params = {
       ...(selectModel?{model:this.config.model,serviceTier:this.serviceTier}:{}),
       modelProvider:this.config.baseUrl?'homer':'openai',
-      ...resumePermissions,
-      ...((desktopAutoReview||this.options.threadId)&&approvalPolicy!==undefined?{approvalPolicy}:{}),
+      ...(fullAccess?{sandbox:"danger-full-access",approvalPolicy:"never"}:{
+        ...resumePermissions,
+        ...((desktopAutoReview||this.options.threadId)&&approvalPolicy!==undefined?{approvalPolicy}:{}),
+      }),
       ...((desktopAutoReview||this.options.threadId)&&approvalsReviewer!==undefined?{approvalsReviewer}:{}),
       // Omit fresh cwd: fixed native start otherwise implicitly trusts writable unknown projects.
       ...(resume?{cwd:this.options.cwd}:{}),
@@ -867,13 +888,61 @@ export class CodexEngine extends EventEmitter implements EngineLike {
     const sourceGoal=(forked||migration)&&effective.config?.features?.goals===true?(await this.nativeRequest('thread/goal/get',{threadId:parentId})).goal:undefined;
     if(migration&&sourceGoal&&sourceGoal.status!=='paused'&&sourceGoal.status!=='complete')throw Error('native_thread_migration_source_busy');
     checkStartup();
-    // A provider fork inherits the parent's permissions unless explicitly replaced.
-    if(forked&&!desktopAutoReview)Object.assign(params,{approvalsReviewer:effective.config.approvals_reviewer??'user',approvalPolicy:effective.config.approval_policy??'on-request'});
+    // A provider fork can inherit the parent's native permission snapshot.
+    if(forked&&!desktopAutoReview&&!fullAccess)Object.assign(params,{approvalsReviewer:effective.config.approvals_reviewer??'user',approvalPolicy:effective.config.approval_policy??'on-request'});
+    const restorePermissions=resume&&this.config.operationMode==='approve-for-me';
+    if(restorePermissions&&(permissionLayer===undefined||approvalPolicy===undefined)){
+      if(requirements===undefined)({requirements}=await this.request('configRequirements/read',{}));
+      const projectTrust=desktopProjectTrust(this.options.cwd,effective.config?.projects);
+      if(approvalPolicy===undefined){
+        const preferred=projectTrust==='untrusted'?'untrusted':'on-request';
+        const allowed=requirements?.allowedApprovalPolicies;
+        const policy=allowed==null||allowed.includes(preferred)?preferred:allowed[0];
+        if(policy==null)throw Error('engine_operation_mode_mismatch');
+        Object.assign(params,{approvalPolicy:policy});
+      }
+      if(permissionLayer===undefined){
+        // No explicit sandbox or named profile overrides the persisted Full access.
+        // Restore bounded permissions supported by the effective project and policy.
+        const preferred=projectTrust==='trusted'||projectTrust==='untrusted'?'workspace-write':'read-only';
+        const allowedProfiles=requirements?.allowedPermissionProfiles;
+        const managedProfile=requirements?.defaultPermissions;
+        if(typeof managedProfile==='string'||allowedProfiles){
+          const names=preferred==='workspace-write'?[':workspace',':read-only']:[':read-only',':workspace'];
+          const profile=managedProfile??names.find(name=>allowedProfiles?.[name]===true);
+          if(profile===undefined)throw Error('engine_operation_mode_mismatch');
+          Object.assign(params,{permissions:profile});
+        }else{
+          const allowed=requirements?.allowedSandboxModes;
+          const sandbox=[preferred,'read-only','workspace-write'].find(mode=>allowed==null||allowed.includes(mode));
+          if(sandbox===undefined)throw Error('engine_operation_mode_mismatch');
+          Object.assign(params,{sandbox});
+        }
+      }
+      checkStartup();
+    }
     if(forked)bindings!.beginFork(logical!,parentId!,this.config.baseUrl?'homer':'openai',isCurrent);
     const response=await this.nativeRequest(forked?'thread/fork':resume?'thread/resume':'thread/start',
       resume?{...params,threadId:parentId,...(forked?{deferGoalContinuation:true}:{}),excludeTurns:true}:{...params,dynamicTools:this.options.tools},
       initialThreadName?AbortSignal.any([preparationSignal,AbortSignal.timeout(15000)]):undefined);
-    if(desktopAutoReview&&(response.approvalsReviewer!==approvalsReviewer||(approvalPolicy!==undefined&&JSON.stringify(response.approvalPolicy)!==JSON.stringify(approvalPolicy))))throw Error('engine_approval_config_mismatch');
+    if(fullAccess&&(response.approvalPolicy!=='never'||response.sandbox?.type!=='dangerFullAccess'))
+      throw Error('engine_operation_mode_mismatch');
+    if(restorePermissions){
+      const expected=params as {sandbox?:string;permissions?:string;approvalPolicy?:unknown};
+      const sandboxType=({'read-only':'readOnly','workspace-write':'workspaceWrite','danger-full-access':'dangerFullAccess'} as Record<string,string>)[expected.sandbox??''];
+      const actualSandbox=response.sandbox?.type;
+      // Codex narrows legacy workspace-write when Windows sandboxing is disabled.
+      const windowsReadOnly=process.platform==='win32'&&sandboxType==='workspaceWrite'&&
+        actualSandbox==='readOnly'&&response.sandbox?.networkAccess===false;
+      const sandboxMatches=windowsReadOnly||sandboxType===actualSandbox&&sandboxType!==undefined&&
+        (actualSandbox!=='workspaceWrite'||response.sandbox?.networkAccess===(effective.config?.sandbox_workspace_write?.network_access??false));
+      if((expected.permissions!==undefined?response.activePermissionProfile?.id!==expected.permissions:!sandboxMatches)||
+        JSON.stringify(response.approvalPolicy)!==JSON.stringify(expected.approvalPolicy))throw Error('engine_operation_mode_mismatch');
+    }
+    if(desktopAutoReview&&response.approvalsReviewer!==approvalsReviewer)
+      throw Error(restorePermissions||fullAccess?'engine_operation_mode_mismatch':'engine_approval_config_mismatch');
+    if(desktopAutoReview&&!fullAccess&&!restorePermissions&&approvalPolicy!==undefined&&
+      JSON.stringify(response.approvalPolicy)!==JSON.stringify(approvalPolicy))throw Error('engine_approval_config_mismatch');
     const actual=response.thread?.id;
     if(typeof actual!=='string'||resume&&!forked&&actual!==parentId)throw Error('engine_resume_thread_mismatch');
     if((migration||replaceEmpty)&&(!actual||actual===parentId||response.thread.forkedFromId!=null||bindings!.segment(actual)))throw Error('engine_thread_migration_invalid');

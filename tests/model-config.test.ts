@@ -400,3 +400,87 @@ test('member role overrides preserve connection flags and leave the other role u
  assert.deepEqual([selected.model,selected.effort,selected.fast,selected.webSearch,selected.supportsWebSocket,selected.baseUrl],['deepseek-flash','none',false,true,true,main.baseUrl]);
  assert.deepEqual([worker.model,worker.effort,worker.webSearch,worker.supportsWebSocket],['gpt-6.1-terra','high',false,false]);
 });
+
+for(const role of ['main','worker'] as const)test(`desktop ${role} switches native execution without overwriting explicit Codex settings`,async()=>{
+ const f=fixture();
+ const base:Config={...f.raw,codexBin:resolve('tests/fixtures/model-settings-app-server.mjs'),model:'synthetic-permissions',requiresOpenaiAuth:false,stopGraceMs:100};
+ const options={role,cwd:f.raw.workspace,readRoots:[],instructions:'Synthetic permissions',tools:[]};
+ try{
+  for(const [operationMode,resume,mismatch] of [
+   ['full-access',false,false],['full-access',true,false],['approve-for-me',true,false],['full-access',true,true],
+  ] as const){
+   const engine=new CodexEngine({...base,operationMode},{...options,...(resume?{threadId:'synthetic-model-thread'}:{})},async()=>({}));
+   const request=engine['nativeRequest'].bind(engine);
+   engine['nativeRequest']=async(method,input,signal)=>{
+    const result=await request(method,input,signal);
+    const params=input as Record<string,unknown>;
+    if(method==='config/read'){
+     const permissions={default_permissions:':read-only',approval_policy:'on-request',approvals_reviewer:'user'};
+     Object.assign(result.config,permissions);
+     Object.assign(result.layers[0].config,permissions);
+    }
+    if(method==='thread/start'||method==='thread/resume'){
+     if(params.permissions===':read-only')result.activePermissionProfile={id:':read-only'};
+     assert.equal(params.sandbox,operationMode==='full-access'?'danger-full-access':undefined);
+     assert.equal(params.permissions,operationMode==='approve-for-me'?':read-only':undefined);
+     assert.equal(params.approvalPolicy,operationMode==='full-access'?'never':'on-request');
+     if(operationMode==='full-access')result.sandbox={type:mismatch?'readOnly':'dangerFullAccess'};
+    }
+    return result;
+   };
+   try{
+    if(mismatch)await assert.rejects(engine.start(),/engine_operation_mode_mismatch/);
+    else assert.equal(await engine.start(),'synthetic-model-thread');
+   }finally{await engine.close();}
+  }
+ }finally{f.close();}
+});
+
+for(const scenario of [
+ {name:'cold resume',fork:false,sandbox:'read-only',type:'readOnly'},
+ {name:'provider fork',fork:true,sandbox:'read-only',type:'readOnly'},
+ ...(process.platform==='win32'?[]:[{name:'trusted workspace',fork:false,sandbox:'workspace-write',type:'workspaceWrite',trust:'trusted'} as const,{name:'untrusted workspace',fork:false,sandbox:'workspace-write',type:'workspaceWrite',trust:'untrusted'} as const]),
+ {name:'managed named profile',fork:true,permissions:':read-only',type:'readOnly',managed:true},
+ {name:'unexpected inherited sandbox',fork:false,sandbox:'read-only',type:'dangerFullAccess',mismatch:true},
+] as const)test(`Approve for me replaces the saved Full access policy: ${scenario.name}`,async()=>{
+ const f=fixture(),store=new Store(join(f.dir,'bindings.sqlite')),nativeThreads=new NativeThreadBindings(store);
+ const base:Config={...f.raw,codexBin:resolve('tests/fixtures/model-settings-app-server.mjs'),model:'synthetic-permissions',requiresOpenaiAuth:false,stopGraceMs:100};
+ const options={cwd:f.raw.workspace,readRoots:[],instructions:'Synthetic permissions',tools:[],nativeThreads};
+ const seed=new CodexEngine(base,options,async()=>({}));
+ try{
+  let threadId:string;
+  try{threadId=await seed.start();}finally{await seed.close();}
+  const engine=new CodexEngine({...base,operationMode:'approve-for-me',...(scenario.fork?{baseUrl:'http://127.0.0.1:1/v1'}:{})},{...options,threadId},async()=>({}));
+  const request=engine['nativeRequest'].bind(engine),calls:string[]=[];
+  const approval='managed' in scenario?'never':'trust' in scenario&&scenario.trust==='untrusted'?'untrusted':'on-request';
+  engine['nativeRequest']=async(method,input,signal)=>{
+   const params=input as Record<string,unknown>;
+   assert.notEqual(method,'thread/start');
+   if(method==='configRequirements/read'){
+    calls.push('requirements');
+    return {requirements:'managed' in scenario?{allowedApprovalPolicies:['never'],defaultPermissions:':read-only'}:null};
+   }
+   const result=await request(method,input,signal);
+   if(method==='config/read'&&'trust' in scenario){
+    result.config.projects={[f.raw.workspace]:{trust_level:scenario.trust}};
+    result.config.sandbox_workspace_write={network_access:true};
+   }
+   if(method==='thread/resume'||method==='thread/fork'){
+    calls.push(method);
+    assert.equal(params.sandbox,'sandbox' in scenario?scenario.sandbox:undefined);
+    assert.equal(params.permissions,'permissions' in scenario?scenario.permissions:undefined);
+    assert.equal(params.approvalPolicy,approval);
+    return {...result,activePermissionProfile:'permissions' in scenario?{id:scenario.permissions}:undefined,
+      sandbox:{type:scenario.type,networkAccess:'trust' in scenario}};
+   }
+   return result;
+  };
+  try{
+   if('mismatch' in scenario){
+    await assert.rejects(engine.start(),/engine_operation_mode_mismatch/);
+    assert.equal(engine.threadId,undefined);
+   }else assert.equal(await engine.start(),threadId);
+   assert.deepEqual(calls,['requirements',scenario.fork?'thread/fork':'thread/resume']);
+  }finally{await engine.close();}
+ }finally{store.close();f.close();}
+});

@@ -104,6 +104,9 @@ async function fixture(args=['Homer','--test-profile','/synthetic/profile'],open
   saveDesktopNotificationPreferences:(_root,prefs)=>{native.notifications=prefs;},
   readDesktopAppearance:()=>{if(native.appearanceReadError)throw Error('private_read_failure');return native.appearance;},
   saveDesktopAppearance:(_root,preference)=>{if(native.appearanceWriteError)throw Error('private_write_failure');native.appearance=preference;},
+  isDesktopOperationMode:mode=>['full-access','approve-for-me'].includes(mode),
+  readDesktopOperationMode:()=>native.operationMode,
+  saveDesktopOperationMode:(_root,mode)=>{native.operationMode=mode;nativeCalls.push(['operation-mode',mode]);},
   readDesktopPowerConfig:()=>native.powerConfig,
   saveDesktopPowerConfig:(_root,power)=>{if(native.powerWriteError)throw Error('private_write_failure');native.powerConfig=power;},
  });
@@ -1412,6 +1415,30 @@ test('desktop appearance starts from the profile, persists before publishing and
  assert.throws(()=>get(event()),/desktop_settings_forbidden/);
  const unreadable=await permissionFixture({appearanceReadError:true});
  assert.equal(unreadable.windows[0].options.backgroundColor,'#f6f5f2');
+});
+
+for(const outcome of ['cancelled','applied','navigation','restore','no-ack'])test('desktop operation mode requires trusted confirmation and clean shutdown, '+outcome,async()=>{
+ const confirm=outcome==='cancelled'?0:1,prior=outcome==='restore'?'full-access':'approve-for-me',native={response:confirm,operationMode:prior},f=await permissionFixture(native),w=f.windows[0];
+ const event={sender:w.webContents,senderFrame:w.webContents.mainFrame};
+ const read=f.handlers.get('homer:settings:operation-mode'),apply=f.handlers.get('homer:settings:operation-mode-apply');
+ assert.equal(read(event),prior);
+ assert.throws(()=>apply(event,'invalid'),/desktop_settings_forbidden/);
+ assert.throws(()=>apply({...event,senderFrame:{...event.senderFrame}},'full-access'),/desktop_settings_forbidden/);
+ assert.throws(()=>apply(event,'ask-for-approval'),/desktop_settings_forbidden/);
+ const choice=outcome==='restore'?'approve-for-me':'full-access';
+ apply(event,choice);await f.tick();
+ assert.equal(f.messages.at(-1).message,'重启荷马？');
+ assert.match(f.messages.at(-1).detail,outcome==='restore'?/Approve for me/:/Full access/);
+ assert.equal(native.operationMode,prior);
+ assert.equal(f.sent.some(message=>JSON.parse(message).kind==='quit'),confirm===1);
+ if(confirm===1){
+  if(outcome==='navigation')await w.loadURL('http://127.0.0.1:56789/preview/changed');
+  if(outcome!=='no-ack')f.event({kind:'stopped'});await f.tick();
+  assert.equal(native.operationMode,prior);
+  f.child.emit('close',0,null);await f.tick();
+  assert.equal(native.operationMode,['applied','restore'].includes(outcome)?choice:prior);
+  assert.deepEqual(f.nativeCalls.filter(call=>['operation-mode','relaunch'].includes(call[0])),['applied','restore'].includes(outcome)?[['operation-mode',choice],['relaunch']]:outcome==='navigation'?[['relaunch']]:[]);
+ }
 });
 
 test('settings preload subscribes before readiness, strips IPC event and disposes exactly its listener',async()=>{

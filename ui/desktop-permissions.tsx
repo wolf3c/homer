@@ -26,9 +26,11 @@ type Screen='not-determined'|'denied'|'granted'|'restricted'|'unknown';
 type PermissionState={supported:false}|{supported:true;subject:'Homer';accessibility:Accessibility;screen:Screen};
 type ActionResult={supported:false}|{ok:boolean;code?:string};
 type PermissionsBridge={check:()=>Promise<PermissionState>;openSystemSettings:(target?:'screen'|'location')=>Promise<ActionResult>};
+type OperationMode='full-access'|'approve-for-me';
+type OperationModeBridge={getOperationMode:()=>Promise<OperationMode>;applyOperationMode:(mode:OperationMode)=>Promise<void>};
 type CaptureShortcutState={shortcut:string;defaultShortcut:string;active:boolean;error?:'invalid'|'reserved'|'unavailable'|'save_failed'};
 export type CaptureShortcutBridge={platform?:'win32';getShortcut:()=>Promise<CaptureShortcutState>;setShortcut:(shortcut:string|null)=>Promise<CaptureShortcutState>};
-declare global{interface Window{homerDesktopPermissions?:PermissionsBridge;homerDesktopSettings?:Partial<DesktopAppearance>&{onOpen:(callback:(target?:'permissions')=>void)=>()=>void;getVersion?:()=>Promise<string>;openAboutLink?:(link:AboutLink)=>Promise<void>};}}
+declare global{interface Window{homerDesktopPermissions?:PermissionsBridge;homerDesktopSettings?:Partial<DesktopAppearance&OperationModeBridge>&{onOpen:(callback:(target?:'permissions')=>void)=>()=>void;getVersion?:()=>Promise<string>;openAboutLink?:(link:AboutLink)=>Promise<void>};}}
 
 export type DesktopNotice={kind:'message'|'interaction'|'pairing';id:string;threadId:string};
 type NotificationPreferences={message:boolean;attention:boolean};
@@ -84,6 +86,7 @@ export function DesktopSettings({ref,onVisibilityChange,onCaptureRecordingChange
  const currentView=useRef(view);currentView.current=view;
  const captureAvailable=!!window.homerDesktopCapture?.getShortcut&&!!window.homerDesktopCapture.setShortcut;
  const appearanceAvailable=!!window.homerDesktopSettings?.saveAppearance;
+ const operationModeAvailable=!!window.homerDesktopSettings?.getOperationMode&&!!window.homerDesktopSettings.applyOperationMode;
  const aboutLink=window.homerDesktopSettings?.openAboutLink;
  const tourAvailable=!!window.homerDesktopFeatureTour;
  const openSettings=useCallback((target?:'permissions')=>{
@@ -113,6 +116,7 @@ export function DesktopSettings({ref,onVisibilityChange,onCaptureRecordingChange
      <Tabs.List className="desktop-settings-nav" aria-label="设置分类" activateOnFocus={false}>
       {window.homerDesktopAccount&&<Tabs.Tab value="account" ref={panel==='account'?tab:undefined}><UserRound size={18}/>账号</Tabs.Tab>}
       <Tabs.Tab value="permissions" ref={panel==='permissions'?tab:undefined}><ShieldCheck size={18}/>本机权限</Tabs.Tab>
+      {operationModeAvailable&&<Tabs.Tab value="operation-mode" ref={panel==='operation-mode'?tab:undefined}><ShieldCheck size={18}/>操作权限</Tabs.Tab>}
       {captureAvailable&&<Tabs.Tab value="capture" ref={panel==='capture'?tab:undefined}><Scan size={18} aria-hidden/>快捷批注</Tabs.Tab>}
       {window.homerDesktopPower&&<Tabs.Tab value="power" ref={panel==='power'?tab:undefined}><Power size={18} aria-hidden/>电源与唤醒</Tabs.Tab>}
       {window.homerDesktopNotifications&&<Tabs.Tab value="notifications" ref={panel==='notifications'?tab:undefined}><Bell size={18} aria-hidden/>通知</Tabs.Tab>}
@@ -124,6 +128,7 @@ export function DesktopSettings({ref,onVisibilityChange,onCaptureRecordingChange
      <div className="desktop-settings-content">
       {window.homerDesktopAccount&&<Tabs.Panel value="account" className="desktop-account-panel">{open&&panel==='account'&&<DesktopAccount/>}</Tabs.Panel>}
       <Tabs.Panel value="permissions">{open&&panel==='permissions'&&<DesktopPermissions/>}</Tabs.Panel>
+      {operationModeAvailable&&<Tabs.Panel value="operation-mode">{open&&panel==='operation-mode'&&<OperationModeSettings bridge={window.homerDesktopSettings as OperationModeBridge}/>}</Tabs.Panel>}
       {captureAvailable&&<Tabs.Panel value="capture">{open&&panel==='capture'&&<DesktopCaptureSettings onRecordingChange={onCaptureRecordingChange}/>}</Tabs.Panel>}
       {window.homerDesktopPower&&<Tabs.Panel value="power">{open&&panel==='power'&&<DesktopPowerSettings/>}</Tabs.Panel>}
       {window.homerDesktopNotifications&&<Tabs.Panel value="notifications">{open&&panel==='notifications'&&<DesktopNotificationSettings/>}</Tabs.Panel>}
@@ -144,6 +149,40 @@ export function DesktopSettings({ref,onVisibilityChange,onCaptureRecordingChange
   onDismiss={()=>setView(current=>current==='tour'?'returning-to-about':current)}
   onOpenChangeComplete={next=>{if(!next)setView(current=>current==='returning-to-about'?'settings':current);}}/>}
  </>;
+}
+
+const operationModes={
+ 'full-access':{label:'Full access',description:'可使用系统和托管策略允许的文件与网络。'},
+ 'approve-for-me':{label:'Approve for me',description:'沿用已配置的 Codex 权限及荷马审批流程。切回并续办旧线程时，无法确认默认权限则使用只读沙箱。'},
+} satisfies Record<OperationMode,{label:string;description:string}>;
+function OperationModeSettings({bridge}:{bridge:OperationModeBridge}){
+ const [saved,setSaved]=useState<OperationMode>(),[choice,setChoice]=useState<OperationMode>();
+ const [busy,setBusy]=useState(false),[error,setError]=useState('');
+ const name=useId();
+ useEffect(()=>{
+  let active=true;
+  void bridge.getOperationMode().then(mode=>{if(active){setSaved(mode);setChoice(mode);}},()=>{if(active)setError('暂时无法读取操作权限。');});
+  return()=>{active=false;};
+ },[bridge]);
+ async function apply(mode:OperationMode){
+  setBusy(true);setError('');
+  try{await bridge.applyOperationMode(mode);}
+  catch{setError('暂时无法应用操作权限，请核对当前工作后重试。');}
+  finally{setBusy(false);}
+ }
+ return <fieldset className="appearance-settings" disabled={saved===undefined||busy} aria-busy={busy}>
+  <legend>操作权限</legend>
+  {saved!==undefined&&<p className="permission-intro">{'当前档位选择：'+operationModes[saved].label}</p>}
+  <div className="settings-list">
+   {(Object.keys(operationModes) as OperationMode[]).map(mode=><label className="settings-row" key={mode}>
+    <span className="settings-row-label">{operationModes[mode].label}<br/><small>{operationModes[mode].description}</small></span>
+    <input type="radio" name={name} checked={choice===mode} onChange={()=>setChoice(mode)}/>
+   </label>)}
+  </div>
+  <p className="permission-intro">重启后应用。重启会停止当前回复和后台工作，保留历史对话、任务和文件。</p>
+  <Button className="primary-button" type="button" disabled={!choice||choice===saved||busy} onClick={()=>{if(choice)void apply(choice);}}>重启并应用</Button>
+  {error&&<p role="alert">{error}</p>}
+ </fieldset>;
 }
 
 function DesktopAbout({openLink,startFeedback,closeSettings,tourEntry,onTour,desktopUpdate,onDesktopUpdate}: {

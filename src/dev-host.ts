@@ -100,7 +100,7 @@ async function startDesktopChat(){
       await announceReady(restoring);
     }catch(error){
       const blocked=error instanceof Error&&['main_stop_unconfirmed','orphan_stop_unconfirmed','desktop_start_owner_unconfirmed','main_tools_migration_required'].includes(error.message);
-      const code=blocked?(error as Error).message:'desktop_chat_unavailable';
+      const code=blocked?(error as Error).message:error instanceof Error&&error.message==='engine_operation_mode_mismatch'?'desktop_operation_mode_unavailable':'desktop_chat_unavailable';
       if(blocked)desktopRetryBlocked=true;
       await send({kind:'chat_unavailable',code});
     }finally{starting=undefined;invalidateState();}

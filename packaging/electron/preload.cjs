@@ -164,6 +164,8 @@ if(process.isMainFrame===true){
    return()=>ipcRenderer.removeListener('homer:settings:appearance-changed',listener);
   },
   getVersion:(...args)=>invoke('homer:settings:version',args),
+  getOperationMode:(...args)=>invoke('homer:settings:operation-mode',args),
+  applyOperationMode:(...args)=>ipcRenderer.invoke('homer:settings:operation-mode-apply',...args),
   openAboutLink:(...args)=>ipcRenderer.invoke('homer:settings:open-about-link',...args),
   onOpen:callback=>{
    if(typeof callback!=='function')throw new TypeError('desktop_settings_callback');

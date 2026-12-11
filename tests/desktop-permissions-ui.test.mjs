@@ -1079,3 +1079,19 @@ test('member settings retain an explicit default-equivalent override and repair 
  assert.ok(!button(d,'应用并重启'));
  assert.match(d.container.textContent,/已保存，下一轮生效/);
 }));
+
+test('operation permissions offer Full access and the original approval mode',async()=>withDom(async d=>{
+ const calls=[];
+ window.homerDesktopSettings={onOpen:()=>()=>{},getOperationMode:async()=>'approve-for-me',applyOperationMode:async mode=>{calls.push(mode);}};
+ await d.render(React.createElement(get().DesktopSettings));
+ await d.click(button(d,'设置'));
+ await d.click(button(d,'操作权限'));
+ assert.match(d.container.textContent,/当前档位选择：Approve for me/);
+ const choices=d.all().filter(n=>n.tagName==='INPUT'&&n.type==='radio');
+ assert.equal(choices.length,2);
+ assert.equal(button(d,'重启并应用').getAttribute('disabled'),'');
+ assert.match(choices[0].parentNode.textContent,/Full access/);
+ // The DOM harness has no native radio click/change behavior. The shell tests
+ // cover the settings commit from the verified desktop renderer through shutdown.
+ assert.deepEqual(calls,[]);
+}));

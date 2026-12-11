@@ -7,7 +7,7 @@ import {PassThrough,Writable} from 'node:stream';
 import {createInterface} from 'node:readline';
 import {userInfo} from 'node:os';
 import {DatabaseSync} from 'node:sqlite';
-import {prepareDesktopProfile,acquireDesktopOwner,assertDesktopAdoptionLeasesRecoverable,desktopBoundary,readDesktopModelSource,readDesktopChatGPTConfig,readDesktopMemberConfig} from './desktop-profile.mjs';
+import {prepareDesktopProfile,acquireDesktopOwner,assertDesktopAdoptionLeasesRecoverable,desktopBoundary,readDesktopModelSource,readDesktopChatGPTConfig,readDesktopMemberConfig,readDesktopOperationMode} from './desktop-profile.mjs';
 const DEEPSEEK_KEY_ENV='HOMER_DEEPSEEK_TOKEN';
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 const send=value=>new Promise((accept,reject)=>process.stdout.write(JSON.stringify(value)+'\n',error=>error?reject(error):accept()));
@@ -93,6 +93,8 @@ try{
   connection=undefined;
  }
  if(modelSource)config={...config,desktopModelSource:modelSource,desktopProfile:profile,pauseOldDesktopWork:true};
+ const operationMode=readDesktopOperationMode(profile);
+ if(operationMode)config={...config,operationMode};
  if(modelSource){
    const chatgpt=readDesktopChatGPTConfig(profile);
    if(modelSource==='codex')chatgptModelConfig(chatgpt);

@@ -7,7 +7,9 @@ import { PRODUCT_MODEL_DEFAULTS, chatgptModelConfig, type ChatGPTModelOverrides,
 import {deepseekProfile,validateDeepSeekTuning,type DeepSeekTuning} from './deepseek-model.js';
 import {isMemberRoleSelection,memberRoleConfig,type MemberOverrides} from './member-models.js';
 import {validateExecutionLimits,type ExecutionLimits} from './execution-limits.js';
+export type OperationMode = 'full-access' | 'approve-for-me';
 export type Config = {
+  operationMode?:OperationMode;
   executionLimits?:ExecutionLimits;
   // Internal verified release identity; never accepted from loadConfig input.
   desktopResources?: import('./desktop-resources.js').DesktopResourceIdentity;

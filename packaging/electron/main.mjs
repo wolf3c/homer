@@ -12,7 +12,7 @@ import{registerOfficePreview,officePreviewAddress,pdfPreviewAddress}from'./offic
 import{registerPreviewScheme,createBrowserPreview}from'./preview-pages.mjs';
 registerPreviewScheme();
 // This entry is copied to Resources/app.asar/main.mjs by Forge.
-import {prepareDesktopProfile,recoverDesktopOwner,assertDesktopControlPaths,readDesktopModelSource,saveDesktopModelSource,readDesktopChatGPTConfig,readDesktopCaptureShortcut,saveDesktopCaptureShortcut,readDesktopPowerConfig,saveDesktopPowerConfig,readDesktopNotificationPreferences,saveDesktopNotificationPreferences,readMainComposerDraft,saveMainComposerDraft,readDesktopAppearance,saveDesktopAppearance} from '../homer/scripts/desktop-profile.mjs';
+import {prepareDesktopProfile,recoverDesktopOwner,assertDesktopControlPaths,readDesktopModelSource,saveDesktopModelSource,readDesktopChatGPTConfig,readDesktopCaptureShortcut,saveDesktopCaptureShortcut,readDesktopPowerConfig,saveDesktopPowerConfig,readDesktopNotificationPreferences,saveDesktopNotificationPreferences,readMainComposerDraft,saveMainComposerDraft,readDesktopAppearance,saveDesktopAppearance,isDesktopOperationMode,readDesktopOperationMode,saveDesktopOperationMode} from '../homer/scripts/desktop-profile.mjs';
 import {DesktopPowerCoordinator,POWER_DEFAULTS,validatePowerPreferences} from '../homer/dist/desktop-power.js';
 import {createMacWakeAdapter} from '../homer/scripts/macos-power.mjs';
 import {createWindowsWakeAdapter} from '../homer/scripts/windows-power.mjs';
@@ -1030,7 +1030,8 @@ function registerDesktopAppearance(profile){
   return appearance;
  });
 }
-function registerDesktopSettings(){
+const operationModeNames={'full-access':'Full access','approve-for-me':'Approve for me'};
+function registerDesktopSettings(profile){
  ipcMain.handle('homer:settings:ready',async(event,...args)=>{
   if(args.length!==1||typeof args[0]!=='boolean'||!permissionCaller(event,event.senderFrame))throw Error('desktop_settings_forbidden');
   settingsSubscriber=args[0]?{sender:event.sender,senderFrame:event.senderFrame}:undefined;
@@ -1039,6 +1040,18 @@ function registerDesktopSettings(){
  ipcMain.handle('homer:settings:version',async(event,...args)=>{
   if(args.length||!permissionCaller(event,event.senderFrame))throw Error('desktop_settings_forbidden');
   return app.getVersion();
+ });
+ ipcMain.handle('homer:settings:operation-mode',(event,...args)=>{
+  if(args.length||!permissionCaller(event,event.senderFrame))throw Error('desktop_settings_forbidden');
+  return readDesktopOperationMode(profile)??'approve-for-me';
+ });
+ ipcMain.handle('homer:settings:operation-mode-apply',(event,...args)=>{
+  const [operationMode]=args,frame=event.senderFrame,navigation=permissionNavigation;
+  if(args.length!==1||!isDesktopOperationMode(operationMode)||!permissionCaller(event,frame))throw Error('desktop_settings_forbidden');
+  if(!child||closed||quitPending||quitSent||updateStopping||updateStopUnconfirmed||windowsRecovery())throw Error('desktop_operation_mode_unavailable');
+  if((readDesktopOperationMode(profile)??'approve-for-me')===operationMode)return;
+  switchSource={operationMode,profile,validCaller:()=>navigation===permissionNavigation&&permissionCaller(event,frame)};
+  quitAction='restart';requestQuit();
  });
  ipcMain.handle('homer:settings:open-about-link',async(event,...args)=>{
   const [link]=args;
@@ -1097,21 +1110,25 @@ function relaunchDesktop(){
  if(process.platform==='darwin'&&quitAction==='restart')return app.relaunch({execPath:'/usr/bin/open',args:['-n','-a',bundle,'--args',...process.argv.slice(1)]});
  return app.relaunch();
 }
-async function restartAfterChatGPTSwitch(transaction){
+async function restartAfterSettingsSwitch(transaction){
  quitAuthorized=false;
+ const operationMode=transaction.operationMode;
  const relaunch=()=>{if(relaunchDesktop()===false)throw Error('desktop_relaunch_failed');};
  try{
   if(!transaction.validCaller()){
-   await showError('目标账号或页面已变化。荷马将按已保存的来源重新打开。');
+   await showError(operationMode!==undefined?'原设置页面已变化。荷马将按原操作权限重新打开。':'目标账号或页面已变化。荷马将按已保存的来源重新打开。');
   }else{
-   try{saveDesktopModelSource(desktopProfile,transaction.source,transaction.chatgpt);}
-   catch{await showError('来源设置未能保存，原设置已保留。荷马将按原来源重新打开。');}
+   try{
+    if(operationMode!==undefined)saveDesktopOperationMode(transaction.profile,operationMode);
+    else saveDesktopModelSource(desktopProfile,transaction.source,transaction.chatgpt);
+   }
+   catch{await showError(operationMode!==undefined?'操作权限未能保存。荷马将按原设置重新打开。':'来源设置未能保存，原设置已保留。荷马将按原来源重新打开。');}
   }
   try{relaunch();}
   catch{
    let persisted;
    try{persisted=readDesktopModelSource(desktopProfile,modelSource);}catch{}
-   const saved=persisted==='codex'?'已保存的来源为 ChatGPT 套餐。':persisted==='website'?'已保存的来源为荷马会员。':'当前落盘来源未能确认。';
+   const saved=operationMode!==undefined?'重新打开荷马后，将读取已保存的操作权限。':persisted==='codex'?'已保存的来源为 ChatGPT 套餐。':persisted==='website'?'已保存的来源为荷马会员。':'当前落盘来源未能确认。';
    const options={type:'error',title:'荷马',message:'荷马未能重新打开',detail:saved+'后台已停止。',buttons:['保留窗口','重试打开'],defaultId:0,cancelId:0};
    const {response}=await dialog.showMessageBox(options);
    if(response!==1)return;
@@ -1130,7 +1147,7 @@ function finishQuit(){
   if(powerExitChecking)return;powerExitChecking=true;
   void closeDesktopPower().then(async clean=>{
    if(!clean&&updateStopping&&process.platform==='darwin'){powerExitChecking=false;updateFailed('update_power_cleanup_unconfirmed');return;}
-   if(!clean){const {response}=await dialog.showMessageBox(window,{type:'warning',title:'荷马',message:'系统唤醒清理未确认',detail:'荷马已停止待命，但可能仍有本实例的系统唤醒事件或保护未清除。可保留窗口核对，或退出后在下次启动时重新检查。',buttons:['保留窗口核对','仍然退出'],defaultId:0,cancelId:0});if(response!==1){quitPending=false;powerExitChecking=false;return;}}
+   if(!clean){const {response}=await dialog.showMessageBox(window,{type:'warning',title:'荷马',message:'系统唤醒清理未确认',detail:'荷马已停止待命，但可能仍有本实例的系统唤醒事件或保护未清除。可保留窗口核对，或退出后在下次启动时重新检查。',buttons:['保留窗口核对','仍然退出'],defaultId:0,cancelId:0});if(response!==1){quitPending=false;quitAction=undefined;switchSource=undefined;powerExitChecking=false;return;}}
    powerExitChecking=false;powerExitReady=true;finishQuit();
   });return;
  }
@@ -1140,8 +1157,8 @@ function finishQuit(){
  }
  if(quitPending){
   cancelConnection();
-  if(switchSource?.confirmTarget){
-   if(acknowledged&&exitCode===0&&!exitSignal)void restartAfterChatGPTSwitch(switchSource);
+  if(switchSource?.confirmTarget||switchSource?.operationMode!==undefined){
+   if(acknowledged&&exitCode===0&&!exitSignal)void restartAfterSettingsSwitch(switchSource);
    else{
     quitPending=false;quitAction=undefined;switchSource=undefined;
     void showError('后台停止尚未确认。原资料暂不能交接给新进程。');
@@ -1239,6 +1256,7 @@ app.on('before-quit',event=>{
  }
  const disconnecting=quitAction==='disconnect',restarting=quitAction==='restart';
  const options={type:'question',title:'荷马',message:disconnecting?'退出本机登录？':restarting?'重启荷马？':'退出荷马？',detail:(disconnecting?'将先停止当前回复和后台工作，请先保存草稿。退出仅清除本机登录凭据，保留历史对话、任务和文件；不会注销网站账号。':restarting?'将先停止当前回复和后台工作，请先保存草稿。重启后应用已保存的配置，保留历史对话、任务和文件。':'退出会停止当前回复和后台工作。请先核对并保存草稿。'),buttons:['取消，继续使用',disconnecting?'退出登录并重启':restarting?'重启并应用':'退出并停止工作'],defaultId:0,cancelId:0};
+ if(switchSource?.operationMode!==undefined)options.detail='重启后将选择 '+operationModeNames[switchSource.operationMode]+'。'+options.detail;
  void (window&&!window.isDestroyed()?dialog.showMessageBox(window,options):dialog.showMessageBox(options)).then(async({response})=>{
   if(!quitPending)return;
   const target=switchSource;
@@ -1460,7 +1478,7 @@ try{
   // Do not top-level await readiness: Electron waits for its ESM entry to load.
   app.whenReady().then(async()=>{
   registerDesktopPermissions();
-  registerDesktopSettings();
+  registerDesktopSettings(profile);
   registerDesktopAppearance(profile);
   registerDesktopNotifications(profile,test?'app.homer.desktop.candidate':manifest.appId??'app.homer.desktop');
   registerDesktopFeatureTour(profile);

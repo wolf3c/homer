@@ -1,5 +1,7 @@
 # Homer 核心架构
 
+2026-12-11 [统一操作权限](codex-user-interactions.md#统一操作权限)采用 Full access 与原有 Approve for me 两档。授权记忆属于下一阶段，具体生效范围和验收状态见正文。
+
 2026-12-10 [渠道发言人姓名与 ID](multi-channel-architecture.md#渠道发言人姓名与-id)v7 已接入待复审源码候选。复用多人渠道快照与模型输入，补齐微信 ID、Telegram 群背景及共享气泡。离线协议、实际组件的隔离宽窄屏验证和当前基线回退证据见正文。真实渠道、模型、安装版和配对真机待验。
 
 2026-12-10 [Telegram 与钉钉多人私聊及钉钉群聊](multi-channel-architecture.md#telegram-与钉钉多人私聊及钉钉群聊)共用现有主会话。源码候选接入邀请与撤销、原路回送、发言人和后台订阅边界，新入口实网及安装版验收待进行。
