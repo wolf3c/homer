@@ -40,6 +40,13 @@ test('Web binary upload -> scoped history -> original thread, safe retry/remove/
   const emptyResponse=await fetch(web.url+'/api/uploads',{method:'POST',headers:{Origin:web.url,'Content-Type':'application/octet-stream',...metadata,'X-Homer-Request':'empty-request','X-Homer-Upload':'empty-upload','X-Homer-Filename':encodeURIComponent('空'.repeat(100)+'.txt')},body:''});
   assert.equal(emptyResponse.status,201);const empty=await emptyResponse.json() as {assetId:string;revision:number;filename:string};
   assert.equal(empty.filename,'空'.repeat(100)+'.txt');assert.equal(app.media.read('empty-request',empty).bytes.length,0);
+  const save=app.media.store;
+  try{
+   app.media.store=()=>{throw Object.assign(Error('ENOSPC: synthetic private path'),{code:'ENOSPC'});};
+   const noSpace=await upload();
+   assert.equal(noSpace.status,409);
+   assert.deepEqual(await noSpace.json(),{error:'media_storage_full'});
+  }finally{app.media.store=save;}
   const response=await upload();assert.equal(response.status,201);const ref=await response.json() as {assetId:string;revision:number};
   const scope={threadId:metadata['X-Homer-Thread'],requestId:metadata['X-Homer-Request'],...ref};
   assert.deepEqual(app.checkDraftAttachment(scope),{available:true});

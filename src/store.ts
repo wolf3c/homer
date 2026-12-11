@@ -87,7 +87,7 @@ export class Store {
  event(runId:string|null,type:string,code:string|null=null){this.db.prepare('INSERT INTO events(runId,type,code,at) VALUES(?,?,?,?)').run(runId,type,code,Date.now());}
  transaction<T>(fn:()=>T):T{
   this.db.exec('BEGIN IMMEDIATE');
-  try{const result=fn();this.db.exec('COMMIT');return result;}catch(error){this.db.exec('ROLLBACK');throw error;}
+  try{const result=fn();this.db.exec('COMMIT');return result;}catch(error){this.db.rollbackTransaction();throw error;}
  }
  engine(id:string,fields:{threadId?:string;turnId?:string;pid?:number}){for(const [key,value] of Object.entries(fields))this.db.prepare(`UPDATE runs SET ${key}=? WHERE id=? AND status='running'`).run(value,id);}
  usage(id:string,value:unknown){this.db.prepare('UPDATE runs SET usage=? WHERE id=?').run(JSON.stringify(value),id);}

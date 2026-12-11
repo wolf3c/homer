@@ -1161,7 +1161,7 @@ test('production sequential partial upload retries original upload ID, removes o
   }});
   f.editor().props.onFiles([new File(['image'],'image.png',{type:'image/png'}),new File(['note'],'note.txt')]);await tick();f.render();
   assert.equal(uploadCount,2);assert.equal(f.runtime.attachments.filter(attachmentAsset).length,1);const original=f.calls[1].headers['X-Homer-Upload'];
-  f.button('重试上传').props.onClick();await tick();f.render();assert.equal(f.calls[2].headers['X-Homer-Upload'],original);
+  f.find(n=>n.type==='attachment'&&n.props.index===1).props.retry();await tick();f.render();assert.equal(f.calls[2].headers['X-Homer-Upload'],original);
   assert.equal(f.calls[0].headers['X-Homer-Request'],f.calls[2].headers['X-Homer-Request']);
   const removing=f.remove('image.png');f.render();assert.equal(f.runtime.attachments.some(a=>a.name==='image.png'),true);
   discard.resolve({ok:true,json:async()=>({})});await removing;await tick();f.render();assert.equal(f.runtime.attachments.some(a=>a.name==='image.png'),false); // Object URL lifetime is covered by the real browser row test.
@@ -1170,8 +1170,8 @@ test('production sequential partial upload retries original upload ID, removes o
 
 test('production uncertain-upload discard keeps failed files until acknowledged and validates file limits',async()=>{
   let removing=false;const gate=deferred();const f=fixture({request:path=>{if(path.endsWith('/discard')){removing=true;return gate.promise;}throw Error('lost');}});
-  f.editor().props.onFiles([new File(['x'],'note.txt')]);await tick();f.render();f.button('不添加这些附件').props.onClick();f.render();assert.equal(removing,true);assert.ok(f.button('重试上传'));
-  gate.resolve({ok:true,json:async()=>({})});await tick();f.render();assert.equal(nodes(f.render()).some(n=>n.props?.children==='重试上传'),false);
+  f.editor().props.onFiles([new File(['x'],'note.txt')]);await tick();f.render();const remove=f.remove('note.txt');f.render();assert.equal(removing,true);assert.equal(f.runtime.attachments.length,1);
+  gate.resolve({ok:true,json:async()=>({})});await remove;await tick();f.render();assert.equal(f.runtime.attachments.length,0);
   const count=f.calls.length;
   for(const files of [[new File([],'empty.png',{type:'image/png'})],[new File(['x'],'../bad')],[new File([new Uint8Array(8*1024*1024+1)],'large')]]){f.editor().props.onFiles(files);await tick();f.render();}
   assert.equal(f.calls.length,count);f.close();
@@ -1518,4 +1518,54 @@ test('chip alone cannot send and a composed overflow preserves text and chip; an
  const item={id:'answer-schedule',kind:'question',state:'pending',question:'确认吗？'};f.state.interactions=[item];f.props.answerTarget=item;f.render();
  assert.equal(f.preview().selectSchedule({...value,label:'不应写入'}),false);
  f.button('退出答复').props.onClick();f.render();assert.deepEqual(f.cache.get('homer-draft:'+f.state.threadId).scheduleContext,value);f.close();
+});
+
+test('a lost duplicate draft reply clears when an older receipt confirms the same snapshot',async()=>{
+ const first=deferred(),second=deferred(),receipts=[first,second],reports=[];
+ const draft=await openDesktopComposerDrafts({
+  read:async()=>({}),write:()=>receipts.shift().promise,
+ },'synthetic-composer',saved=>reports.push(saved));
+ const write=draft.write('main',{text:'same'});
+ const retry=draft.flush();
+ second.resolve(false);
+ assert.equal(await retry,false);
+ first.resolve(true);
+ assert.equal(await write,true);
+ assert.deepEqual(reports,[false,true]);
+ assert.equal(await draft.write('main',{text:'same'}),true);
+});
+
+test('retrying a failed card keeps a same-name neighbour and original upload identity',async t=>{
+ const upload=deferred(),file=(n)=>new File([String(n)],'same.txt',{type:'text/plain'});
+ let attempts=0;
+ const f=fixture({request:async(path,{headers})=>{
+  assert.equal(path,'/api/uploads');
+  if(++attempts===1)return {ok:false,json:async()=>({error:'engine_protocol_error'})};
+  if(attempts===2)return upload.promise;
+  assert.fail('only the selected card should retry');
+ }});
+ t.after(()=>f.close());
+ f.editor().props.onFiles([file(1),file(2)],'paste');await tick();f.render();
+ const [failed,deferredCard]=f.runtime.attachments;
+ assert.notEqual(failed.id,deferredCard.id);
+ assert.equal(failed.status.message,'engine_protocol_error');
+ assert.equal(nodes(f.render()).some(n=>n.type==='button'&&n.props.children==='重试上传'),false);
+ const card=f.find(n=>n.type==='attachment'&&n.props.index===0);
+ assert.equal(typeof card.props.retry,'function');
+ card.props.retry();card.props.retry();await tick();f.render();
+ assert.equal(attempts,2);
+ upload.resolve(ok({...asset,filename:'same.txt'}));await tick();f.render();
+ assert.deepEqual(f.runtime.attachments.map(a=>a.id),[failed.id,deferredCard.id]);
+ assert.equal(f.runtime.attachments[1].status.reason,'upload-paused');
+ assert.equal(f.calls[1].headers['X-Homer-Upload'],f.calls[0].headers['X-Homer-Upload']);
+ assert.equal(f.sends.length,0);
+});
+
+test('attachment failures only retain public short codes on the card',async t=>{
+ for(const [source,expected] of [['engine_protocol_error','engine_protocol_error'],['media_storage_full','media_storage_full'],['private_workstation_identity',undefined],['Error: /private/raw/path',undefined]]){
+  const f=fixture({request:async()=>({ok:false,json:async()=>({error:source})})});t.after(()=>f.close());
+  f.editor().props.onFiles([new File(['bytes'],'a.txt',{type:'text/plain'})],'paste');await tick();f.render();
+  assert.equal(f.runtime.attachments[0].status.message,expected);
+  assert.equal(nodes(f.render()).some(n=>n.type==='p'&&String(n.props.children).includes(source)),false);
+ }
 });

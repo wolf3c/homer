@@ -30,6 +30,11 @@ export class CommittedDatabase extends DatabaseSync {
     statement.run=((...args:Parameters<StatementSync['run']>)=>{const result=run(...args);if(result.changes)this.changed(new Set([this.table(sql)]));return result;}) as StatementSync['run'];
     return statement;
   }
+  rollbackTransaction():void {
+    if(this.isTransaction)this.exec('ROLLBACK');
+    // SQLite may already have rolled back the whole transaction (SQLITE_FULL).
+    else this.frames=[];
+  }
   override exec(sql:string):void {
     super.exec(sql);
     // Callers use explicit transaction controls; schema batches run at startup.

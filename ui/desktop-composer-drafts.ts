@@ -13,7 +13,7 @@ export type SavedAnswerDraft = { text: string; revision: string };
 export async function openDesktopComposerDrafts(bridge: DraftBridge, threadId: string, report: (saved: boolean) => void) {
   const records = new Map(Object.entries(await bridge.read(threadId)));
   const dirty = new Map<string, Change>();
-  let lastWrite = Promise.resolve(true);
+  let lastWrite = Promise.resolve(true), reportedFailure = false;
   return {
     read<T>(key: string) { return records.get(key) as T | undefined; },
     answers() {
@@ -32,7 +32,7 @@ export async function openDesktopComposerDrafts(bridge: DraftBridge, threadId: s
         dirty.set(key, [key, value]);
         changed = true;
       }
-      return changed ? this.flush() : lastWrite;
+      return changed ? this.flush() : dirty.size ? lastWrite : Promise.resolve(true);
     },
     confirm(key: string) {
       return dirty.has(key)?this.flush():Promise.resolve(true);
@@ -44,7 +44,12 @@ export async function openDesktopComposerDrafts(bridge: DraftBridge, threadId: s
       // batch synchronously, before handling the next invocation.
       const write = bridge.write(threadId, batch).catch(() => false).then(saved => {
         if (saved) for (const change of batch) if (dirty.get(change[0]) === change) dirty.delete(change[0]);
-        if (lastWrite === write) report(saved);
+        // Another reply can confirm the same set of changes even if the
+        // most recently started invocation failed to return a receipt.
+        if (lastWrite === write || (reportedFailure && !dirty.size)) {
+          reportedFailure = dirty.size > 0;
+          report(!reportedFailure);
+        }
         return saved;
       });
       lastWrite = write;

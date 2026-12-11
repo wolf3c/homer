@@ -112,3 +112,22 @@ test('a fresh store can reopen before a task manager has been constructed',()=>{
   }finally{reopened.close();}
  }finally{f.close();}
 });
+
+test('SQLite automatic rollback preserves SQLITE_FULL and resets commit notifications',async()=>{
+ const store=new Store(':memory:');
+ try{
+  const tables:string[][]=[];
+  store.db.onChange(names=>tables.push([...names]));
+  const pages=Number(store.db.prepare('PRAGMA page_count').get()!.page_count);
+  store.db.exec('PRAGMA max_page_count='+pages);
+  assert.throws(()=>store.transaction(()=>{
+   store.setMeta('rolled-back','small');
+   store.event(null,'too-big','x'.repeat(65536));
+  }),error=>error instanceof Error&&'errcode' in error&&(Number(error.errcode)&255)===13);
+  assert.equal(store.meta('rolled-back'),undefined);
+  await Promise.resolve();assert.deepEqual(tables,[]);
+  store.setMeta('later','small');
+  await Promise.resolve();assert.deepEqual(tables,[['meta']]);
+  assert.equal(store.meta('later'),'small');
+ }finally{store.close();}
+});

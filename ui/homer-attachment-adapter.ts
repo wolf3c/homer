@@ -9,6 +9,38 @@ export type HomerAttachment=PendingAttachment & {homer:Identity};
 export type DraftContext={threadId:string;requestId:string;enabled:boolean;pairedUpload?:boolean;onPairedCommit?:(uploadId:string)=>void;notice:(text:string)=>void;removed?:(identity:Identity,file:File)=>void};
 export const attachmentAsset=(value:Attachment)=>(value as HomerAttachment).homer?.asset;
 
+const uploadNotices:ReadonlyMap<string,string>=new Map([
+ ['media_storage_full','磁盘空间不足'],
+ ['media_storage_unavailable','附件存储暂不可用'],
+ ['media_disk_quota','附件存储已达上限'],
+ ['web_upload_size_limit','附件超过大小限制'],
+ ['media_size_limit','附件超过大小限制'],
+ ['media_message_size_limit','附件总大小超过限制'],
+ ['media_decode_failed','无法读取图片'],
+ ['upload_cancelled','上传已停止'],
+ ['web_upload_busy','上传繁忙'],
+ ['service_upgrading','服务正在切换'],
+]);
+const uploadUnknownCodes=new Set(['engine_protocol_error','web_receipt_unconfirmed','web_request_failed',
+ 'web_upload_failed','service_disconnected','media_prepare_failed']);
+function publicUploadCode(error:unknown){
+ if(error instanceof DOMException&&error.name==='AbortError')return 'upload_cancelled';
+ const code=error instanceof Error?error.message:'';
+ return uploadNotices.has(code)||uploadUnknownCodes.has(code)?code:undefined;
+}
+export function uploadIssueText(status:PendingAttachment['status']){
+ if(status.type==='running')return '正在准备附件';
+ if(status.type==='incomplete'){
+  if(status.reason==='upload-paused')return '尚未上传';
+  if(status.reason==='error'&&status.message){
+   const known=uploadNotices.get(status.message);
+   if(known)return known;
+   if(uploadUnknownCodes.has(status.message))return '未确认 · '+status.message;
+  }
+ }
+ return '准备未确认';
+}
+
 /** The composer owns the only draft collection. This adapter owns upload identity,
  * not a second queue. Its WeakMaps disappear with the draft's File objects. */
 export function createHomerAttachmentAdapter(context:()=>DraftContext,request:typeof connectionFetch=connectionFetch){
@@ -69,10 +101,7 @@ export function createHomerAttachmentAdapter(context:()=>DraftContext,request:ty
     yield pending({type:'requires-action',reason:'composer-send'});
     c.notice('');
    }catch(error){
-    const message=error instanceof Error?error.message:'web_upload_failed';
-    yield pending({type:'incomplete',reason:'error',message});
-    c.notice(error instanceof DOMException&&error.name==='AbortError'?'已停止上传，可重试或移除该附件。'
-      :'附件准备未确认，已确认附件保留。可用原上传身份重试：'+message);
+    yield pending({type:'incomplete',reason:'error',message:publicUploadCode(error)});
    }
   },
   async remove(attachment:Attachment){
@@ -88,7 +117,7 @@ export function createHomerAttachmentAdapter(context:()=>DraftContext,request:ty
     const result=await response.json();if(!response.ok)throw Error(result.error??'web_upload_failed');
     if(identities.get(file)?.uploadId===identity.uploadId)identities.delete(file);
     context().removed?.(identity,file);
-   }catch(error){context().notice('附件移除未确认，暂时保留在草稿中，请核对后重试：'+(error instanceof Error?error.message:'web_upload_failed'));throw error;}
+   }catch(error){context().notice('附件移除未确认，已保留附件。');throw error;}
   },
   async send(attachment:PendingAttachment):Promise<CompleteAttachment>{
    if(!attachmentAsset(attachment))throw Error('attachment_upload_unconfirmed');

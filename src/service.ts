@@ -2645,7 +2645,11 @@ export class Homer {
       if(asset.state==='ready'){this.media.read(input.requestId,ref);return this.media.view(ref);}
       this.media.store(ref,input.bytes,input.mime);
       return this.media.view(ref);
-    },signal);
+    },signal).catch(error=>{
+      if(error instanceof Error&&((error as NodeJS.ErrnoException).code==='ENOSPC'
+        ||('errcode' in error&&(Number(error.errcode)&255)===13)))throw Error('media_storage_full',{cause:error});
+      throw error;
+    });
     this.uploads.add(job);void job.finally(()=>this.uploads.delete(job)).catch(()=>{});return job;
   }
   private addLocalDraftFile(threadId:string,requestId:string,path:string){

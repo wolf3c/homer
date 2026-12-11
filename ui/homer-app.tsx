@@ -24,7 +24,7 @@ import {AnnotationCommentForm,AnnotationReadPopover} from './annotation-comment-
 import {createAnnotationDraft,useAnnotationDraft,annotationValidationReferences,withoutDraftImage,type AnnotationDraft,type AnnotationDraftState} from './annotation-draft';
 import {previewIntentTooLong} from '../src/user-intent';
 import {Group,Panel,Separator} from 'react-resizable-panels';
-import {BookOpen,Bookmark,Clock3,CornerDownRight,ListTodoIcon,LoaderCircle,MessageCirclePlus,PanelRightIcon,Play,Square} from 'lucide-react';
+import {BookOpen,Bookmark,CircleAlert,Clock3,CornerDownRight,ListTodoIcon,LoaderCircle,MessageCirclePlus,PanelRightIcon,Play,Square} from 'lucide-react';
 import {isDraftImageReference,parseResourceReference,parseResourceReferences,referenceKey,referencesOf,webScreenshotIds,type DraftImageReference,type PreviewImageAnnotation,type ResourceReference,type WindowAXNode} from '../src/preview-reference';
 import {PreviewActionsContext,ResourceReferenceBlock,AnnotationCard,AnnotationChips,imageNotes,type PreviewComposer,type PreviewRequest,type PreviewSaveHandoff,type SavePreviewReference} from './preview-reference';
 import {TaskStatusPopover} from './task-status';
@@ -1382,8 +1382,10 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
     return()=>{active=false;unsubscribe();void bridge.setReady(null).catch(()=>{});};
   },[captureReady,state.threadId,draftRequest.current,resourceState.epoch]);
   function attachmentRemoval(busy:boolean){
+    if(busy&&uploadingRef.current)return false;
+    uploadingRef.current=busy;
     if(composerMounted.current)setUploading(busy);
-    if(!taskUploads)return;
+    if(!taskUploads)return true;
     if(busy){
       const transfer={requestId:draftRequest.current,pending:true};
       removal.current=transfer;taskUploads.active.set(key,transfer);taskUploads.notify();
@@ -1392,6 +1394,7 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
       else removal.current.pending=false;
       removal.current=null;taskUploads.notify();
     }
+    return true;
   }
   const pairedUpload=mobileView&&state.features?.pairedTransfer===1&&pairedBridgeReady();
   const attachmentBytes=pairedUpload?PAIRED_UPLOAD_BYTES:8*1024*1024;
@@ -1412,10 +1415,13 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
       }
       const keys=annotationDraft.imageKeys(file);
       annotationDraft.forgetImage(identity.asset,keys);
+      const stored=readDraft<ComposerSnapshot>();
+      const ids=pendingUploadIds(stored);
+      if(stored&&ids.includes(identity.uploadId))
+        writeDraft({...stored,pendingUploadIds:ids.filter(id=>id!==identity.uploadId)});
       if(!boundTask||!identity.asset||!removal.current)return;
       const asset=identity.asset;
       removal.current.removed=asset;
-      const stored=readDraft<ComposerSnapshot>();
       if(stored?.requestId!==identity.requestId)return;
       const matches=(ref:{assetId:string;revision:number})=>ref.assetId===asset.assetId&&ref.revision===asset.revision;
       writeDraft({...stored,...withoutDraftImage(stored,asset,keys),attachments:stored.attachments?.filter(ref=>!matches(ref))});
@@ -1612,7 +1618,7 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
           annotationDraft.confirmImage(imageKey,{assetId:asset.assetId,revision:asset.revision});
         }
       }
-    }}catch(error){setDraftNotice('附件准备未确认，请核对后重试：'+(error instanceof Error?error.message:'web_upload_failed'));}
+    }}catch{setDraftNotice('附件准备未确认，请重试。');}
     finally{
       uploadingRef.current=false;
       if(taskUploads&&transfer&&taskUploads.active.get(key)===transfer){
@@ -1633,6 +1639,14 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
       }
       if(composerMounted.current){setUploading(false);if(fileInput.current)fileInput.current.value='';}
     }
+  }
+  function retryAttachment(expected:HomerAttachment){
+    if(blocked||uploadingRef.current||state.upgrade.phase!=='running')return;
+    const current=composerRuntime.getState().attachments.find(item=>item.id===expected.id) as HomerAttachment|undefined;
+    if(!current||current.status.type!=='incomplete'||attachmentAsset(current)
+      ||current.homer.threadId!==state.threadId||current.homer.requestId!==draftRequest.current)return;
+    focusInput();
+    void uploadFiles([attachmentOwner.retryFile(current)]);
   }
   async function discardUnconfirmed(){
     if(uploading||blocked)return;setUploading(true);
@@ -2185,6 +2199,8 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
         const reference=savedReferences.find((ref):ref is Extract<ResourceReference,{kind:'image'}>=>
           ref.kind==='image'&&ref.image.assetId===asset?.assetId&&ref.image.revision===asset.revision);
         items.set(key,<HomerAttachmentByIndex key={key} index={index} check={attachmentCheck(attachment)}
+          retryDisabled={state.upgrade.phase!=='running'}
+          retry={!asset&&attachment.status.type==='incomplete'?()=>retryAttachment(attachment):undefined}
           recheck={connected&&attachmentCheck(attachment)==='unconfirmed'?()=>{
             const signal=attachmentCheckAbort.current?.signal;
             if(signal&&attachmentCheck(attachment)==='unconfirmed')checkRestoredAttachment(attachment,signal);
@@ -2203,7 +2219,6 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
       <span role="status">{hasLegacyUploads?'有上传属于先前请求，请移除后重新选择。':missingUploads?'有附件未能恢复，请移除后按需重新选择。':'有附件尚未确认，可继续编辑草稿。'}</span>
       <button type="button" disabled={uploading||blocked} onClick={()=>void discardUnconfirmed()}>{missingUploads||hasLegacyUploads?'移除未恢复的附件':'移除未确认的附件'}</button>
     </div>}
-    {!answerEditing&&retryAttachments.length>0&&<div className="composer-upload-actions"><button type="button" disabled={uploading||blocked||state.upgrade.phase!=='running'} onClick={()=>void uploadFiles(retryAttachments.map(attachment=>attachmentOwner.retryFile(attachment)))}>重试上传</button><button type="button" disabled={uploading||blocked} onClick={()=>void discardUnconfirmed()}>不添加这些附件</button></div>}
     <SkillDraftSources.Provider value={skillDraft}>
     <HomerComposerInput ref={skillAnchor} skillEditor={skillEditor} skillPopover={skillPopover} onSkillsChange={onSkillsChange} className="composer-input" aria-label={boundTask?'给事项发消息':'给荷马发消息'} placeholder={boundTask?'补充这项事项…':answerEditing?'回答上面的问题…':accountRequired?'请先连接账号':connected ? quotes.length ? "说说你对这段原文的要求…" : state.queueDispatch?.awaitingUser ? "发送消息，说明如何继续…" : "说说你想办的事…" : "连接恢复后继续发送，草稿会保留"} autoFocus={!boundTask} disabled={blocked} onFiles={(files,source)=>void(source==='drop'?selectAttachments(files):uploadFiles(files))} onPaste={answerEditing?event=>{if(event.clipboardData?.files.length){event.preventDefault();setDraftNotice('答复时不能添加附件，原普通草稿已保留。');}}:undefined}/>
     </SkillDraftSources.Provider>
@@ -2694,6 +2709,7 @@ function HomerApp() {
   const draftScope=useMemo(()=>({threadId:state.threadId}),[state.threadId]);
   const [loadedDraft,setLoadedDraft]=useState<{scope:typeof draftScope;store?:DesktopComposerDrafts}>();
   const [draftStorageNotice,setDraftStorageNotice]=useState('');
+  const retryingDraft=useRef<DesktopComposerDrafts|undefined>(undefined);
   const draftReady=!draftBridge||loadedDraft?.scope===draftScope;
   const desktopDraft=draftReady?loadedDraft?.store:undefined;
   useEffect(()=>{
@@ -2701,7 +2717,7 @@ function HomerApp() {
     let alive=true;
     setDraftStorageNotice('');
     void openDesktopComposerDrafts(draftBridge,draftScope.threadId,saved=>{
-      if(alive)setDraftStorageNotice(saved?'':'本地草稿写入未确认。重开后以最后一次成功保存为准。');
+      if(alive)setDraftStorageNotice(saved?'':'草稿保存未确认，退出前请保留当前内容。');
     }).then(store=>{
       if(alive)setLoadedDraft({scope:draftScope,store});
     },()=>{
@@ -4070,7 +4086,15 @@ function HomerApp() {
             <span className="sr-only" role="status">AI 正在处理</span>
             <img ref={indicator.sprite} className="processing-sprite" data-docked={indicator.docked} src={homerProcessing} width={40} height={40} alt=""/>
           </>}
-          {draftStorageNotice&&<p className="draft-notice" role="status">{draftStorageNotice}</p>}
+          {draftReady&&draftStorageNotice&&<div className="composer-notices composer-storage-notice" role="status">
+            <CircleAlert className="composer-issue-icon" size={14} aria-hidden/>
+            <span title={draftStorageNotice}>{draftStorageNotice}</span>
+            {desktopDraft&&<button type="button" onClick={()=>{
+              if(retryingDraft.current===desktopDraft)return;
+              retryingDraft.current=desktopDraft;
+              void desktopDraft.flush().finally(()=>{if(retryingDraft.current===desktopDraft)retryingDraft.current=undefined;});
+            }}>重试保存</button>}
+          </div>}
           {draftReady&&<MainComposer desktopDraft={desktopDraft} receiptRevision={hostStateFrame.current} splitPreview={splitNativePreview} captureShortcutRecording={captureShortcutRecording} onAccount={!mobileView&&window.homerDesktopAccount?()=>accountSettings.current?.openAccount():undefined} annotationDraft={annotationDraft} bindPreview={value=>{previewComposer.current=value;}} bindFeedback={start=>{feedbackDraft.current=start;}} bindScopedSend={send=>{scopedSend.current=send;}}
            onScopedReceipt={result=>setScopeReceipts(old=>{
             const previous=old.get(result.input.requestId);

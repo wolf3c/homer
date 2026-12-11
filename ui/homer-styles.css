@@ -174,6 +174,13 @@ html[data-theme-pending] #homer-root{visibility:hidden}
 .composer-upload-actions button:hover:not(:disabled){background:var(--soft-hover)}
 .composer-notices{max-width:760px;max-height:min(120px,20dvh);overflow:auto;margin:0 auto 6px;color:var(--muted);font-size:12px;line-height:1.6;overflow-wrap:anywhere}
 .composer-notices .draft-notice,.composer-notices .queue-draft-recovery{margin:0;padding:3px;border:0}
+.composer-storage-notice{display:flex;align-items:center;gap:6px;color:var(--ink)}
+.composer-storage-notice>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.composer-storage-notice>button{flex:none;min-height:34px;padding:4px 8px;background:var(--soft);color:var(--ink)}
+.composer-issue-icon{flex:none;color:var(--error)!important}
+.composer-context .composer-upload-card .annotation-chip-open{min-height:54px}
+.composer-context .composer-upload-card:has(button.annotation-chip-open) .annotation-chip-open:hover:not(:disabled){background:var(--soft)}
+.composer .composer-context .composer-upload-card{width:min(280px,100%)}
 .composer-upload-actions [role=status]{align-self:center;font-size:12px;color:var(--muted)}
 @media(max-height:600px){
  .composer-context{max-height:88px}

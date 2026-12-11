@@ -26,7 +26,7 @@ export async function composerFixture({webDir,beforeDir,branding,resource,intera
     const value={assetId:req.headers['x-homer-upload'],revision:1,filename:decodeURIComponent(req.headers['x-homer-filename']),kind:decodeURIComponent(req.headers['x-homer-filename']).endsWith('.png')?'image':'file',state:'ready',mime:'application/octet-stream',size:data.length,error:null};
     received.uploads.push({threadId:req.headers['x-homer-thread'],uploadId:req.headers['x-homer-upload'],requestId:req.headers['x-homer-request'],filename:value.filename});
     if(mode.uploadHold){held.push(res);return;}
-    if(mode.uploadFailAt===received.uploads.length)return json({error:'fixture_upload_unknown'},503);
+    if(mode.uploadFailAt===received.uploads.length)return json({error:mode.uploadError??'fixture_upload_unknown'},503);
     return json(value);
    }
    const body=JSON.parse(data.toString()||'{}');
