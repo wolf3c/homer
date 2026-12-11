@@ -24,13 +24,13 @@ function bridge(current=initial()){
  const api={state:async()=>{calls.push(['state']);return structuredClone(current);},update:async patch=>{calls.push(['update',patch]);current={...current,preferences:{...current.preferences,...patch}};listeners.forEach(fn=>fn());return structuredClone(current);},authorize:async()=>{calls.push(['authorize']);current={...current,wake:{...current.wake,authorization:'denied'}};return structuredClone(current);},onChanged:fn=>{calls.push(['subscribe']);listeners.add(fn);return()=>listeners.delete(fn);}};
  return {api,calls,listeners,change:async value=>{current=value;await act(async()=>listeners.forEach(fn=>fn()));}};
 }
-async function render(d,b=bridge()){
+async function render(d,b=bridge(),props){
  // The shared DOM has no form defaults; add native select semantics, not a React adapter.
  const create=d.doc.createElement;d.doc.createElement=name=>{const node=create(name);if(name==='select'){
   Object.defineProperty(node,'options',{get:()=>node.childNodes.filter(child=>child.tagName==='OPTION')});
   Object.defineProperty(node,'value',{get:()=>node.options.find(option=>option.selected)?.getAttribute('value')??node.options[0]?.getAttribute('value'),set:value=>node.options.forEach(option=>{option.selected=option.getAttribute('value')===String(value);})});
  }else if(name==='option')Object.defineProperty(node,'value',{get:()=>node.getAttribute('value')??node.textContent});return node;};
- window.homerDesktopPower=b.api;await d.render(React.createElement(component()));return b;
+ window.homerDesktopPower=b.api;await d.render(React.createElement(component(),props));return b;
 }
 async function select(d,value){const target=d.find(n=>n.tagName==='SELECT');target.value=String(value);await act(async()=>{for(const listener of d.container.listeners.change??[])if(!listener.capture)listener.handler({type:'change',target,bubbles:true,defaultPrevented:false,preventDefault(){},stopPropagation(){}});});}
 
@@ -45,6 +45,31 @@ test('power settings show saved defaults, automatic execution protection and hon
  assert.match(d.container.textContent,/下一轮.*重连/s);assert.match(d.container.textContent,/需要系统授权/);
  const interval=d.find(n=>n.tagName==='SELECT');assert.equal(interval.value,'15');assert.deepEqual(interval.childNodes.map(n=>n.getAttribute('value')),['5','15','30','60']);
  assert.ok(button(d,'授权系统唤醒'));assert.ok(button(d,'重新检查'));assert.ok(!button(d,'重试保存'));
+}));
+
+test('macOS authorization warning follows confirmed state and preserves scheduled wake receipts',async()=>withDom(async d=>{
+ const reported=[];
+ const b=await render(d,bridge(),{macOS:true,onAuthorizationRequired:value=>reported.push(value)});
+ const warning=()=>d.find(n=>n.getAttribute('aria-label')==='系统唤醒状态');
+ assert.match(warning().textContent,/无法主动唤醒休眠中的 Mac/);
+ assert.equal(reported.at(-1),true);
+ const read=b.api.state;
+ const pending=deferred();b.api.state=()=>pending.promise;
+ await act(async()=>b.listeners.forEach(fn=>fn()));
+ assert.ok(!warning());assert.equal(reported.at(-1),false);
+ await act(async()=>pending.reject(Error('synthetic_read_failure')));
+ assert.ok(!warning());assert.equal(reported.at(-1),false);
+ b.api.state=read;
+ await b.change({...initial(),wake:{supported:true,authorization:'authorized',status:'scheduled',nextAt:1_900_000_000_000}});
+ assert.ok(!warning());assert.match(d.container.textContent,/下次系统唤醒请求/);
+ await b.change({...initial(),wake:{supported:false,authorization:'unavailable',status:'error',nextAt:1_900_000_000_000,error:'wake_state_unconfirmed'}});
+ assert.ok(!warning());assert.doesNotMatch(d.container.textContent,/下次系统唤醒请求|不支持系统唤醒/);
+ await b.change({...initial(),wake:{supported:false,authorization:'unavailable',status:'error',nextAt:null,error:'wake_cleanup_unconfirmed'}});
+ assert.ok(!warning());assert.match(d.container.textContent,/旧系统唤醒事件的清理未能确认/);
+ await b.change(initial());
+ assert.ok(warning());assert.equal(reported.at(-1),true);
+ await d.render(null);
+ assert.equal(reported.at(-1),false);assert.equal(b.listeners.size,0);
 }));
 
 test('switches and interval save only the chosen preference without requesting authorization',async()=>withDom(async d=>{

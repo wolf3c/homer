@@ -286,6 +286,13 @@ button.schedule-source>span{text-decoration:underline;text-underline-offset:3px}
 .desktop-settings-popup .desktop-notification-focus-note button:hover{background:transparent;color:var(--ink)}
 .desktop-power-settings .desktop-permission-heading h3{min-width:0}.desktop-power-settings>section>h3{font-size:14px;font-weight:600;margin:0}.desktop-settings-popup .desktop-power-switch{flex:none;width:48px;min-height:44px;padding:10px 4px;border:0;background:transparent;position:relative}.desktop-power-switch::before{content:"";position:absolute;inset:10px 4px;border:1px solid var(--strong-line);border-radius:20px;background:var(--soft)}.desktop-power-switch span{position:relative;width:18px;height:18px;margin-right:16px;border-radius:50%;background:var(--muted)}.desktop-power-switch[aria-checked=true] span{margin-left:16px;margin-right:0;background:var(--ink)}
 .desktop-settings-popup .desktop-power-switch:hover{background:transparent}
+.desktop-settings-nav .desktop-wake-warning-icon{color:var(--running);margin-inline-start:auto}
+.desktop-power-settings .desktop-wake-authorization{padding:15px 16px;margin-top:18px;border:1px solid var(--marked-edge);border-radius:12px;background:var(--running-bg);color:var(--running)}
+.desktop-wake-authorization h3 span{color:var(--running);font-size:12px;margin-inline-start:6px}
+.desktop-wake-authorization p{color:var(--running);margin:8px 0 10px}
+.desktop-wake-authorization .desktop-permission-actions{margin-top:12px}
+.desktop-settings-popup .desktop-wake-authorization button.desktop-wake-authorize{color:var(--running-bg);background:var(--running);border-color:var(--running)}
+.desktop-settings-popup .desktop-wake-authorization button.desktop-wake-authorize:hover{opacity:.88}
 
 .desktop-power-interval{display:flex;align-items:center;flex-wrap:wrap;gap:12px;font-size:13px}.desktop-power-interval select{font:inherit;min-height:44px;max-width:100%;padding:8px 30px 8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--ink)}.desktop-power-interval select:focus-visible{outline:1px solid var(--focus);outline-offset:1px}.desktop-power-interval select:disabled{opacity:.5;cursor:not-allowed}
 .desktop-capture-settings h3{font-size:14px;font-weight:600;margin:0}

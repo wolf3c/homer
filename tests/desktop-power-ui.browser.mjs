@@ -9,7 +9,7 @@ const destination=resolve(process.env.HOMER_BROWSER_EVIDENCE??'.codex/scratch/po
 await mkdir(destination,{recursive:true});
 const fixture=await desktopPowerSettingsBrowser(),errors=[],checks=[];let browser;
 try{
- browser=await chromium.launch({channel:'chrome',headless:true});
+ browser=await chromium.launch({channel:'chrome',headless:true,args:['--use-mock-keychain']});
  const context=await browser.newContext({viewport:{width:1440,height:900}}),page=await context.newPage();
  page.setDefaultTimeout(10000);
  page.on('pageerror',error=>errors.push(error.message));page.on('console',message=>{if(['warning','error'].includes(message.type()))errors.push(message.text());});
@@ -52,5 +52,43 @@ try{
  await open('scheduled');await page.getByText(/下次系统唤醒请求/).waitFor();ok((await panel().innerText()).includes('不代表电脑必定准时醒来'),'confirmed request is distinct from real wake acceptance');await page.getByText(/下次系统唤醒请求/).scrollIntoViewIfNeeded();await page.screenshot({path:join(destination,'power-scheduled-320.png')});
  await page.reload();await page.getByRole('button',{name:'设置',exact:true}).click();await page.getByRole('tab',{name:'电源与唤醒',exact:true}).focus();await page.keyboard.press('Enter');await page.getByRole('switch').first().waitFor();ok(await page.getByRole('tab',{name:'电源与唤醒',exact:true}).getAttribute('aria-selected')==='true','keyboard opens power category');
  await page.keyboard.press('Escape');await page.getByRole('dialog',{name:'设置',exact:true}).waitFor({state:'hidden'});await page.waitForFunction(()=>document.activeElement?.getAttribute('aria-label')==='设置');ok(true,'Escape restores trigger focus');
+ for(const width of [1440,390]){
+  await page.setViewportSize({width,height:900});await page.goto(fixture.url+'?mac');
+  await page.getByRole('button',{name:'设置',exact:true}).click();
+  const powerTab=page.getByRole('tab',{name:'电源与唤醒',exact:true});
+  const warning=page.getByRole('region',{name:'系统唤醒状态',exact:true});
+  const icon=powerTab.locator('.desktop-wake-warning-icon');
+  await icon.waitFor({state:'attached'});
+  ok(await powerTab.getAttribute('aria-selected')==='false','navigation warns before entering the power panel '+width);
+  ok(await powerTab.evaluate(tab=>document.getElementById(tab.getAttribute('aria-describedby'))?.textContent==='系统唤醒需要授权'),'warning has an accessible description '+width);
+  await powerTab.focus();await page.keyboard.press('Enter');await warning.waitFor();
+  ok(await page.locator('.desktop-power-settings > section').first().getAttribute('aria-label')==='系统唤醒状态','confirmed warning is first '+width);
+  ok(await icon.evaluate(el=>getComputedStyle(el).backgroundColor==='rgba(0, 0, 0, 0)'),'warning icon has no background '+width);
+  ok(await page.locator('.desktop-settings-content').evaluate(el=>el.scrollWidth===el.clientWidth),'macOS controls fit the panel '+width);
+  await page.screenshot({path:join(destination,'power-mac-authorization-'+width+'.png')});
+  await warning.getByRole('button',{name:'授权系统唤醒',exact:true}).press('Enter');
+  await warning.waitFor({state:'detached'});await icon.waitFor({state:'detached'});
+  await page.waitForFunction(()=>document.querySelector('.desktop-power-settings')?.getAttribute('aria-busy')==='false');
+  ok(await page.evaluate(()=>document.activeElement?.textContent==='电源与唤醒'&&document.activeElement?.tagName==='H2'),'authorization preserves a meaningful keyboard focus '+width);
+  ok(!await powerTab.getAttribute('aria-describedby'),'authorized status clears the navigation description '+width);
+  await page.screenshot({path:join(destination,'power-mac-authorized-'+width+'.png')});
+  await page.evaluate(()=>{window.setFixtureWake('unavailable');window.dispatchEvent(new Event('focus'));});
+  await page.waitForFunction(()=>document.querySelector('.desktop-power-settings')?.getAttribute('aria-busy')==='false');
+  ok(await warning.count()===0&&await icon.count()===0,'unconfirmed wake stays quiet '+width);
+  await page.evaluate(()=>{window.setFixtureWake('required');window.dispatchEvent(new Event('focus'));});
+  await warning.waitFor();await icon.waitFor();
+  ok(true,'focus refresh restores an actionable warning after confirmed revocation '+width);
+ }
+ await page.goto(fixture.url+'?mac&scenario=auth-return');
+ await page.getByRole('button',{name:'设置',exact:true}).click();
+ await page.getByRole('tab',{name:'电源与唤醒',exact:true}).click();
+ await page.getByRole('button',{name:'授权系统唤醒',exact:true}).press('Enter');
+ await page.evaluate(()=>{
+  window.setFixtureWake('authorized');
+  window.dispatchEvent(new Event('focus'));
+  window.finishFixtureAuthorization();
+ });
+ await page.waitForFunction(()=>document.querySelector('.desktop-power-settings')?.getAttribute('aria-busy')==='false');
+ ok(await page.locator('.desktop-wake-warning-icon,.desktop-wake-authorization').count()===0,'rechecks a focus return received while authorization was still pending');
  assert.deepEqual(errors,[]);console.log(JSON.stringify({checks:checks.length,errors,evidence:destination},null,2));
 }finally{await browser?.close();await fixture.close();}

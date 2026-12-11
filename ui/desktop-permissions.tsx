@@ -13,7 +13,7 @@ import {Dialog} from '@base-ui/react/dialog';
 import {Tabs} from '@base-ui/react/tabs';
 import {Button} from '@base-ui/react/button';
 import {useMediaQuery} from '@mantine/hooks';
-import {Settings,Bell,ExternalLink,Palette,X,ArrowLeft,ShieldCheck,UserRound,Smartphone,Link2,Scan,RotateCcw,Pause,Play,Info,ChevronRight,Zap,Check,Power} from 'lucide-react';
+import {Settings,Bell,ExternalLink,Palette,X,ArrowLeft,ShieldCheck,UserRound,Smartphone,Link2,Scan,RotateCcw,Pause,Play,Info,ChevronRight,Zap,Check,Power,TriangleAlert} from 'lucide-react';
 import {Menu} from '@base-ui/react/menu';
 import {ModelSelectorRoot,ModelSelectorTrigger,ModelSelectorValue,ModelSelectorContent,ModelSelectorList,ModelSelectorEffort} from './vendor/assistant-ui/model-selector';
 import {CHATGPT_MODEL_ERRORS,chatgptModelError,supportsChatGPTModel,type ChatGPTModelApplication,type ChatGPTModelConfig,type ModelRole,type ModelRowEdit,type NativeModelSettings} from '../src/model-config';
@@ -82,6 +82,8 @@ export function DesktopSettings({ref,onVisibilityChange,onCaptureRecordingChange
  const entry=useRef<HTMLButtonElement>(null),tab=useRef<HTMLButtonElement>(null),tourEntry=useRef<HTMLButtonElement>(null);
  const [panel,setPanel]=useState(window.homerDesktopAccount?'account':'permissions'),[narrow,setNarrow]=useState(false);
  const [pairingTarget,setPairingTarget]=useState<string>();
+ const [powerAuthorizationRequired,setPowerAuthorizationRequired]=useState(false),powerAuthorizationDescription=useId();
+ const macPower=window.homerBrowserPreview?.platform==='darwin';
  const opener=useRef<HTMLElement|null>(null),feedbackClose=useRef(false);
  const currentView=useRef(view);currentView.current=view;
  const captureAvailable=!!window.homerDesktopCapture?.getShortcut&&!!window.homerDesktopCapture.setShortcut;
@@ -118,7 +120,10 @@ export function DesktopSettings({ref,onVisibilityChange,onCaptureRecordingChange
       <Tabs.Tab value="permissions" ref={panel==='permissions'?tab:undefined}><ShieldCheck size={18}/>本机权限</Tabs.Tab>
       {operationModeAvailable&&<Tabs.Tab value="operation-mode" ref={panel==='operation-mode'?tab:undefined}><ShieldCheck size={18}/>操作权限</Tabs.Tab>}
       {captureAvailable&&<Tabs.Tab value="capture" ref={panel==='capture'?tab:undefined}><Scan size={18} aria-hidden/>快捷批注</Tabs.Tab>}
-      {window.homerDesktopPower&&<Tabs.Tab value="power" ref={panel==='power'?tab:undefined}><Power size={18} aria-hidden/>电源与唤醒</Tabs.Tab>}
+      {window.homerDesktopPower&&<Tabs.Tab value="power" ref={panel==='power'?tab:undefined} aria-describedby={open&&powerAuthorizationRequired?powerAuthorizationDescription:undefined}>
+       <Power size={18} aria-hidden/>电源与唤醒
+       {open&&powerAuthorizationRequired&&<><TriangleAlert className="desktop-wake-warning-icon" size={15} aria-hidden/><span id={powerAuthorizationDescription} className="sr-only" aria-hidden>系统唤醒需要授权</span></>}
+      </Tabs.Tab>}
       {window.homerDesktopNotifications&&<Tabs.Tab value="notifications" ref={panel==='notifications'?tab:undefined}><Bell size={18} aria-hidden/>通知</Tabs.Tab>}
       {appearanceAvailable&&<Tabs.Tab value="appearance" ref={panel==='appearance'?tab:undefined}><Palette size={18} aria-hidden/>外观</Tabs.Tab>}
       <Tabs.Tab value="mobile" ref={panel==='mobile'?tab:undefined}><Smartphone size={18}/>移动设备</Tabs.Tab>
@@ -130,7 +135,7 @@ export function DesktopSettings({ref,onVisibilityChange,onCaptureRecordingChange
       <Tabs.Panel value="permissions">{open&&panel==='permissions'&&<DesktopPermissions/>}</Tabs.Panel>
       {operationModeAvailable&&<Tabs.Panel value="operation-mode">{open&&panel==='operation-mode'&&<OperationModeSettings bridge={window.homerDesktopSettings as OperationModeBridge}/>}</Tabs.Panel>}
       {captureAvailable&&<Tabs.Panel value="capture">{open&&panel==='capture'&&<DesktopCaptureSettings onRecordingChange={onCaptureRecordingChange}/>}</Tabs.Panel>}
-      {window.homerDesktopPower&&<Tabs.Panel value="power">{open&&panel==='power'&&<DesktopPowerSettings/>}</Tabs.Panel>}
+      {window.homerDesktopPower&&<Tabs.Panel value="power" keepMounted={macPower}>{open&&(macPower||panel==='power')&&<DesktopPowerSettings macOS={macPower} onAuthorizationRequired={setPowerAuthorizationRequired}/>}</Tabs.Panel>}
       {window.homerDesktopNotifications&&<Tabs.Panel value="notifications">{open&&panel==='notifications'&&<DesktopNotificationSettings/>}</Tabs.Panel>}
       {appearanceAvailable&&<Tabs.Panel value="appearance">{open&&panel==='appearance'&&<AppearanceSettings/>}</Tabs.Panel>}
       <Tabs.Panel value="mobile">{open&&panel==='mobile'&&<MobileDeviceSettings pairingTarget={pairingTarget}/>}</Tabs.Panel>

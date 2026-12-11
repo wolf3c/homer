@@ -7,10 +7,21 @@ export async function desktopPowerSettingsBrowser(){
  const result=await build({stdin:{contents:`
  import React from 'react';import {createRoot} from 'react-dom/client';
  import {DesktopSettings} from './ui/desktop-permissions.tsx';import './ui/homer-styles.css';
- const scenario=new URLSearchParams(location.search).get('scenario'),listeners=new Set();let reads=0,updates=0,authorizations=0;
+ const params=new URLSearchParams(location.search),scenario=params.get('scenario'),listeners=new Set();let reads=0,updates=0,authorizations=0;
+ if(params.has('mac'))window.homerBrowserPreview={platform:'darwin'};
  let current={supported:true,preferences:{keepAwake:false,pollMessages:true,wakeScheduled:true,pollIntervalMinutes:15},runtimeAvailable:scenario!=='unavailable',protection:scenario==='scheduled'?'system':'none',channels:scenario==='scheduled'?['Telegram']:[],wake:scenario==='unavailable'?{supported:false,authorization:'unavailable',status:'unavailable',nextAt:null}:scenario==='scheduled'?{supported:true,authorization:'authorized',status:'scheduled',nextAt:Date.now()+900000}:{supported:true,authorization:'required',status:'authorization-required',nextAt:null}};
  const counters=()=>document.getElementById('fixture-note').textContent='合成桥 · 读取 '+reads+' · 保存 '+updates+' · 授权 '+authorizations;
- window.homerDesktopPower={onChanged:fn=>{listeners.add(fn);return()=>listeners.delete(fn);},state:async()=>{reads++;counters();if(scenario==='read-failure'&&reads===1)throw Error('synthetic_read_failure');return structuredClone(current);},update:async patch=>{updates++;counters();if(scenario==='save-failure'&&updates===1)throw Error('synthetic_save_failure');current={...current,preferences:{...current.preferences,...patch}};listeners.forEach(fn=>fn());return structuredClone(current);},authorize:async()=>{authorizations++;counters();if(scenario==='auth-failure'&&authorizations===1)throw Error('synthetic_authorization_failure');current={...current,wake:{...current.wake,authorization:'denied'}};return structuredClone(current);}};
+ window.setFixtureWake=authorization=>{current={...current,wake:{supported:authorization!=='unavailable',authorization,status:'idle',nextAt:null}};};
+ window.homerDesktopPower={onChanged:fn=>{listeners.add(fn);return()=>listeners.delete(fn);},state:async()=>{reads++;counters();if(scenario==='read-failure'&&reads===1)throw Error('synthetic_read_failure');return structuredClone(current);},update:async patch=>{updates++;counters();if(scenario==='save-failure'&&updates===1)throw Error('synthetic_save_failure');current={...current,preferences:{...current.preferences,...patch}};listeners.forEach(fn=>fn());return structuredClone(current);},authorize:async()=>{
+  authorizations++;counters();
+  if(scenario==='auth-failure'&&authorizations===1)throw Error('synthetic_authorization_failure');
+  if(scenario==='auth-return'){
+   const before=structuredClone(current);
+   await new Promise(resolve=>{window.finishFixtureAuthorization=resolve;});
+   return before;
+  }
+  current={...current,wake:{...current.wake,authorization:params.has('mac')?'authorized':'denied'}};return structuredClone(current);
+ }};
  createRoot(document.getElementById('app')).render(<main><DesktopSettings/><p>实际桌面设置组件 · 合成电源桥 · 不修改系统设置</p></main>);
  `,resolveDir:resolve('.'),sourcefile:'desktop-power-settings-browser.tsx',loader:'tsx'},bundle:true,write:false,outfile:resolve('.codex/scratch/power-settings-ui/browser-app.js'),format:'iife',platform:'browser',jsx:'automatic',minify:true,loader:{'.png':'dataurl','.svg':'dataurl'},define:{'process.env.NODE_ENV':'"production"','import.meta.env.BASE_URL':'"/"'},logLevel:'silent'});
  const js=result.outputFiles.find(file=>file.path.endsWith('.js')).contents,css=result.outputFiles.find(file=>file.path.endsWith('.css')).contents;
