@@ -18,7 +18,7 @@ const scenes = [
   {
     asset: 'legion',
     title: 'Homer 统驭AI军团',
-    description: '用户向 Homer 发送四条消息。四位机器人助手并行工作，逐一打勾并把结果传回 Homer，最后显示 4 项完成。',
+    description: '你交代目标，Homer 带队梳理需求、分析竞品和线上问题、撰写公告与发布计划，按你的补充调整，再逐项交付。',
   },
   {
     asset: 'annotation',
@@ -81,30 +81,31 @@ export function FeatureTourDialog({open, onDismiss, onOpenChangeComplete, return
 function FeatureTourSlides({onDismiss}: {onDismiss: () => void}) {
   const [index, setIndex] = useState(0);
   const reducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)', undefined, {getInitialValueInEffect: false});
-  const [playing, setPlaying] = useState(!reducedMotion);
-  useEffect(() => { setPlaying(!reducedMotion); }, [reducedMotion]);
+  const [failedRecording, setFailedRecording] = useState<number>();
+  const playing = !reducedMotion && failedRecording !== index;
 
   const scene = scenes[index]!;
+  const workDemo = scene.asset === 'legion';
   const annotation = scene.asset === 'annotation';
+  const recording = workDemo ? {name: 'desktop-feature-tour-work-demo', width: 1200, height: 614}
+    : annotation ? {name: 'screenshot-annotation-real', width: 1600, height: 898}
+    : undefined;
   const assetBase = `${import.meta.env.BASE_URL}assets/`;
+  const poster = recording ? `${assetBase}${recording.name}-poster.webp` : undefined;
   const last = index === scenes.length - 1;
-  const playbackLabel = playing ? '暂停动图' : '播放动图';
 
   return <>
-    <figure className="desktop-feature-tour-slide" data-recording={annotation || undefined}>
+    <figure className="desktop-feature-tour-slide" data-work-demo={workDemo || undefined}
+        data-recording={annotation || undefined}>
       <figcaption><Dialog.Title className="desktop-feature-tour-title" aria-live="polite">{scene.title}</Dialog.Title></figcaption>
-      {annotation && playing
+      {recording && playing
         ? <video key={index} className="desktop-feature-tour-image"
-            width={1600} height={898} aria-label={scene.description} autoPlay muted loop playsInline
-            poster={assetBase + 'screenshot-annotation-real-poster.webp'}
-            src={assetBase + 'screenshot-annotation-real.mp4'} onError={() => setPlaying(false)} />
-        : <img key={index} className="desktop-feature-tour-image" data-motion={playing && !reducedMotion || undefined}
-            width={1200} height={614} alt={scene.description}
-            src={assetBase + (annotation ? 'screenshot-annotation-real-poster.webp'
-              : `desktop-feature-tour-v1-${scene.asset}.${playing ? 'gif' : 'png'}`)} />}
+            width={recording.width} height={recording.height} aria-label={scene.description} autoPlay muted loop playsInline
+            poster={poster} src={`${assetBase}${recording.name}.mp4`} onError={() => setFailedRecording(index)} />
+        : <img key={index} className="desktop-feature-tour-image" data-motion={playing || undefined}
+            width={recording?.width ?? 1200} height={recording?.height ?? 614} alt={scene.description}
+            src={poster ?? `${assetBase}desktop-feature-tour-v1-${scene.asset}.${playing ? 'gif' : 'png'}`} />}
     </figure>
-    <button type="button" className="desktop-feature-tour-playback" aria-label={playbackLabel} title={playbackLabel}
-      data-paused={!playing || undefined} onClick={() => setPlaying(value => !value)} />
     <div className="desktop-feature-tour-pages" role="group" aria-label="选择演示页">
       {scenes.map(({asset, title}, page) => <button key={asset} type="button" aria-label={title}
         aria-pressed={page === index} onClick={() => setIndex(page)} />)}

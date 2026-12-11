@@ -1,6 +1,11 @@
 Homer desktop feature tour, revision 1
 
-The first scene reuses the Homer website’s WorkDemo portrait and robot artwork.
+The first scene is an offline recording of the Homer website’s WorkDemo
+at website source commit 6ef54e337c03fd7c87ee1ad4d466640cb08fca1d.
+The 1200 × 614 MP4 and WebP poster reuse its portrait, logo, robot artwork,
+and animation timeline. The source scene was rendered at the tour aspect
+ratio with tighter spacing for the worker branches and stacked messages.
+https://super-tree.com/homer#homer-demo
 
 The third scene uses the following channel artwork from the Homer website.
 
