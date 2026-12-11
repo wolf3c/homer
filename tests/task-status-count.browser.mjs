@@ -51,6 +51,7 @@ try{
    }
    if(match){
     await beforeLiveRead?.(path);
+    if(path===failedPath)return route.fulfill({status:503});
     if(match[1]&&Number(match[1])!==recentRevision)return route.fulfill({status:409,json:{error:'task_overview_cursor_stale'}});
     const start=Number(match[2]??0),end=start+20;
     return route.fulfill({json:{tasks:recentTasks.slice(start,end),revision:recentRevision,readEpoch:'epoch-fixture',
@@ -182,8 +183,15 @@ try{
   if(width<700){await page.keyboard.press('Escape');await panel.waitFor({state:'hidden'});await page.waitForFunction(()=>document.activeElement?.id==='task-status-trigger');ok(await trigger.evaluate(el=>el===document.activeElement),'Escape restores focus '+width);}
  }
  await trigger.click();
- const currentFailure=()=>panel.getByRole('region',{name:'当前事项',exact:true}).getByText('事项记录暂时无法读取。',{exact:false});
- fail=true;await refresh();await currentFailure().waitFor();
+ const currentList=()=>panel.getByRole('region',{name:'当前事项',exact:true});
+ const currentFailure=()=>currentList().getByText('显示上次记录。',{exact:true});
+ await currentList().getByText('整理采购要求',{exact:true}).waitFor();
+ fail=true;
+ const firstFailure=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/tasks'&&r.status()===503);
+ await refresh();await firstFailure;
+ ok(!(await currentList().getByRole('status').textContent()),'short refresh failure stays silent');
+ await currentFailure().waitFor();
+ ok(await currentFailure().evaluate(el=>!!el.previousElementSibling?.classList.contains('status-list-tail')),'persistent refresh notice follows the existing rows');
  ok(await panel.getByRole('button',{name:'重试'}).count()===0,'current refresh failure has no manual recovery control');
  fail=false;await currentFailure().waitFor({state:'hidden'});
  const toggle=()=>panel.getByRole('button',{name:'已归档',exact:true}),archive=()=>panel.getByRole('region',{name:'已归档事项',exact:true});
@@ -204,7 +212,7 @@ try{
  await toggle().click();await toggle().click();releaseArchive();
  ok(await toggle().getAttribute('aria-expanded')==='false'&&await archive().count()===0,'late archive response cannot reopen history');
  historyMode='error';await refresh();
- await toggle().click();await archive().getByText('事项记录暂时无法读取。',{exact:false}).waitFor();
+ await toggle().click();await archive().getByText('显示上次记录。',{exact:true}).waitFor();
  ok(await panel.getByText('整理采购要求',{exact:true}).isVisible()&&await archive().getByText('去年报价',{exact:true}).isVisible(),'archive failure preserves known archive and current rows');
  ok(await panel.getByRole('button',{name:'重试'}).count()===0,'archive refresh failure has no manual recovery control');
  historyMode='empty';await toggle().focus();await toggle().waitFor({state:'hidden'});
@@ -231,10 +239,10 @@ try{
  historyMode='error';fail=true;
  await page.context().close();page=await createPage(true);
  trigger=page.locator('#task-status-trigger');panel=page.locator('#task-status-panel');
- await currentFailure().waitFor();
+ await currentList().getByText('暂时无法显示事项。',{exact:true}).waitFor();
  ok(await empty().count()===0&&await toggle().count()===0,'first current failure does not show confirmed empty or archive entry');
  fail=false;
- await panel.getByText('归档记录暂时无法读取。',{exact:true}).waitFor();
+ await panel.getByText('暂时无法显示已归档事项。',{exact:true}).waitFor();
  ok(await empty().count()===0,'unknown archive stays distinct from confirmed empty');
  historyMode='normal';await toggle().click();await archive().getByText('去年报价',{exact:true}).waitFor();
  await page.screenshot({path:join(destination,'empty-current-with-archive.png')});
@@ -264,7 +272,7 @@ try{
  await loading.waitFor();
  ok(true,'background state refresh removes and restores the badge');
  await page.evaluate(()=>window.statusFixture.update(false));await panel.getByRole('region',{name:'当前事项'}).getByText(/显示上次记录/).waitFor();ok(await row.isVisible()&&await loading.count()===0,'offline snapshot retains the row and hides the running icon');
- const offlineReads=paths.length;await toggle().click();await archive().getByRole('status').waitFor();
+ const offlineReads=paths.length;await toggle().click();await archive().getByText('显示上次记录。',{exact:true}).waitFor();
  ok((await archive().getByRole('status').innerText()).includes('显示上次记录')&&paths.length===offlineReads,'opening history offline waits for connection without reading');
  const reconnected=page.waitForResponse(response=>new URL(response.url()).pathname===archivePath);
  await page.evaluate(()=>window.statusFixture.update(true));await reconnected;await archive().getByText('去年报价',{exact:true}).waitFor();
@@ -298,13 +306,18 @@ try{
  failedPath='/api/tasks/list/visible/before/181';
  await scrollList.focus();
  await page.keyboard.press('End');
- const tailFailure=current.getByText(/无法读取更多事项/);
+ const tailFailure=current.getByText('更多事项暂未加载。',{exact:true});
  await tailFailure.waitFor();
  ok(await rows.count()===20&&await current.getByRole('button',{name:'重试'}).count()===0,'failed append preserves rows without a manual recovery control');
  const retryPath=requestPaths().at(-1);
+ await scrollList.evaluate(el=>el.scrollTop=0);
+ const offTailReads=requestPaths().length;
+ await new Promise(resolve=>setTimeout(resolve,2100));
+ ok(requestPaths().length===offTailReads,'append retries pause away from the tail');
  failedPath=undefined;
  const retried=page.waitForRequest(r=>new URL(r.url()).pathname===retryPath);
- await retried;await rows.nth(39).waitFor();
+ await bottom();await retried;await rows.nth(39).waitFor();
+ ok(await tailFailure.count()===0,'append success clears the persistent notice');
  ok(retryPath==='/api/tasks/list/visible/before/181','automatic append recovery reads the same cursor');
  await rows.nth(10).scrollIntoViewIfNeeded();
  await scrollList.evaluate(el=>el.scrollTop=el.querySelector('[data-todo-id="live-10"]').offsetTop);
@@ -313,11 +326,11 @@ try{
  liveTasks.unshift(task('newer',{creationOrder:201,workers:[]}));
  liveTasks[3].historyState='archived';liveTasks[3].revision++;
  liveTasks.splice(liveTasks.findIndex(task=>task.creationOrder===161),1);
- const beforeRebase=paths.length;
+ const beforeRebase=requestPaths().length;
  await notify();
  await current.locator('[data-todo-id="newer"]').waitFor();
  ok(await current.locator('[data-todo-id="live-2"],[data-todo-id="live-39"]').count()===0&&Math.abs(await offset('live-10')-beforeOffset)<=1,'rebase handles new, moved and deleted rows while preserving anchor');
- ok(paths[beforeRebase]==='/api/tasks','rebase starts from the first page');
+ ok(requestPaths()[beforeRebase]==='/api/tasks','current rebase starts from the first page');
 
  let releaseRefresh,enteredRefresh;
  const blocked=new Promise(resolve=>{releaseRefresh=resolve;});
@@ -380,7 +393,8 @@ try{
  await revision(1,false);
  await panel.getByRole('region',{name:'当前事项'}).getByText(/显示上次记录/).waitFor();
  liveTasks[0].title='重连后核对的事项';
- await revision(1);
+ const reconnectRead=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/tasks'&&r.ok());
+ await revision(1);await reconnectRead;
  await current.getByText('重连后核对的事项',{exact:true}).waitFor();
  // Enable the new contract on the same component after exercising the old host paths.
  liveTasks=Array.from({length:220},(_,i)=>task('recent-'+i,{creationOrder:220-i,workers:[]}));
@@ -431,6 +445,38 @@ try{
  await panel.getByText('暂时无法定位所引用的事项。').waitFor();
  ok(await back.count()===0,'a known newer revision blocks a delayed location response in the same epoch');
  beforeLiveRead=undefined;
+ // Verify notice lifetime through an automatic refresh after a stale append cursor.
+ await page.context().close();
+ recentRevision=1;
+ page=await createPage(false);
+ panel=page.locator('#task-status-panel');
+ const refreshPanel=panel.getByRole('region',{name:'当前事项',exact:true});
+ const refreshList=panel.getByRole('region',{name:'事项列表'});
+ await page.evaluate(()=>window.statusFixture.update(true,1,true));
+ await refreshPanel.locator('[data-todo-id]').nth(19).waitFor();
+ const appendPath=recentHead+'/before/1-20';
+ failedPath=appendPath;
+ await refreshList.evaluate(el=>el.scrollTop=el.scrollHeight);
+ const persistentAppend=refreshPanel.getByText('更多事项暂未加载。',{exact:true});
+ await persistentAppend.waitFor();
+ let enterHead,releaseHead;
+ const headEntered=new Promise(resolve=>{enterHead=resolve;});
+ const holdHead=new Promise(resolve=>{releaseHead=resolve;});
+ beforeLiveRead=path=>{
+  if(path===recentHead){enterHead();return holdHead;}
+ };
+ recentRevision=2;
+ failedPath=undefined;
+ const cursorExpired=page.waitForResponse(r=>new URL(r.url()).pathname===appendPath&&r.status()===409);
+ try{
+  await cursorExpired;
+  await headEntered;
+  ok(await persistentAppend.isVisible()&&await refreshPanel.locator('[data-todo-id]').count()===20,
+   'stale append cursor keeps the notice and rows until the replacement read succeeds');
+ }finally{releaseHead();}
+ await persistentAppend.waitFor({state:'hidden'});
+ beforeLiveRead=undefined;
+ ok(await refreshPanel.locator('[data-todo-id]').count()>=20,'successful replacement clears the pagination notice');
  ok(errors.length===0,'no page errors or business writes');
 }catch(error){errors.push(String(error.stack??error));process.exitCode=1;}
 finally{

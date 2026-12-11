@@ -15,6 +15,7 @@ export function useTaskStatusData(
  const [failure,setFailure]=useState<ReadMode|null>(null);
  const [reading,setReading]=useState<ReadMode|null>(null);
  const [stale,setStale]=useState(true);
+ const [notice,setNotice]=useState<ReadMode|null>(null);
  const [lastSuccess,setLastSuccess]=useState<{key:unknown}>();
  const life=useRef({
   data:null as TaskOverview|null, active:false, dirty:false, preferAppend:false,
@@ -100,6 +101,7 @@ export function useTaskStatusData(
     setData(next);
     current.failure=null;
     setFailure(null);
+    setNotice(null);
     if(mode==='refresh'){
      current.preferAppend=true;
      setStale(false);
@@ -166,7 +168,14 @@ export function useTaskStatusData(
   wake();
  },[refreshKey,wake]);
 
+ const issue=connected?failure:'refresh';
+ useLayoutEffect(()=>{
+  if(!issue)return;
+  const timer=setTimeout(()=>setNotice(issue),readDelay*2);
+  return()=>clearTimeout(timer);
+ },[issue]);
+
  const confirmedEmpty=connected&&!stale&&!failure&&lastSuccess!==undefined&&Object.is(lastSuccess.key,refreshKey)&&
   data?.tasks.length===0&&data.nextCursor===undefined&&data.nextRecentCursor===undefined;
- return {data,reading,failure,stale:stale||!connected,confirmedEmpty,wake};
+ return {data,reading,failure,notice,stale:stale||!connected,confirmedEmpty,wake};
 }

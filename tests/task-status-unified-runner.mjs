@@ -39,8 +39,9 @@ try{
    const address=new URL(route.request().url()),method=route.request().method();
    if(address.origin!==origin){evidence.blocked.push(address.origin);return route.abort();}
    // These POST endpoints are bounded read-only queries in web-server.ts.
-   const historyRead=method==='POST'&&['page','interactions','queue','process','resolve','receipts'].some(name=>address.pathname==='/api/history/'+name);
-   if(method!=='GET'&&!historyRead){evidence.writes.push({path:address.pathname,method});return route.abort();}
+   const read=method==='POST'&&(address.pathname==='/api/favorites/status'||
+    ['page','interactions','queue','process','resolve','receipts'].some(name=>address.pathname==='/api/history/'+name));
+   if(method!=='GET'&&!read){evidence.writes.push({path:address.pathname,method});return route.abort();}
    return route.continue();
   });
   await page.goto(info.url);console.log('START '+name);

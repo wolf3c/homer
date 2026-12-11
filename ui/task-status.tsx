@@ -64,11 +64,8 @@ function TaskSection({archived,activeTaskId,connected,read,tasks,tail,running,on
  running?:ReadonlySet<string>;onReference?:ListProps['onReference'];onOpen?:ListProps['onOpen'];
  onArchive?:(task:OverviewTask)=>void;archiving?:ReadonlySet<string>;showEmpty?:boolean;
 }){
- const {data,reading,failure,stale,confirmedEmpty}=read;
- const hasRows=!!data?.tasks.length;
+ const {notice,stale}=read;
  return <section tabIndex={-1} aria-label={archived?'已归档事项':'当前事项'}>
-  {(failure==='refresh'||stale&&hasRows)&&<p role="status">{failure==='refresh'?'事项记录暂时无法读取。':'连接尚未确认。'}{hasRows?' 显示上次记录。':''}</p>}
-  {!hasRows&&!confirmedEmpty&&!failure&&<p role="status">{connected?'正在读取事项记录…':'等待连接后读取事项记录。'}</p>}
   {showEmpty&&<div className="status-empty">
    <img src={emptyNotebook} alt="" width={219} height={118}/>
    <h2>暂无事项</h2>
@@ -87,8 +84,9 @@ function TaskSection({archived,activeTaskId,connected,read,tasks,tail,running,on
    </section>;
   })}</div>
   <div ref={tail} className="status-list-tail" aria-hidden="true"/>
-  {reading==='append'&&<p role="status">正在读取更多事项…</p>}
-  {failure==='append'&&reading!=='append'&&<p role="status">暂时无法读取更多事项。</p>}
+  <p className="status-list-notice" role="status">{notice==='refresh'
+   ?tasks.length?'显示上次记录。':archived?'暂时无法显示已归档事项。':'暂时无法显示事项。'
+   :notice==='append'?'更多事项暂未加载。':''}</p>
  </section>;
 }
 
@@ -291,14 +289,15 @@ function TaskList({activeTaskId,connected,refreshKey,running,onReference,onOpen,
   onFocusCapture={wakeCurrent} onBlurCapture={wakeCurrent} onScroll={wakeCurrent}>
   {locationError&&<p role="status">暂时无法定位所引用的事项。</p>}
   {target?<><button type="button" className={ghostButton+' min-h-11 px-2 text-xs'} onClick={()=>{setTarget(null);list.current?.focus({preventScroll:true});}}>返回事项列表</button>
-   <TaskSection activeTaskId={activeTaskId} archived={target.view==='archived'} connected={connected} read={{...current,data:target.data,reading:null,failure:null,stale:!connected,confirmedEmpty:false}}
+   <TaskSection activeTaskId={activeTaskId} archived={target.view==='archived'} connected={connected} read={{...current,notice:!connected&&current.notice==='refresh'?'refresh':null,stale:!connected}}
     tasks={target.data.tasks} tail={currentTail}
     running={running} onReference={onReference} onOpen={onOpen} onArchive={onArchive} archiving={archiving}/>
   </>:<>
   <TaskSection activeTaskId={activeTaskId} archived={false} connected={connected} read={current} tail={currentTail} running={running} onReference={onReference} onOpen={onOpen}
    showEmpty={current.confirmedEmpty&&(archiveAvailable||history.confirmedEmpty)} onArchive={onArchive} archiving={archiving} tasks={currentTasks.filter(task=>task.revision>=(archivedRevisions.get(task.id)??-1))}/>
-  {!archiveAvailable&&!history.confirmedEmpty&&connected&&(current.confirmedEmpty||currentTasks.length>0)&&
-   <p className="status-archive-notice" role="status">{history.failure?'归档记录暂时无法读取。':'正在读取归档记录…'}</p>}
+  {!archiveAvailable&&<p className="status-list-notice" role="status">
+   {history.notice==='refresh'&&(current.notice!=='refresh'||currentTasks.length>0)?'暂时无法显示已归档事项。':''}
+  </p>}
   {archiveAvailable&&<div ref={archiveGroup}>
    <Collapsible.Root open={archived} onOpenChange={value=>{if(value)beforeArchive.current=readAnchor();setArchived(value);}}>
     <Collapsible.Trigger ref={archiveToggle} className={ghostButton+' status-archive-toggle min-h-11 w-full gap-1 px-1.5 text-xs'}>

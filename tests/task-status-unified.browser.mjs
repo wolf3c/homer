@@ -16,7 +16,7 @@ export async function taskStatusRefreshRemoval(page,{destination,publish}={}){
  await dialog.getByText('采购选型方案',{exact:true}).waitFor();
  const normal={footer:await dialog.locator('.status-footer').count(),refresh:await dialog.getByRole('button',{name:'刷新',exact:true}).count(),retry:await dialog.getByRole('button',{name:'重试',exact:true}).count()};
  await page.route('**/api/tasks',route=>route.fulfill({status:503,body:'synthetic_overview_failure'}));
- const failure=dialog.getByText('事项记录暂时无法读取。',{exact:false});
+ const failure=dialog.getByRole('region',{name:'当前事项'}).getByText('显示上次记录。',{exact:true});
  const retry=dialog.getByRole('button',{name:'重试',exact:true});
  await restoreStatusVisibility(page);await failure.waitFor();
  const failed={retry:await retry.count(),items:await dialog.locator('[data-item-row]').count()};
@@ -53,7 +53,6 @@ export async function taskStatusRefreshRemoval(page,{destination,publish}={}){
   ok(notifiedReads<=2,'50 次连续状态通知沿原读取节流合并');metrics.push({stateNotifications:50,overviewReads:notifiedReads});page.off('request',count);
  }
  await page.evaluate(()=>{Object.defineProperty(document,'hidden',{configurable:true,value:true});document.dispatchEvent(new Event('visibilitychange'));});
- await page.waitForFunction(()=>document.querySelector('#task-status-panel').textContent.includes('显示上次记录'));
  ok(await retry.count()===0&&await failure.count()===0,'页面隐藏后的上次记录不冒称读取失败或显示重试');
  const restored=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/tasks');
  await page.evaluate(()=>{delete document.hidden;document.dispatchEvent(new Event('visibilitychange'));});await restored;
@@ -69,9 +68,10 @@ export async function taskStatusRefreshRemoval(page,{destination,publish}={}){
  await page.keyboard.press('Escape');await dialog.waitFor({state:'hidden'});
  ok(await trigger.evaluate(el=>el===document.activeElement),'关闭后焦点回工作状态入口');
  let firstReadFails=true;await page.route('**/api/tasks',route=>firstReadFails?route.fulfill({status:503,body:'synthetic_first_read_failure'}):route.continue());
- await page.reload();await trigger.click();await failure.waitFor();
+ const firstFailure=dialog.getByText('暂时无法显示事项。',{exact:true});
+ await page.reload();await trigger.click();await firstFailure.waitFor();
  ok(await retry.count()===0&&await dialog.getByRole('heading',{name:'暂无事项'}).count()===0,'首次读取失败等待自动重试，不预报空态');
- firstReadFails=false;await dialog.getByText('采购选型方案',{exact:true}).waitFor();await failure.waitFor({state:'hidden'});await page.unroute('**/api/tasks');
+ firstReadFails=false;await dialog.getByText('采购选型方案',{exact:true}).waitFor();await firstFailure.waitFor({state:'hidden'});await page.unroute('**/api/tasks');
  ok(true,'首次总览失败可原位重试恢复');await page.keyboard.press('Escape');
  ok(errors.length===0,'移除底栏及错误恢复无页面异常');
  return {checksPassed:checks.length,checks,metrics,errors};

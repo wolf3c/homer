@@ -55,7 +55,7 @@
 .homer-task-status :is(.status-task-reference,.status-task-archive):active{background:var(--strong-line)}
 .homer-task-status :is(.status-task-reference,.status-task-archive):focus-visible{outline:2px solid var(--focus);outline-offset:-2px}
 .homer-task-status [data-todo-id]:focus-visible>.status-task-entry .status-task-row{outline:2px solid var(--focus);outline-offset:-2px}
-.homer-task-status .status-archive-notice:not(:empty){padding:6px;font-size:.75rem;color:var(--muted)}
+.homer-task-status :is(.status-archive-notice,.status-list-notice):not(:empty){padding:6px;font-size:.75rem;color:var(--muted)}
 .homer-task-status .status-list:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
 .homer-task-status .status-list .status-archive-toggle{justify-content:flex-start}
 /* Host accessibility boundary; pinned TaskCard markup and utilities stay intact. */

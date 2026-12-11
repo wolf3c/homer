@@ -267,7 +267,7 @@ export async function pinnedData(page,{destination}={}){
  await panel.waitFor();const original=await page.evaluate(async()=>await(await fetch('/api/tasks')).json());
  await panel.getByText('采购选型方案',{exact:true}).waitFor();
  await page.route('**/api/tasks',route=>route.fulfill({status:503,body:'synthetic_overview_failure'}));
- await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));const failure=panel.getByText('事项记录暂时无法读取。',{exact:false});await failure.waitFor();
+ await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));const failure=panel.getByRole('region',{name:'当前事项'}).getByText('显示上次记录。',{exact:true});await failure.waitFor();
  ok(await panel.locator('[data-item-row]').count()===original.tasks.length&&await panel.locator('.status-footer').count()===0,'宽屏总览错误保留已知事项且无常驻刷新栏');
  ok(await panel.getByRole('button',{name:'重试',exact:true}).count()===0,'读取失败没有手动重试入口');
  await page.unroute('**/api/tasks');await failure.waitFor({state:'hidden'});
@@ -320,9 +320,7 @@ export async function pinnedConnection(page){
  const purchase=panel.getByText('采购选型方案',{exact:true});
  await purchase.waitFor();
  await page.evaluate(()=>window.__breakStatusStream());
- await panel.getByText(/显示上次记录/).waitFor();
  ok(await purchase.isVisible()&&await panel.getByRole('button',{name:'重试',exact:true}).count()===0,'断线保留上次事项且不显示错误重试');
- await panel.getByText(/显示上次记录/).waitFor({state:'hidden',timeout:20000});
  const previous=await purchase.elementHandle();
  await page.evaluate(()=>window.__nextStatusEpoch());
  await page.waitForFunction(row=>!row.isConnected,previous);

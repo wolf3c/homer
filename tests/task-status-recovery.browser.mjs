@@ -22,14 +22,16 @@ export default async function taskStatusRecovery(page){
  const dialog=page.getByRole('dialog',{name:'工作状态卡片'});
  const purchase=dialog.getByText('采购选型方案',{exact:true});
  await purchase.waitFor();
+ const overviewRoute=/\/api\/tasks(?:\/list\/visible\/recent)?$/;
+ const reconnected=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/history/events'&&r.ok());
+ const refreshed=page.waitForResponse(r=>overviewRoute.test(new URL(r.url()).pathname)&&r.ok());
  await page.evaluate(()=>window.__breakStatusStream());
- await dialog.getByRole('region',{name:'当前事项'}).getByText(/显示上次记录/).waitFor();
  ok(await purchase.isVisible()&&await dialog.getByRole('button',{name:'重试',exact:true}).count()===0,'断线保留上次事项且不显示错误重试');
- await dialog.getByRole('region',{name:'当前事项'}).getByText(/显示上次记录/).waitFor({state:'hidden',timeout:20000});
- ok(await purchase.isVisible(),'重连后恢复事项读取');
+ await reconnected;await refreshed;
+ ok(await purchase.isVisible(),'重连后发出并成功完成新的事项列表请求');
  const held=[];
  await page.clock.install();
  let overviewStarted;const overviewRequest=new Promise(resolve=>{overviewStarted=resolve;});
- await page.route('**/api/tasks',route=>{held.push(route);overviewStarted();});await restoreStatusVisibility(page);await page.clock.runFor(1);await overviewRequest;await page.clock.fastForward(15050);await dialog.getByText(/事项记录暂时无法读取/).waitFor();ok(await dialog.locator('[data-todo-id]').count()===3,'总览读取超时保留已有事项');ok(await dialog.getByRole('button',{name:'重试',exact:true}).count()===0,'总览超时后自动恢复');
- for(const r of held)await r.abort().catch(()=>{});await page.unroute('**/api/tasks');await page.clock.resume();await page.waitForFunction(()=>!document.querySelector('#task-status-panel').textContent.includes('显示上次记录'));ok(errors.length===0,'恢复路径无页面异常');await page.keyboard.press('Escape');return {checksPassed:checks.length,checks,errors};
+ await page.route(overviewRoute,route=>{held.push(route);overviewStarted();});await restoreStatusVisibility(page);await page.clock.runFor(1);await overviewRequest;await page.clock.fastForward(15050);await page.clock.runFor(4050);await dialog.getByRole('region',{name:'当前事项'}).getByText('显示上次记录。',{exact:true}).waitFor();ok(await dialog.locator('[data-todo-id]').count()===3,'总览读取超时保留已有事项');ok(await dialog.getByRole('button',{name:'重试',exact:true}).count()===0,'总览超时后自动恢复');
+ for(const r of held)await r.abort().catch(()=>{});await page.unroute(overviewRoute);await page.clock.resume();await page.waitForFunction(()=>!document.querySelector('#task-status-panel').textContent.includes('显示上次记录'));ok(errors.length===0,'恢复路径无页面异常');await page.keyboard.press('Escape');return {checksPassed:checks.length,checks,errors};
 }
