@@ -45,7 +45,7 @@ try{
      };`});
    await page.navigate();
    await page.until(()=>!!document.querySelector('#task-interaction-form input'));
-   assert.match(await page.evaluate(()=>document.querySelector('#task-interaction-form').textContent),/来源 · 主对话/);
+   assert.equal(await page.evaluate(()=>!!document.querySelector('#task-interaction-form').closest('.interaction-elicitation').querySelector('.message-task-title')),false);
    assert.deepEqual(await page.evaluate(()=>Array.from(document.querySelectorAll('.mcp-elicitation a')).length),0);
    assert.deepEqual(await page.evaluate(()=>({count:document.querySelector('.mcp-form-field input').value,
     flag:document.querySelector('.mcp-form-field select').value,
@@ -104,7 +104,7 @@ try{
    assert.equal(await page.evaluate(()=>window.linkChecks.openings.length),3);
    await page.command('Page.reload');
    await page.until(()=>document.querySelector('#task-interaction-link')?.textContent.includes('取消请求只会结束 MCP 等待'));
-   assert.match(await page.evaluate(()=>document.querySelector('#task-interaction-link').textContent),/来源 · 发布准备事项/);
+   assert.equal(await page.evaluate(()=>document.querySelector('#task-interaction-link').closest('.interaction-elicitation').querySelector('.message-task-title').textContent),'发布准备事项');
    assert.equal(await page.evaluate(()=>[...document.querySelectorAll('#task-interaction-link button')].find(b=>b.textContent==='打开系统浏览器').disabled),true);
    await page.evaluate(()=>document.querySelector('#task-interaction-link').scrollIntoView({block:'center'}));
    await page.screenshot('recovery-'+width+'.png');

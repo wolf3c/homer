@@ -51,7 +51,7 @@ if(process.argv.includes('--serve')){
  for(const width of [1440,390,320])for(const name of ['allow','deny','question','free','business','business-free']){
   const f=await scene(name,width),p=await browser.page(f.url,width);
   try{
-   await p.navigate();await p.until(()=>!!document.querySelector('[contenteditable=true]')&&!!document.querySelector('.interaction-list button'));
+   await p.navigate();await p.until(()=>!!document.querySelector('[contenteditable=true]')&&!!document.querySelector('.interaction-list :is(button,textarea)'));
    const click=label=>p.evaluate(`(()=>{const b=[...document.querySelectorAll('button')].find(b=>b.textContent.trim()===${JSON.stringify(label)}||b.getAttribute('aria-label')===${JSON.stringify(label)});if(!b)throw Error('missing control');b.click();})()`);
    if(name==='allow'||name==='deny'){
     await click(name==='allow'?'允许本次操作':'拒绝本次操作');
@@ -84,8 +84,8 @@ if(process.argv.includes('--serve')){
     assert.deepEqual(Object.keys(f.payloads[0]).sort(),['optionId','requestId']);
     f.settleUnknown();
    }else{
-    await click('回答此问题');await p.evaluate(()=>document.querySelector('[contenteditable=true]').focus());await p.command('Input.insertText',{text:'重点说明已确认的原因。\n验证结果和剩余限制。'});
-    await p.evaluate(()=>document.querySelector('button[aria-label="提交答复"]').click());
+    await p.evaluate(()=>document.querySelector('.interaction-answer-field textarea').focus());await p.command('Input.insertText',{text:'重点说明已确认的原因。\n验证结果和剩余限制。'});
+    await click('完成');
    }
    await p.until(()=>!!document.querySelector('.interaction-message > [role="group"]'));
    const before=await p.evaluate(()=>{

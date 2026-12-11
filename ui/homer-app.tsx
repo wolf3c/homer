@@ -123,6 +123,8 @@ const storage = {
   read<T,>(key: string): T | undefined { try { return JSON.parse(sessionStorage.getItem(key) ?? "null") ?? undefined; } catch { return; } },
   write(key: string, value: unknown) { try { if (value === undefined) sessionStorage.removeItem(key); else sessionStorage.setItem(key, JSON.stringify(value)); return true; } catch {return false;} },
 };
+type InteractionReply=ConversationInput&{optionId?:string};
+type InlineAnswerDraft=SavedAnswerDraft&{pending?:InteractionReply;answers?:Record<string,string>};
 function interactionDraft(key:string){
   const draft=storage.read<string|{text?:string;answers?:Record<string,string>}>(key+':draft');
   const text=typeof draft==='string'?draft:typeof draft?.text==='string'?draft.text:'';
@@ -992,7 +994,6 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
       }
       if(!scopeCurrent())return;
       setRestoring(false);
-      if(draft?.answerItem)onAnswerTarget(draft.answerItem);
       if(restoredDraft?.unconfirmedUploads&&!pendingUploadIds(restoredDraft).length&&!taskUploads?.active.has(key))setMissingUploads(true);
     };
     void initialize();
@@ -2227,25 +2228,62 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
   </ComposerPrimitive.TriggerPopoverRoot>
   </div>;
 }
-function InteractionCard({ item, threadId, readEpoch, messages, acceptedRequestIds, onError,onNotLive,verified,onAnswer,onReveal,onShowPreview,structuredAnswers=true }: { verified:boolean; item: WebInteraction; threadId: string;readEpoch?:string; messages: WebState["messages"]; acceptedRequestIds:string[]; onError: (message: string) => void;onNotLive:(item:WebInteraction)=>void;onAnswer?:(item:WebInteraction)=>void;onReveal?:(card:Element)=>void;onShowPreview?:(pageId:string)=>void;structuredAnswers?:boolean }) {
+function interactionTaskTitle({workTitle,taskId}:WebInteraction,openTask?:(id:string,trigger:HTMLElement)=>void){
+  if(!workTitle||!taskId&&workTitle==='主对话')return null;
+  return <div className="message-task-title">
+    {taskId&&openTask?<button type="button" className="message-task-open" data-message-task={taskId}
+      onClick={event=>openTask(taskId,event.currentTarget)}><ListTodoIcon size={15} aria-hidden/><span>{workTitle}</span></button>
+      :<span className="message-task-open">{workTitle}</span>}
+  </div>;
+}
+function InteractionCard({ item, threadId, readEpoch, messages, acceptedRequestIds, onError,onNotLive,verified,desktopDraft,onOpenTask,onReveal,onShowPreview,structuredAnswers=true }: { verified:boolean; item: WebInteraction; threadId: string;readEpoch?:string; messages: WebState["messages"]; acceptedRequestIds:string[]; onError: (message: string) => void;onNotLive:(item:WebInteraction)=>void;desktopDraft?:DesktopComposerDrafts;onOpenTask?:(id:string,trigger:HTMLElement)=>void;onReveal?:(card:Element)=>void;onShowPreview?:(pageId:string)=>void;structuredAnswers?:boolean }) {
   const key = "homer-interaction:" + threadId + ":" + item.id;
+  const answerKey='answer:'+item.id;
+  const free=item.kind==='question'&&(!item.questions?.length||item.questions.length===1&&item.questions[0]!.allowOther);
+  const readInline=()=>desktopDraft?.read<InlineAnswerDraft>(answerKey)??storage.read<InlineAnswerDraft>(key+':draft');
+  const legacyPending=()=>desktopDraft?.read<UnconfirmedInput[]>('pending')?.find(entry=>entry.input.interactionId===item.id)?.input;
+  const readPending=():InteractionReply|undefined=>readInline()?.pending??storage.read<InteractionReply>(key+':pending')??(free?legacyPending():undefined);
+  const [legacyInline]=useState(()=>{
+    const legacy=interactionDraft(key),questionId=item.questions?.length===1?item.questions[0]?.id:undefined;
+    return {text:legacy.text||(questionId?legacy.answers[questionId]??'':''),
+      consume:legacy.text||questionId&&Object.keys(legacy.answers).every(id=>id===questionId)?legacy.consume:undefined};
+  });
+  const [inline,setInline]=useState(()=>{
+    const draft=readInline();
+    return {text:typeof draft?.text==='string'?draft.text:legacyInline.text,revision:draft?.revision??crypto.randomUUID()};
+  });
+  const composing=useRef(false);
+  const writeInline=async(value:InlineAnswerDraft|undefined)=>{
+    if(!desktopDraft)return storage.write(key+':draft',value);
+    const saved=await desktopDraft.write(answerKey,value);
+    if(saved&&value&&value.text===legacyInline.text)legacyInline.consume?.();
+    return saved;
+  };
+  function updateInline(text:string){
+    const draft={text,revision:crypto.randomUUID()};
+    setInline(draft);
+    void writeInline(draft).then(saved=>{if(!saved&&responseOwner.current.live)onError('草稿保存失败，当前答复仅保留在此页面。');});
+  }
   const [answers,setAnswers]=useState(()=>interactionDraft(key).answers);
   const [sending,setSending]=useState(false),[received,setReceived]=useState(false);
-  const responseOwner=useRef({live:false,submitting:false,verified,acceptedRequestIds});
-  useLayoutEffect(()=>{const owner={live:true,submitting:false,verified,acceptedRequestIds};responseOwner.current=owner;return()=>{owner.live=false;};},[key,readEpoch]);
+  const submission=useRef<InteractionReply|undefined>(undefined);
+  const responseOwner=useRef({key,live:false,submitting:false,verified,acceptedRequestIds});
+  useLayoutEffect(()=>{const owner={key,live:true,submitting:false,verified,acceptedRequestIds};responseOwner.current=owner;return()=>{owner.live=false;};},[key,readEpoch]);
   useLayoutEffect(()=>{responseOwner.current.verified=verified;responseOwner.current.acceptedRequestIds=acceptedRequestIds;},[verified,acceptedRequestIds]);
-  const pending=storage.read<ConversationInput&{optionId?:string}>(key+':pending');
+  const pending=readPending();
   const accepted=received||!!pending&&acceptedRequestIds.includes(pending.requestId),busy=sending||accepted;
-  const free=!item.questions?.length||item.questions.length===1&&item.questions[0]!.allowOther;
-  useEffect(()=>{
-    if(item.kind!=='question'||!free||!accepted||!pending)return;
-    if(storage.read<ConversationInput>(key+':pending')?.requestId===pending.requestId){
-      setReceived(true);
+  function clearInlineReceipt(requestId:string){
+    const draft=readInline();
+    if(draft?.pending?.requestId===requestId&&draft.revision===inline.revision)
+      void writeInline(undefined);
+    if(storage.read<InteractionReply>(key+':pending')?.requestId===requestId)
       storage.write(key+':pending',undefined);
-    }
-  },[key,item.kind,free,accepted,pending?.requestId]);
+  }
   useEffect(()=>{
-    if(accepted){if(item.kind==='authorization'||item.options||item.questions&&!(item.questions.length===1&&item.questions[0]!.allowOther))storage.write(key+':draft',undefined);try{const old=interactionDraft(key).legacy;if(Object.keys(old).every(id=>item.questions?.some(q=>q.id===id)))localStorage.removeItem(key+':questions');}catch{};return;}
+    if(free&&accepted&&pending){setReceived(true);clearInlineReceipt(pending.requestId);}
+  },[key,free,accepted,pending?.requestId]);
+  useEffect(()=>{
+    if(accepted){if(!free)storage.write(key+':draft',undefined);try{const old=interactionDraft(key).legacy;if(Object.keys(old).every(id=>item.questions?.some(q=>q.id===id)))localStorage.removeItem(key+':questions');}catch{};return;}
     if(item.questions&&item.questions.length>1&&item.questions.some(q=>q.allowOther))storage.write(key+':draft',{answers});
   },[key,answers,accepted]);
   useEffect(()=>{
@@ -2258,23 +2296,42 @@ function InteractionCard({ item, threadId, readEpoch, messages, acceptedRequestI
   async function respond(event?:FormEvent,decision="",questionAnswers?:ConversationInput['questionAnswers'],optionId?:string):Promise<void>{
     event?.preventDefault();const owner=responseOwner.current;
     if(!decision.trim()||accepted||!owner.verified||!owner.live||owner.submitting)throw Error('当前问题暂不可提交，请核对连接和原请求。');
-    const previous=storage.read<ConversationInput&{optionId?:string}>(key+':pending');
+    const previous=readPending();
     if(item.kind==='question'&&previous)throw Error('上次答复的送达情况尚未确认。');
     const input={
       ...prepareInteractionResponse(decision,item.id,previous?.optionId===optionId?previous:undefined,()=>crypto.randomUUID(),questionAnswers),
       ...(optionId?{optionId}:{}),
     };
-    if(!storage.write(key+':pending',input))throw Error('提交内容保存失败，当前选择仅保留在此页面。');
+    submission.current=input;
+    const sameSubmission=()=>responseOwner.current.live&&responseOwner.current.key===key&&submission.current===input;
     owner.submitting=true;setSending(true);onError('');
-    try{await post('/api/interactions/'+item.id,input.optionId?{requestId:input.requestId,optionId:input.optionId}:{requestId:input.requestId,text:input.text,...(input.questionAnswers?{questionAnswers:input.questionAnswers}:{})});if(owner.live){setReceived(true);setSending(false);}}
-    catch(error){
-      if(owner.acceptedRequestIds.includes(input.requestId)){if(owner.live){setReceived(true);setSending(false);}return;}
+    try{
+      const replyDraft={...inline,...(optionId?{answers:{[item.id]:optionId}}:{}),pending:input};
+      const saved=free?await writeInline(replyDraft):storage.write(key+':pending',input);
+      if(!saved||!owner.live||!owner.verified){
+        const draft=readInline();
+        if(draft?.pending?.requestId===input.requestId)await writeInline(inline);
+        else if(storage.read<InteractionReply>(key+':pending')?.requestId===input.requestId)storage.write(key+':pending',undefined);
+        throw Error('interaction_response_not_sent');
+      }
+      await post('/api/interactions/'+item.id,input.optionId?{requestId:input.requestId,optionId:input.optionId}:{requestId:input.requestId,text:input.text,...(input.questionAnswers?{questionAnswers:input.questionAnswers}:{})});
+      if(free)clearInlineReceipt(input.requestId);
+      if(sameSubmission())setReceived(true);
+    }catch(error){
+      if((owner.live?owner:responseOwner.current).acceptedRequestIds.includes(input.requestId)){
+        if(free)clearInlineReceipt(input.requestId);
+        if(sameSubmission())setReceived(true);
+        return;
+      }
       const code=error instanceof Error?error.message:'web_request_failed';
-      const refused=isInteractionRefusal(code,item.kind==='question');
+      const refused=code==='interaction_response_not_sent'||isInteractionRefusal(code,item.kind==='question');
+      const draft=readInline();
+      if(refused&&free&&draft?.pending?.requestId===input.requestId){
+        await writeInline({...inline,...(optionId?{answers:{[item.id]:optionId}}:{})});
+      }
       const questionError=refused?'原问题未接收这次答复，选择已保留。':'暂时无法确认这次答复是否送达。';
       if((owner.live||item.kind==='question')&&refused&&storage.read<ConversationInput>(key+':pending')?.requestId===input.requestId){
-        const cleared=storage.write(key+':pending',undefined);
-        if(cleared&&item.kind==='question')setSending(false);
+        storage.write(key+':pending',undefined);
       }
       if(owner.live){owner.submitting=false;setSending(false);
         if(['interaction_not_live','interaction_not_waiting_user','interaction_already_resolved'].includes(code)&&owner.verified)onNotLive(item);
@@ -2282,13 +2339,17 @@ function InteractionCard({ item, threadId, readEpoch, messages, acceptedRequestI
           ?'答复尚未确认，输入已保留；可核对并重试原答复：'+code:questionError);
       }
       throw Error(item.kind==='question'?questionError:'暂时无法确认这次答复是否送达。');
+    }finally{
+      owner.submitting=false;
+      if(sameSubmission()){submission.current=undefined;setSending(false);}
     }
   }
   const source=item.sourceRequestId?messages.find(message=>message.role==='user'&&message.requestId===item.sourceRequestId):undefined;
+  const taskTitle=interactionTaskTitle(item,onOpenTask);
   if(item.kind==='authorization'){
     const approval:NonNullable<WebInteraction['approval']>=item.approval??{title:'需要你确认',scope:item.reason??'',details:item.question};
     const sourceId=source?.id??item.sourceMessageId;
-    return <><ApprovalCard
+    return <section className="interaction-approval">{taskTitle}<ApprovalCard
       id={'task-interaction-'+item.id} tabIndex={-1} state="request" title={approval.title}
       subtitle={approval.context&&<span className="approval-copy">{approval.context}</span>}
       description={<>
@@ -2313,10 +2374,8 @@ function InteractionCard({ item, threadId, readEpoch, messages, acceptedRequestI
       alwaysAllowLabel="记住此站点"
       onAlwaysAllow={approval.rememberLocation?()=>{void respond(undefined,'记住此站点').catch(()=>{});}:undefined}
       onAllowOnce={approval.canApprove===false?undefined:()=>{void respond(undefined,'允许本次操作').catch(()=>{});}}
-      onDeny={()=>{void respond(undefined,'拒绝本次操作').catch(()=>{});}}/>
-      {item.canCancel&&<button type="button" disabled={busy||!verified} onClick={()=>{void respond(undefined,'取消本次请求').catch(()=>{});}}>取消本次请求</button>}</>;
+      onDeny={()=>{void respond(undefined,'拒绝本次操作').catch(()=>{});}}/></section>;
   }
-  const sourceLabel=<>工作：{item.workTitle??'来源未关联'}{source?<><br/><a href={'#message-'+source.id}>原请求：{source.text.slice(0,80)||'附件请求'}</a></>:item.sourceMessageId?<><br/><a href={'#message-'+item.sourceMessageId}>原请求尚未加载 · 查看原文</a></>:<> · 原请求未关联</>}</>;
   const questions=item.questions,closed=!!questions?.length&&questions.every(q=>q.options.length&&!q.allowOther);
   let receiptAnswers=accepted?pending?.questionAnswers:undefined;
   if(accepted&&closed&&pending&&!receiptAnswers)try{
@@ -2331,23 +2390,50 @@ function InteractionCard({ item, threadId, readEpoch, messages, acceptedRequestI
     return respond(undefined,input.text,input.questionAnswers);
   };
   const legacy=interactionDraft(key).legacy,unmapped=Object.entries(legacy).filter(([id])=>!questions?.some(q=>q.id===id));
-  return <section className="interaction-question" id={'task-interaction-'+item.id} tabIndex={-1} aria-busy={sending}>
-    <p className="secondary">{item.mainQuestion&&<>Homer 提问<br/></>}{sourceLabel}</p>
-    {free&&!item.options&&<p>{questions?.[0]?.question??item.question}</p>}
-    {free&&!!questions?.[0]?.options.length&&<ul>{questions[0].options.map(option=><li key={option.label}>{option.label}{option.description?'：'+option.description:''}</li>)}</ul>}
-    {item.reason&&<p className="secondary">{item.reason}</p>}
+  const single=questions?.[0],optionalChoices=free&&!item.options?single?.options:undefined;
+  const choiceSteps=item.options?[{id:item.id,question:item.question,options:item.options}]
+    :optionalChoices?.length?[{id:single!.id,question:single!.question,options:optionalChoices.map(option=>({...option,id:option.label}))}]:undefined;
+  const canReply=verified&&!busy&&!pending;
+  async function submitInline(){
+    if(!canReply||composing.current||!inline.text.trim())return;
+    let reply:{text:string;questionAnswers?:ConversationInput['questionAnswers']};
+    try{
+      reply=single?questionReply(questions!,{[single.id]:inline.text},structuredAnswers):{text:inline.text};
+      if(reply.text.length>16000)throw Error('invalid_message');
+    }catch{onError('答复不符合当前问题，请核对后发送。');return;}
+    await respond(undefined,reply.text,reply.questionAnswers).catch(()=>{});
+
+  }
+  const inlineField=free&&!accepted&&<div className="interaction-answer-field">
+    <textarea aria-label="填写答复" placeholder="填写答复" rows={1} maxLength={16000}
+      value={inline.text} disabled={!canReply} onChange={event=>updateInline(event.currentTarget.value)}
+      onCompositionStart={()=>{composing.current=true;}} onCompositionEnd={()=>{composing.current=false;}}
+      onKeyDown={event=>{
+        if(event.key!=='Enter'||event.shiftKey||event.nativeEvent.isComposing||event.nativeEvent.keyCode===229||composing.current)return;
+        event.preventDefault();void submitInline();
+      }}/>
+    {!!inline.text.trim()&&<button type="button" disabled={!canReply} onClick={()=>void submitInline()}>完成</button>}
+  </div>;
+  return <section className="interaction-question interaction-question-card" id={'task-interaction-'+item.id} tabIndex={-1} aria-busy={sending}>
+    {taskTitle}
+    {item.reason&&item.reason!=='答复交给荷马继续处理，不授予操作权限。'&&<p>{item.reason}</p>}
     {unmapped.length>0&&<details><summary>旧版未提交内容已保留</summary>{unmapped.map(([id,value])=><p key={id}>{value}</p>)}</details>}
-    {item.options&&<fieldset className="interaction-controls interaction-business-options" disabled={!verified||busy||!!pending}>
-      <QuestionFlow steps={[{id:item.id,question:item.question,options:item.options}]}
-        defaultValue={answers[item.id]?{[item.id]:[answers[item.id]]}:undefined} onComplete={values=>{
-        const id=values[item.id]?.[0];
-        const option=item.options?.find(option=>option.id===id);
+    {choiceSteps&&<fieldset className="interaction-controls interaction-single" disabled={!canReply}>
+      <QuestionFlow steps={choiceSteps} footer={inlineField} defaultValue={answers[item.id]?{[item.id]:[answers[item.id]]}:undefined} onComplete={values=>{
+        const selected=values[choiceSteps[0]!.id]?.[0];
+        if(!selected)throw Error('当前选项不可用。');
+        if(!item.options)return complete({[single!.id]:selected});
+        const option=item.options.find(option=>option.id===selected);
         if(!option)throw Error('当前选项不可用。');
-        storage.write(key+':draft',{answers:{[item.id]:option.id}});
+        setAnswers({[item.id]:option.id});
+        if(desktopDraft)storage.write(key+':draft',{answers:{[item.id]:option.id}});
         return respond(undefined,option.label+'\n'+option.description,undefined,option.id);
       }}/>
     </fieldset>}
-    {free?<>{accepted?<p role="status">答复已接收，待荷马处理。</p>:<button type="button" disabled={!verified||sending||!!pending} onClick={()=>onAnswer?.(item)}>回答此问题</button>}</>:<fieldset className="interaction-controls" disabled={closed&&!verified||sending||!!pending&&!accepted}>
+    {free&&!choiceSteps&&!accepted&&<div className="interaction-question-paper"><p>{single?.question??item.question}</p>{inlineField}</div>}
+    {free&&accepted&&<p role="status">答复已接收，待荷马处理。</p>}
+    {pending&&!accepted&&!sending&&<p role="status">上次答复尚未确认，请核对原请求。</p>}
+    {!free&&<fieldset className={questions!.length===1?"interaction-controls interaction-single":"interaction-controls"} disabled={!verified||sending||!!pending&&!accepted}>
       {closed?<QuestionFlow steps={questions!.map(q=>({id:q.id,question:q.question,options:q.options.map(o=>({...o,id:o.label}))}))}
         defaultValue={Object.fromEntries(Object.entries(answers).map(([id,value])=>[id,[value]]))}
         choice={receiptAnswers}
@@ -3807,6 +3893,47 @@ function HomerApp() {
     }
     requestBrowserPage(reference.source,show,reference.source.kind!=='message-file'&&reference.page?.url.startsWith('http')?reference.page.url:undefined);
   }
+  const [,refreshInlineReceipts]=useState(0);
+  const inlineEpoch=state.history?.readEpoch;
+  useEffect(()=>{
+    if(!draftReady||!connected||!state.threadId||activePages.current.interactions.checking)return;
+    const prefix='homer-interaction:'+state.threadId+':';
+    const active=new Set(state.interactions.map(item=>item.id));
+    let records:{id:string;key:string}[];
+    try{
+      records=desktopDraft?desktopDraft.answers().map(({id})=>({id,key:'answer:'+id}))
+        :Object.keys(sessionStorage).filter(key=>key.startsWith(prefix)&&key.endsWith(':draft'))
+          .map(key=>({id:key.slice(prefix.length,-':draft'.length),key}));
+    }catch{return;}
+    const read=(key:string)=>desktopDraft?desktopDraft.read<InlineAnswerDraft>(key):storage.read<InlineAnswerDraft>(key);
+    const pending=records.flatMap(({id,key})=>{
+      const draft=read(key);
+      return !active.has(id)&&draft?.pending?.interactionId===id&&draft.pending.requestId
+        ?[{key,revision:draft.revision,requestId:draft.pending.requestId}]:[];
+    });
+    if(!pending.length)return;
+    const controller=new AbortController();
+    for(let start=0;start<pending.length;start+=80){
+      const batch=pending.slice(start,start+80);
+      const requestIds=batch.map(row=>row.requestId);
+      void fetch('/api/history/receipts',{method:'POST',headers:{'Content-Type':'application/json'},signal:controller.signal,
+        body:JSON.stringify({requestIds,threadId:state.threadId,readEpoch:inlineEpoch})}).then(async response=>{
+        if(!response.ok)return;
+        const receipt=await response.json();
+        if(controller.signal.aborted)return;
+        const confirmed=new Set<string>(receipt.acceptedRequestIds);
+        const cleared=batch.filter(row=>{
+          const draft=read(row.key);
+          if(!confirmed.has(row.requestId)||draft?.revision!==row.revision||draft.pending?.requestId!==row.requestId)return false;
+          if(desktopDraft)void desktopDraft.write(row.key,undefined);
+          else storage.write(row.key,undefined);
+          return true;
+        });
+        if(cleared.length)refreshInlineReceipts(value=>value+1);
+      }).catch(()=>{});
+    }
+    return()=>controller.abort();
+  },[desktopDraft,draftReady,connected,state.threadId,inlineEpoch,state.interactions]);
   const queueDrafts=(()=>{try{return Object.keys(sessionStorage).filter(key=>key.startsWith('homer-queue-edit:')).flatMap(key=>{const draft=storage.read<Pick<ConversationInput,'text'|'quote'|'quotes'|'resourceReference'|'resourceReferences'|'attachments'>>(key);return draft?[{key,...draft}]:[];});}catch{return [];}})();
   const questionDrafts=(state.inactiveInteractions??[]).filter(item=>item.kind==='question').flatMap(item=>{
     const key='homer-interaction:'+state.threadId+':'+item.id,draft=interactionDraft(key),pending=storage.read<ConversationInput>(key+':pending');
@@ -3925,10 +4052,12 @@ function HomerApp() {
             {state.history?.moreInteractions&&<button type="button" disabled={activePages.current.interactions.checking} onClick={()=>loadMore('interactions')}>还有待答事项，查看下一页</button>}
             {queueDrafts.map(draft=><details className="queue-draft-recovery" key={draft.key}><summary>未提交的排队编辑草稿</summary><p style={{whiteSpace:'pre-wrap'}}>{draft.text}</p><MessageQuotes quotes={draftQuotes(draft)}/>{referencesOf(draft).map(reference=><ResourceReferenceBlock key={referenceKey(reference)} reference={reference}/>)} {!!draft.attachments?.length&&<p>已保留 {draft.attachments.length} 个原附件引用；如另发消息，请重新添加文件。</p>}<button type="button" onClick={()=>setEditDraft({text:[draft.text,...draftQuotes(draft).map(quote=>quote.text+(quote.annotation?'\n批注：'+quote.annotation:''))].filter(Boolean).join('\n\n'),id:crypto.randomUUID()})}>{referencesOf(draft).length?'复制正文到输入草稿':'复制文字与引用到输入草稿'}</button></details>)}
             {questionDrafts.map(draft=><details className="queue-draft-recovery" key={draft.id}><summary>已保留的答复内容</summary><p>{draft.expired?'原问题已失效':'当前未找到有效的原问题'}；内容不会自动发送，接收情况以原请求回执为准。</p><p style={{whiteSpace:'pre-wrap'}}>{draft.text}</p><button type="button" onClick={()=>setEditDraft({text:draft.text,id:crypto.randomUUID()})}>复制到普通消息草稿</button></details>)}
-            <div className="interaction-list">{state.interactions.map(item => <InteractionCard key={state.threadId+':'+item.id} verified={connected&&!activePages.current.interactions.checking} item={item} threadId={state.threadId} readEpoch={state.history?.readEpoch} messages={state.messages} acceptedRequestIds={state.acceptedRequestIds??[]} onError={setError} onNotLive={interactionNotLive} onAnswer={item=>setAnswerTarget({...item,historyThreadId:state.threadId})} onReveal={card=>claimPosition()(()=>card.scrollIntoView({block:'nearest',behavior:'instant'}))} onShowPreview={window.homerBrowserPreview?id=>{const page=browser.pages.find(value=>value.id===id);if(page)showBrowser(page);else setPageNotice('原网页已关闭。');}:undefined} structuredAnswers={!!state.features?.nativeQuestionAnswers} />)}{state.elicitationInteractions?.map(item=>item.elicitation&&
-              <McpElicitationCard key={state.threadId+':'+item.id} id={item.id} form={item.elicitation} workTitle={item.workTitle} claimed={item.elicitationClaimed} verified={connected}
+            <div className="interaction-list">{state.interactions.map(item => <InteractionCard key={state.threadId+':'+item.id+(item.kind==='question'?':'+draftReady:'')} verified={(item.kind!=='question'||draftReady)&&connected&&!activePages.current.interactions.checking} item={item} threadId={state.threadId} readEpoch={state.history?.readEpoch} messages={state.messages} acceptedRequestIds={state.acceptedRequestIds??[]} onError={setError} onNotLive={interactionNotLive} desktopDraft={desktopDraft} onOpenTask={canOpenTask?openTaskConversation:undefined} onReveal={card=>claimPosition()(()=>card.scrollIntoView({block:'nearest',behavior:'instant'}))} onShowPreview={window.homerBrowserPreview?id=>{const page=browser.pages.find(value=>value.id===id);if(page)showBrowser(page);else setPageNotice('原网页已关闭。');}:undefined} structuredAnswers={!!state.features?.nativeQuestionAnswers} />)}{state.elicitationInteractions?.map(item=>item.elicitation&&
+              <div className="interaction-elicitation" key={state.threadId+':'+item.id}>
+              {interactionTaskTitle(item,canOpenTask?openTaskConversation:undefined)}
+              <McpElicitationCard id={item.id} form={item.elicitation} claimed={item.elicitationClaimed} verified={connected}
                 isCurrent={()=>latestElicitations.current?.some(current=>current.id===item.id)===true}
-                respond={elicitation=>post('/api/interactions/'+item.id,{elicitation})} onReceipt={text=>setElicitationReceipt({id:item.id,text})}/>)}
+                respond={elicitation=>post('/api/interactions/'+item.id,{elicitation})} onReceipt={text=>setElicitationReceipt({id:item.id,text})}/></div>)}
               {(nativeElicitationReceipt||elicitationReceipt)&&<p className="mcp-receipt" role="status">
                 {nativeElicitationReceipt?.state==='resolved'?(nativeElicitationReceipt.action==='cancel'?'MCP 等待已结束。':'Codex 已结束本次回调。'):
                   nativeElicitationReceipt?.state==='awaiting_main'?'已接收本次决定，等待荷马回复原请求。':

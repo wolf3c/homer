@@ -19,13 +19,14 @@ test('main-native uses official card and current-request controls with exact sou
 test('structured approval shows the decision facts separately from collapsed technical details',async()=>withDom(async d=>{
  const Card=interactionComponent(async()=>{});
  const approval={title:'允许执行这条命令？',explanation:'测试 Chrome 截图。',scope:'仅批准当前命令。',detailLabel:'查看完整命令',details:'<script>完整命令</script>'};
- await d.render(h(Card,{...props,item:{...item,workTitle:'不应展开的长任务标题',approval}}));
+ await d.render(h(Card,{...props,item:{...item,workTitle:'等待审批的长任务标题',approval}}));
  const details=d.find(n=>n.tagName==='DETAILS');
  assert.ok(details);
  assert.equal('open' in details.attrs,false);
  assert.match(details.textContent,/<script>完整命令<\/script>/);
  assert.match(d.container.textContent,/允许执行这条命令？.*测试 Chrome 截图。.*仅批准当前命令。/s);
- assert.doesNotMatch(d.container.textContent,/不应展开的长任务标题/);
+ assert.ok(d.find(n=>n.attrs.class==='message-task-title'&&n.textContent==='等待审批的长任务标题'));
+ assert.ok(!button(d,'等待审批的长任务标题'));
  assert.equal(d.all().some(n=>n.tagName==='SCRIPT'),false);
 }));
 test('a Worker approval submits the same explicit decision without a free-text reply',async()=>withDom(async d=>{
@@ -87,8 +88,113 @@ test('missing request identity cannot associate an unrelated message that also l
  await d.render(h(Card,p));assert.ok(d.find(n=>n.tagName==='A'&&n.attrs.href==='#message-exact-unloaded'));assert.doesNotMatch(d.container.textContent,/不属于此审批/);
 }));
 
-test('ordinary MCP offers single-request cancel with the same receipt and connection barrier',async()=>withDom(async d=>{
+test('ordinary MCP offers refusal and approval without the legacy cancel control',async()=>withDom(async d=>{
  const calls=[],pending=deferred(),Card=interactionComponent((...args)=>{calls.push(args);return pending.promise;}),p={...props,item:{...item,canCancel:true}};
- await d.render(h(Card,{...p,verified:false}));assert.ok(button(d,'取消本次请求'));assert.ok('disabled' in button(d,'取消本次请求').attrs);
- await d.render(h(Card,p));await d.click(button(d,'取消本次请求'));await d.click(button(d,'取消本次请求'));assert.equal(calls.length,1);assert.equal(calls[0][1].text,'取消本次请求');assert.ok(calls[0][1].requestId);assert.ok('disabled' in button(d,'允许本次操作').attrs);pending.resolve();await d.render(h(Card,p));assert.ok('disabled' in button(d,'取消本次请求').attrs);
+ await d.render(h(Card,{...p,verified:false}));
+ assert.ok(!button(d,'取消本次请求'));
+ assert.ok('disabled' in button(d,'拒绝本次操作').attrs);
+ await d.render(h(Card,p));
+ await d.click(button(d,'拒绝本次操作'));
+ await d.click(button(d,'拒绝本次操作'));
+ assert.equal(calls.length,1);
+ assert.equal(calls[0][1].text,'拒绝本次操作');
+ assert.ok(calls[0][1].requestId);
+ assert.ok('disabled' in button(d,'允许本次操作').attrs);
+ pending.resolve();
+ await d.render(h(Card,p));
+ assert.ok('disabled' in button(d,'拒绝本次操作').attrs);
+}));
+test('a recovered free answer submits inline and carries the native question ID',async()=>withDom(async d=>{
+ const calls=[],Card=interactionComponent(async (...args)=>{calls.push(args);});
+ const question={...item,kind:'question',question:'选择导出格式',questions:[{id:'format',question:'选择导出格式',options:[],allowOther:true}]};
+ const draft={text:'表格',revision:'saved-answer'};
+ const store=new Map([['answer:'+question.id,draft]]);
+ const desktopDraft={read:key=>store.get(key),async write(key,value){if(value)store.set(key,value);else store.delete(key);return true;}};
+ await d.render(h(Card,{...props,item:question,desktopDraft}));
+ assert.ok(d.find(n=>n.tagName==='TEXTAREA'));
+ assert.ok(!button(d,'回答此问题'));
+ await d.click(button(d,'完成'));
+ assert.deepEqual(calls[0][1].questionAnswers,{format:['表格']});
+ assert.equal(calls[0][1].text,'表格');
+ assert.ok(calls[0][1].requestId);
+ assert.equal(store.has('answer:'+question.id),false);
+}));
+
+test('an inline receipt stays accepted after clearing the matching pending draft',async()=>withDom(async d=>{
+ const calls=[],Card=interactionComponent(async (...args)=>{calls.push(args);throw Error('synthetic_receipt_lost');});
+ const question={...item,kind:'question'};
+ sessionStorage.setItem('homer-interaction:thread:approval:draft',JSON.stringify({text:'已保存',revision:'draft'}));
+ const p={...props,item:question};
+ await d.render(h(Card,p));
+ await d.click(button(d,'完成'));
+ const accepted={...p,acceptedRequestIds:[calls[0][1].requestId]};
+ await d.render(h(Card,accepted));
+ await d.render(h(Card,accepted));
+ assert.match(d.container.textContent,/答复已接收/);
+ assert.ok(!button(d,'完成'));
+ assert.equal(calls.length,1);
+}));
+
+test('late failure from an unmounted inline reply cannot update the new card',async()=>withDom(async d=>{
+ const response=deferred(),errors=[],Card=interactionComponent(()=>response.promise);
+ const question={...item,kind:'question'};
+ sessionStorage.setItem('homer-interaction:thread:approval:draft',JSON.stringify({text:'原答复',revision:'draft'}));
+ await d.render(h(Card,{...props,item:question,onError:message=>{if(message)errors.push(message);}}));
+ await d.click(button(d,'完成'));
+ await d.remount();
+ await d.render(h(Card,{...props,item:{...question,id:'next'}}));
+ response.reject(Error('synthetic_unknown'));
+ await d.render(h(Card,{...props,item:{...question,id:'next'}}));
+ assert.deepEqual(errors,[]);
+ assert.ok(!button(d,'完成'));
+ assert.match(sessionStorage.getItem('homer-interaction:thread:approval:draft'),/"pending"/);
+}));
+
+test('a proven inline refusal still unlocks the original card after a read epoch changes',async()=>withDom(async d=>{
+ const response=deferred(),Card=interactionComponent(()=>response.promise);
+ const question={...item,kind:'question'};
+ sessionStorage.setItem('homer-interaction:thread:approval:draft',JSON.stringify({text:'原答复',revision:'draft'}));
+ const p={...props,item:question};
+ await d.render(h(Card,{...p,readEpoch:'before'}));
+ await d.click(button(d,'完成'));
+ await d.render(h(Card,{...p,readEpoch:'after'}));
+ response.reject(Error('service_upgrading'));
+ await d.render(h(Card,{...p,readEpoch:'after'}));
+ assert.ok(!('disabled' in button(d,'完成').attrs));
+ assert.doesNotMatch(sessionStorage.getItem('homer-interaction:thread:approval:draft'),/"pending"/);
+}));
+
+test('pending card task navigation uses the projected task ID even for a task titled 主对话',async()=>withDom(async d=>{
+ const taskIds=[],Card=interactionComponent(async()=>{});
+ await d.render(h(Card,{...props,item:{...item,taskId:'verified-task'},onOpenTask:id=>taskIds.push(id)}));
+ await d.click(button(d,'主对话'));
+ assert.deepEqual(taskIds,['verified-task']);
+}));
+
+test('a read epoch change before the durable write completes releases the card without sending',async()=>withDom(async d=>{
+ const save=deferred(),calls=[],Card=interactionComponent(async (...args)=>{calls.push(args);});
+ const draftKey='answer:approval',drafts=new Map([[draftKey,{text:'仍可修改',revision:'saved'}]]);
+ const desktopDraft={read:key=>drafts.get(key),write(key,value){drafts.set(key,value);return value?.pending?save.promise:Promise.resolve(true);}};
+ const p={...props,item:{...item,kind:'question'},desktopDraft};
+ await d.render(h(Card,{...p,readEpoch:'before'}));
+ await d.click(button(d,'完成'));
+ await d.render(h(Card,{...p,readEpoch:'after'}));
+ save.resolve(true);
+ await d.render(h(Card,{...p,readEpoch:'after'}));
+ assert.ok(!('disabled' in button(d,'完成').attrs));
+ assert.equal(drafts.get(draftKey).pending,undefined);
+ assert.equal(calls.length,0);
+}));
+
+test('a successful inline POST still shows the receipt after a read epoch change',async()=>withDom(async d=>{
+ const response=deferred(),Card=interactionComponent(()=>response.promise);
+ sessionStorage.setItem('homer-interaction:thread:approval:draft',JSON.stringify({text:'原答复',revision:'draft'}));
+ const p={...props,item:{...item,kind:'question'}};
+ await d.render(h(Card,{...p,readEpoch:'before'}));
+ await d.click(button(d,'完成'));
+ await d.render(h(Card,{...p,readEpoch:'after'}));
+ response.resolve({fresh:true});
+ await d.render(h(Card,{...p,readEpoch:'after'}));
+ assert.match(d.container.textContent,/答复已接收/);
+ assert.ok(!button(d,'完成'));
 }));

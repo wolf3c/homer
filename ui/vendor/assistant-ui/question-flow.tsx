@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
   type ComponentProps,
+  type ReactNode,
 } from "react";
 import { useLayoutEffect as useIsomorphicLayoutEffect } from "react";
 import { cn } from "../task-status/utils";
@@ -35,6 +36,7 @@ export interface QuestionFlowProps extends Omit<
     | ((answers: Record<string, string[]>) => void | Promise<void>)
     | undefined;
   completeLabel?: string | undefined;
+  footer?: ReactNode;
   choice?: Readonly<Record<string, readonly string[]>> | undefined;
 }
 
@@ -43,6 +45,7 @@ export function QuestionFlow({
   defaultValue,
   onComplete,
   completeLabel = "提交答复",
+  footer,
   choice,
   className,
   ...props
@@ -275,6 +278,7 @@ export function QuestionFlow({
           className="max-w-none border-0 bg-transparent p-0 dark:bg-transparent"
         />
       </div>
+      {footer}
     </div>
   );
 }

@@ -231,7 +231,7 @@ test('paired attachment recovery keeps unknown upload identity and releases send
  assert.deepEqual(f.sends[0][0].attachments,[{assetId:asset.assetId,revision:asset.revision}]);
 });
 
-test('paired answer switching and reload preserve unresolved ordinary draft attachments',async t=>{
+test('reopening a legacy answer target restores the ordinary draft and its unresolved attachments',async t=>{
  const uploadId=crypto.randomUUID(),requestId='paired-answer-draft',key='homer-draft:synthetic-composer';
  const question={id:'question',question:'First question?',kind:'question'};
  const second={id:'second',question:'Second question?',kind:'question'};
@@ -257,8 +257,7 @@ test('paired answer switching and reload preserve unresolved ordinary draft atta
  const reopened=fixture({mobileView:true,draft:saved,pairedUploadReceipt:async scope=>{seen.push(scope);return ready;}});
  t.after(()=>reopened.close());await tick();
  reopened.state.features.pairedTransfer=1;reopened.state.interactions=[question,second];reopened.render();
- assert.equal(reopened.props.answerTarget.id,second.id);
- reopened.button('退出答复').props.onClick();reopened.render();
+ assert.equal(reopened.props.answerTarget,undefined);
  await tick();reopened.render();
  assert.equal(reopened.runtime.text,original.text);
  assert.equal(reopened.button('排队发送').props.disabled,false);

@@ -78,11 +78,14 @@ if(process.argv.includes('--serve')){
    await p.evaluate(()=>sessionStorage.clear());f.reset();await reload();f.setMode('hold');await action('allow-once');await wait(()=>document.querySelector('[data-slot=approval-card-allow-once]')?.disabled);f.update({threadId:'other-thread'});await wait(()=>document.querySelector('.error-banner')?.textContent.includes('主对话标识发生变化'));f.release('synthetic_late_failure');await p.evaluate(()=>new Promise(resolve=>setTimeout(resolve,100)));assert.equal(await p.evaluate(()=>document.querySelector('[data-slot=approval-card-allow-once]').disabled),true);assert.match(await p.evaluate(()=>document.querySelector('.error-banner').textContent),/主对话标识发生变化/);checks.push('thread change keeps product global send barrier; late failure cannot unlock approvals or overwrite barrier');
    if(!process.argv.includes('--approval-only')){
    await p.evaluate(()=>sessionStorage.clear());f.reset({interactions:[{...approval,id:'free',runId:'worker:synthetic',kind:'question',question:'普通自由答复'}]});await p.command('Page.reload');
-   await wait(()=>document.querySelector('#task-interaction-free button'));assert.equal(await p.evaluate(()=>!!document.querySelector('[data-slot=approval-card]')),false);assert.match(await p.evaluate(()=>document.querySelector('#task-interaction-free').textContent),/普通自由答复/);
-   f.setMode('unknown');await p.evaluate(()=>document.querySelector('#task-interaction-free button').click());
-   await wait(()=>document.querySelector('.composer-answer-target')?.textContent.includes('普通自由答复'));
-   await p.evaluate(()=>document.querySelector('.composer [contenteditable=true]').focus());await p.command('Input.insertText',{text:'合成自由答复'});
-   await wait(()=>document.querySelector('.send-button[aria-label="提交答复"]:not(:disabled)'));await p.evaluate(()=>document.querySelector('.send-button[aria-label="提交答复"]').click());await received(1);assert.equal(f.decisions.at(-1).id,'free');assert.equal(f.decisions.at(-1).text,'合成自由答复');
+   await wait(()=>document.querySelector('#task-interaction-free textarea'));
+   assert.equal(await p.evaluate(()=>!!document.querySelector('[data-slot=approval-card]')),false);
+   assert.match(await p.evaluate(()=>document.querySelector('#task-interaction-free').textContent),/普通自由答复/);
+   f.setMode('unknown');await p.evaluate(()=>document.querySelector('#task-interaction-free textarea').focus());
+   await p.command('Input.insertText',{text:'合成自由答复'});
+   await wait(()=>document.querySelector('#task-interaction-free .interaction-answer-field button:not(:disabled)'));
+   await p.evaluate(()=>document.querySelector('#task-interaction-free .interaction-answer-field button').click());
+   await received(1);assert.equal(f.decisions.at(-1).id,'free');assert.equal(f.decisions.at(-1).text,'合成自由答复');
    f.update({features:{taskOverview:true,nativeQuestionAnswers:true},interactions:[{...approval,id:'questions',kind:'question',questions:[{id:'format',question:'合成格式问题',options:[{label:'Markdown'}],allowOther:false}]}]});
    await wait(()=>document.querySelector('[data-slot=question-flow] button'));
    await p.evaluate(()=>[...document.querySelectorAll('[data-slot=question-flow] button')].find(b=>b.textContent.trim()==='Markdown').click());

@@ -502,3 +502,15 @@ button.schedule-source>span{text-decoration:underline;text-underline-offset:3px}
 .mcp-elicitation [data-slot="elicitation-form"]>div:last-child>button:first-child{padding:0 10px;font-size:12px}
 
 .message-image-action{display:block;width:100%;padding:0;border:0;background:none;text-align:inherit;color:inherit;cursor:zoom-in}
+
+.interaction-list :is([data-slot="approval-card"],[data-slot="question-flow"],[data-slot="elicitation-form"]).max-w-sm{max-width:100%}
+.interaction-approval,.interaction-question-card{margin:20px 0}
+.interaction-list .message-task-title{margin-bottom:5px}
+.interaction-elicitation>.message-task-title+section{margin-top:0}
+.interaction-single [data-slot="question-flow"]>:is([role="progressbar"],:has(+[role="progressbar"])){display:none}
+.interaction-question-paper{padding:12px 16px;background:var(--surface);border:1px solid var(--line);border-radius:13px}
+.interaction-question-paper>p{margin:0 0 8px;font-size:15px;line-height:1.6;font-weight:550;white-space:pre-wrap}
+.interaction-answer-field{display:flex;align-items:flex-end;gap:6px;border:1px solid var(--strong-line);border-radius:9px;background:var(--surface);padding:3px 5px 3px 0}
+.interaction-answer-field:focus-within{outline:1px solid var(--focus)}
+.interaction-answer-field textarea{flex:1;width:0;min-width:0;min-height:36px;max-height:130px;field-sizing:content;resize:none;padding:8px 10px;border:0;outline:0;background:transparent;color:var(--ink);font:inherit;font-size:14px;line-height:20px}
+.interaction-answer-field button{flex:none;min-height:32px;margin-bottom:2px;padding:4px 10px;background:var(--control);color:var(--control-ink);font-size:13px}

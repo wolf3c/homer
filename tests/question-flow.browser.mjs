@@ -14,8 +14,8 @@ const mixed=make('mixed',[{id:'format',question:'使用什么格式？',options:
 const free={id:'worker-question',runId:'original-worker',kind:'question',question:'这项工作还需要哪些说明？',reason:'缺少实际用户信息。'};
 try{for(const width of [1440,390,320]){
  let mode='success',held=[],f;const submissions=[];
- f=await composerFixture({webDir,branding:resolve('assets/branding/odysseus-20261030/homer-odysseus-64.png'),interaction({body,json}){
-  submissions.push(body);if(mode==='hold'){held.push(()=>{f.accept(body);json({fresh:true,replyId:'synthetic-reply'});});return;}
+ f=await composerFixture({webDir,branding:resolve('assets/branding/odysseus-20261030/homer-odysseus-64.png'),interaction({url,body,json}){
+  submissions.push({...body,interactionId:url.pathname.split("/").at(-1)});if(mode==='hold'){held.push(()=>{f.accept(body);json({fresh:true,replyId:'synthetic-reply'});});return;}
   if(mode==='unknown')return json({error:'synthetic_unknown'},503);
   if(mode==='service_upgrading')return json({error:mode},503);
   if(mode==='hold-refusal'){held.push(()=>json({error:'service_upgrading'},503));return;}
@@ -27,6 +27,11 @@ try{for(const width of [1440,390,320]){
  const click=async label=>{await p.evaluate(`(()=>{const b=[...document.querySelectorAll('button')].find(b=>b.textContent.trim()===${JSON.stringify(label)});if(!b)throw Error('Missing button: '+JSON.stringify([...document.querySelectorAll('button')].map(b=>b.textContent.trim()))+' BODY '+document.body.innerText.slice(-1600));b.click();})()`);};
  const fill=async text=>{await p.evaluate(()=>{const e=document.querySelector('[contenteditable=true]');e.focus();const r=document.createRange();r.selectNodeContents(e);const s=getSelection();s.removeAllRanges();s.addRange(r);});await p.command('Input.insertText',{text});};
  const value=()=>p.evaluate(()=>document.querySelector('[contenteditable=true]').innerText.replace(/^\n$/,''));
+ const fillAnswer=text=>p.evaluate(`(()=>{
+  const field=document.querySelector('.interaction-answer-field textarea');
+  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(field,${JSON.stringify(text)});
+  field.dispatchEvent(new Event('input',{bubbles:true}));
+ })()`);
  let visited=false;
  const scene=async item=>{mode='success';submissions.length=0;f.reset({threadId:'questions-'+width,features:{nativeQuestionAnswers:1,draftUpload:true},messages:[],interactions:[item]});if(visited)await p.command('Page.reload');else{await p.command('Page.navigate',{url:f.url});visited=true;}await loaded();};
  const geometry=async()=>{assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);const sizes=await p.evaluate(()=>[...document.querySelectorAll('.interaction-question button,.composer-answer-target button')].map(b=>({width:b.getBoundingClientRect().width,height:b.getBoundingClientRect().height})));assert.ok(sizes.every(r=>r.width>0&&r.height>0));};
@@ -82,21 +87,68 @@ try{for(const width of [1440,390,320]){
 
   await p.evaluate(()=>{sessionStorage.clear();localStorage.clear();});await scene(free);
   await fill('原普通草稿');await p.evaluate(()=>{const e=document.querySelector('[contenteditable=true]'),d=new DataTransfer();d.items.add(new File(['synthetic'],'合成附件.txt',{type:'text/plain'}));e.dispatchEvent(new DragEvent('drop',{dataTransfer:d,bubbles:true,cancelable:true}));});
-  await wait(()=>document.querySelector('.aui-attachment-root'));await p.until("JSON.parse(sessionStorage.getItem('homer-draft:questions-"+width+"')||'{}').attachments?.length===1");await click('回答此问题');await wait(()=>document.querySelector('.composer-answer-target'));assert.equal(await value(),'');assert.equal(await p.evaluate(()=>Object.values(sessionStorage).some(v=>v.includes('answerItem')&&v.includes('合成附件.txt'))),true,'original draft retains attachment on entering answer');
-  assert.equal(await p.evaluate(()=>!!document.querySelector('.composer-context')),false);
-  await fill('用户补充的事实');await p.command('Input.imeSetComposition',{text:'补充',selectionStart:2,selectionEnd:2});await p.command('Input.insertText',{text:'补充'});
-  assert.equal(submissions.length,0);await fill('用户补充的事实');await p.command('Page.reload');await loaded();await wait(()=>document.querySelector('.composer-answer-target'));assert.equal(await value(),'用户补充的事实');
-  if(width<600){await p.command('Emulation.setDeviceMetricsOverride',{width,height:520,deviceScaleFactor:1,mobile:false});assert.ok(await p.evaluate(()=>document.querySelector('.send-button').getBoundingClientRect().bottom<=innerHeight+1));await p.command('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:false});}await geometry();await p.screenshot('free-'+width+'.png');await p.evaluate(()=>document.querySelector('.send-button').click());await wait(()=>!document.querySelector('.composer-answer-target'));
-  assert.equal(await value(),'原普通草稿');assert.equal(submissions[0].interactionId,free.id);assert.equal(submissions[0].questionAnswers,undefined);assert.equal(submissions[0].attachments,undefined);
-  assert.ok(await p.evaluate(()=>!!document.querySelector('.aui-attachment-root')),'confirmed attachment survives targeted answer');assert.equal(f.received.discards.length,0);
-  checks.push('targeted Composer, ordinary draft and attachment preservation, IME and refresh');
+  await wait(()=>document.querySelector('.aui-attachment-root'));
+  await fillAnswer('用户补充的事实');
+  await p.evaluate(()=>{
+    const editor=document.querySelector('.interaction-answer-field textarea');
+    editor.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',isComposing:true,bubbles:true}));
+  });
+  assert.equal(submissions.length,0);
+  await p.command('Page.reload');await loaded();
+  await wait(()=>document.querySelector('.interaction-answer-field textarea')?.value==='用户补充的事实');
+  await geometry();await p.screenshot('free-'+width+'.png');
+  await p.evaluate(()=>document.querySelector('.interaction-answer-field textarea').focus());
+  await p.command('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+  await p.command('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+  await wait(()=>document.querySelector('.interaction-question')?.textContent.includes('答复已接收'));
+  assert.equal(await value(),'原普通草稿');assert.equal(submissions.length,1);
+  assert.equal(submissions[0].interactionId,free.id);assert.equal(submissions[0].questionAnswers,undefined);
+  assert.equal(submissions[0].attachments,undefined);
+  assert.ok(await p.evaluate(()=>!!document.querySelector('.aui-attachment-root')));
+  assert.equal(f.received.discards.length,0);
+  checks.push('inline reply, ordinary draft and attachment preservation, composition guard and refresh');
 
-  f.update({interactions:[{...free,id:'expired'}]});await wait(()=>document.getElementById('task-interaction-expired'));await click('回答此问题');await wait(()=>document.querySelector('.composer-answer-target'));await fill('失效前写下的文字');f.update({interactions:[],inactiveInteractions:[{id:'expired',kind:'question',state:'expired',sourceRequestId:'synthetic'}]});
-  await wait(()=>document.querySelector('.send-button')?.disabled);assert.equal(await value(),'失效前写下的文字');await click('退出答复');assert.equal(await value(),'原普通草稿');await wait(()=>document.body.textContent.includes('已保留的答复内容'));assert.ok(await p.evaluate(()=>document.body.textContent.includes('失效前写下的文字')));checks.push('expired target retains reachable text and never retargets');
+  f.update({interactions:[{...free,id:'expired'}]});
+  await wait(()=>document.querySelector('#task-interaction-expired textarea'));
+  await fillAnswer('失效前写下的文字');
+  f.update({interactions:[],inactiveInteractions:[{id:'expired',kind:'question',state:'expired',sourceRequestId:'synthetic'}]});
+  await wait(()=>document.body.textContent.includes('已保留的答复内容'));
+  assert.ok(await p.evaluate(()=>document.body.textContent.includes('失效前写下的文字')));
+  assert.equal(await value(),'原普通草稿');
+  checks.push('expired target retains reachable text and never retargets');
 
-  await p.evaluate(()=>{sessionStorage.clear();localStorage.clear();});await scene(make('late',[{id:'notes',question:'补充说明',options:[{label:'默认',description:'也可以填写其他内容'}],allowOther:true}]));assert.ok(await p.evaluate(()=>document.body.textContent.includes('也可以填写其他内容')));await click('回答此问题');await wait(()=>document.querySelector('.composer-answer-target'));await fill('{"literal":true}\n第二行');mode='hold';await p.evaluate(()=>document.querySelector('.send-button').click());await wait(()=>document.querySelector('.composer-answer-target'));
-  for(let n=0;submissions.length===0&&n<150;n++)await new Promise(done=>setTimeout(done,20));assert.equal(submissions.length,1);await click('退出答复');await fill('之后写的新普通草稿');
-  for(const release of held.splice(0))release();await new Promise(done=>setTimeout(done,120));assert.equal(await value(),'之后写的新普通草稿');assert.deepEqual(submissions[0].questionAnswers,{notes:['{"literal":true}\n第二行']});checks.push('literal JSON text, native free answer and late ACK preserves newer ordinary draft');
+  await p.evaluate(()=>{sessionStorage.clear();localStorage.clear();});
+  await scene(make('late',[{id:'notes',question:'补充说明',options:[{label:'默认',description:'也可以填写其他内容'}],allowOther:true}]));
+  assert.ok(await p.evaluate(()=>document.body.textContent.includes('也可以填写其他内容')));
+  assert.equal(await p.evaluate(()=>getComputedStyle(document.querySelector('.interaction-single [role=progressbar]')).display),'none');
+  await fillAnswer('{"literal":true}\n第二行');
+  mode='unknown';await click('完成');
+  await wait(()=>document.body.textContent.includes('上次答复尚未确认'));
+  assert.equal(submissions.length,1);
+  await p.command('Page.reload');await loaded();
+  assert.ok(await p.evaluate(()=>document.querySelector('.interaction-answer-field textarea').disabled));
+  await fill('之后写的新普通草稿');
+  f.accept(submissions[0]);
+  await wait(()=>document.querySelector('.interaction-question')?.textContent.includes('答复已接收'));
+  assert.equal(await value(),'之后写的新普通草稿');
+  assert.equal(submissions.length,1);
+  assert.deepEqual(submissions[0].questionAnswers,{notes:['{"literal":true}\n第二行']});
+  checks.push('literal JSON text, native free answer, unknown receipt blocks replay and preserves newer ordinary draft');
+  await p.evaluate(()=>{sessionStorage.clear();localStorage.clear();});
+  await scene({...free,id:'orphan'});
+  await fillAnswer('已提交但回执丢失');
+  mode='unknown';await click('完成');
+  await wait(()=>document.body.textContent.includes('上次答复尚未确认'));
+  f.update({interactions:[]});
+  await wait(()=>!document.querySelector('.interaction-question'));
+  await p.command('Page.reload');
+  await wait(()=>document.querySelector('[contenteditable=true]'));
+  f.accept(submissions[0]);
+  await wait(()=>!Object.keys(sessionStorage).some(key=>key.endsWith(':orphan:draft')));
+  assert.equal(submissions.length,1);
+  assert.ok(f.received.receipts.some(read=>read.requestIds.includes(submissions[0].requestId)));
+  checks.push('accepted receipt reconciles after the original card disappears and reload never submits again');
+
   await p.evaluate(()=>{sessionStorage.clear();localStorage.clear();});await scene(closed);f.update({features:{draftUpload:true}});await new Promise(done=>setTimeout(done,80));await click('Markdown');await click('团队');await wait(()=>document.querySelector('.interaction-question')?.textContent.includes('本轮输入已接收'));
   assert.equal(submissions[0].questionAnswers,undefined);assert.deepEqual(JSON.parse(submissions[0].text),{format:['Markdown'],audience:['团队']});checks.push('older service uses exact legacy JSON wire without dropping answers');
   await p.evaluate(()=>{sessionStorage.clear();localStorage.clear();});

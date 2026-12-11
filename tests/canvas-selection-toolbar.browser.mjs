@@ -146,12 +146,12 @@ try{
    }
    await ev(()=>document.querySelector('.canvas-collapse, .conversation-header [aria-controls=canvas-panel][aria-expanded=true]:not([aria-hidden=true] *)').click());await until(()=>!document.querySelector('#canvas-panel'));assert.equal(await ev(bubble),false);record('close destroys selection action');
    await ev(()=>{const key='homer-draft:synthetic-history',draft=JSON.parse(sessionStorage.getItem(key));draft.answerItem={id:'synthetic-restored-question',runId:'synthetic-worker',kind:'question',question:'合成的已恢复问题',reason:null};sessionStorage.setItem(key,JSON.stringify(draft));});
-   await p.navigate();await until(()=>!!document.querySelector('.composer-answer-target'));
-   const beforeAnswer=await ev(()=>JSON.parse(sessionStorage.getItem('homer-draft:synthetic-history')));
-   await open();await select();await until(bubble);await click();
-   await until(()=>document.querySelector('.canvas-note[role=status]')?.textContent.includes('当前不能添加预览引用'));
-   const afterAnswer=await ev(()=>JSON.parse(sessionStorage.getItem('homer-draft:synthetic-history')));
-   assert.deepEqual(afterAnswer.resourceReference,beforeAnswer.resourceReference);assert.deepEqual(afterAnswer.attachments,beforeAnswer.attachments);assert.equal(afterAnswer.text,beforeAnswer.text);assert.equal(f.submitted.length,0);record('restored answer mode rejects imports and keeps the original normal draft');
+   await p.navigate();await until(()=>document.querySelector('[contenteditable=true]'));
+   assert.ok(await ev(()=>!document.querySelector('.composer-answer-target')));
+   const afterRestore=await ev(()=>JSON.parse(sessionStorage.getItem('homer-draft:synthetic-history')));
+   assert.ok(afterRestore.text);
+   assert.equal(f.submitted.length,0);
+   record('legacy answer target leaves the ordinary draft in the main input without sending');
    assert.deepEqual(p.errors,[]);assert.deepEqual(p.blocked,[]);
   }catch(error){await p.screenshot('failure-'+width+'.png');console.error({errors:p.errors,blocked:p.blocked,diagnostics:await ev(()=>({activeTag:document.activeElement?.tagName,selectedLength:getSelection()?.toString().length,hasNotice:!!document.querySelector('.canvas-note[role=status]')}))});throw error;}
   finally{await p.close();}

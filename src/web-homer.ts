@@ -703,9 +703,9 @@ export function homerWebBridge(app: Homer,{draftUpload=true,reportTaskSource}:{d
   const interactionPage=(after=0)=>{
     if(!Number.isSafeInteger(after)||after<0)throw Error('history_cursor_invalid');
     const rows=app.store.db.prepare("SELECT id,rowid position FROM worker_interactions WHERE state='pending_user' AND responseUserMessageId IS NULL AND json_extract(details,'$.standardElicitation') IS NULL AND rowid>? ORDER BY rowid LIMIT 81").all(after),selected=rows.slice(0,80);
-    const facts=new Map(selected.length?app.store.db.prepare(`SELECT i.id,t.title,(SELECT id FROM conversation_messages c WHERE c.threadId=? AND c.requestId=json_extract(i.authority,'$.sourceRequestId') AND c.role='user' ORDER BY c.rowid DESC LIMIT 1) sourceMessageId
+    const facts=new Map(selected.length?app.store.db.prepare(`SELECT i.id,t.id taskId,t.title,(SELECT id FROM conversation_messages c WHERE c.threadId=? AND c.requestId=json_extract(i.authority,'$.sourceRequestId') AND c.role='user' ORDER BY c.rowid DESC LIMIT 1) sourceMessageId
       FROM worker_interactions i LEFT JOIN runs r ON r.id=CASE WHEN i.runId LIKE 'main-native:worker-native:%' THEN substr(i.runId,27) ELSE i.runId END LEFT JOIN tasks t ON t.id=r.taskId WHERE i.id IN (${selected.map(()=>'?').join(',')})`).all(app.store.meta('mainThread')!,...selected.map(row=>String(row.id))).map(row=>[String(row.id),row]):[]);
-    return {items:selected.map(({id})=>app.interactions.inspect(String(id))).map(item=>({id:item.id,runId:item.runId,kind:item.kind,workTitle:String(facts.get(item.id)?.title??(item.runId.startsWith('main-native:worker-native:')?'后台原生请求':item.runId.startsWith('main-native:')?'主对话':'后台工作')),sourceRequestId:item.authority.sourceRequestId,...(facts.get(item.id)?.sourceMessageId?{sourceMessageId:String(facts.get(item.id)!.sourceMessageId)}:{}),...(item.source==='ask_main'&&item.kind==='question'?{mainQuestion:true as const,...(item.details.userOptions?{options:businessOptions(item.details.userOptions)}:{})}:{}),question:item.userQuestion??'请补充完成这项工作所需的信息。',reason:item.escalationReason,...(item.kind==='authorization'&&item.details.approval?{approval:projectAuthorization(item.details)}:{}),...(item.details.method==='mcpServer/elicitation/request'&&(item.details.params as any)?._meta?.codex_approval_kind==='mcp_tool_call'?{canCancel:true as const}:{}),questions:item.runId.startsWith('main-native:')?projectQuestions(item.kind,item.details):undefined})),after:rows.length>80?Number(selected.at(-1)!.position):null};
+    return {items:selected.map(({id})=>app.interactions.inspect(String(id))).map(item=>({id:item.id,runId:item.runId,kind:item.kind,...(facts.get(item.id)?.taskId?{taskId:String(facts.get(item.id)!.taskId)}:{}),workTitle:String(facts.get(item.id)?.title??(item.runId.startsWith('main-native:worker-native:')?'后台原生请求':item.runId.startsWith('main-native:')?'主对话':'后台工作')),sourceRequestId:item.authority.sourceRequestId,...(facts.get(item.id)?.sourceMessageId?{sourceMessageId:String(facts.get(item.id)!.sourceMessageId)}:{}),...(item.source==='ask_main'&&item.kind==='question'?{mainQuestion:true as const,...(item.details.userOptions?{options:businessOptions(item.details.userOptions)}:{})}:{}),question:item.userQuestion??'请补充完成这项工作所需的信息。',reason:item.escalationReason,...(item.kind==='authorization'&&item.details.approval?{approval:projectAuthorization(item.details)}:{}),...(item.details.method==='mcpServer/elicitation/request'&&(item.details.params as any)?._meta?.codex_approval_kind==='mcp_tool_call'?{canCancel:true as const}:{}),questions:item.runId.startsWith('main-native:')?projectQuestions(item.kind,item.details):undefined})),after:rows.length>80?Number(selected.at(-1)!.position):null};
   };
   return {
     favorites:{
@@ -822,13 +822,13 @@ export function homerWebBridge(app: Homer,{draftUpload=true,reportTaskSource}:{d
         const recent=page({},desktop),threadId=recent.threadId,queue=queuePage();
         const {messages:_messages,queue:_queue,artifacts,inactiveInteractions,...pageInfo}=recent;
         const pending=interactionPage(),interactions=pending.items;
-        const elicitationInteractions:WebInteraction[]=app.store.db.prepare(`SELECT w.id,w.runId,t.title FROM worker_interactions w
+        const elicitationInteractions:WebInteraction[]=app.store.db.prepare(`SELECT w.id,w.runId,t.id taskId,t.title FROM worker_interactions w
           LEFT JOIN runs r ON r.id=w.runId LEFT JOIN tasks t ON t.id=r.taskId
           WHERE w.state='pending_user' AND json_extract(w.details,'$.standardElicitation')=1
-            AND json_extract(w.details,'$.historyThreadId')=? ORDER BY w.rowid`).all(threadId).flatMap(({id,runId,title})=>{
+            AND json_extract(w.details,'$.historyThreadId')=? ORDER BY w.rowid`).all(threadId).flatMap(({id,runId,taskId,title})=>{
           const view=app.interactions.elicitation(String(id));
           const workTitle=typeof title==='string'?title:String(runId).startsWith('main-native:')?'主对话':'后台工作';
-          return view?[{id:String(id),runId:String(runId),workTitle,kind:'authorization',question:'MCP 服务请求用户决定',reason:null,...view}]:[];
+          return view?[{id:String(id),runId:String(runId),workTitle,...(typeof taskId==='string'?{taskId}:{}),kind:'authorization',question:'MCP 服务请求用户决定',reason:null,...view}]:[];
         });
         const recentDecision=app.store.db.prepare(`SELECT id,state,deliveredAt,code,coalesce(json_extract(decision,'$.action'),
           CASE responseUserText WHEN '允许本次操作' THEN 'approve'
