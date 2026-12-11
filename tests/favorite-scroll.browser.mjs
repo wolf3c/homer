@@ -108,12 +108,15 @@ try{
    `});
    await page.navigate();
    await page.until(`!!document.querySelector(${JSON.stringify(header)})`,7000);
-   await wait(()=>!!document.querySelector('#message-corner-probe .message-actions [aria-label="更多"]'));
    const coarse=width!==1440;
-   const more='#message-corner-probe [aria-label="更多"]';
+   if(coarse)await page.command('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:5});
+   const longRow='#message-corner-probe';
+   const control=(row,label)=>row+' .message-actions [aria-label='+JSON.stringify(coarse?'更多':label)+']';
+   const bookmark=control(longRow,'收藏消息');
+   await page.until(`!!document.querySelector(${JSON.stringify(bookmark)})`,7000);
    const alignActions=async()=>{
     await page.evaluate(`(() => {
-     const thread=document.querySelector('.thread-viewport'), more=document.querySelector(${JSON.stringify(more)});
+     const thread=document.querySelector('.thread-viewport'), more=document.querySelector(${JSON.stringify(bookmark)});
      if(${coarse})thread.scrollTop+=more.getBoundingClientRect().bottom-thread.getBoundingClientRect().bottom;
      else thread.scrollTop=230;
     })()`);
@@ -128,11 +131,13 @@ try{
     await page.command('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',text:'\r',windowsVirtualKeyCode:13});
     await page.command('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter'});
    };
-   const selectAction=async(trigger,label)=>{
+   const selectAction=async(row,label)=>{
+    const trigger=control(row,label==='复制消息'?'复制':label);
     if(coarse)await tap(await rect(trigger));
     else {
      await page.evaluate(`document.querySelector(${JSON.stringify(trigger)}).focus({preventScroll:true})`);
      await enter();
+     return;
     }
     const item=`[...document.querySelectorAll('[role="menuitem"]')].find(item=>item.textContent===${JSON.stringify(label)}&&!item.hasAttribute('aria-disabled'))`;
     await page.until(`!!${item}`,7000);
@@ -141,8 +146,7 @@ try{
      target.focus({preventScroll:true});
      return target.getBoundingClientRect().toJSON();
     })()`);
-    if(coarse)await tap(bounds);
-    else await enter();
+    await tap(bounds);
    };
    const assertNoSuccessNotice=async row=>{
     const bar=await page.evaluate(`(() => {
@@ -153,16 +157,17 @@ try{
       titles:[...row.querySelectorAll('.message-actions button')].map(button=>button.title),
      };
     })()`);
-    assert.deepEqual(bar,{notice:false,labels:['引用','更多'],titles:['引用','更多']});
+    assert.equal(bar.notice,false);
+    assert.deepEqual(bar.labels,bar.titles);
+    if(coarse)assert.deepEqual(bar.labels,['引用','更多']);
+    else assert.deepEqual([bar.labels[0],bar.labels[2]],['引用','复制']);
    };
-   if(coarse)await page.command('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:5});
    await alignActions();
-   const longRow='#message-corner-probe';
    const beforeToggle=await page.evaluate(()=>({
     scrollTop:document.querySelector('.thread-viewport').scrollTop,
     height:document.querySelector('#message-corner-probe').offsetHeight,
    }));
-   await selectAction(more,'收藏消息');
+   await selectAction(longRow,'收藏消息');
    await wait(()=>!!document.querySelector('#message-corner-probe .message-favorite-status'));
    assert.ok(probeSaved.has(cornerProbe.id));
    await assertNoSuccessNotice(longRow);
@@ -170,7 +175,7 @@ try{
     const thread=document.querySelector('.thread-viewport'),row=document.querySelector('#message-corner-probe');
     const viewport=thread.getBoundingClientRect(),mark=row.querySelector('.message-favorite-status').getBoundingClientRect();
     return {scrollTop:thread.scrollTop,height:row.offsetHeight,markAboveViewport:mark.bottom<viewport.top,
-     moreBottomOffset:row.querySelector('[aria-label="更多"]').getBoundingClientRect().bottom-viewport.bottom};
+     moreBottomOffset:row.querySelector('[aria-label="更多"]')?.getBoundingClientRect().bottom-viewport.bottom};
    });
    assert.ok(saved.markAboveViewport,JSON.stringify(saved));
    if(coarse)assert.ok(Math.abs(saved.moreBottomOffset)<=1,JSON.stringify(saved));
@@ -187,7 +192,7 @@ try{
    }),'small passive mark fits above the long heading and preserves Quote');
    await page.screenshot('favorite-corner-'+width+'.png');
    await alignActions();
-   await selectAction(more,'取消收藏');
+   await selectAction(longRow,'取消收藏');
    await wait(()=>!document.querySelector('#message-corner-probe .message-favorite-status'));
    assert.equal(probeSaved.has(cornerProbe.id),false);
    await assertNoSuccessNotice(longRow);
@@ -195,7 +200,7 @@ try{
    fixture.update({messages:[cornerProbe,shortProbe,shortUserProbe,{...messages[1],text:'后续长段落。\n\n'.repeat(25)}]});
    for(const probe of [shortProbe,shortUserProbe]){
     const shortRow='#message-'+probe.id;
-    const shortMore=shortRow+' [aria-label="更多"]';
+    const shortMore=control(shortRow,'收藏消息');
     await page.until(`!!document.querySelector(${JSON.stringify(shortMore)})`,7000);
     for(const edge of ['top','bottom']){
      await page.evaluate(`(() => {
@@ -207,14 +212,14 @@ try{
      await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(resolve)));
      const shortScroll=await page.evaluate(()=>document.querySelector('.thread-viewport').scrollTop);
      for(const [saved,label] of [[true,'收藏消息'],[false,'取消收藏']]){
-      await selectAction(shortMore,label);
+      await selectAction(shortRow,label);
       await page.until(`!!document.querySelector(${JSON.stringify(shortRow+' .message-favorite-status')})===${saved}`,7000);
       assert.equal(probeSaved.has(probe.id),saved);
       await assertNoSuccessNotice(shortRow);
       const position=await page.evaluate(`(() => {
        const view=document.querySelector('.thread-viewport');
        const row=document.querySelector(${JSON.stringify(shortRow)});
-       const button=row.querySelector('[aria-label="更多"]');
+       const button=row.querySelector(${JSON.stringify(control(shortRow,label==='收藏消息'?'取消收藏':'收藏消息'))});
        return {viewEdge:view.getBoundingClientRect().${edge},buttonEdge:button.getBoundingClientRect().${edge},scrollTop:view.scrollTop};
       })()`);
       assert.ok(Math.abs(position.buttonEdge-position.viewEdge)<=3,JSON.stringify(position));
@@ -225,18 +230,18 @@ try{
     }
     await page.evaluate(`document.querySelector(${JSON.stringify(shortMore)}).scrollIntoView({block:'center'})`);
     await page.evaluate('window.rejectCopy=true');
-    await selectAction(shortMore,'复制消息');
+    await selectAction(shortRow,'复制消息');
     await page.until(`document.querySelector(${JSON.stringify(shortRow+' .message-action-notice')})?.textContent.includes('synthetic_clipboard_denied')`,7000);
     assert.ok((await rect(shortRow+' .message-action-notice')).height>1);
     await page.evaluate('window.rejectCopy=false');
-    await selectAction(shortMore,'复制消息');
+    await selectAction(shortRow,'复制消息');
     await page.until(`!!document.querySelector(${JSON.stringify(shortRow+' .message-copy-confirmed')})`,7000);
     assert.equal(await page.evaluate('window.clipboardWrites.at(-1)'),probe.text);
     await assertNoSuccessNotice(shortRow);
     checks.push({width,label:probe.role+' copies exact text with a check icon and visible failure feedback'});
    }
    rejectFavorite=true;
-   await selectAction('#message-short-user-corner-probe [aria-label="更多"]','收藏消息');
+   await selectAction('#message-short-user-corner-probe','收藏消息');
    await wait(()=>[...document.querySelectorAll('[role="status"]')].some(node=>node.textContent==='原消息已无法收藏。'&&node.getBoundingClientRect().height>1));
    assert.equal(probeSaved.has(shortUserProbe.id),false);
    rejectFavorite=false;

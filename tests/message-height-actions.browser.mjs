@@ -9,9 +9,18 @@ const destination=resolve(process.env.HOMER_BROWSER_EVIDENCE??'.codex/scratch/me
 const webDir=resolve(process.env.HOMER_COMPONENT_BUILD??'dist/web');
 const message=(id,role,text)=>({id,role,text,threadId:'composer-review',requestId:id,status:'completed',createdAt:1700000000000});
 const long='这里是用于核对气泡按钮的合成段落。';
-const messages=[message('user','user','短消息'),message('assistant','assistant','收到。'),message('long','user',long.repeat(3)+'\n\n'+long.repeat(3)),message('grow','assistant','开始。')];
+const growShort='宽'.repeat(42);
+const messages=[message('user','user','短消息'),message('assistant','assistant','收到。'),message('long','user',long.repeat(3)+'\n\n'+long.repeat(3)),message('grow','assistant',growShort)];
+const taskId='synthetic-task';
+const taskReply=message('task-short','assistant','你希望归档哪个事项？请告诉我事项名称或 Task ID。');
+const taskMedium=message('task-medium','assistant',taskReply.text+'\n\n补充：请提供事项名称。');
+const taskEntry={...message('task-entry','assistant','事项入口'),createdTasks:[{taskId,title:'核对合成材料'}]};
 const saved=new Set(),checks=[];
-const fixture=await composerFixture({webDir,favorites:({action,body,json})=>{
+const fixture=await composerFixture({webDir,historyPage:({body,json,revision})=>{
+  if(body.request.taskId===taskId)return json({protocol:3,threadId:taskReply.threadId,revision,
+    messages:[taskReply,taskMedium],units:[taskReply.id,taskMedium.id],before:null,after:null,artifacts:[],scope:{taskId,range:'task-range',tail:'task-tail'}});
+  return json({error:'unexpected_history_request'},404);
+},favorites:({action,body,json})=>{
   if(action==='status')return json(Object.fromEntries(body.ids.map(id=>[id,saved.has(id)])));
   if(action==='set'){
     if(body.favorite)saved.add(body.messageId);
@@ -31,15 +40,15 @@ try{
     const more=rail('grow')+' button[aria-label="更多"]';
     const popup='[role="menu"]:not([data-ending-style])';
     const labels=id=>evaluate(selector=>[...document.querySelectorAll(selector+' button')].map(b=>b.getAttribute('aria-label')),rail(id));
-    const expect=async(id,want)=>{
+    const expect=async(id,want,orientation='vertical')=>{
       await page.until(`JSON.stringify([...document.querySelectorAll(${JSON.stringify(rail(id)+' button')})].map(b=>b.getAttribute('aria-label')))===${JSON.stringify(JSON.stringify(want))}`,5000);
       if(want.includes('收藏消息')&&want.includes('复制')){
-        assert.ok(await evaluate(selector=>{
+        assert.ok(await evaluate(({selector,orientation})=>{
           const bar=document.querySelector(selector);
           const bookmark=bar.querySelector('[aria-label="收藏消息"]').getBoundingClientRect();
           const copy=bar.querySelector('[aria-label="复制"]').getBoundingClientRect();
-          return bookmark.bottom<=copy.top;
-        },rail(id)),`${id} bookmark is above copy`);
+          return orientation==='horizontal'?bookmark.right<=copy.left&&bookmark.top===copy.top:bookmark.bottom<=copy.top;
+        },{selector:rail(id),orientation}),`${id}: ${orientation} action order`);
       }
       checks.push({width,id,buttons:want});
     };
@@ -55,8 +64,9 @@ try{
         const fetchStatus=window.fetch;window.fetch=async(...args)=>{const response=await fetchStatus(...args);if(String(args[0]).includes('/api/favorites/status'))setTimeout(()=>window.__favoriteStatusReady=true,100);return response;};
         Object.defineProperty(navigator,'clipboard',{value:{writeText(text){window.__copies.push(text);return Promise.resolve()}}})`});
       await page.navigate();
-      await expect('user',short);
-      await expect('assistant',short);
+      const shortWide=touch?short:['引用','收藏消息','复制'];
+      await expect('user',shortWide,'horizontal');
+      await expect('assistant',shortWide,'horizontal');
       await expect('grow',short);
       await expect('long',touch?short:['引用','收藏消息','复制']);
       if(touch){
@@ -129,11 +139,9 @@ try{
         },{id,touch}),`${width} ${id} rail geometry`);
       }
       if(!touch){
-        const assistantMore=rail('assistant')+' button[aria-label="更多"]';
-        await evaluate(selector=>document.querySelector(selector).focus(),assistantMore);
-        await key('Enter',13);
-        await page.until(`!!document.querySelector(${JSON.stringify(popup)})`,5000);
-        await evaluate(selector=>document.querySelector(selector+' [role=menuitem]').focus(),popup);
+        const quote=rail('assistant')+' button[aria-label="引用"]';
+        await evaluate(selector=>document.querySelector(selector).focus(),quote);
+        await page.screenshot('wide-assistant.png');
         await key('Enter',13);
         await page.until(()=>!!document.querySelector('[aria-label="编辑引用 1"]'),5000);
         const draft=await page.evaluate(()=>JSON.parse(sessionStorage.getItem('homer-draft:composer-review')));
@@ -144,12 +152,12 @@ try{
         await page.until(()=>document.querySelector('[contenteditable=true]')?.textContent==='继续输入',5000);
       }
       if(!touch){
-        update('开始。\n\n'+long);
+        update(growShort+'\n\n'+long);
         await expect('grow',['引用','更多']);
         await evaluate(selector=>document.querySelector(selector).focus(),more);
         await key('Enter',13);
         await page.until(`!!document.querySelector(${JSON.stringify(popup)})`,5000);
-        update('开始。');
+        update(growShort);
         await expect('grow',short);
         await page.until(`!document.querySelector('[role="menu"]')&&document.activeElement===document.querySelector(${JSON.stringify(more)})`,5000);
         await key('Tab',9);
@@ -160,7 +168,7 @@ try{
       const menuLabels=()=>evaluate(selector=>[...document.querySelectorAll(selector+' [role=menuitem]')].map(x=>x.textContent.trim()),popup);
       await page.until(`document.querySelectorAll(${JSON.stringify(popup+' [role=menuitem]')}).length===${touch?2:3}`,5000);
       assert.deepEqual(await menuLabels(),touch?['收藏消息','复制消息']:['引用','收藏消息','复制消息']);
-      const middle='开始。\n\n'+long;
+      const middle=growShort+'\n\n'+long;
       const expanded=middle+'\n\n'+long+'\n\n'+long;
       update(expanded);
       await page.until(()=>document.querySelector('#message-grow .markdown')?.textContent.includes('合成段落'),5000);
@@ -223,7 +231,7 @@ try{
         await page.until(`!document.querySelector(${JSON.stringify(popup)})`,5000);
         update(middle);
         await expect('grow',['引用','更多']);
-        update('开始。');
+        update(growShort);
         await expect('grow',short);
         await page.command('Emulation.setDeviceMetricsOverride',{width:440,height:900,deviceScaleFactor:1,mobile:false});
         await page.until(()=>innerWidth===440,5000);
@@ -234,16 +242,79 @@ try{
             return rail.right<=bubble.left||rail.left>=bubble.right;
           })));
         await page.screenshot('desktop-narrow.png');
+
+        fixture.reset({messages:[taskEntry],features:{draftUpload:true,taskOverview:false,messageFavorites:true,taskConversation:1}});
+        await page.command('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false});
+        await page.navigate();
+        const entry='#message-task-entry .message-created-task-open';
+        await page.until(`!!document.querySelector(${JSON.stringify(entry)})`,5000);
+        await evaluate(selector=>document.querySelector(selector).click(),entry);
+        const taskRail='#task-message-task-short .message-actions';
+        const taskLabels=()=>evaluate(selector=>[...document.querySelectorAll(selector+' button')].map(button=>button.getAttribute('aria-label')),taskRail);
+        await page.until(`document.querySelectorAll(${JSON.stringify(taskRail+'[data-horizontal] button')}).length===4`,7000);
+        assert.deepEqual(await taskLabels(),['引用','收藏消息','复制','在主对话查看']);
+        const origin=taskRail+' [aria-label="在主对话查看"]';
+        const point=await evaluate(selector=>{
+          const button=document.querySelector(selector),bounds=button.getBoundingClientRect();
+          const bubble=button.closest('.message-bubble-row').firstElementChild.getBoundingClientRect();
+          const lane=button.closest('.messages').getBoundingClientRect();
+          if(bounds.left<bubble.right||bounds.right>lane.right)throw Error('Task rail overlaps the bubble or exceeds its lane');
+          return {x:bubble.right-12,y:bounds.top+bounds.height/2};
+        },origin);
+        await page.command('Input.dispatchMouseEvent',{type:'mouseMoved',...point});
+        await page.screenshot('task-wide-1440.png');
+        await evaluate(selector=>document.querySelector(selector).focus(),origin);
+        await page.command('Emulation.setDeviceMetricsOverride',{width:1180,height:900,deviceScaleFactor:1,mobile:false});
+        const mediumMore='#task-message-task-medium .message-actions[data-horizontal] [aria-label="更多"]';
+        await page.until(`!!document.querySelector(${JSON.stringify(mediumMore)})`,7000);
+        await evaluate(selector=>document.querySelector(selector).focus(),mediumMore);
+        await key('Enter',13);
+        await page.until(`!!document.querySelector(${JSON.stringify(popup)})`,5000);
+        assert.ok(await evaluate(selector=>{
+          const menu=document.querySelector(selector).getBoundingClientRect();
+          const bubble=document.querySelector('#task-message-task-medium .assistant-message-bubble').getBoundingClientRect();
+          return menu.bottom<=bubble.top||menu.top>=bubble.bottom;
+        },popup),'centered horizontal More does not cover either line of the bubble');
+        await key('Escape',27);
+        await page.until(()=>!document.querySelector('[role=menu]'),5000);
+        await page.command('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false});
+        await page.until(`!!document.querySelector(${JSON.stringify(origin)})`,5000);
+        await evaluate(selector=>document.querySelector(selector).focus(),origin);
+        await page.command('Emulation.setDeviceMetricsOverride',{width:1000,height:900,deviceScaleFactor:1,mobile:false});
+        const taskMore=taskRail+' [aria-label="更多"]';
+        await page.until(`!!document.querySelector(${JSON.stringify(taskMore)})`,7000);
+        assert.ok((await taskLabels()).includes('更多'));
+        assert.ok(await evaluate(selector=>document.querySelector(selector).contains(document.activeElement),taskRail),'focus stays in the resized task rail');
+        const morePoint=await evaluate(async selector=>{
+          await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+          const button=document.querySelector(selector),bounds=button.getBoundingClientRect();
+          return {x:bounds.left+bounds.width/2,y:bounds.top+bounds.height/2};
+        },taskMore);
+        await page.command('Input.dispatchMouseEvent',{type:'mouseMoved',...morePoint});
+        for(const type of ['mousePressed','mouseReleased']){
+          await page.command('Input.dispatchMouseEvent',{type,button:'left',clickCount:1,...morePoint});
+        }
+        await page.until(`document.querySelector(${JSON.stringify(taskMore)})?.getAttribute('aria-expanded')==='true'&&!!document.querySelector(${JSON.stringify(popup)})`,5000);
+        assert.ok((await evaluate(selector=>[...document.querySelectorAll(selector+' [role=menuitem]')].map(item=>item.textContent.trim()),popup)).includes('在主对话查看'));
+        assert.ok(await evaluate(({popup,taskMore})=>{
+          const menu=document.querySelector(popup).getBoundingClientRect();
+          const trigger=document.querySelector(taskMore).getBoundingClientRect();
+          return Math.abs(menu.right-trigger.right)<16&&menu.top>=trigger.bottom;
+        },{popup,taskMore}),'narrow menu remains anchored to its own More button');
+        await page.screenshot('task-narrow-1000.png');
+        await key('Escape',27);
+        await page.until(`document.activeElement===document.querySelector(${JSON.stringify(taskMore)})`,5000);
+        checks.push({width,taskWide:true,taskNarrow:true,taskOrigin:true,taskFocus:true});
       }
       assert.deepEqual(page.errors,[]);
       checks.push({width,geometry:true,menu:true,growth:true,...(!touch?{shrink:true,copy:true,favorite:true,contextMenu:true,quote:true}:{})});
     }catch(error){
-      console.error(JSON.stringify(await page.evaluate(()=>({text:document.body.innerText.slice(-1200),rows:[...document.querySelectorAll('[data-conversation-message]')].map(row=>[row.id,[...row.querySelectorAll('.message-actions button')].map(b=>b.getAttribute('aria-label')),row.querySelector('.message-bubble-row')?.getBoundingClientRect().toJSON(),row.querySelector('.message-actions')?.getBoundingClientRect().toJSON()]),desktop:matchMedia('(pointer:fine)').matches}))),page.errors,page.requests.slice(-12));
+      console.error(JSON.stringify(await page.evaluate(()=>({text:document.body.innerText.slice(-1200),rows:[...document.querySelectorAll('[data-conversation-message]')].map(row=>[row.id,[...row.querySelectorAll('.message-actions button')].map(b=>b.getAttribute('aria-label')),row.querySelector('.message-bubble-row')?.getBoundingClientRect().toJSON(),row.querySelector('.message-actions')?.getBoundingClientRect().toJSON()]),menus:[...document.querySelectorAll('[role=menu],[aria-expanded][aria-label=更多]')].map(menu=>menu.outerHTML.slice(0,390)),desktop:matchMedia('(pointer:fine)').matches}))),page.errors,page.requests.slice(-12));
       await page.screenshot('failure-'+width+'.png');
       throw error;
     }finally{
       await page.close();
-      update('开始。');
+      fixture.reset({messages,features:{draftUpload:true,taskOverview:false,messageFavorites:true}});
       const receipt=await chrome.close();
       checks.push({width,chromeExit:receipt.code,watchdog:receipt.watchdog,forced:receipt.forced});
     }

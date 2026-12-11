@@ -48,13 +48,33 @@ export function MessageBubble({side,messageId,fitTitle,children}:{
 }
 
 const desktopActions='(hover:hover) and (pointer:fine) and (not (any-pointer:coarse))';
-// Share the observer across rendered message bubbles.
-const actionMeasurements=new WeakMap<Element,(height:number)=>void>();
+// Each message observes its bubble and shares its conversation viewport subscription.
+const actionMeasurements=new WeakMap<Element,Set<()=>void>>();
 let actionSizes:ResizeObserver|undefined;
 let desktopMode:MediaQueryList|undefined;
 const desktopMeasurements=new Set<()=>void>();
 function refreshDesktopActions(){
   for(const measure of desktopMeasurements)measure();
+}
+
+function observeActionSpace(element:Element,measure:()=>void,box:ResizeObserverBoxOptions='border-box'){
+  actionSizes??=new ResizeObserver(entries=>{
+    for(const {target} of entries)actionMeasurements.get(target)?.forEach(refresh=>refresh());
+  });
+  let measurements=actionMeasurements.get(element);
+  if(!measurements){
+    measurements=new Set();
+    actionMeasurements.set(element,measurements);
+    actionSizes.observe(element,{box});
+  }
+  measurements.add(measure);
+  return ()=>{
+    measurements.delete(measure);
+    if(!measurements.size){
+      actionSizes?.unobserve(element);
+      actionMeasurements.delete(element);
+    }
+  };
 }
 
 
@@ -92,7 +112,7 @@ function MessageActionDetails({message,children,afterBubble,quote,origin}:Messag
     return ()=>window.removeEventListener('scroll',closeOnScroll,true);
   },[menu]);
   useLayoutEffect(()=>{current.current=message.id;copying.current=false;setBusy(false);setNotice('');setMenu(false);holdSlots(null);},[message.id]);
-  const [slots,setSlots]=useState<number|null>(null);
+  const [space,setSpace]=useState<{vertical:number;horizontal:number}|null>(null);
   const [heldSlots,holdSlots]=useState<number|null>(null);
   const movedFocus=useRef(false);
   const restoreQuoteFocus=useRef<(()=>void)|null>(null);
@@ -102,24 +122,29 @@ function MessageActionDetails({message,children,afterBubble,quote,origin}:Messag
   useLayoutEffect(()=>{
     const bubble=rowRef.current?.firstElementChild;
     if(!bubble?.matches('.assistant-message-bubble,.user-message-bubble')||typeof ResizeObserver==='undefined')return;
+    const lane=bubble.closest('.messages');
+    const viewport=lane?.closest('.thread-viewport');
+    const user=bubble.matches('.user-message-bubble');
     const desktop=desktopMode??=window.matchMedia(desktopActions);
-    function measure(height:number){
-      // Keep in step with the desktop action size and gap in message-details.css.
-      setSlots(desktop.matches?Math.max(1,Math.min(4,Math.floor((height+2)/38))):null);
-    }
-    const refresh=()=>measure(bubble.getBoundingClientRect().height);
-    actionSizes??=new ResizeObserver(entries=>{
-      for(const entry of entries)actionMeasurements.get(entry.target)?.(entry.borderBoxSize[0].blockSize);
-    });
-    actionMeasurements.set(bubble,measure);
-    actionSizes.observe(bubble,{box:'border-box'});
+    const measure=()=>{
+      if(!desktop.matches){setSpace(null);return;}
+      const bounds=bubble.getBoundingClientRect();
+      const laneBounds=lane?.getBoundingClientRect();
+      const sideSpace=laneBounds?(user?bounds.left-laneBounds.left:laneBounds.right-bounds.right):0;
+      // The grid reserves one 36px column and a 6px gap independently of the rail.
+      const slots=(pixels:number)=>Math.max(1,Math.min(4,Math.floor((pixels+2)/38)));
+      const vertical=slots(bounds.height),horizontal=slots(sideSpace-6);
+      setSpace(previous=>previous?.vertical===vertical&&previous?.horizontal===horizontal?previous:{vertical,horizontal});
+    };
+    const stopBubble=observeActionSpace(bubble,measure);
+    const stopViewport=viewport&&observeActionSpace(viewport,measure,'content-box');
     if(!desktopMeasurements.size)desktop.addEventListener('change',refreshDesktopActions);
-    desktopMeasurements.add(refresh);
-    refresh();
+    desktopMeasurements.add(measure);
+    measure();
     return ()=>{
-      actionSizes?.unobserve(bubble);
-      actionMeasurements.delete(bubble);
-      desktopMeasurements.delete(refresh);
+      stopBubble();
+      stopViewport?.();
+      desktopMeasurements.delete(measure);
       if(!desktopMeasurements.size)desktop.removeEventListener('change',refreshDesktopActions);
     };
   },[!!children]);
@@ -128,13 +153,6 @@ function MessageActionDetails({message,children,afterBubble,quote,origin}:Messag
       rowRef.current?.querySelector<HTMLButtonElement>('.message-actions button:not(:disabled)')?.focus({preventScroll:true});
     }
   });
-  useLayoutEffect(()=>{
-    // A shrinking bubble must give the rail back its space even with a menu open.
-    if(menu&&slots!==null&&heldSlots!==null&&slots<heldSlots){
-      setMenu(false);
-      holdSlots(null);
-    }
-  },[menu,slots,heldSlots]);
 
   useEffect(()=>{
     if(menu||!restoreQuoteFocus.current)return;
@@ -197,6 +215,15 @@ function MessageActionDetails({message,children,afterBubble,quote,origin}:Messag
     });
   }};
   const available=[quoteAction,favoriteAction,copyAction,originAction].filter(action=>action!=null);
+  const horizontal=!!space&&Math.min(space.horizontal,available.length)>space.vertical;
+  const slots=space?(horizontal?space.horizontal:space.vertical):null;
+  useLayoutEffect(()=>{
+    // A shrinking side or bubble must give the rail back its space even with a menu open.
+    if(menu&&slots!==null&&heldSlots!==null&&slots<heldSlots){
+      setMenu(false);
+      holdSlots(null);
+    }
+  },[menu,slots,heldSlots]);
   const capacity=slots===null?null:menu?(heldSlots??slots):Math.min(slots,heldSlots??slots);
   const directCount=capacity===null?0:available.length<=capacity?available.length:capacity-1;
   const direct=capacity===null?(quoteAction?[quoteAction]:[]):available.slice(0,directCount);
@@ -212,6 +239,12 @@ function MessageActionDetails({message,children,afterBubble,quote,origin}:Messag
     const top=latest.getBoundingClientRect().top;
     return new DOMRect(trigger?.left??0,compactSide==='bottom'?(trigger?.bottom??top):Math.min(trigger?.top??top,top),trigger?.width??0,0);
   }};
+  const horizontalAnchor=menu&&horizontal?{contextElement:moreRef.current??undefined,getBoundingClientRect:()=>{
+    const trigger=moreRef.current?.getBoundingClientRect();
+    const bubble=rowRef.current?.firstElementChild?.getBoundingClientRect();
+    // An inward-aligned menu must clear the whole bubble, even if the trigger is centered.
+    return trigger&&bubble?new DOMRect(trigger.x,bubble.y,trigger.width,bubble.height):trigger??new DOMRect();
+  }}:undefined;
   const menuItems=typeof menu==='object'?available:hidden;
   function openContextMenu(event:MouseEvent<HTMLDivElement>){
     const bubble=event.currentTarget.firstElementChild;
@@ -228,7 +261,7 @@ function MessageActionDetails({message,children,afterBubble,quote,origin}:Messag
     holdSlots(slots);
     setMenu({getBoundingClientRect:()=>clientX||clientY?new DOMRect(clientX,clientY,0,0):bubble.getBoundingClientRect()});
   }
-  const actions=available.length>0&&<MessageActions className="message-actions" aria-label="消息操作"
+  const actions=available.length>0&&<MessageActions className="message-actions" data-horizontal={horizontal||undefined} aria-label="消息操作"
     onFocus={event=>{
       if(event.target instanceof HTMLButtonElement){
         railFocus.current=event.target;
@@ -251,14 +284,14 @@ function MessageActionDetails({message,children,afterBubble,quote,origin}:Messag
       setMenu(open);
       if(open){
         movedFocus.current=false;
-        holdSlots(heldSlots??slots);
+        holdSlots(capacity);
       }
       else if(details.reason==='outside-press'||details.reason==='focus-out')holdSlots(null);
     }}>
       {hidden.length>0&&<Menu.Trigger ref={moreRef} className="aui-message-action" aria-label="更多" title="更多">
         <Ellipsis aria-hidden/>{copyFrom==='menu'&&notice==='已复制'&&<Check className="message-copy-confirmed" aria-hidden/>}
       </Menu.Trigger>}
-      <Menu.Portal><Menu.Positioner anchor={typeof menu==='object'?menu:compactAnchor||undefined}
+      <Menu.Portal><Menu.Positioner anchor={typeof menu==='object'?menu:compactAnchor||horizontalAnchor||undefined}
         side={compactAnchor?compactSide:undefined} sideOffset={4} align={typeof menu==='object'?'start':'end'}
         collisionAvoidance={compactAnchor?{side:'none',align:'shift'}:undefined}
         className="preview-more-positioner">

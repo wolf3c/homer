@@ -54,6 +54,10 @@
     flex-direction:column;flex-wrap:nowrap;gap:2px;margin-top:0;opacity:0
   }
   .user-message>.message-bubble-row>.message-actions{grid-column:1;grid-row:1}
+  .message-bubble-row>.message-actions[data-horizontal]{
+    width:max-content;justify-self:start;align-self:center;flex-direction:row
+  }
+  .user-message>.message-bubble-row>.message-actions[data-horizontal]{justify-self:end}
   .message-bubble-row:is(:hover,:focus-within)>.message-actions,.message-bubble-row>.message-actions:has([aria-expanded="true"]),.message:focus-visible .message-bubble-row>.message-actions{opacity:1}
   .message-bubble-row>.message-actions>.aui-message-action{width:36px;height:36px}
   .message-bubble-row>.message-actions>.aui-message-action svg{width:18px;height:18px}
