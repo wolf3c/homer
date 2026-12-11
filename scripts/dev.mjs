@@ -555,7 +555,9 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
       const { acquireLock } = await import(pathToFileURL(join(fixedBuild.directory, "dist/processes.js")).href);
       const gatewayDir = join(fixedBuild.config.runtime, "gateway"); mkdirSync(gatewayDir, {recursive:true, mode:0o700});
       unlockGateway = acquireLock(gatewayDir);
-      journal = new IngressJournal(fixedBuild.config.runtime, fixedBuild.boundary);
+      journal = new IngressJournal(fixedBuild.config.runtime, fixedBuild.boundary, fixedBuild.previousBinding
+        ? {previousBinding:fixedBuild.previousBinding,thread:fixedBuild.thread}
+        : undefined);
       if (fixedBuild.config.pauseOldDesktopWork) journal.assertNoPending();
       journal.bindContract(fixedBuild.schema + ":" + fixedBuild.toolsHash);
       expectedThread = journal.thread;

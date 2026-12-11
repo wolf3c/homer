@@ -41,7 +41,7 @@ test('actual website delivers a finite native Token to Homer and preserves histo
  // Keep the test-profile boundary; replace only its native-protocol fake with the pinned engine.
  if(realCodex){
   const binary=join(resolve(bundle),'Contents/Resources/runtime/codex/vendor/aarch64-apple-darwin/bin/codex');
-  assert.equal(manifest.codex,'0.171.0-alpha.7');assert.ok(existsSync(binary));
+  assert.equal(manifest.codex,'0.177.0');assert.ok(existsSync(binary));
   writeFileSync(join(root,'fixture-codex.mjs'),'#!/usr/bin/env node\nprocess.execve('+JSON.stringify(binary)+',['+JSON.stringify(binary)+',...process.argv.slice(2)],process.env);\n',{mode:0o700});
  }
  for(const name of ['host-home','tmp'])mkdirSync(join(root,name));

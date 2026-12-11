@@ -20,6 +20,33 @@ test('desktop recovery fence refuses pending transport without changing its stor
  }finally{journal.close();}
 });
 
+test('desktop engine upgrade conditionally rebinds only a quiescent matching gateway',()=>{
+ for(const scenario of ['match','pending','other-binding','other-thread']){
+  const dir=runtime(),journal=new IngressJournal(dir,scenario==='other-binding'?'other-binding':'old-binding');
+  journal.bindThread('original-thread');
+  journal.bindContract('original-contract');
+  journal.store({requestId:'historical-rejection',text:'Synthetic'});
+  journal.reject('historical-rejection','synthetic-error');
+  if(scenario==='pending')journal.store({requestId:'pending',text:'Synthetic pending'});
+  const before=journal.db.prepare('SELECT * FROM transport_requests ORDER BY seq').all();
+  const original=journal.db.prepare('SELECT * FROM transport_meta ORDER BY key').all();
+  journal.close();
+  const open=()=>new IngressJournal(dir,'new-binding',{
+   previousBinding:'old-binding',thread:scenario==='other-thread'?'different-thread':'original-thread',
+  });
+  if(scenario==='match'){
+   open().close();
+   open().close();
+  }else assert.throws(open,scenario==='pending'?/desktop_transport_review_required/:/gateway_binding_conflict/);
+  const db=new DatabaseSync(join(dir,'gateway/transport.sqlite'),{readOnly:true});
+  try{
+   assert.deepEqual(db.prepare('SELECT * FROM transport_requests ORDER BY seq').all(),before);
+   const expected=original.map(({key,value})=>[key,scenario==='match'&&key==='binding'?'new-binding':value]);
+   assert.deepEqual(db.prepare('SELECT * FROM transport_meta ORDER BY key').all().map(({key,value})=>[key,value]),expected);
+  }finally{db.close();}
+ }
+});
+
 test('transport commit survives an actual writer crash and retains FIFO, identity and private permissions', async()=>{
  const dir=runtime();
  const child=fork(resolve('tests/fixtures/transport-crash-writer.mjs'),[dir],{stdio:['ignore','ignore','ignore','ipc']});

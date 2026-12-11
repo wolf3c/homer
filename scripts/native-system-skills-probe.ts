@@ -8,7 +8,7 @@ import {join,resolve,dirname} from 'node:path';
 import {createHash} from 'node:crypto';
 import {CodexEngine} from '../src/engine.js';
 
-assert.ok(process.argv[2], 'pass the fixed 0.171.0-alpha.7 executable explicitly');
+assert.ok(process.argv[2], 'pass the fixed 0.177.0 executable explicitly');
 const bin=resolve(process.argv[2]!);
 const root=resolve('.codex/scratch/native-system-skills-implementation');
 mkdirSync(root,{recursive:true});
@@ -80,7 +80,7 @@ try{
   };
   const proof:any={};receipt.roles[role]=proof;
   engine=make();const thread=await engine.start();
-  assert.equal(engine.version,'0.171.0-alpha.7');receipt.version=engine.version;
+  assert.equal(engine.version,'0.177.0');receipt.version=engine.version;
   let listed=await catalog();
   const system=listed.skills.filter(s=>s.path.startsWith(join(home,'skills/.system')+'/'));
   assert.ok(system.length>0);assert.ok(system.every(s=>s.enabled));
@@ -88,14 +88,15 @@ try{
   assert.ok(listed.skills.some(s=>s.path===ordinary&&s.enabled));
   const implicit=system.filter(s=>{const policy=join(dirname(s.path),'agents/openai.yaml');return !existsSync(policy)||!/allow_implicit_invocation:\s*false/.test(readFileSync(policy,'utf8'));});
   proof.nativeSystemCount=system.length;proof.nativeImplicitSystemCount=implicit.length;proof.nativeParserRejectsInvalid=true;
+  const advertised=(catalog:string,name:string)=>catalog.split("\n").some(line=>line.startsWith(`- ${name}:`));
   const initial=await turn();
-  assert.ok(implicit.every(s=>initial.includes(s.description)));
-  assert.ok(system.filter(s=>!implicit.includes(s)).every(s=>!initial.includes(s.description)));
+  assert.ok(implicit.every(s=>advertised(initial,s.name)));
+  assert.ok(system.filter(s=>!implicit.includes(s)).every(s=>!advertised(initial,s.name)));
   proof.nativeImplicitInvocationPolicyPreserved=true;
   proof.startAdvertisesNativeSystems=true;
   const explicitOnly=system.find(s=>!implicit.includes(s));assert.ok(explicitOnly);await turn(explicitOnly);
   assert.ok(await engine.close());engine=make(thread);assert.equal(await engine.start(),thread);
-  const resumed=await turn();assert.ok(implicit.every(s=>resumed.includes(s.description)));
+  const resumed=await turn();assert.ok(implicit.every(s=>advertised(resumed,s.name)));
   proof.sameThreadResumeAdvertisesNativeSystems=true;
   const disabled=implicit[0]!;
   await engine.request('skills/config/write',{path:disabled.path,enabled:false});
@@ -103,23 +104,23 @@ try{
   listed=await catalog();assert.equal(listed.skills.find(s=>s.path===disabled.path)?.enabled,false);
   assert.equal(listed.skills.find(s=>s.path===ordinary)?.enabled,false);
   assert.ok(await engine.close());engine=make(thread);assert.equal(await engine.start(),thread);
-  const afterDisable=await turn();assert.equal(afterDisable.includes(disabled.description),false);assert.equal(afterDisable.includes('Synthetic ordinary discovery marker'),false);
-  assert.ok(implicit.filter(s=>s!==disabled).every(s=>afterDisable.includes(s.description)));
+  const afterDisable=await turn();assert.equal(advertised(afterDisable,disabled.name),false);assert.equal(advertised(afterDisable,'synthetic-ordinary'),false);
+  assert.ok(implicit.filter(s=>s!==disabled).every(s=>advertised(afterDisable,s.name)));
   proof.nativeUserDisableSurvivesResume=true;
   assert.ok(await engine.close());
   engine=make(undefined,system);const legacyThread=await engine.start();
-  const legacyPrompt=await turn();assert.ok(implicit.every(s=>!legacyPrompt.includes(s.description)));
+  const legacyPrompt=await turn();assert.ok(implicit.every(s=>!advertised(legacyPrompt,s.name)));
   proof.oldBlanketOverrideReproduced=true;
   assert.ok(await engine.close());engine=make(legacyThread);assert.equal(await engine.start(),legacyThread);
-  const recovered=await turn();assert.equal(recovered.includes(disabled.description),false);assert.equal(recovered.includes('Synthetic ordinary discovery marker'),false);
-  assert.ok(implicit.filter(s=>s!==disabled).every(s=>recovered.includes(s.description)));
+  const recovered=await turn();assert.equal(advertised(recovered,disabled.name),false);assert.equal(advertised(recovered,'synthetic-ordinary'),false);
+  assert.ok(implicit.filter(s=>s!==disabled).every(s=>advertised(recovered,s.name)));
   proof.oldBlanketRecoveredBySupportedColdResume=true;
   proof.genuineUserDisablesPreservedDuringRecovery=true;
   // A deliberate persistent disable cannot be attributed to Homer from its
   // value alone. Only a reviewed native user action should change that intent.
   await engine.request('skills/config/write',{path:disabled.path,enabled:true});
   assert.ok(await engine.close());engine=make(legacyThread);assert.equal(await engine.start(),legacyThread);
-  assert.ok((await turn()).includes(disabled.description));
+  assert.ok(advertised(await turn(),disabled.name));
   assert.equal((await catalog()).skills.find(s=>s.path===ordinary)?.enabled,false);
   proof.supportedUserToggleRestoresOnlySelectedSystem=true;
   assert.ok(await engine.close());engine=undefined;

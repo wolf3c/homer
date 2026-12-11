@@ -15,7 +15,7 @@ import {CodexEngine,codexVersion} from '../src/engine.ts';
 test('fixed native Main keeps foreground WebSocket during background HTTP compaction',{timeout:30000},async t=>{
  const binary=process.env.HOMER_TEST_CODEX_BIN;
  assert.ok(binary,'HOMER_TEST_CODEX_BIN must select the fixed binary');
- assert.equal(codexVersion(binary),'codex-cli 0.171.0-alpha.7');
+ assert.equal(codexVersion(binary),'codex-cli 0.177.0');
  const root=mkdtempSync(join(tmpdir(),'homer-main-async-'));
  for(const path of ['codex','workspace','runtime','tmp'])mkdirSync(join(root,path));
  const keys=['HTTP_PROXY','HTTPS_PROXY','ALL_PROXY','NO_PROXY','http_proxy','https_proxy','all_proxy','no_proxy','TMPDIR'];

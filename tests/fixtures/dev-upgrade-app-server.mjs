@@ -7,7 +7,7 @@ import {spawnSync,execFileSync} from "node:child_process";
 import {pathToFileURL} from "node:url";
 const modelProvider=JSON.parse(process.argv.find(value=>value.startsWith('model_provider='))?.slice('model_provider='.length)??'"openai"');
 const projectRootMarkers=JSON.parse(process.argv.find(value=>value.startsWith('project_root_markers='))?.slice('project_root_markers='.length)??'null');
-if (process.argv.includes("--version")) { console.log("codex-cli 0.171.0-alpha.7"); process.exit(0); }
+if (process.argv.includes("--version")) { console.log("codex-cli 0.177.0"); process.exit(0); }
 const home = process.env.CODEX_HOME;
 const log = record => appendFileSync(join(home, "process-events.jsonl"), JSON.stringify(record) + "\n");
 const send = value => process.stdout.write(JSON.stringify(value) + "\n");
@@ -32,7 +32,7 @@ function complete(text) {
 createInterface({ input: process.stdin }).on("line", line => { void receive(JSON.parse(line)); });
 async function receive(m) {
   if(!m.method)return;
-  if (m.method === "initialize") send({ id: m.id, result: { userAgent: "synthetic/0.171.0-alpha.7", codexHome:home } });
+  if (m.method === "initialize") send({ id: m.id, result: { userAgent: "synthetic/0.177.0", codexHome:home } });
   if (m.method === "environment/info") send({id:m.id,result:{shell:"/bin/zsh"}});
   if (m.method === "thread/backgroundTerminals/list") send({id:m.id,result:{data:[]}});
   if (m.method === "thread/memoryMode/set") send({id:m.id,result:{}});

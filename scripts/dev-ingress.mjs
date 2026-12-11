@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 
 export class IngressJournal {
-  constructor(runtime, binding) {
+  constructor(runtime, binding, desktopUpgrade) {
     const directory = join(runtime, 'gateway');
     mkdirSync(directory, { recursive: true, mode: 0o700 });
     chmodSync(directory, 0o700);
@@ -17,7 +17,24 @@ export class IngressJournal {
       if (![0, 1].includes(version)) throw Error('gateway_schema_unsupported');
       this.db.exec("PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA secure_delete=ON; CREATE TABLE IF NOT EXISTS transport_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL); CREATE TABLE IF NOT EXISTS transport_requests(seq INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT NOT NULL UNIQUE,payload TEXT NOT NULL,hash TEXT NOT NULL,state TEXT NOT NULL DEFAULT 'pending',error TEXT); PRAGMA user_version=1;");
       const prior = this.db.prepare("SELECT value FROM transport_meta WHERE key='binding'").get();
-      if (prior && prior.value !== binding) throw Error('gateway_binding_conflict');
+      if (prior && prior.value !== binding) {
+        if (version !== 1 || !desktopUpgrade || prior.value !== desktopUpgrade.previousBinding) {
+          throw Error('gateway_binding_conflict');
+        }
+        this.db.exec('BEGIN IMMEDIATE');
+        try {
+          this.assertNoPending();
+          if (this.thread !== desktopUpgrade.thread || this.db.prepare(
+            "UPDATE transport_meta SET value=? WHERE key='binding' AND value=?",
+          ).run(binding, desktopUpgrade.previousBinding).changes !== 1) {
+            throw Error('gateway_binding_conflict');
+          }
+          this.db.exec('COMMIT');
+        } catch (error) {
+          this.db.exec('ROLLBACK');
+          throw error;
+        }
+      }
       this.db.prepare("INSERT OR IGNORE INTO transport_meta VALUES('binding',?)").run(binding);
     } catch (error) { this.db.close(); throw error; }
   }

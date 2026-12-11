@@ -38,7 +38,7 @@ test('final Homer Main and Worker complete member Code Mode Only loops',{timeout
  mkdirSync(join(workspace,'.git'));writeFileSync(join(workspace,'.homer-project-root'),'');
  writeFileSync(join(home,'config.toml'),`model_catalog_json=${JSON.stringify(memberCatalogPath)}\napproval_policy="never"\ndefault_permissions="member_probe"\n[permissions.member_probe.filesystem]\n":root"="deny"\n${JSON.stringify(workspace)}="read"\n[permissions.member_probe.network]\nenabled=false\n[features]\nplugins=false\napps=false\nhooks=false\nskip_host_skill_discovery=true\n[memories]\ngenerate_memories=false\nuse_memories=false\n`,{mode:0o600});
  const roleReport=()=>({toolCalls:0,codeHashes:[],codeCallsReceipt:false,codeModeHostObserved:false,resultReturned:false,finalMatches:false,turns:0,completedTurns:0});
- const report={schema:1,synthetic,version:'0.171.0-alpha.7',roles:{main:roleReport(),worker:roleReport()},requests:[],maxRequests:8,maxOutputTokens:2048,blockedRequests:0,blockedBackground:0,forbiddenNativeEffects:0,observerRawBodiesSaved:false,credentialsSaved:false,startedAt:new Date().toISOString()};
+ const report={schema:1,synthetic,version:'0.177.0',roles:{main:roleReport(),worker:roleReport()},requests:[],maxRequests:8,maxOutputTokens:2048,blockedRequests:0,blockedBackground:0,forbiddenNativeEffects:0,observerRawBodiesSaved:false,credentialsSaved:false,startedAt:new Date().toISOString()};
  const markers={},seenCalls=new Set(),engines=[],loopbackKey=randomUUID();let app,observerFailure,server,passed=false;
  const names=['HOME','TMPDIR','HOMER_MEMBER_LOOPBACK_KEY','HTTP_PROXY','HTTPS_PROXY','ALL_PROXY','NO_PROXY','http_proxy','https_proxy','all_proxy','no_proxy'];
  const before=Object.fromEntries(names.map(name=>[name,process.env[name]]));
@@ -69,7 +69,7 @@ test('final Homer Main and Worker complete member Code Mode Only loops',{timeout
   }});
  };
  try{
-  assert.equal(process.version,'v22.22.0');assert.equal(execFileSync(binary,['--version'],{encoding:'utf8',timeout:10000}).trim(),'codex-cli 0.171.0-alpha.7');
+  assert.equal(process.version,'v22.22.0');assert.equal(execFileSync(binary,['--version'],{encoding:'utf8',timeout:10000}).trim(),'codex-cli 0.177.0');
   const selection=synthetic?resolveMemberSelection(null):await queryHomerMemberSelection({websiteOrigin:'https://super-tree.com'});
   const delivered=memberRuntimeConfig(selection,'https://models.super-tree.com');
   for(const role of ['main','worker'])assert.match(delivered[role].model,/^gpt-6\.1(?:-|$)/,'member_gpt_6_1_required');

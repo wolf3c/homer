@@ -6,18 +6,18 @@
     "sha256": "5ed4db0fcf1eaf84d91ad12462631d73bf4576c1377e192d222e48026a902640"
   },
   "codex": {
-    "version": "0.171.0-alpha.7",
-    "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.171.0-alpha.7.tgz",
-    "sha256": "a081717814c6cab16dbf4b86af349744bbb21e9452058ffb012aa5fe48767ed4",
-    "integrity": "sha512-voD12s61yaV+xLlnZdTdhREVrPTCPJK4R1xEndWEZMY/5zhw66OfmVfAW8stbBgH1Kx5za/XnQ9k48fJJV2gbQ=="
+    "version": "0.177.0",
+    "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.177.0.tgz",
+    "sha256": "a26288b23e0b11a57623825e0c9dc73b7fd45bbf5376515b82012c5246ed7917",
+    "integrity": "sha512-g7Swxs8DLqN5RvuYSOXpozXUQVyFunwXy5MRIQ2Y+AVzgK4OA7/alAmsagCUSnXc5bJ/WtBaKU0z6L6IEuNdRg=="
   },
   "codexDarwinArm64": {
-    "version": "0.171.0-alpha.7-darwin-arm64",
-    "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.171.0-alpha.7-darwin-arm64.tgz",
-    "sha256": "5a64e024f31df48705b04920a8ba6494b7967eddbe09ab5779d38ec5f018448e",
-    "integrity": "sha512-4afnmgd8qDG9RDEynPwwWds0Kv4K1UFyezEnSq3xElacx75nX4aIgbgUk5Hd/7dgWo0GDiJCrDmh2e7AcoiSlg=="
+    "version": "0.177.0-darwin-arm64",
+    "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.177.0-darwin-arm64.tgz",
+    "sha256": "0fc55b8703058c1ab2867c345bc37088b010e6a7b9b36c9004c0423393212c7e",
+    "integrity": "sha512-nStweqFjNrpkgAYSGKKa55NKP+af/OL9TIGvsY7hRompsCg2ui2lEvtgAGuZI71OSzxmC9P+UoANMKSJu6P5jA=="
   },
-  "codexLicenseTag": "rust-v0.171.0-alpha.7",
+  "codexLicenseTag": "rust-v0.177.0",
   "codexLicenseSha256": {
     "LICENSE": "d17f227e4df5da1600391338865ce0f3055211760a36688f816941d58232d8dc",
     "NOTICE": "9d71575ecfd9a843fc1677b0efb08053c6ba9fd686a0de1a6f5382fd3c220915"
@@ -90,7 +90,7 @@
     ]
   },
   "verifiedAt": "2026-11-16",
-  "verification": "Codex 0.171.0-alpha.7: official GitHub release npm-archive SHA-256 and npm registry SHA-512 SRI; generic and ARM64 archive bytes verified, complete 43-file ARM64 archive retained. Intel and Windows archive metadata pinned only. Node and CUA pins unchanged. No PGP, Sigstore or npm-signature verification.",
+  "verification": "Codex 0.177.0: official GitHub release npm-archive SHA-256 and npm registry SHA-512 SRI; generic and ARM64 archive bytes verified. Intel and Windows archive metadata pinned only. Node and CUA pins unchanged.",
   "nodeDarwinX64": {
     "version": "22.22.0",
     "url": "https://nodejs.org/dist/v22.22.0/node-v22.22.0-darwin-x64.tar.gz",
@@ -98,11 +98,11 @@
     "verification": "Official HTTPS SHASUMS256.txt metadata pinned 2026-11-04; binary archive not downloaded or verified in this source phase"
   },
   "codexDarwinX64": {
-    "version": "0.171.0-alpha.7-darwin-x64",
-    "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.171.0-alpha.7-darwin-x64.tgz",
-    "integrity": "sha512-+8IXK0ZtuqKyCpz4fxQbvGQq5/Fe2LIe/KI2FIV3VptNE0DctyugmSBpdb8c18aAqtCkeOW2U4bcXXC1zrXaTA==",
-    "verification": "Official GitHub release npm-archive SHA-256 and npm registry SHA-512 SRI pinned 2026-11-16; archive not downloaded or executed in this source phase",
-    "sha256": "41f8cdc70b6caa5ed4eac6100789e95092e8545d64fd59cbf5a0e7de18c7f72f"
+    "version": "0.177.0-darwin-x64",
+    "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.177.0-darwin-x64.tgz",
+    "integrity": "sha512-Utx6daGIQShxwWn7hDcq2mr0VQ49tiCkYyhLo9fNR00L9eMr3azqp0PGwtMBlTWTEiumFvyBT25/hqkPeuxQvw==",
+    "verification": "Official GitHub release npm-archive SHA-256 and npm registry SHA-512 SRI pinned 2026-12-11; archive not downloaded or executed in this source phase",
+    "sha256": "c4d78bdd6464e527915c64de440ca77cb7cd5ad47ef4b0ad1d5fc46ddf9638a9"
   },
   "nodeWin32X64": {
     "version": "22.22.0",
@@ -111,10 +111,10 @@
     "verification": "Official HTTPS SHASUMS256.txt metadata pinned 2026-11-04; archive not downloaded or verified in source phase"
   },
   "codexWin32X64": {
-    "version": "0.171.0-alpha.7-win32-x64",
-    "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.171.0-alpha.7-win32-x64.tgz",
-    "integrity": "sha512-aITDWUWdHEPaRKd1NWJSUJlb1wq1gPQj6Toe1ZCzIZkfSFY3dlF0isNB90m1qe8R2rXbX9xnPIcEERkQzcufLA==",
-    "verification": "Official GitHub release npm-archive SHA-256 and npm registry SHA-512 SRI pinned 2026-11-16; archive not downloaded or executed in this source phase",
-    "sha256": "fae3b8614c2629e0049078c02b83ce577cd69d266389d270f5cefe41b2083b31"
+    "version": "0.177.0-win32-x64",
+    "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.177.0-win32-x64.tgz",
+    "integrity": "sha512-FgVo+ARRmlzSjmRpSsl/fEChfJiPgq6vYVSUEDCmDn/TaLFJYoBiQdgYntFvB4bMf5vkt51FuB9/7E2BeOyB5w==",
+    "verification": "Official GitHub release npm-archive SHA-256 and npm registry SHA-512 SRI pinned 2026-12-11; archive not downloaded or executed in this source phase",
+    "sha256": "b326b50afaf2e5e1a5b0fc5d308221ee032b14ce3f40f954641c2b963b6c840c"
   }
 }

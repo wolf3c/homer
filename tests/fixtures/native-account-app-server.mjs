@@ -5,7 +5,7 @@ const modelProvider=JSON.parse(process.argv.find(value=>value.startsWith('model_
 const home=process.env.CODEX_HOME,file=join(home,'synthetic-account-state.json'),send=value=>process.stdout.write(JSON.stringify(value)+'\n');let login,holdUsage=false;
 const account=()=>existsSync(file)&&JSON.parse(readFileSync(file)).connected?{type:'chatgpt',email:'SYNTHETIC_PRIVATE_EMAIL',planType:'plus'}:null;
 createInterface({input:process.stdin}).on('line',line=>{const m=JSON.parse(line);if(m.id===undefined)return;let result={};
-if(m.method==='initialize')result={userAgent:'homer-fixture/0.171.0-alpha.7 ',codexHome:home};
+if(m.method==='initialize')result={userAgent:'homer-fixture/0.177.0 ',codexHome:home};
 else if(m.method==='config/read')result={config:{mcp_servers:{}},layers:[{name:{type:'user',file:join(home,'config.toml')},version:'synthetic-version',config:{}}]};
 else if(m.method==='thread/read')result={thread:{id:m.params.threadId,modelProvider,...(m.params.includeTurns?{turns:[]}: {})}};
 else if(m.method==='skills/list')result={data:[]};

@@ -15,7 +15,7 @@ lines.on('line',line=>{
   const reply=result=>send({id:request.id,result});
   const event=(method,params={})=>send({method,params:{threadId:'thread',...params}});
   switch(request.method){
-   case 'initialize': return reply({userAgent:'synthetic/0.171.0-alpha.7',codexHome:process.env.CODEX_HOME});
+   case 'initialize': return reply({userAgent:'synthetic/0.177.0',codexHome:process.env.CODEX_HOME});
    case 'config/read': return reply({config:{features:{memories:true},memories:{dedicated_tools:true}},layers:[]});
    case 'environment/info': return reply({shell:'/bin/sh'});
    case 'model/list': return reply({data:[]});

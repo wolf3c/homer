@@ -19,7 +19,7 @@ try{
  if(realpathSync(process.execPath)!==(windows?join(resources,'node.exe'):join(bundle,'Contents/MacOS/node'))||process.version!=='v22.22.0'||!['arm64','x64'].includes(process.arch))throw Error('desktop_runtime_incompatible');
  const manifestBytes=readFileSync(join(resources,'desktop-manifest.json')),manifest=JSON.parse(manifestBytes);
  const preparation=manifest.preparation&&!(manifest.localWorkingTree===true&&manifest.publishable===false);
- if(manifest.format!==2||manifest.node!=='22.22.0'||manifest.codex!=='0.171.0-alpha.7'||manifest.arch!==undefined&&manifest.arch!==process.arch)throw Error('desktop_runtime_incompatible');
+ if(manifest.format!==2||manifest.node!=='22.22.0'||manifest.codex!=='0.177.0'||manifest.arch!==undefined&&manifest.arch!==process.arch)throw Error('desktop_runtime_incompatible');
  const observed=[];
  function inventory(directory,prefix=''){
    for(const name of readdirSync(directory).sort()){
@@ -119,18 +119,23 @@ try{
    }finally{db.close();}
  }
  if(paths.adoption&&!thread)throw Error('desktop_adoption_original_thread_required');
+ const boundary=desktopBoundary(config,manifest.codex);
+ const previousBinding=desktopBoundary(config,'0.171.0-alpha.7');
  const transport=join(paths.runtime,'gateway/transport.sqlite');
  if(existsSync(transport)){
    const db=new DatabaseSync(transport,{readOnly:true});
    try{
      if(db.prepare('PRAGMA user_version').get().user_version!==1)throw Error('desktop_schema_incompatible');
      if(db.prepare("SELECT 1 FROM transport_requests WHERE state='pending' LIMIT 1").get())throw Error('desktop_transport_review_required');
-     if(paths.adoption&&db.prepare("SELECT value FROM transport_meta WHERE key='binding'").get()?.value!==desktopBoundary(config,manifest.codex))throw Error('desktop_adoption_gateway_review_required');
+     if(paths.adoption){
+       const prior=db.prepare("SELECT value FROM transport_meta WHERE key='binding'").get()?.value;
+       if(prior!==boundary&&prior!==previousBinding)throw Error('desktop_adoption_gateway_review_required');
+     }
    }finally{db.close();}
  }
  releaseOwner=acquireDesktopOwner(paths.codexHome,processIdentity,paths.runtime);
  // Retain exact original account/memory defaults; no loadConfig fallback to HOME.
- const build={directory:homer,hash:manifest.sourceHash,manifest:manifest.manifest,version:manifest.sourceHash.slice(0,12),uiHash:manifest.uiHash,schema:manifest.schema,toolsHash:manifest.toolsHash,boundary:desktopBoundary(config,manifest.codex),config,thread};
+ const build={directory:homer,hash:manifest.sourceHash,manifest:manifest.manifest,version:manifest.sourceHash.slice(0,12),uiHash:manifest.uiHash,schema:manifest.schema,toolsHash:manifest.toolsHash,boundary,previousBinding,config,thread};
  const {verifyBuild}=await import('./trusted-build.mjs');verifyBuild(build);
  if(legacyBaseline){
    const {migrateDesktopBaseline}=await import(pathToFileURL(join(homer,'dist/desktop-baseline-migration.js')).href);

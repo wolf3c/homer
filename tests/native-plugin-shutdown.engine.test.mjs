@@ -12,7 +12,7 @@ const binary=process.env.HOMER_TEST_CODEX_BIN;
 test('fixed native Worker preserves plugins and drains captured startup Git after stdio EOF',{
  skip:!binary||process.platform==='win32',timeout:60000,
 },async t=>{
- assert.equal(codexVersion(binary),'codex-cli 0.171.0-alpha.7');
+ assert.equal(codexVersion(binary),'codex-cli 0.177.0');
  const parent=resolve('.codex/scratch/native-plugin-shutdown');mkdirSync(parent,{recursive:true});
  const root=mkdtempSync(join(parent,'case-')),home=join(root,'codex'),workspace=join(root,'workspace');
  for(const path of [home,workspace,join(root,'runtime'),join(root,'tmp')])mkdirSync(path,{mode:0o700});

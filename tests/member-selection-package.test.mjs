@@ -131,7 +131,7 @@ async function withMemberPackages(t,bundles,exercise){
  async function start(bundle,p){
   if(existsSync(join(p,'codex'))&&!existsSync(join(p,'codex/config.toml')))writeFileSync(join(p,'codex/config.toml'),'openai_base_url = '+JSON.stringify(origins.gatewayOrigin+'/local-disabled')+'\nsandbox_mode = "workspace-write"\n[analytics]\nenabled=false\n[features]\nplugins=false\n[memories]\ngenerate_memories=false\nuse_memories=false\n');
   const resources=join(bundle,'Contents/Resources'),binary=join(resources,'runtime/codex/vendor',process.arch==='arm64'?'aarch64-apple-darwin':'x86_64-apple-darwin','bin/codex');
-  assert.equal(execFileSync(binary,['--version'],{env:{HOME:join(p,'host-home'),CODEX_HOME:join(p,'tmp'),PATH:'/usr/bin:/bin'},encoding:'utf8'}).trim(),'codex-cli 0.171.0-alpha.7');
+  assert.equal(execFileSync(binary,['--version'],{env:{HOME:join(p,'host-home'),CODEX_HOME:join(p,'tmp'),PATH:'/usr/bin:/bin'},encoding:'utf8'}).trim(),'codex-cli 0.177.0');
   // Use the bundled executable inode directly so native process ownership survives startup and shutdown.
   for(const [name,target] of [['fixture-codex.mjs',binary],['codex-code-mode-host',join(binary,'../codex-code-mode-host')]]){
    const file=join(p,name);if(existsSync(file))unlinkSync(file);linkSync(target,file);

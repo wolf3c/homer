@@ -5,7 +5,7 @@ import {resolve,join} from 'node:path';
 import {execFileSync} from 'node:child_process';
 const lock=JSON.parse(readFileSync(new URL('../packaging/macos/dependencies-lock.json',import.meta.url),'utf8'));
 
-export const NODE_VERSION='22.22.0',CODEX_VERSION='0.171.0-alpha.7';
+export const NODE_VERSION='22.22.0',CODEX_VERSION='0.177.0';
 const sha=(data,algorithm='sha256')=>createHash(algorithm).update(data).digest('hex');
 export function prepareDependencies(scratch,{archiveSource,arch=process.arch,platform=process.platform}={}){
   if(!['arm64','x64'].includes(arch))throw Error('desktop_dependency_target_invalid');

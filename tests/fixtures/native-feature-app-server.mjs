@@ -6,7 +6,7 @@ let threadParams,threadMethod,installed=false;const memoryModeSets=[];const send
 const setting=name=>{const arg=process.argv.find(value=>value.startsWith(name+'='));return arg?JSON.parse(arg.slice(name.length+1)):undefined;};
 const modelProvider=setting('model_provider')??'openai';
 createInterface({input:process.stdin}).on('line',line=>{const m=JSON.parse(line);if(m.id===undefined)return;let result={};
- if(m.method==='initialize')result={userAgent:'codex/0.171.0-alpha.7',codexHome:process.env.CODEX_HOME};
+ if(m.method==='initialize')result={userAgent:'codex/0.177.0',codexHome:process.env.CODEX_HOME};
  if(m.method==='config/read')result={config:{features:{},mcp_servers:{}},layers:[{name:{type:'user',file:join(process.env.CODEX_HOME,'config.toml')},version:'synthetic-v1',config:{mcp_servers:{'Office.Native':{command:'/usr/bin/true',env:{SYNTHETIC_SETTING:'local-fixture'},enabled:true}}}}]};
  if(m.method==='config/read'&&setting('model_catalog_json'))Object.assign(result.config,Object.fromEntries(['model','model_catalog_json','model_context_window','model_auto_compact_token_limit','model_auto_compact_token_limit_scope','web_search'].map(key=>[key,setting(key)])));
  if(m.method==='model/list'&&setting('model_catalog_json'))result={data:[{id:setting('model'),model:setting('model'),defaultReasoningEffort:'high',supportedReasoningEfforts:['low','high','max'].map(reasoningEffort=>({reasoningEffort}))}],nextCursor:null};

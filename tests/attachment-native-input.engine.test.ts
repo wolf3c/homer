@@ -13,7 +13,7 @@ const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex
 test('fixed engine delivers local images from private storage and recovers their history', {timeout: 60000}, async t => {
   const binary = process.env.HOMER_TEST_CODEX_BIN;
   assert.ok(binary && isAbsolute(binary), 'set HOMER_TEST_CODEX_BIN to the pinned executable');
-  assert.equal(codexVersion(binary), 'codex-cli 0.171.0-alpha.7');
+  assert.equal(codexVersion(binary), 'codex-cli 0.177.0');
   const root = mkdtempSync(resolve('.codex/scratch/attachment-native-'));
   const cwd = join(root, 'workspace'), home = join(root, 'codex'), media = join(root, 'runtime/media');
   for (const dir of [cwd, home, media]) mkdirSync(dir, {recursive: true, mode: 0o700});

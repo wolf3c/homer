@@ -11,26 +11,35 @@ import {CodexEngine,codexVersion} from '../src/engine.ts';
 
 const binary=process.env.HOMER_TEST_CODEX_BIN;
 for(const model of ['synthetic-member','gpt-6.1-terra'])for(const role of ['main','worker'])for(const mode of ['websocket','legacy-http','426','401','429','503','event-429','disconnect','message-limit','tool-disconnect'])test(`fixed membership ${model} ${role} preserves native semantics via ${mode}`,{skip:!binary,timeout:60000},async t=>{
- assert.equal(codexVersion(binary),'codex-cli 0.171.0-alpha.7');
+ assert.equal(codexVersion(binary),'codex-cli 0.177.0');
  const parent=resolve('.codex/scratch/membership-websocket');mkdirSync(parent,{recursive:true});
  const root=mkdtempSync(join(parent,'case-'));
  for(const name of ['runtime','workspace','codex','tmp'])mkdirSync(join(root,name),{mode:0o700});
  writeFileSync(join(root,'codex/config.toml'),'[features]\nplugins=false\n[memories]\ngenerate_memories=false\nuse_memories=false\n');
  const artifact=join(root,'workspace/kept.txt');writeFileSync(artifact,'synthetic artifact');
  const codeMode=model==='gpt-6.1-terra',outputType=codeMode?'custom_tool_call_output':'function_call_output',marker=randomUUID();
- const seen=[],responses=new Map(),memoryConnections=new Set();let handshakes=0,httpAttempts=0,prewarms=0,toolCalls=0,broken=0,sequence=0,signals=0,maxInputBytes=0;
+ const seen=[],responses=new Map(),memoryConnections=new Set(),guardianConnections=new Set();let handshakes=0,httpAttempts=0,prewarms=0,toolCalls=0,broken=0,sequence=0,signals=0,maxInputBytes=0;
  const rejection=/^\d+$/.test(mode)?Number(mode):undefined;
  const fault=!!rejection&&rejection!==426||['event-429','disconnect','message-limit','tool-disconnect'].includes(mode);
  function reply(data,transport,connection){
-  assert.equal(data.model,model);assert.equal(data.reasoning.effort,'high');
+  const guardian=data.client_metadata?.['x-openai-subagent']==='guardian';
+  if(guardian){
+   assert.equal(data.generate,false,'the transport test does not authorize guardian generation');
+   assert.equal(data.model,codeMode?'gpt-6-luna':model);
+  }else{
+   assert.equal(data.model,model);
+   if(data.generate!==false)assert.equal(data.reasoning.effort,'high');
+  }
   assert.equal(data.service_tier??null,null);assert.ok(Array.isArray(data.input));
   maxInputBytes=Math.max(maxInputBytes,Buffer.byteLength(JSON.stringify(data.input)));
   const cache=connection??responses,previous=cache.get(data.previous_response_id);
   if(data.previous_response_id)assert.ok(previous,'incremental requests must refer to this connection');
   const input=[...(previous??[]),...data.input],id='synthetic-'+ ++sequence;
   const tools=[...data.tools,...input.filter(item=>item.type==='additional_tools').flatMap(item=>item.tools)].flatMap(tool=>tool.tools??[tool]);
-  assert.equal(tools.some(tool=>tool.type==='custom'&&tool.name==='exec'&&tool.format?.syntax==='lark'),codeMode);
-  assert.equal(tools.some(tool=>tool.type==='function'&&tool.name==='benchmark_echo'),!codeMode);
+  if(!guardian){
+   assert.equal(tools.some(tool=>tool.type==='custom'&&tool.name==='exec'&&tool.format?.syntax==='lark'),codeMode);
+   assert.equal(tools.some(tool=>tool.type==='function'&&tool.name==='benchmark_echo'),!codeMode);
+  }
   if(data.generate===false){prewarms++;cache.set(id,input);return [{type:'response.completed',response:{id,status:'completed',output:[],usage:{input_tokens:0,output_tokens:0,total_tokens:0}}}];}
   seen.push({transport,connection,input,wireInput:data.input,previous:data.previous_response_id});
   const returned=input.find(item=>item.type===outputType&&item.call_id==='synthetic-call');
@@ -62,6 +71,7 @@ for(const model of ['synthetic-member','gpt-6.1-terra'])for(const role of ['main
    try{
    const data=JSON.parse(message.toString());
    if(data.client_metadata?.['x-openai-subagent']==='memory_consolidation'){memoryConnections.add(ws);ws.close();return;}
+   if(data.client_metadata?.['x-openai-subagent']==='guardian')guardianConnections.add(connection);
    if(mode==='event-429'&&data.generate!==false){ws.send(JSON.stringify({type:'error',status:429,error:{type:'rate_limit_error',code:'rate_limit_exceeded',message:'synthetic rejection'}}));return;}
    if(data.generate!==false&&(['disconnect','message-limit'].includes(mode)||mode==='tool-disconnect'&&data.input.some(item=>item.type===outputType))){broken++;if(mode==='message-limit')ws.close(1009,'synthetic size limit');else ws.terminate();return;}
    for(const event of reply(data,'websocket',connection))ws.send(JSON.stringify(event));
@@ -103,7 +113,7 @@ for(const model of ['synthetic-member','gpt-6.1-terra'])for(const role of ['main
   assert.equal(readFileSync(artifact,'utf8'),'synthetic artifact');
   if(mode==='legacy-http')assert.equal(handshakes,0);
   else if(mode==='426')assert.ok(handshakes>=2&&handshakes<=3,'two rejected process connections plus at most one native prewarm attempt');
-  else{assert.equal(new Set(seen.map(request=>request.connection)).size,2,'two business generation connections');assert.ok(handshakes-memoryConnections.size>=2&&handshakes-memoryConnections.size<=3,'two process connections plus at most one abandoned native prewarm');assert.ok(memoryConnections.size<=2,'at most one separate memory connection per process');}
+  else{assert.equal(new Set(seen.map(request=>request.connection)).size,2,'two business generation connections');assert.ok(handshakes-memoryConnections.size-guardianConnections.size>=2&&handshakes-memoryConnections.size-guardianConnections.size<=3,'two process connections plus at most one abandoned native prewarm');assert.ok(memoryConnections.size<=2,'at most one separate memory connection per process');assert.ok(guardianConnections.size<=2,'at most one guardian prewarm connection per process');}
   if(mode==='websocket'){assert.ok(seen.slice(0,before).every(request=>request.connection===seen[0].connection));assert.notEqual(seen.at(-1).connection,seen[0].connection);}
   assert.equal(signals,role==='worker'&&mode==='websocket'?2:0,'Worker hint requires completed WS generation, never prewarm or HTTP');
   t.diagnostic(JSON.stringify({role,mode,handshakes,prewarms,generations:seen.length,toolCalls,signals,initialInputBytes,incrementalInputBytes,coldResume:true}));

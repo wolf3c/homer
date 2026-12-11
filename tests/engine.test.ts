@@ -55,10 +55,10 @@ test("an OS spawn exception after a confirmed close cannot retain the previous p
 
 test('initialize preserves the exact pinned prerelease version',async()=>{
  const engine=new CodexEngine(config,options,async()=>({}));
- try{await engine.start();assert.equal(engine.version,'0.171.0-alpha.7');}
+ try{await engine.start();assert.equal(engine.version,'0.177.0');}
  finally{await engine.close();}
 });
-for(const version of ['0.163.0','0.171.0','0.171.0-alpha.6','0.171.0-alpha.7+other'])
+for(const version of ['0.163.0','0.171.0','0.171.0-alpha.6','0.177.0+other'])
  test('initialize refuses unpinned version '+version,async()=>{
   const engine=new CodexEngine({...config,model:'reported-version:'+version},options,async()=>({}));
   try{await assert.rejects(()=>engine.start(),/^Error: capability_native_version_or_home_mismatch$/);}

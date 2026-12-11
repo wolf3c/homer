@@ -63,7 +63,7 @@ test('pinned Worker steers once, refuses a terminal race, and reconciles a late 
     await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
     const address=server.address();assert.ok(address&&typeof address!=='string');
     const config={...session.config,baseUrl:'http://127.0.0.1:'+address.port+'/v1',keyEnv:undefined,model:'gpt-6.1-terra',stopGraceMs:1000};
-    assert.equal(execFileSync(config.codexBin,['--version'],{env:{PATH:process.env.PATH,HOME:session.home,CODEX_HOME:config.codexHome},encoding:'utf8'}).trim(),'codex-cli 0.171.0-alpha.7');
+    assert.equal(execFileSync(config.codexBin,['--version'],{env:{PATH:process.env.PATH,HOME:session.home,CODEX_HOME:config.codexHome},encoding:'utf8'}).trim(),'codex-cli 0.177.0');
     app=new Homer(config,async()=>{},(options,handle)=>{
       const engine=new CodexEngine({...config,baseUrl:config.baseUrl+'/'+(options.role??'main')},options,handle);
       if(options.role==='worker'){

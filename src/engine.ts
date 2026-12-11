@@ -347,6 +347,7 @@ export class CodexEngine extends EventEmitter implements EngineLike {
   private compaction?: {
     turnId?: string;
     itemId?: string;
+    itemCompleted?: boolean;
     settling?: boolean;
     resolve: () => void;
     reject: (error: Error) => void;
@@ -381,7 +382,7 @@ export class CodexEngine extends EventEmitter implements EngineLike {
       try{
         if(this.child!==child||this.closing||this.exited)return;
         const event=JSON.parse(line),fields=event.fields;
-        if(event.target!=='codex_otel.trace_safe'||!fields||fields['app.version']!=='0.171.0-alpha.7'||!this.threadId||fields['conversation.id']!==(this.nativeThreadId??this.threadId))return;
+        if(event.target!=='codex_otel.trace_safe'||!fields||fields['app.version']!=='0.177.0'||!this.threadId||fields['conversation.id']!==(this.nativeThreadId??this.threadId))return;
         let transport:'http'|'websocket'|undefined;
         if(fields['event.name']==='codex.websocket_request'&&fields.success==='true'&&!fields['error.message'])transport='websocket';
         // Main uses the pinned engine's foreground stream_request span to exclude
@@ -767,7 +768,7 @@ export class CodexEngine extends EventEmitter implements EngineLike {
     }
     this.version = initialized.userAgent?.match(/\/([^\s]+)/)?.[1];
     this.notify("initialized", {});
-    if(this.version!=="0.171.0-alpha.7"||resolve(initialized.codexHome??"/")!==resolve(this.config.codexHome))throw Error("capability_native_version_or_home_mismatch");
+    if(this.version!=="0.177.0"||resolve(initialized.codexHome??"/")!==resolve(this.config.codexHome))throw Error("capability_native_version_or_home_mismatch");
     const effective = await this.request("config/read", {
       includeLayers: true,
       cwd: this.options.cwd,
@@ -1373,9 +1374,10 @@ export class CodexEngine extends EventEmitter implements EngineLike {
         compact.itemId = p.item.id;
       }
       if (m.method === "item/completed" && p.item?.type === "contextCompaction" && p.turnId === compact.turnId && p.item.id === compact.itemId)
-        compact.resolve();
+        compact.itemCompleted=true;
       if (m.method === "turn/completed" && p.turn.id === compact.turnId){
         compact.settling=true;
+        if(p.turn.status==="completed"&&compact.itemCompleted){compact.resolve();return;}
         const error=p.turn.error?await this.modelError(p.turn.error):new Error(p.turn.status === "interrupted" ? "engine_compact_interrupted" : "engine_compact_unconfirmed");
         if(this.compaction===compact)compact.reject(error);
       }

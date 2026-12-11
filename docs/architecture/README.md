@@ -1,5 +1,7 @@
 # Homer 核心架构
 
+2026-12-11 [Codex 公开稳定版升级方案](../superpowers/plans/2026-12-11-codex-stable-upgrade.md)已有 `0.177.0` 隔离候选。ARM64 回环与封装运行时的定向迁移、回退验证通过。完整打包、正式更新与其他平台待验，既有失败见方案。
+
 2026-12-11 [统一操作权限](codex-user-interactions.md#统一操作权限)采用 Full access 与原有 Approve for me 两档。授权记忆属于下一阶段，具体生效范围和验收状态见正文。
 
 2026-12-10 [渠道发言人姓名与 ID](multi-channel-architecture.md#渠道发言人姓名与-id)v7 已接入待复审源码候选。复用多人渠道快照与模型输入，补齐微信 ID、Telegram 群背景及共享气泡。离线协议、实际组件的隔离宽窄屏验证和当前基线回退证据见正文。真实渠道、模型、安装版和配对真机待验。

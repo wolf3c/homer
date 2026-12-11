@@ -12,7 +12,7 @@ createInterface({input:process.stdin}).on('line',line=>{
  const m=JSON.parse(line);if(m.id===undefined)return;calls.push({method:m.method,params:m.params});let result={};
  const state=JSON.parse(readFileSync(join(m.method==='config/read'?m.params.cwd:process.cwd(),'fixture-state.json'),'utf8'));
  if(m.method==='thread/resume'&&state.holdResume)gates.add(m.method);
- if(m.method==='initialize')result={userAgent:'codex/0.171.0-alpha.7',codexHome:process.env.CODEX_HOME};
+ if(m.method==='initialize')result={userAgent:'codex/0.177.0',codexHome:process.env.CODEX_HOME};
  if(m.method==='config/read'){
   result=structuredClone(state.config);
   result.config.features={memories:true};result.config.memories={dedicated_tools:true};
@@ -33,7 +33,10 @@ createInterface({input:process.stdin}).on('line',line=>{
  if(gates.has(m.method)){held.push({id:m.id,method:m.method,result});return;}
  send({id:m.id,result});
  if(m.method==='thread/compact/start'){compact++;compactEvent('turn/started',false,{turn:{id:'fixture-compact-'+compact}});compactEvent('item/started');}
- if(m.method==='fixture/compactComplete')compactEvent('item/completed');
+ if(['fixture/compactComplete','fixture/compactItemComplete'].includes(m.method))compactEvent('item/completed');
+ if(m.method==='fixture/compactComplete'){
+  compactEvent('turn/completed',false,{turn:{id:'fixture-compact-'+compact,status:'completed'}});
+ }
  if(m.method==='fixture/compactUnrelated')compactEvent('item/completed',true,{turnId:'unrelated',item:{id:'other',type:'contextCompaction'}});
  if(m.method==='fixture/compactFail')compactEvent('turn/completed',false,{turn:{id:'fixture-compact-'+compact,status:'failed',error:{message:'synthetic failure'}}});
  if(m.method==='turn/start')setImmediate(()=>process.stdout.write(JSON.stringify({method:'turn/completed',params:{threadId:m.params.threadId,turn:{id:'synthetic-turn',status:'completed'}}})+'\n'));

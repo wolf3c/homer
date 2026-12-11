@@ -128,6 +128,28 @@ test('packaged desktop retains current history, uploads and the same thread acro
  }finally{if(run.child.exitCode===null)run.child.stdin.end('{"kind":"quit"}\n');}
 });
 
+test('packaged desktop upgrades the previous engine binding and retains the same thread',{timeout:30000},async()=>{
+ const root=profile({loggedIn:true});let run=launch(root);
+ const gatewayPath=join(root,'runtime/gateway/transport.sqlite');
+ const config={runtime:join(root,'runtime'),workspace:join(root,'workspace'),codexHome:join(root,'codex'),requiresOpenaiAuth:true};
+ const current=desktopBoundary(config,'0.177.0'),previous=desktopBoundary(config,'0.171.0-alpha.7');
+ try{
+  const {threadId}=await stateWhen(await run.url(),s=>s.upgrade.phase==='running');
+  await run.stop();
+  const gateway=new DatabaseSync(gatewayPath);
+  try{assert.equal(gateway.prepare("UPDATE transport_meta SET value=? WHERE key='binding' AND value=?").run(previous,current).changes,1);}
+  finally{gateway.close();}
+  run=launch(root);
+  assert.equal((await stateWhen(await run.url(),s=>s.upgrade.phase==='running')).threadId,threadId);
+  await run.stop();
+  const migrated=new DatabaseSync(gatewayPath,{readOnly:true});
+  try{assert.equal(migrated.prepare("SELECT value FROM transport_meta WHERE key='binding'").get()?.value,current);}
+  finally{migrated.close();}
+  assert.equal(methods(root).filter(method=>method==='thread/start').length,1);
+  assert.ok(methods(root).includes('thread/resume'));
+ }finally{if(run.child.exitCode===null)await run.stop();}
+});
+
 const digest=value=>createHash('sha256').update(typeof value==='string'?value:JSON.stringify(value)).digest('hex');
 test('desktop opens the same Main, Worker and task with a changed role catalog',{timeout:65000},async()=>{
  const root=profile({loggedIn:true,toolUpgrade:true}),candidate=mkdtempSync(join(parent,'upgrade-')),nextApp=join(candidate,'desktop-B');
@@ -201,7 +223,7 @@ test('sealed runtime rejects nested gateway/database/lock escapes before first S
   assert.equal(run.events.some(e=>e.kind==='url'),false);
  }
 });
-async function adoptedFixture({effort='high'}={}){
+async function adoptedFixture({effort='high',previousEngine=false}={}){
  // Seed a real package-owned synthetic profile, then arrange only these fake
  // files in the exact historical Homer layout. No production data is read.
  const seed=profile({loggedIn:true}),first=launch(seed);
@@ -225,7 +247,8 @@ async function adoptedFixture({effort='high'}={}){
   db.prepare('INSERT INTO meta VALUES(?,?)').run('publicMainNode:v1:adoption-unknown',JSON.stringify({id:'adoption-unknown',threadId:'synthetic-desktop-main',seq:99,revision:1,sourceKind:'user',sourceMessageIds:[],messageId:'synthetic-unknown-reply',state:'working',status:'running',turnIds:['synthetic-prior-turn'],items:[{id:'synthetic-old-command',kind:'tool',seq:1,revision:1,label:'运行命令',category:'command',status:'running'}],completedItemIds:[],itemPhases:{}}));
  }finally{db.close();}
  const gateway=new DatabaseSync(join(paths.runtime,'gateway/transport.sqlite'));
- const oldBinding=digest([paths.runtime,paths.workspace,config.codexBin,paths.codexHome,undefined,undefined,true]);
+ const oldBinding=previousEngine?desktopBoundary({...paths,requiresOpenaiAuth:true},'0.171.0-alpha.7'):
+  digest([paths.runtime,paths.workspace,config.codexBin,paths.codexHome,undefined,undefined,true]);
  try{
   gateway.prepare("UPDATE transport_meta SET value=? WHERE key='binding'").run(oldBinding);
   gateway.prepare("INSERT INTO transport_requests(id,payload,hash,state,error) VALUES(?,?,?,?,?)").run('synthetic-rejected','','synthetic-hash','rejected','synthetic-error');
@@ -268,18 +291,24 @@ test('review refusal preserves an unowned active Worker and releases the desktop
 function adoptGateway(f){
  const db=new DatabaseSync(f.gatewayPath),before=db.prepare('SELECT * FROM transport_requests ORDER BY seq').all(),meta=db.prepare("SELECT * FROM transport_meta WHERE key<>'binding' ORDER BY key").all();
  try{
-  const target=desktopBoundary({...f.paths,requiresOpenaiAuth:true},'0.171.0-alpha.7');
+  const target=desktopBoundary({...f.paths,requiresOpenaiAuth:true},'0.177.0');
   assert.equal(db.prepare("UPDATE transport_meta SET value=? WHERE key='binding' AND value=?").run(target,f.oldBinding).changes,1);
   assert.deepEqual(db.prepare('SELECT * FROM transport_requests ORDER BY seq').all(),before);
   assert.deepEqual(db.prepare("SELECT * FROM transport_meta WHERE key<>'binding' ORDER BY key").all(),meta);
  }finally{db.close();}
 }
-test('adoption requires reviewed gateway CAS, then original owner retains current schema facts and unknown work',{timeout:45000},async()=>{
- const f=await adoptedFixture(),before=readFileSync(f.source),blocked=launch(f.shell);
- await refused(blocked,'desktop_adoption_gateway_review_required');
- assert.ok(blocked.events.some(e=>e.kind==='startup_refused'));
- assert.equal(existsSync(join(f.paths.codexHome,'desktop-owner.json')),false);
- adoptGateway(f);let run=launch(f.shell);
+for(const previousEngine of [false,true])test(previousEngine?
+ 'adoption upgrades the previous engine binding and retains original ownership and unknown work':
+ 'adoption requires reviewed gateway CAS, then original owner retains current schema facts and unknown work',{timeout:45000},async()=>{
+ const f=await adoptedFixture({previousEngine}),before=readFileSync(f.source);
+ if(!previousEngine){
+  const blocked=launch(f.shell);
+  await refused(blocked,'desktop_adoption_gateway_review_required');
+  assert.ok(blocked.events.some(e=>e.kind==='startup_refused'));
+  assert.equal(existsSync(join(f.paths.codexHome,'desktop-owner.json')),false);
+  adoptGateway(f);
+ }
+ let run=launch(f.shell);
  try{
   const s=await stateWhen(await run.url(),s=>s.upgrade.phase==='running');assert.equal(s.threadId,'synthetic-desktop-main');
   const db=new DatabaseSync(f.dbPath,{readOnly:true});
@@ -293,7 +322,12 @@ test('adoption requires reviewed gateway CAS, then original owner retains curren
   await run.stop();run=launch(f.shell);assert.equal((await stateWhen(await run.url(),s=>s.upgrade.phase==='running')).threadId,s.threadId);await run.stop();
   assert.deepEqual(readFileSync(f.source),before);assert.equal(existsSync(join(f.shell,'runtime')),false);assert.equal(existsSync(join(f.shell,'codex')),false);
   const calls=methods(f.original);assert.equal(calls.filter(m=>m==='thread/start').length,0);assert.equal(calls.filter(m=>m==='turn/start').length,0);assert.ok(calls.includes('thread/resume'));
-  const gateway=new DatabaseSync(f.gatewayPath,{readOnly:true});try{assert.equal(gateway.prepare("SELECT count(*) n FROM transport_requests WHERE state='rejected'").get().n,1);}finally{gateway.close();}
+  const gateway=new DatabaseSync(f.gatewayPath,{readOnly:true});
+  try{
+   assert.equal(gateway.prepare("SELECT count(*) n FROM transport_requests WHERE state='rejected'").get().n,1);
+   assert.equal(gateway.prepare("SELECT value FROM transport_meta WHERE key='binding'").get()?.value,
+    desktopBoundary({...f.paths,requiresOpenaiAuth:true},'0.177.0'));
+  }finally{gateway.close();}
  }finally{if(run.child.exitCode===null)run.child.stdin.end('{"kind":"quit"}\n');}
 });
 test('manual Token pipe is refused before any adopted history or account is modified',{timeout:15000},async()=>{

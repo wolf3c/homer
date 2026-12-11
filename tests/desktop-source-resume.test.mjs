@@ -20,7 +20,7 @@ for(const transport of ['http','websocket','websocket-native','websocket-member'
  const rejection=transport.startsWith('reject-')?Number(transport.slice(7)):undefined;
  const fault=!!rejection||['disconnect','message-limit','tool-disconnect','overloaded'].includes(transport);let rejected=0,broken=0;
  const providers=transport==='websocket-native'?['openai','openai']:['openai','homer','openai'];
- assert.equal(execFileSync(bin,['--version'],{encoding:'utf8'}).trim(),'codex-cli 0.171.0-alpha.7');
+ assert.equal(execFileSync(bin,['--version'],{encoding:'utf8'}).trim(),'codex-cli 0.177.0');
  const parent=resolve('.codex/scratch/dual-source');mkdirSync(parent,{recursive:true});
  const root=mkdtempSync(join(parent,'resume-'));
  for(const name of ['home','codex','workspace','tmp'])mkdirSync(join(root,name));
