@@ -136,8 +136,14 @@ export class MainProcessHistory {
   coordinationIds(threadId:string){
     return this.db.prepare("SELECT json_extract(value,'$.id') id FROM meta WHERE key GLOB 'publicMainNode:v1:*' AND json_extract(value,'$.threadId')=? AND json_extract(value,'$.sourceKind')='worker' AND json_extract(value,'$.state')='worked' AND json_extract(value,'$.final.id')=json_extract(value,'$.messageId') ORDER BY json_extract(value,'$.seq')").all(threadId).map(row=>String(row.id));
   }
-  private save(node: Stored) {
-    this.db.prepare('INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(prefix + node.id, JSON.stringify(node));
+  // Read only by the same connection's history trigger during this save.
+  private appendPhase:string|null=null;
+  ordinaryTextAppendPhase(){return this.appendPhase;}
+  private save(node: Stored, appendPhase:string|null=null) {
+    this.appendPhase=appendPhase;
+    try{
+      this.db.prepare('INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(prefix + node.id, JSON.stringify(node));
+    }finally{this.appendPhase=null;}
   }
   start(input: Pick<ProcessNode, 'id' | 'threadId' | 'sourceKind' | 'sourceMessageIds' | 'sourceEventId' | 'messageId' | 'replyMessageId' | 'replyPolicy'>, turnId: string, timing?: TurnTimingEvidence, initialText?:string) {
     const prior = this.load(input.id);
@@ -199,6 +205,8 @@ export class MainProcessHistory {
     // Keep the revisions that would be visible after appending each fragment.
     const firstFragment=event.deltas?.[0];
     const additionalRevisions=fenced?0:event.deltas?.slice(1).filter(delta=>delta.length).length??0;
+    const ordinaryAppend=prior?.kind==='commentary'&&!prior.completed&&!event.completed&&!event.snapshot&&!event.order&&
+      !fenced&&event.text===undefined&&prior.phase===phase&&/\S/.test(priorText);
     let revisions=0;
     node.itemPhases[key]=phase;
     if(prior?.kind==='commentary'){
@@ -219,7 +227,7 @@ export class MainProcessHistory {
     }
     const lastFinal=node.items.filter((item):item is Extract<ProcessItem,{kind:'commentary'}>=>item.kind==='commentary'&&item.phase==='final_answer'&&item.completed===true).at(-1);
     if(lastFinal)node.finalCandidate={id:lastFinal.id,text:lastFinal.text};
-    if(revisions){node.revision+=revisions;this.save(node);}
+    if(revisions){node.revision+=revisions;this.save(node,ordinaryAppend?phase??'commentary':null);}
   }
   tool(id: string, activity: { id: string; label: string; phase: 'start' | 'end'; status?: 'completed' | 'failed' | 'blocked'; turnId?:string; activity?:PublicActivity;toolName?:string;content?:ToolContent }) {
     if (!(PROGRESS_LABELS as readonly string[]).includes(activity.label)) return;

@@ -69,9 +69,11 @@ export type WebWork={id:string;title:string;status:string;summary:string|null};
 export type WebApproval = { title: string; scope: string; canApprove?: false; context?: string; explanation?: string; detailLabel?: string; details?: string; rememberLocation?: true; previewPageId?: string };
 export type WebInteraction = { mainQuestion?:true; elicitationClaimed?:true; elicitation?:import('./mcp-elicitation.js').McpElicitation; options?:import('./question-schema.js').BusinessOption[]; approval?: WebApproval; canCancel?:true; id: string; runId: string; workTitle?: string; sourceRequestId?: string; sourceMessageId?:string; kind: "question" | "authorization"; question: string; reason: string | null; questions?: import('./question-schema.js').WebQuestion[] };
 export type InactiveInteraction = {code?:string;id:string;kind:"question"|"authorization";state:"expired"|"cancelled";sourceRequestId?:string;messageId?:string;processId?:string};
+export type TaskHistoryRevisions={common:number;byTask:Record<string,number>};
 export type WebState = {
   observedAtMs?:number;
   taskOverviewRevision?:number;
+  taskHistoryRevisions?:TaskHistoryRevisions;
   favoriteVisibilityRevision?:number;
   history?:{protocol:3;readEpoch:string;page:Omit<import('./web-history-pages.js').HistoryPage,'messages'|'queue'>;moreQueue:number|null;moreInteractions:number|null};
   inactiveInteractions?:InactiveInteraction[];

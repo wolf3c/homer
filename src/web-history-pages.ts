@@ -19,6 +19,7 @@ const displayPosition=`CASE WHEN m.role='user' THEN coalesce(
    (SELECT p.position FROM web_process_ids p WHERE p.threadId=m.threadId AND p.replyId=m.id AND p.position IS NOT NULL ORDER BY p.position DESC LIMIT 1),m.rowid) END`;
 type FavoriteCandidate=FavoriteCursor&{revokedAt:number|null;favorite:0|1};
 const processPrefix='publicMainNode:v1:';
+const taskRevisionEntries=128,taskRevisionBytes=8192;
 const marks=(ids:readonly unknown[])=>ids.map(()=>'?').join(',');
 // Fields consumed by readTaskOverview, excluding streaming and accounting data.
 const overviewFields={
@@ -76,6 +77,7 @@ export class WebHistoryPages{
  constructor(private history:ConversationHistory,private processes:MainProcessHistory,private inputs:MainInputs,private channels?:Pick<ChannelPlugin,'readMessageSources'>,private canReadScheduleSource?:(ref:string)=>boolean){
   const start=performance.now(),db=this.db;
   let lastSource='',lastText='';
+  db.function('web_ordinary_text_append',()=>this.processes.ordinaryTextAppendPhase());
   db.function('web_search_text',{deterministic:true},(source,ignoreEmphasis)=>{
    if(typeof source!=='string')return source;
    if(!/[\r\n\\&<`\[\]$|]/.test(source)){
@@ -107,8 +109,9 @@ export class WebHistoryPages{
     CREATE TEMP TABLE IF NOT EXISTS web_dirty_tasks(taskId TEXT PRIMARY KEY);
     CREATE TEMP TABLE IF NOT EXISTS web_active_inputs(messageId TEXT PRIMARY KEY,seq INTEGER);
     CREATE INDEX IF NOT EXISTS temp.web_active_order ON web_active_inputs(seq);
-    CREATE TEMP TABLE IF NOT EXISTS web_read_revision(id INTEGER PRIMARY KEY,revision INTEGER,taskOverviewRevision INTEGER,favoriteVisibilityRevision INTEGER);
-    INSERT OR IGNORE INTO web_read_revision VALUES(1,0,0,0);`);
+    CREATE TEMP TABLE IF NOT EXISTS web_read_revision(id INTEGER PRIMARY KEY,revision INTEGER,taskOverviewRevision INTEGER,favoriteVisibilityRevision INTEGER,taskCommonRevision INTEGER);
+    INSERT OR IGNORE INTO web_read_revision VALUES(1,0,0,0,0);
+    CREATE TEMP TABLE IF NOT EXISTS web_task_revision(taskId TEXT PRIMARY KEY,revision INTEGER);`);
   for(const table of [...Object.keys(overviewFields) as (keyof typeof overviewFields)[],'meta' as const]){
    if(!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table))continue;
    const row=(ref:string)=>table==='meta'?overviewMeta(ref):overviewRow(table,ref);
@@ -118,6 +121,23 @@ export class WebHistoryPages{
       WHEN (${before}) IS NOT (${after}) BEGIN UPDATE web_read_revision SET taskOverviewRevision=taskOverviewRevision+1; END;`);
    }
   }
+  const common='UPDATE web_read_revision SET revision=revision+1,taskCommonRevision=revision+1;';
+  const oldAndNew=(event:string,column:string)=>[
+    ...(event==='INSERT'?[]:[`SELECT old.${column} AS taskId`]),
+    ...(event==='DELETE'?[]:[`SELECT new.${column} AS taskId`]),
+  ].join(' UNION ');
+  // Explicit UPSERT keeps the scoped fence moving under an outer INSERT OR IGNORE.
+  const advanceTasks=(ids:string)=>`
+    UPDATE web_read_revision SET revision=revision+1;
+    INSERT INTO web_task_revision SELECT taskId,revision FROM (${ids}),web_read_revision
+      WHERE taskId IS NOT NULL AND length(taskId) BETWEEN 1 AND 100 AND taskId NOT GLOB '*[^A-Za-z0-9_:-]*'
+      ON CONFLICT(taskId) DO UPDATE SET revision=excluded.revision;
+    UPDATE web_read_revision SET taskCommonRevision=revision
+      WHERE EXISTS(SELECT 1 FROM (${ids}) WHERE taskId IS NOT NULL AND
+        (length(taskId) NOT BETWEEN 1 AND 100 OR taskId GLOB '*[^A-Za-z0-9_:-]*'))
+      OR (SELECT count(*)>${taskRevisionEntries} OR coalesce(sum(length(taskId)+24),0)>${taskRevisionBytes}-2
+        FROM web_task_revision WHERE revision>taskCommonRevision);
+    DELETE FROM web_task_revision WHERE revision<=(SELECT taskCommonRevision FROM web_read_revision);`;
   const {formal}=historyPredicates();
   const refreshLegacy=(ids:string)=>`DELETE FROM web_legacy_ids WHERE id IN (${ids});
     INSERT INTO web_legacy_ids SELECT m.id,m.threadId,m.requestId FROM conversation_messages m WHERE m.id IN (${ids}) AND m.role='assistant' AND m.text!='' AND m.id NOT GLOB 'input-outcome:*'
@@ -134,10 +154,32 @@ export class WebHistoryPages{
   // Revision is a read invalidation fence, never a Run/version or stop target.
   const updateNode=`DELETE FROM web_process_workers WHERE nodeId=json_extract(new.value,'$.id');DELETE FROM web_process_ids WHERE id=json_extract(new.value,'$.id');${indexNode('new.value')}
     INSERT INTO web_process_workers SELECT DISTINCT json_extract(new.value,'$.id'),json_extract(j.value,'$.taskId') FROM json_each(new.value,'$.items') j WHERE json_extract(j.value,'$.kind')='worker';${refreshLegacy(nodeIds('new.value'))}${refreshFormal(nodeIds('new.value'))}${refreshFormal(front("(SELECT requestId FROM web_process_ids WHERE id=json_extract(new.value,'$.id'))"))}`;
+  // An existing unfinished answer changes no visibility or cursor. Skip its
+  // append only if neither its own rows nor its input can put it in a task.
+  const nodeRequest="(SELECT requestId FROM web_process_ids WHERE id=json_extract(new.value,'$.id'))";
+  const hasInteractions=!!db.prepare("SELECT 1 FROM sqlite_master WHERE name='worker_interactions'").get();
+  const nodeHasTaskProjection=`EXISTS(SELECT 1 FROM conversation_messages m
+      WHERE (m.id IN (${nodeIds('new.value')}) OR (m.threadId=json_extract(new.value,'$.threadId') AND m.requestId=${nodeRequest} AND m.role='user'))
+      AND (m.quote IS NOT NULL OR EXISTS(SELECT 1 FROM conversation_message_tasks r WHERE r.messageId=m.id)))
+    OR EXISTS(SELECT 1 FROM json_each(new.value,'$.items') i WHERE json_extract(i.value,'$.kind')!='commentary')
+    ${hasInteractions?`OR EXISTS(SELECT 1 FROM worker_interactions WHERE responseUserMessageId=${nodeRequest})`:''}`;
+  const nodeVersion=`UPDATE web_read_revision SET revision=revision+1,taskCommonRevision=CASE
+    WHEN web_ordinary_text_append()='commentary' THEN taskCommonRevision
+    WHEN web_ordinary_text_append()='final_answer' AND NOT (${nodeHasTaskProjection}) THEN taskCommonRevision
+    ELSE revision+1 END;`;
   for(const event of ['INSERT','UPDATE'])execute(`CREATE TEMP TRIGGER IF NOT EXISTS web_meta_${event.toLowerCase()} AFTER ${event} ON main.meta WHEN new.key GLOB '${processPrefix}*' BEGIN ${updateNode}
-    ${event==='UPDATE'?`${refreshLegacy(nodeIds('old.value'))}${refreshFormal(nodeIds('old.value'))}${refreshFormal(front("coalesce((SELECT json_extract(a.payloadJson,'$.requestId') FROM json_each(old.value,'$.sourceMessageIds') s JOIN agent_messages a ON a.id=s.value WHERE a.kind='user_input' ORDER BY cast(s.key AS INTEGER) LIMIT 1),(SELECT requestId FROM conversation_messages WHERE id=json_extract(old.value,'$.replyMessageId')))"))}`:''}UPDATE web_read_revision SET revision=revision+1; END;`);
+    ${event==='UPDATE'?`${refreshLegacy(nodeIds('old.value'))}${refreshFormal(nodeIds('old.value'))}${refreshFormal(front("coalesce((SELECT json_extract(a.payloadJson,'$.requestId') FROM json_each(old.value,'$.sourceMessageIds') s JOIN agent_messages a ON a.id=s.value WHERE a.kind='user_input' ORDER BY cast(s.key AS INTEGER) LIMIT 1),(SELECT requestId FROM conversation_messages WHERE id=json_extract(old.value,'$.replyMessageId')))"))}`:''}${event==='UPDATE'?nodeVersion:common} END;`);
   execute(`CREATE TEMP TRIGGER IF NOT EXISTS web_meta_delete AFTER DELETE ON main.meta WHEN old.key GLOB '${processPrefix}*' BEGIN
-    DELETE FROM web_process_workers WHERE nodeId=json_extract(old.value,'$.id');DELETE FROM web_process_ids WHERE id=json_extract(old.value,'$.id');${refreshLegacy(nodeIds('old.value'))}${refreshFormal(nodeIds('old.value'))}${refreshFormal(front("(SELECT requestId FROM conversation_messages WHERE id=json_extract(old.value,'$.replyMessageId'))"))}UPDATE web_read_revision SET revision=revision+1;END;`);
+    DELETE FROM web_process_workers WHERE nodeId=json_extract(old.value,'$.id');DELETE FROM web_process_ids WHERE id=json_extract(old.value,'$.id');${refreshLegacy(nodeIds('old.value'))}${refreshFormal(nodeIds('old.value'))}${refreshFormal(front("(SELECT requestId FROM conversation_messages WHERE id=json_extract(old.value,'$.replyMessageId'))"))}${common}END;`);
+  // The native batch also appends to its reserved reply. Its raw text can
+  // still be referenced by older messages, so fall back for possible links.
+  const unchangedReplyFields=['rowid','id','threadId','requestId','role','status','quote','createdAt','audience','revokedAt','scheduleReferenceJson'];
+  const plainReply=(row:string)=>`${row}.text NOT GLOB '*[[:<]*' AND ${row}.text NOT LIKE '%www.%'`;
+  const hiddenPlainReply=`new.role='assistant' AND new.status='running' AND old.operationKey IS NULL AND new.operationKey IS NULL
+    AND ${unchangedReplyFields.map(field=>`old.${field} IS new.${field}`).join(' AND ')}
+    AND EXISTS(SELECT 1 FROM web_process_ids p WHERE p.threadId=new.threadId AND p.replyId=new.id AND p.position IS NOT NULL)
+    AND NOT EXISTS(SELECT 1 FROM web_process_ids p WHERE p.threadId=new.threadId AND p.messageId=new.id)
+    AND ${plainReply('old')} AND ${plainReply('new')}`;
   for(const event of ['INSERT','UPDATE','DELETE']){
    const ref=event==='DELETE'?'old':'new';
    execute(`CREATE TEMP TRIGGER IF NOT EXISTS web_history_${event.toLowerCase()} AFTER ${event} ON main.conversation_messages BEGIN
@@ -145,13 +187,19 @@ export class WebHistoryPages{
     ${refreshLegacy(`SELECT ${ref}.id UNION SELECT replyId FROM web_process_ids WHERE messageId=${ref}.id`)}
     ${refreshFormal(`SELECT ${ref}.id UNION SELECT replyId FROM web_process_ids WHERE messageId=${ref}.id`)}
     ${refreshFormal(front(`coalesce(${ref}.requestId,(SELECT requestId FROM web_process_ids WHERE messageId=${ref}.id))`))}
-    UPDATE web_read_revision SET revision=revision+1${event==='DELETE'?',favoriteVisibilityRevision=favoriteVisibilityRevision+1':event==='UPDATE'?',favoriteVisibilityRevision=favoriteVisibilityRevision+(old.revokedAt IS NOT new.revokedAt)':''};END;`);
-   for(const table of ['tasks','runs'])execute(`CREATE TEMP TRIGGER IF NOT EXISTS web_dirty_${table}_${event.toLowerCase()} AFTER ${event} ON main.${table} BEGIN
-    INSERT INTO web_dirty_tasks SELECT ${ref}.${table==='tasks'?'id':'taskId'} WHERE ${ref}.${table==='tasks'?'id':'taskId'} IS NOT NULL AND NOT EXISTS(SELECT 1 FROM web_dirty_tasks WHERE taskId=${ref}.${table==='tasks'?'id':'taskId'});UPDATE web_read_revision SET revision=revision+1;END;`);
+    UPDATE web_read_revision SET revision=revision+1,taskCommonRevision=${event==='UPDATE'?`CASE WHEN ${hiddenPlainReply} THEN taskCommonRevision ELSE revision+1 END`:'revision+1'}${event==='DELETE'?',favoriteVisibilityRevision=favoriteVisibilityRevision+1':event==='UPDATE'?',favoriteVisibilityRevision=favoriteVisibilityRevision+(old.revokedAt IS NOT new.revokedAt)':''};END;`);
+   for(const table of ['tasks','runs']){
+    const ids=oldAndNew(event,table==='tasks'?'id':'taskId');
+    execute(`CREATE TEMP TRIGGER IF NOT EXISTS web_dirty_${table}_${event.toLowerCase()} AFTER ${event} ON main.${table} BEGIN
+     INSERT OR IGNORE INTO web_dirty_tasks SELECT taskId FROM (${ids}) WHERE taskId IS NOT NULL;
+     ${table==='tasks'?advanceTasks(ids):common}END;`);
+   }
+   execute(`CREATE TEMP TRIGGER IF NOT EXISTS web_revision_task_membership_${event.toLowerCase()} AFTER ${event} ON main.conversation_message_tasks
+    BEGIN ${advanceTasks(oldAndNew(event,'taskId'))} END;`);
   }
-  for(const table of ['conversation_message_tasks','worker_interactions','conversation_attachments','media_assets','media_derivatives']){
+  for(const table of ['conversation_inputs','task_versions','worker_interactions','conversation_attachments','media_assets','media_derivatives','operations']){
    if(!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table))continue;
-   for(const event of ['INSERT','UPDATE','DELETE'])execute(`CREATE TEMP TRIGGER IF NOT EXISTS web_revision_${table}_${event.toLowerCase()} AFTER ${event} ON main.${table} BEGIN UPDATE web_read_revision SET revision=revision+1;END;`);
+   for(const event of ['INSERT','UPDATE','DELETE'])execute(`CREATE TEMP TRIGGER IF NOT EXISTS web_revision_${table}_${event.toLowerCase()} AFTER ${event} ON main.${table} BEGIN ${common}END;`);
   }
   for(const event of ['INSERT','DELETE']){
    const ref=event==='DELETE'?'old':'new';
@@ -169,10 +217,9 @@ export class WebHistoryPages{
      WHERE r.taskId=new.id AND m.role='assistant' AND m.revokedAt IS NULL)
    BEGIN UPDATE web_read_revision SET favoriteVisibilityRevision=favoriteVisibilityRevision+1; END;`);
   for(const event of ['INSERT','UPDATE','DELETE']){
-   const ref=event==='DELETE'?'old':'new';
-   execute(`CREATE TEMP TRIGGER IF NOT EXISTS web_schedule_receipt_${event.toLowerCase()} AFTER ${event} ON main.operations
-    WHEN ${ref}.kind IN ('schedule_create','schedule_update') AND ${ref}.scopeId IN ('schedules','schedule-attempts')
-    BEGIN UPDATE web_read_revision SET revision=revision+1;END;`);
+   const keys=oldAndNew(event,'key');
+   execute(`CREATE TEMP TRIGGER IF NOT EXISTS web_revision_visibility_${event.toLowerCase()} AFTER ${event} ON main.meta
+     WHEN EXISTS(SELECT 1 FROM (${keys}) WHERE taskId IN ('mainThread','mainAgentId')) BEGIN ${common}END;`);
   }
   for(const table of ['agent_messages','agent_receipts'])for(const event of ['INSERT','UPDATE','DELETE']){
    const ref=event==='DELETE'?'old':'new';
@@ -180,7 +227,7 @@ export class WebHistoryPages{
    const message=table==='agent_messages'?`${ref}.id`:`${ref}.messageId`;
    execute(`CREATE TEMP TRIGGER IF NOT EXISTS web_front_${table}_${event.toLowerCase()} AFTER ${event} ON main.${table} BEGIN
     DELETE FROM web_active_inputs WHERE messageId=${message};INSERT INTO web_active_inputs SELECT m.id,m.seq FROM agent_messages m JOIN agent_receipts r ON r.messageId=m.id WHERE m.id=${message} AND m.kind='user_input' AND m.recipientAgentId=(SELECT value FROM meta WHERE key='mainAgentId') AND (r.state IN ('pending','offered','uncertain') OR r.state='received' AND ${mainInputProcessingSql()});
-    ${refreshFormal(front(request))} UPDATE web_read_revision SET revision=revision+1;END;`);
+    ${refreshFormal(front(request))} ${common}END;`);
   }
   execute(`CREATE INDEX IF NOT EXISTS conversation_insert_order ON conversation_messages(threadId);
     CREATE INDEX IF NOT EXISTS main_input_request_identity ON agent_messages(recipientAgentId,json_extract(payloadJson,'$.requestId')) WHERE kind='user_input';
@@ -215,7 +262,16 @@ export class WebHistoryPages{
   }catch(error){execute('ROLLBACK TO web_history_reader_initialize;RELEASE web_history_reader_initialize');throw error;}
  }
  get revision(){return Number(this.db.prepare('SELECT revision FROM web_read_revision WHERE id=1').get()!.revision);}
- refreshChannelSources(){this.db.exec('UPDATE web_read_revision SET revision=revision+1');}
+ refreshChannelSources(){this.db.exec('UPDATE web_read_revision SET revision=revision+1,taskCommonRevision=revision+1');}
+ taskRevision(taskId:string){
+  return Number(this.db.prepare(`SELECT max(taskCommonRevision,coalesce((SELECT revision FROM web_task_revision WHERE taskId=?),0)) revision
+    FROM web_read_revision`).get(taskId)!.revision);
+ }
+ taskRevisions(){
+  const common=Number(this.db.prepare('SELECT taskCommonRevision FROM web_read_revision').get()!.taskCommonRevision);
+  const entries=this.db.prepare('SELECT taskId,revision FROM web_task_revision WHERE revision>?').all(common);
+  return {common,byTask:Object.fromEntries(entries.map(row=>[String(row.taskId),Number(row.revision)])) as Record<string,number>};
+ }
  get favoriteVisibilityRevision(){return Number(this.db.prepare('SELECT favoriteVisibilityRevision FROM web_read_revision WHERE id=1').get()!.favoriteVisibilityRevision);}
  get taskOverviewRevision(){return Number(this.db.prepare('SELECT taskOverviewRevision FROM web_read_revision WHERE id=1').get()!.taskOverviewRevision);}
  searchWindow(threadId:string,upper?:number){
@@ -479,4 +535,4 @@ export class WebHistoryPages{
   const node=this.processes.exact(id);if(!node||node.threadId!==threadId)throw Error('history_process_not_found');return node;
  }
 }
-export type HistoryPage=ReturnType<WebHistoryPages['read']>&{scope?:{taskId:string;range:string;tail:string};artifacts?:import('./web-contract.js').WebArtifact[];inactiveInteractions?:import('./web-contract.js').InactiveInteraction[];inactiveMore?:boolean};
+export type HistoryPage=ReturnType<WebHistoryPages['read']>&{taskRevision?:number;scope?:{taskId:string;range:string;tail:string};artifacts?:import('./web-contract.js').WebArtifact[];inactiveInteractions?:import('./web-contract.js').InactiveInteraction[];inactiveMore?:boolean};

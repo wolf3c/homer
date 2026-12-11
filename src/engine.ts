@@ -10,7 +10,7 @@ import {
   type ChildProcessWithoutNullStreams,
 } from "node:child_process";
 import { createInterface } from "node:readline";
-import {hostWorkStart, recordHostTrace, recordHostWork} from './host-state-timing.js';
+import {hostWorkStart, recordHostTrace, recordHostWork, trackMainNativeTurn} from './host-state-timing.js';
 import { setImmediate as yieldToHost } from "node:timers/promises";
 import { EventEmitter, once } from "node:events";
 import { mkdirSync, existsSync, realpathSync, readFileSync, statSync, lstatSync } from "node:fs";
@@ -1644,6 +1644,7 @@ export class CodexEngine extends EventEmitter implements EngineLike {
         if(typeof response?.turn?.id!=="string" || !response.turn.id)throw Error("engine_invalid_message");
         this.resumable = true;
         this.turnId = response.turn.id;
+        if((this.options.role??'main')==='main')trackMainNativeTurn(this.turnId!,this.pid,this.diagnosticTurn);
         const timing=turnTiming(response.turn);
         recordHostTrace('codex_turn_request',{phase:'accepted',role:this.options.role,enginePid:this.pid,turn:this.diagnosticTurn,
           monotonicMs:hostWorkStart(),nativeStartedAtMs:timing.startedAtMs});

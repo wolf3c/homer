@@ -19,16 +19,21 @@ export function mobileChannel(port:MobileChannelPort,deliver:(value:unknown)=>vo
    if(offset===body.byteLength){const value=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(body));body=undefined;deliver(value);}
   }catch{close();}
  });
- return {close,send(value:unknown):Promise<void>{
+ return {close,send(value:unknown,overBudget?:()=>unknown):Promise<void>{
   if(closed||port.closed())return Promise.reject(Error('mobile_channel_unavailable'));
   // At most the session's eight concurrent replies; encode only the active one.
   if(queued>=8)return Promise.reject(Error('mobile_request_busy'));
   const packet=JSON.stringify(value);
-  if(!packet||packet.length>MOBILE_PACKET_BYTES)return Promise.reject(Error('mobile_packet_size_limit'));
+  if(!packet||packet.length>MOBILE_PACKET_BYTES&&!overBudget)return Promise.reject(Error('mobile_packet_size_limit'));
   queued++;
   const work=tail.then(async()=>{
-   const bytes=new TextEncoder().encode(packet);
-   if(bytes.length>MOBILE_PACKET_BYTES)throw Error('mobile_packet_size_limit');
+   const encoder=new TextEncoder();
+   let bytes=packet.length<=MOBILE_PACKET_BYTES?encoder.encode(packet):undefined;
+   if((!bytes||bytes.length>MOBILE_PACKET_BYTES)&&overBudget){
+    const smaller=JSON.stringify(overBudget());
+    bytes=smaller&&smaller.length<=MOBILE_PACKET_BYTES?encoder.encode(smaller):undefined;
+   }
+   if(!bytes||bytes.length>MOBILE_PACKET_BYTES)throw Error('mobile_packet_size_limit');
    const header=new Uint8Array(4);new DataView(header.buffer).setUint32(0,bytes.length);
    const started=Date.now();
    const write=async(frame:Uint8Array)=>{

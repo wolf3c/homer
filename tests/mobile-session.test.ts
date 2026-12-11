@@ -13,9 +13,9 @@ function connection(devices:MobileDevices,calls:string[],handler?:(op:string,inp
  const port:MobileChannelPort={send:value=>queueMicrotask(()=>right(value)),receive:fn=>{left=fn;},closed:()=>closed,buffered:()=>0,close:()=>{closed=true;}};
  const other:MobileChannelPort={...port,send:value=>queueMicrotask(()=>left(value)),receive:fn=>{right=fn;}};
  const host=openMobileSession({devices,port,call:async(op,input,scope)=>{calls.push(op);return handler?handler(op,input,scope):input;}});
- const replies=new Map<string,(value:any)=>void>();let sequence=0;
- const client=mobileChannel(other,(value:any)=>{const reply=replies.get(value.id);replies.delete(value.id);reply?.(value);});
- return {host,client,closed:()=>closed,call:(op:string,input:unknown={})=>new Promise<any>(resolve=>{const id=String(++sequence);replies.set(id,resolve);void client.send({id,op,input});})};
+ const replies=new Map<string,(value:any)=>void>(),events:unknown[]=[];let sequence=0;
+ const client=mobileChannel(other,(value:any)=>{if(value.event){events.push(value);return;}const reply=replies.get(value.id);replies.delete(value.id);reply?.(value);});
+ return {host,client,events,closed:()=>closed,call:(op:string,input:unknown={})=>new Promise<any>(resolve=>{const id=String(++sequence);replies.set(id,resolve);void client.send({id,op,input});})};
 }
 async function bind(devices:MobileDevices,c:ReturnType<typeof connection>){
  const invitation=devices.invite('https://example.test').url.split('#')[1];
@@ -350,4 +350,51 @@ test('long Chinese segmented history fits the paired state and page budget while
   assert.equal(writes,1);
   console.log('syntheticMobileHistoryBytes='+JSON.stringify({state:stateBytes,page:Buffer.byteLength(JSON.stringify(latest))}));
  }finally{for(const session of [c,after]){session.host.close();session.client.close();}devices.close();f.close();}
+});
+
+test('a full UTF-8 history snapshot can shed its optional revision map at the RTC packet limit',async()=>{
+ const [{historyFixture},{WebHistoryPages},{homerWebBridge}]=await Promise.all([
+  import('./web-history-loading-fixture.js'),import('../src/web-history-pages.js'),import('../src/web-homer.js'),
+ ]);
+ const f=historyFixture(1),devices=new MobileDevices(':memory:');
+ const reader=new WebHistoryPages(f.history,f.processes,f.inputs),threadId='synthetic-history';
+ const bridge=homerWebBridge({...f,registerWebSurface(){},webReadEpoch:'synthetic-paired',webHistoryPages:()=>reader,
+  conversationControlState:()=>({isRunning:false,activeMessageId:null}),onStateChange(){return ()=>{};},
+ } as unknown as import('../src/service.js').Homer);
+ const chat=createWebChat(bridge),calls:string[]=[],c=connection(devices,calls,chat);
+ const bytes=(packet:unknown)=>Buffer.byteLength(JSON.stringify(packet));
+ try{
+  await bind(devices,c);
+  const message=f.store.db.prepare("UPDATE conversation_messages SET text=? WHERE id='user-0'");
+  const insert=f.store.db.prepare(`INSERT INTO tasks(id,title,headVersion,state,revision,createdAt,updatedAt)
+   VALUES(?,'Synthetic',1,'open',1,0,0)`);
+  for(let i=0;i<15;i++)insert.run('synthetic-'+i+'x'.repeat(80));
+  const template=await bridge.history!.state();
+  const historyText=template.messages.find(row=>row.id==='user-0')!.text;
+  const {taskHistoryRevisions:_templateVersions,...templateBody}=template;
+  const bodyBudget=MOBILE_PACKET_BYTES-bytes({event:'state',value:templateBody})+Buffer.byteLength(historyText);
+  const text='合'.repeat(Math.floor((bodyBudget-32)/3));
+  message.run(text);
+  // The large body advances the common revision. Follow with new local entries.
+  f.store.db.exec("UPDATE tasks SET title='Synthetic updated'");
+  const snapshot=await bridge.history!.state(), {taskHistoryRevisions,...without}=snapshot;
+  for(const wrap of [ (value:unknown)=>({id:'123456789',result:value}), (value:unknown)=>({event:'state',value}) ]){
+   assert.ok(bytes(wrap(snapshot))>MOBILE_PACKET_BYTES);
+   assert.ok(bytes(wrap(without))<=MOBILE_PACKET_BYTES);
+  }
+  assert.ok(Object.keys(taskHistoryRevisions!.byTask).length>0);
+  const response=await c.call('history.state');
+  assert.ok(JSON.stringify(response.result)===JSON.stringify(without));
+  const largeEvent=c.host.event('state',snapshot);
+  message.run('Synthetic follow-up');
+  const followUp=await bridge.history!.state();
+  await Promise.all([largeEvent,c.host.event('state',followUp)]);
+  assert.ok(JSON.stringify(c.events.at(-2))===JSON.stringify({event:'state',value:without}));
+  assert.ok(JSON.stringify(c.events.at(-1))===JSON.stringify({event:'state',value:followUp}));
+  assert.equal(c.closed(),false);
+  const next=await c.call('history.state');
+  assert.ok(next.result.history.page.revision>=response.result.history.page.revision);
+  assert.ok(next.result.taskHistoryRevisions);
+  assert.equal(next.result.messages.find((row:{id:string})=>row.id==='user-0').text,'Synthetic follow-up');
+ }finally{c.host.close();c.client.close();devices.close();f.close();}
 });

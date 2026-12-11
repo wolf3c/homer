@@ -33,7 +33,7 @@ async function body(request: IncomingMessage, limit=96*1024) {
 // Transport only: ownership and authorization stay in the existing Homer service.
 export async function createWebServer({ bridge, port = 4780, uiDirectory, logoPath, getAssets, updateReview, deviceManagement, desktopAccessToken, diagnostics }: {
   desktopAccessToken?:string;
-  diagnostics?:{traceId(state:WebState):string|undefined; record(event:string,fields:object):void};
+  diagnostics?:{traceId(state:WebState):string|undefined; priority?(state:WebState):boolean; record(event:string,fields:object):void};
   deviceManagement?:{devices:MobileDevices;invitationUrl:string;turnStatus?:()=>MobileTurnStatus};
   updateReview?:{read():unknown;approve(hash:unknown):unknown}; bridge: WebBridge; port?: number; uiDirectory?: string; logoPath?: string; getAssets?: (version?: string) => { uiDirectory?: string; logoPath?: string };
 }) {
@@ -45,7 +45,8 @@ export async function createWebServer({ bridge, port = 4780, uiDirectory, logoPa
   const clock=()=>Number(process.hrtime.bigint())/1e6;
   function publishState(state:WebState,clients:Iterable<ServerResponse>){
     const id=++sequence,serializeStartedMs=diagnostics&&clock();
-    const event=Buffer.from(`id: ${id}\nevent: state\ndata: ${JSON.stringify(state)}\n\n`);
+    const priority=desktopAccess&&diagnostics?.priority?.(state);
+    const event=Buffer.from(`id: ${id}\nevent: state\n${priority?'trace: 1\n':''}data: ${JSON.stringify(state)}\n\n`);
     const serializedMs=diagnostics&&clock();
     let recipients=0,blocked=0;
     for(const client of clients){
@@ -173,13 +174,20 @@ export async function createWebServer({ bridge, port = 4780, uiDirectory, logoPa
     if(request.method==='GET'&&path==='/api/history/state')return json(response,200,await historyPublication.read());
     if(request.method==='POST'&&path==='/api/history/diagnostics'&&desktopAccess&&diagnostics){
       if(request.headers.origin!==requestOrigin)return json(response,403,{error:'local_origin_required'});
-      const {frames,dropped}=await body(request,8192)??{};
-      if(!Number.isSafeInteger(dropped)||dropped<0||!Array.isArray(frames)||frames.length>32||!frames.every(row=>Array.isArray(row)&&row.length===4&&
-        Number.isSafeInteger(row[0])&&row[0]>0&&row[0]<=sequence&&row.every(n=>typeof n==='number'&&Number.isFinite(n)&&n>=0)&&row[2]<=row[3]))
+      const {frames,taskReads=[],dropped}=await body(request,8192)??{};
+      const validTaskReads=Array.isArray(taskReads)&&taskReads.length<=16&&taskReads.every(row=>Array.isArray(row)&&row.length===10&&
+        [0,7,8].every(i=>typeof row[i]==='number'&&Number.isFinite(row[i])&&row[i]>=0)&&row[7]<=row[8]&&
+        [1,4,5,6].every(i=>Number.isSafeInteger(row[i])&&row[i]>=-1)&&row[1]>=1&&row[5]>=0&&
+        ['refresh','before','after','around','latest'].includes(row[2])&&(row[3]===0||row[3]===1)&&
+        ['page','adopted','superseded','failed','cancelled','expired'].includes(row[9]));
+      if(!validTaskReads||!Number.isSafeInteger(dropped)||dropped<0||!Array.isArray(frames)||frames.length>32||!frames.every(row=>Array.isArray(row)&&(row.length===4||row.length===5)&&
+        Number.isSafeInteger(row[0])&&row[0]>0&&row[0]<=sequence&&row.every(n=>typeof n==='number'&&Number.isFinite(n)&&n>=0)&&row[2]<=row[3]&&(row.length===4||row[2]<=row[4]&&row[4]<=row[3])))
         return json(response,400,{error:'invalid_browser_diagnostics'});
       if(dropped)diagnostics.record('diagnostic_gap',{source:'browser',dropped});
-      for(const [id,timeOrigin,receiveMs,frameMs] of frames)
-        diagnostics.record('browser_frame',{sequence:id,timeOrigin,receiveMs,frameMs});
+      for(const [id,timeOrigin,receiveMs,frameMs,adoptedMs] of frames)
+        diagnostics.record('browser_frame',{sequence:id,timeOrigin,receiveMs,frameMs,adoptedMs});
+      for(const [timeOrigin,round,mode,scoped,expected,page,returned,startedMs,finishedMs,result] of taskReads)
+        diagnostics.record('browser_task_read',{timeOrigin,round,mode,scoped,expected,page,returned,startedMs,finishedMs,result});
       response.writeHead(204);response.end();return;
     }
     if(request.method==='GET'&&path==='/api/history/events'){

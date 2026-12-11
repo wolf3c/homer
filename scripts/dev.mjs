@@ -99,7 +99,7 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
       ? child?.connected?'state_refresh_delayed':'service_disconnected'
       : 'web_receipt_unconfirmed'), method==='media.upload'?180000:verifiesDocument||signal?35000:5000);
     if(refresh)refreshTimings.sent(refresh);
-    webRequests.set(id, { accept, reject, timeout, cleanup:detachAbort, method,commit:method==='media.transfer'&&request.input?.action==='finish' });
+    webRequests.set(id, { accept, reject, timeout, cleanup:detachAbort, method,refresh,commit:method==='media.transfer'&&request.input?.action==='finish' });
     signal?.addEventListener('abort',abort,{once:true});
     if (!send({ kind: "web", id, method, input: request,...(paired?{pairedDeviceId:paired.deviceId}:{}),...(desktopHistory?{desktopHistory:true}:{}) })) {
       detachAbort();clearTimeout(timeout); webRequests.delete(id); reject(new Error("web_receipt_unconfirmed"));prepareWhenDrained();
@@ -191,14 +191,14 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
         const cachedHistoryState=cachedHistoryStates.get(desktopHistory);
         if(!cachedHistoryState)throw Error('service_not_ready');
         const state={...cachedHistoryState,features:{...cachedHistoryState.features,pairedHtml:phase==='running'?cachedHistoryState.features?.pairedHtml:undefined,pairedFile:phase==='running'?cachedHistoryState.features?.pairedFile:undefined,pairedTransfer:phase==='running'?cachedHistoryState.features?.pairedTransfer:undefined},upgrade:{reviewRequired:!!review,phase,...(phase==='recovery_required'&&recoveryCode?{code:recoveryCode}:desktop&&desktopChatError?{code:desktopChatError}:{}),version:current?.version,uiVersion:uiCurrent?.uiHash,accepting:!!journal&&!stopped&&(!desktop||phase==='running')}};
-        stateTraceIds.set(state,trace.id);
+        stateTraceIds.set(state,trace);
         refreshTimings.complete(trace);
         return state;
       }catch(error){refreshTimings.failure(trace,error.message);throw error;}
     };
     web = await createServer({ port: webPort,
       ...(desktop?{desktopAccessToken}:{}),
-      ...(performanceLog?{diagnostics:{traceId:state=>stateTraceIds.get(state),record:(event,fields)=>refreshTimings.event(event,fields)}}:{}),
+      ...(performanceLog?{diagnostics:{traceId:state=>stateTraceIds.get(state)?.id,priority:state=>stateTraceIds.get(state)?.historyBoundary===true,record:(event,fields)=>refreshTimings.event(event,fields)}}:{}),
       ...(mobileSignalOrigin?{signalOrigin:mobileSignalOrigin,turnAccount:mobileTurnAccount,databasePath:join(build.config.runtime,'homer.sqlite'),
         ...(desktop?{onPairing:id=>desktop.onEvent?.({kind:'desktop_notification',notice:{kind:'pairing',id,threadId:''}})}:{})} : {}),
       ...(development?{updateReview:{read:()=>review?{hash:review.hash,files:review.files}:null,approve:hash=>{
@@ -370,6 +370,7 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
       else if (m.kind === "web_result") {
         refreshTimings?.received(m.id,m);
         const request = webRequests.get(m.id);
+        if(request?.refresh&&m.historyBoundary===true&&!m.error)request.refresh.historyBoundary=true;
         if (request) { clearTimeout(request.timeout); request.cleanup?.(); webRequests.delete(m.id); m.error ? request.reject(new Error(m.error)) : request.accept(m.value);prepareWhenDrained(); }
       }
       else if (m.kind === 'browser_request') { desktop?.onEvent?.(m); }

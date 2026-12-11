@@ -885,9 +885,15 @@ node --import tsx tests/task-conversation.browser.mjs
 
 在同一命令前加 `HOMER_TASK_FAVORITES_ONLY=1`，可单独验证[收藏消息打开事项](architecture/conversation-data-ownership.md#收藏消息打开事项)。用例沿用隔离合成宿主，在 1440／390／320 CSS px 覆盖当前、归档事项和消息回执，以及摘要异常、迟到响应和回原文。
 
-使用同一组目录变量执行 `node --import tsx tests/task-conversation-pagination.browser.mjs`，可单独验证事项历史续读与范围恢复。专项覆盖 1440／390／320 CSS px 的稀疏首屏、滚轮、触屏和键盘、旧引用向下补页、原阅读位置、范围失败、传输超限和草稿保留。宽屏还检查断线和切换标签时的迟到响应，以及正文合同不匹配提示。240／241 边界、撤回及归属由 `tests/web-history-loading.test.ts` 检查。
+### 事项刷新与分页专项
 
-使用同一组目录变量执行 `node --import tsx tests/task-conversation-refresh.browser.mjs`，可单独验证事项后台刷新。隔离 Chrome 在 1440／390 CSS px 检查连续版本、真实读取错误重试、恢复入口、消息屏幕坐标、贴底和翻页。宽屏另检查草稿图片保持挂载、隐藏期间的范围恢复及切换事项后的迟到回包。
+使用同一组目录变量执行 `node --import tsx tests/task-conversation-pagination.browser.mjs`。专项覆盖 1440／390／320 CSS px 的稀疏首屏、滚轮、触屏和键盘、围绕原消息向下补页、范围恢复、传输超限及草稿保留。宽屏另验证续页相对旧窗口超前、第二页先于 SSE 换版、同纪元退回全局口径和原全局版本下限。已失效的窗口覆盖「返回最新」遇到旧版页后的自动重试，以及定位遇到新版 SSE 时忽略迟到的越界错误。保留既有的断线、切换、迟到应答与旧正文合约告警。
+
+`tests/task-conversation-refresh.browser.mjs` 在 1440／390 CSS px 检查连续刷新、重试、屏幕坐标、贴底和翻页。宽屏另验证草稿图片保持挂载、隐藏期间恢复和切换事项后的迟到回包。
+
+`tests/task-conversation-refresh-performance.browser.mjs` 属于显式 `history-performance` 专项，可沿同样目录变量单独运行，默认验证候选。固定 1440 CSS px 和 24 次普通文字追加，每次间隔 185 ms。合成批次与宿主写入同形，同时追加过程正文与预留回复。输出主要正文可见性、事项分页和摘要请求数、页面同步派发耗时、Chrome `TaskDuration`、SSE 构建及写出、诊断载荷字节和退出回执。基线用对应源码和界面，设置 `HOMER_TASK_REFRESH_VARIANT=baseline`；仅叠加诊断测点后设置 `HOMER_TASK_REFRESH_VARIANT=diagnostics`。三组使用独立 Chrome，依次交错运行。固定判断标准为无关追加不产生任何额外事项页，诊断端不采纳被正文合约拒绝的事件。耗时需按各轮分布读取。
+
+`tests/web-history-loading.test.ts` 验证宿主直读与事务回滚、生产 `replaceConversationReferences` 的 `INSERT OR IGNORE` 关系回补、两种确认投影、跨事项原文撤回、渠道来源可读性及 240／241 范围边界。`tests/mobile-session.test.ts` 使用实际宿主快照和配对分帧收发，校验接近 16 MiB 的 UTF‑8 完整状态包、可选字段回退、后续包保序及会话可用性。
 
 可单独执行 `HISTORY_FOLLOWUP_BUILD=/absolute/isolated-web-build HOMER_BROWSER_EVIDENCE=/absolute/evidence node tests/main-processing-indicator.browser.mjs`。用 805／390 CSS px 的隔离 Chrome 检查处理 GIF 实际播放、40／26px 之间的滚动缩放、队列出现和消失、悬停／键盘／触屏、减少动态效果、图片解码失败、断线及恢复。HTTP 和队列内容均为合成，证据写入 `main-processing-indicator/`。
 

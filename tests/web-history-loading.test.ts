@@ -3,6 +3,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {historyFixture,updateSyntheticPublicText} from './web-history-loading-fixture.js';
 import {sourceMessageText} from '../src/message-quote.js';
+import {replaceConversationReferences} from '../src/conversation-message-tasks.js';
 import {projectConversation} from '../src/conversation-projection.js';
 import {WebHistoryPages} from '../src/web-history-pages.js';
 import {searchHistory,inspectHistoryBody} from '../src/history-search.js';
@@ -154,8 +155,7 @@ import {commitSyntheticMessage} from './fixtures/synthetic-message.js';
 import {MediaStore} from '../src/media-store.js';
 import {mkdtempSync,mkdirSync,rmSync} from 'node:fs';
 import {resolve} from 'node:path';
-function bridgeFixture(f:ReturnType<typeof historyFixture>,media?:MediaStore){
- const reader=new WebHistoryPages(f.history,f.processes,f.inputs);
+function bridgeFixture(f:ReturnType<typeof historyFixture>,media?:MediaStore,reader=new WebHistoryPages(f.history,f.processes,f.inputs)){
  const host={...f,webReadEpoch:'synthetic-epoch',webHistoryPages:()=>reader,finalAttachmentDestinations:()=>[],registerWebSurface(){},onStateChange(){return()=>{};},media:media??{view(){throw Error('synthetic_no_media');}},conversationControlState:()=>({isRunning:false,activeMessageId:null}),snapshot(){throw Error('full_snapshot_forbidden');},conversationState(){throw Error('full_conversation_forbidden');}};
  return homerWebBridge(host as unknown as Homer);
 }
@@ -564,6 +564,101 @@ test('task candidate pages retain a failed accepted input outcome without a proc
  }finally{f.close();}
 });
 
+test('task history shares transactional versions and leaves unrelated text appends alone',async()=>{
+ const f=historyFixture(4);
+ try{
+  const threadId='synthetic-history',db=f.store.db,actor={agentId:'main:synthetic',threadId};
+  f.store.setMeta('mainAgentId',actor.agentId);
+  const create=(operationId:string)=>f.tasks.createTask(actor,{operationId,goal:operationId,workingDirectory:process.cwd()});
+  const a=create('task-revision-a'),b=create('task-revision-b');
+  const bridge=bridgeFixture(f), read=(taskId:string)=>bridge.history!.page({readEpoch:'synthetic-epoch',request:{taskId}});
+  const state=()=>bridge.history!.state();
+  const nodeId='node-2',key='publicMainNode:v1:'+nodeId,node=JSON.parse(f.store.meta(key)!);
+  node.state='working';node.status='running';delete node.final;delete node.endEventId;
+  const initial=await read(a.taskId);
+  db.prepare("UPDATE conversation_messages SET status='running',text='' WHERE id='reply-2'").run();
+  f.store.setMeta(key,JSON.stringify(node));
+  const started=await read(a.taskId);
+  assert.ok(started.taskRevision!>initial.taskRevision!);
+  const event={turnId:'turn-2',itemId:'answer',phase:'final_answer',completed:false};
+  const append=(delta:string)=>f.store.transaction(()=>{f.processes.agent(nodeId,{...event,deltas:[delta]});f.history.append('reply-2',delta);});
+  append('Synthetic first text');
+  const first=await state(),before=await read(a.taskId);
+  for(let index=0;index<12;index++)append(' '+index);
+  const flowed=await state(),unchanged=await read(a.taskId);
+  assert.ok(flowed.history!.page.revision>first.history!.page.revision);
+  assert.equal(unchanged.taskRevision,before.taskRevision);
+  assert.deepEqual(unchanged.messages,before.messages);
+  f.history.append('reply-2',' [Historical target](https://example.test/)');
+  const withLink=await read(a.taskId);
+  assert.ok(withLink.taskRevision!>unchanged.taskRevision!);
+  f.processes.agent(nodeId,{...event,completed:true,text:'Synthetic completed text'});
+  const completed=await read(a.taskId);
+  assert.ok(completed.taskRevision!>withLink.taskRevision!);
+  const other=await read(b.taskId);
+  // Leave a scoped row in the TEMP map before the production INSERT OR IGNORE.
+  replaceConversationReferences(db,'user-0',a.taskId,[]);
+  const beforeLink=await read(a.taskId);
+  const link=()=>replaceConversationReferences(db,'node-2',a.taskId,[]);
+  assert.throws(()=>f.store.transaction(()=>{link();throw Error('synthetic rollback');}),/synthetic rollback/);
+  assert.deepEqual(await read(a.taskId),beforeLink);
+  link();
+  const linked=await read(a.taskId);
+  assert.ok(!beforeLink.messages.some(message=>message.id==='node-2'));
+  assert.ok(linked.messages.some(message=>message.id==='node-2'));
+  assert.ok(linked.revision>beforeLink.revision);
+  assert.ok(linked.taskRevision!>beforeLink.taskRevision!);
+  assert.equal((await state()).taskHistoryRevisions!.byTask[a.taskId],linked.taskRevision);
+  assert.equal((await read(b.taskId)).taskRevision,other.taskRevision);
+  const moved=db.prepare("UPDATE conversation_message_tasks SET taskId=? WHERE taskId=? AND messageId='node-2'");
+  moved.run(b.taskId,a.taskId);
+  assert.ok((await read(a.taskId)).taskRevision!>linked.taskRevision!);
+  assert.ok((await read(b.taskId)).taskRevision!>other.taskRevision!);
+  // Enough long IDs to exceed the key byte budget before the entry cap.
+  const ids=Array.from({length:110},(_,i)=>'task-'+String(i).padStart(3,'0')+'x'.repeat(85));
+  const insert=db.prepare(`INSERT INTO tasks(id,title,headVersion,state,revision,createdAt,updatedAt)
+   VALUES(?,'Synthetic',1,'open',1,0,0)`);
+  for(const id of ids.slice(0,65))insert.run(id);
+  const beforeCompaction=(await state()).taskHistoryRevisions!;
+  assert.ok(Object.hasOwn(beforeCompaction.byTask,ids[0]!));
+  for(const id of ids.slice(65))insert.run(id);
+  const compacted=(await state()).taskHistoryRevisions!;
+  assert.ok(compacted.common>beforeCompaction.byTask[ids[0]!]!);
+  assert.ok(!Object.hasOwn(compacted.byTask,ids[0]!));
+  assert.ok(Buffer.byteLength(JSON.stringify(compacted))<=8192);
+  const afterCompaction=await read(a.taskId);
+  assert.equal(afterCompaction.taskRevision,compacted.common);
+ }finally{f.close();}
+});
+
+test('channel-only source visibility advances both history versions for the same task body',async()=>{
+ const f=historyFixture(0);
+ try{
+  const threadId='synthetic-history',agentId='main:synthetic',requestId='channel-source';
+  f.store.setMeta('mainAgentId',agentId);
+  const {taskId}=f.tasks.createTask({agentId,threadId},{operationId:'channel-source-task',goal:'Synthetic',workingDirectory:process.cwd()});
+  const {replyId,queueMessageId}=f.inputs.accept({requestId,text:'Synthetic channel text'},
+   {source:'channel_plugin',persist:()=>{}});
+  f.store.db.prepare("INSERT INTO conversation_message_tasks(taskId,messageId) SELECT ?,id FROM conversation_messages WHERE requestId=? AND role='user'").run(taskId,requestId);
+  const node={id:'channel-node',threadId,sourceKind:'user',sourceMessageIds:[queueMessageId!],messageId:'channel-node',replyMessageId:replyId} as const;
+  f.history.record(node.messageId,threadId,'','running',null,'internal');
+  f.processes.start({...node,sourceMessageIds:[...node.sourceMessageIds]},'channel-turn');
+  let visible=true;
+  const reader=new WebHistoryPages(f.history,f.processes,f.inputs,{readMessageSources:ids=>visible&&ids.includes(requestId)
+   ?new Map([[requestId,{source:'synthetic-channel',entryLabel:'Synthetic binding'}]]):new Map()});
+  const history=bridgeFixture(f,undefined,reader).history!;
+  const page=()=>history.page({readEpoch:'synthetic-epoch',request:{taskId}});
+  const before=await page();
+  assert.equal(before.messages.find(row=>row.role==='user')?.channelSource?.entryLabel,'Synthetic binding');
+  visible=false;reader.refreshChannelSources();
+  const after=await page();
+  assert.ok(after.revision>before.revision);
+  assert.ok(after.taskRevision!>before.taskRevision!);
+  assert.equal(after.taskRevision,(await history.state()).taskHistoryRevisions!.common);
+  assert.deepEqual(after.messages,before.messages.map(({channelSource:_,...row})=>row));
+ }finally{f.close();}
+});
+
 test('task range refresh reads process headers in bounded batches before following the tail',async t=>{
  for(const total of [0,80,81,120])await t.test(`${total} process IDs`,async()=>{
   const f=historyFixture(total);
@@ -717,7 +812,11 @@ test('task references retain exact public sources and scoped submission rejects 
   const read=()=>bridge.history!.page({readEpoch:'synthetic-epoch',request:{taskId,around:'user-1'}});
   const refs=async()=>((await read()).messages.find(message=>message.id==='user-1')?.resourceReferences??[]).map(ref=>ref.source.kind);
   assert.deepEqual(await refs(),['browser','browser']);
+  const originalPage=await read();
   assert.ok(f.history.revokeMessage(thread,'node-0'));
+  const revoked=await read();
+  assert.ok(revoked.taskRevision!>originalPage.taskRevision!);
+  assert.equal(revoked.taskRevision,(await bridge.history!.state()).taskHistoryRevisions!.common);
   assert.deepEqual(await refs(),['browser']);
   assert.ok(f.history.revokeMessage(thread,'user-0'));
   assert.deepEqual(await refs(),[]);
@@ -751,8 +850,21 @@ test('cross-page request publication filters only matching URLs and preserves le
   f.store.setMeta('publicMainNode:v1:other-node',JSON.stringify({...node,id:'other-node',messageId:'other-node',turnIds:['other-turn'],items:[
    {id:'other-turn:answer',turnId:'other-turn',itemId:'answer',kind:'commentary',phase:'final_answer',seq:1,revision:2,text:'Independent native body',completed:true},
   ]}));
+  db.prepare("UPDATE operations SET state='accepted' WHERE id='request-final:reply-1'").run();
   const reader=new WebHistoryPages(f.history,f.processes,f.inputs),bridge=bridgeFixture(f);
   const main=()=>reader.read(thread,{around:'node-1',limit:1});
+  const unconfirmed=await bridge.history!.page({readEpoch:'synthetic-epoch',request:{taskId,around:'node-1',limit:1}});
+  assert.ok(unconfirmed.messages.some(message=>message.finalAnswers?.length));
+  db.prepare("UPDATE operations SET state='confirmed' WHERE id='request-final:reply-1'").run();
+  const confirmed=await bridge.history!.page({readEpoch:'synthetic-epoch',request:{taskId,around:'node-1',limit:1}});
+  assert.ok(confirmed.revision>unconfirmed.revision);
+  assert.ok(confirmed.taskRevision!>unconfirmed.taskRevision!);
+  assert.ok(confirmed.messages.every(message=>!message.finalAnswers?.length));
+  db.prepare("UPDATE operations SET detailsJson=json_set(detailsJson,'$.localImageAnswer',?) WHERE id='request-final:reply-1'")
+   .run('![Synthetic image](/tmp/synthetic-image.png)');
+  assert.ok(reader.read(thread,{around:'reply-1',limit:1}).messages.some(message=>
+   message.finalAnswers?.some(part=>part.id==='reply-1:generated-images')));
+  assert.ok((await bridge.history!.state()).taskHistoryRevisions!.common>confirmed.taskRevision!);
   const ids=(messages:readonly {id:string;sources?:{id:string;title:string}[]}[],id:string)=>
    messages.find(row=>row.id===id)?.sources?.map(link=>[link.id,link.title]);
   const unique=[['link-2','Unique'],['link-3','Last']],all=[['link-1','Original title'],...unique];

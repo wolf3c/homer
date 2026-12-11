@@ -12,7 +12,7 @@ try{
  for(const width of [1440,390,320]){
   const token='a'.repeat(64),f=await fixture(530,'after',false,false,token);
   const page=await chrome.page(f.server.url,width);
-  let releaseRange,releaseStale,releaseSparse;
+  let releaseRange,releaseStale,releaseSparse,releaseAround;
   const requests=[];
   try{
    const thread='synthetic-history',db=f.store.db;
@@ -20,23 +20,43 @@ try{
    const create=(title,n)=>f.tasks.createTask({agentId:'main:synthetic',threadId:thread,sourceRequestId:'request-'+n},
     {operationId:'pagination-'+n,goal:title,title,workingDirectory:process.cwd()});
    const sparse=create('合成稀疏事项',515),primary=create('合成翻页事项',9);
-   const link=(n,{taskId,version},quote)=>db.prepare('UPDATE conversation_messages SET quote=? WHERE id=?')
-    .run(JSON.stringify({taskReference:{taskId,version,title:'合成事项'},quote}),'user-'+n);
+   const membership=db.prepare("INSERT OR IGNORE INTO conversation_message_tasks(taskId,messageId) VALUES(?,?)");
+   const link=(n,{taskId,version},quote)=>{
+    db.prepare('UPDATE conversation_messages SET quote=? WHERE id=?')
+     .run(JSON.stringify({taskReference:{taskId,version,title:'合成事项'},quote}),'user-'+n);
+    membership.run(taskId,'user-'+n);
+   };
+   // Search through known positions which have provenance but no public body.
+   for(let n=516;n<528;n++)membership.run(sparse.taskId,'node-'+n);
    link(515,sparse);
    for(const n of [9,136,262,400])link(n,primary);
    link(136,primary,{messageId:'user-9',text:'合成问题 9'});
    link(529,primary,{messageId:'user-9',text:'合成问题 9'});
    const original=f.bridge.history.page,historyState=f.bridge.history.state;
-   let rangeError,aroundError,holdRange,offline=false,viewContract;
+   let rangeError,aroundError,holdRange,offline=false,viewContract,frozenState,beforeRange,omitPageVersion,staleGlobalPage,holdAround;
    f.bridge.history.state=async()=>{
     if(offline)throw Error('synthetic_state_unavailable');
-    const state=await historyState();
+    const state=frozenState??await historyState();
     return viewContract===undefined?state:{...state,conversationView:viewContract};
    };
    f.bridge.history.page=async input=>{
     const query=input.request;
     if(!query.taskId)return original(input);
+    const firstPrimary=query.taskId===primary.taskId&&!requests.some(request=>request.taskId===primary.taskId);
     requests.push(query);
+    if(query.range&&query.taskId===primary.taskId)beforeRange?.();
+    const latest=!query.range&&!query.before&&!query.after&&!query.around;
+    if(query.taskId===primary.taskId&&(omitPageVersion==='latest'&&latest||omitPageVersion==='range'&&query.range)){
+     omitPageVersion=false;
+     const {taskRevision:_,...legacy}=await original(input);
+     staleGlobalPage=!!query.range;
+     return legacy;
+    }
+    if(staleGlobalPage&&query.range&&query.taskId===primary.taskId){
+     staleGlobalPage=false;
+     const page=await original(input);
+     return {...page,revision:page.revision-1};
+    }
     if(width===1440&&query.taskId===sparse.taskId&&query.before&&requests.filter(item=>item.taskId===sparse.taskId&&item.before).length===3)
      await new Promise(done=>{releaseSparse=done;});
     if(query.taskId===primary.taskId&&query.range&&holdRange){
@@ -47,8 +67,14 @@ try{
      throw Error('history_read_busy');
     }
     if(query.range&&rangeError){const code=rangeError;rangeError=undefined;throw Error(code);}
+    if(query.around&&holdAround){
+     holdAround=false;
+     await new Promise(done=>{releaseAround=done;});
+     throw Error('history_message_outside_task');
+    }
     if(query.around&&aroundError){const code=aroundError;aroundError=undefined;throw Error(code);}
-    return original(query.taskId===sparse.taskId?{...input,request:{...query,limit:1}}:input);
+    const limit=firstPrimary||query.taskId===sparse.taskId||query.before||query.after?1:!query.range&&!query.around?8:undefined;
+    return original(limit?{...input,request:{...query,limit}}:input);
    };
    const exists=selector=>page.until(`!!document.querySelector(${JSON.stringify(selector)})`,7000);
    const click=async selector=>{
@@ -88,6 +114,13 @@ try{
    const awaitHold=async ready=>{for(let tries=0;!ready()&&tries<100;tries++)await pause(30);assert.ok(ready());};
    const publish=text=>f.attach(text,[],{taskId:primary.taskId,taskVersion:1}).messageId;
 
+   await page.command('Page.addScriptToEvaluateOnNewDocument',{source:`(()=>{
+    const dispatch=EventTarget.prototype.dispatchEvent;
+    EventTarget.prototype.dispatchEvent=function(event){
+     if(event.type==='state'&&typeof event.data==='string')window.__taskPageStateRevision=JSON.parse(event.data).history?.page.revision;
+     return dispatch.call(this,event);
+    };
+   })()`});
    await page.command('Network.enable');
    await page.command('Network.setExtraHTTPHeaders',{headers:{'X-Homer-Desktop-Access':token}});
    await page.navigate();
@@ -134,8 +167,20 @@ try{
    await page.until(`document.activeElement.matches(${JSON.stringify(row(9))})`,7000);
    assert.equal(await page.evaluate(`!!document.querySelector(${JSON.stringify(row(529))})`),false);
    const from=await offset(9);
+   if(width===1440){
+    frozenState=await historyState();
+    db.prepare("UPDATE conversation_messages SET text=? WHERE id='user-9'").run('合成问题 9 · 续页之前更新');
+   }
+   const firstForward=requests.length;
    await key('End',35,false);
    await exists(row(136));
+   if(width===1440){
+    assert.deepEqual(requests.slice(firstForward).filter(r=>r.taskId===primary.taskId).slice(0,3).map(r=>r.after?'after':r.range?'range':'other'),
+     ['after','range','after'],'newer continuation refreshes cached ranges before appending');
+    await page.until(`document.querySelector(${JSON.stringify(row(9))})?.textContent.includes('续页之前更新')`,7000);
+    assert.equal(await status(),undefined);
+    frozenState=undefined;f.server.publish();
+   }
    assert.ok(Math.abs(await offset(9)-from)<=2,'forward paging preserves the original position');
    assert.equal(await page.evaluate(`document.activeElement.matches(${JSON.stringify(row(9))})`),true);
    const forwardReads=count(request=>request.after);
@@ -155,6 +200,20 @@ try{
    await page.until(`!${button('返回最新')}`,7000);
 
    const applied=()=>requests.filter(request=>request.taskId===primary.taskId&&request.range).length;
+   if(width===1440){
+    const first=publish('先通知的版本');
+    frozenState=await historyState();
+    let remaining=2,second;
+    beforeRange=()=>{
+     if(--remaining!==0)return;
+     beforeRange=undefined;second=publish('没有状态通知的第二页版本');
+    };
+    await awaitHold(()=>!!second);
+    await exists('#task-message-'+second);
+    assert.ok(await page.evaluate(`!!document.getElementById(${JSON.stringify('task-message-'+first)})`));
+    assert.equal(await status(),undefined);
+    frozenState=undefined;f.server.publish();
+   }
    holdRange='error';
    publish('第一条新变更');
    await awaitHold(()=>releaseRange);
@@ -208,15 +267,32 @@ try{
    assert.match(await status(),/当前历史范围无法读取/);
    assert.equal(await page.evaluate(`!!${button('返回最新')}`),true);
    if(width===1440){
+    const priorAround=count(query=>query.around==='user-9');
+    holdAround=true;
     await click(row(529)+' a[href="#message-user-9"]');
+    await awaitHold(()=>releaseAround);
+    publish('定位期间收到新版');
+    const newRevision=f.reader.revision;
+    await page.until(`window.__taskPageStateRevision===${newRevision}`,7000);
+    await page.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+    releaseAround();releaseAround=undefined;
     await page.until(`document.activeElement.matches(${JSON.stringify(row(9))})`,7000);
+    assert.equal(count(query=>query.around==='user-9'),priorAround+2,'stale outside-task errors retry the original task location');
     assert.equal(await status(),undefined);
     assert.equal(applied(),oversized,'explicit source location replaces the window without rereading the failed range');
     await key('End',35,false);
     await exists(row(136));
    }
+   const returnLatest=requests.length;
+   if(width===390)omitPageVersion='latest';
    await page.evaluate(`${button('返回最新')}.click()`);
    await exists('#task-message-'+oversize);
+   if(width===390){
+    const attempts=requests.slice(returnLatest).filter(query=>query.taskId===primary.taskId);
+    assert.equal(attempts.filter(query=>!query.range&&!query.before&&!query.after&&!query.around).length,2,
+     'a legacy latest response retries the explicit replacement');
+    assert.ok(attempts.every(query=>!query.range),'recovery never issues the failed range');
+   }
    assert.equal(await page.evaluate(`document.querySelector(${JSON.stringify(draft)}).textContent`),'保留的事项草稿');
    if(width===1440){
     holdRange='snapshot';
@@ -246,6 +322,18 @@ try{
     await exists('#task-message-'+muted);
     assert.equal(await page.evaluate(`document.querySelector(${JSON.stringify(draft)}).textContent`),'保留的事项草稿');
 
+    const previous=applied();
+    omitPageVersion='range';
+    const downgrade=publish('同纪元旧版回包');
+    frozenState=await historyState();
+    await page.until(`!!${button('重试')}`,7000);
+    assert.ok(applied()>=previous+2,'a legacy page restarts a full reread without another state notification');
+    assert.equal(await page.evaluate(`!!document.getElementById(${JSON.stringify('task-message-'+downgrade)})`),false);
+    await page.evaluate(`${button('重试')}.click()`);
+    await exists('#task-message-'+downgrade);
+    assert.equal(await status(),undefined);
+    frozenState=undefined;f.server.publish();
+
     viewContract=4;f.server.publish();
     await page.until(()=>document.querySelector('.upgrade-banner button')?.textContent==='刷新界面',7000);
    }
@@ -257,6 +345,6 @@ try{
    await page.screenshot('task-conversation-pagination-failed-'+width+'.png');
    console.error({width,errors:page.errors,tail:page.requests.slice(-10),tasks:requests.slice(-12)});
    throw error;
-  }finally{releaseRange?.();releaseStale?.();releaseSparse?.();await page.close();await f.close();}
+  }finally{releaseRange?.();releaseStale?.();releaseSparse?.();releaseAround?.();await page.close();await f.close();}
  }
 }finally{const result=await chrome.close();console.log(JSON.stringify({chrome:result}));assert.equal(result.code,0);assert.equal(result.watchdog,false);}

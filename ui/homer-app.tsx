@@ -3165,7 +3165,7 @@ function HomerApp() {
       setState({...next,queue:activePages.current.queue.items,interactions:activePages.current.interactions.items,messages:history.current.messages,artifacts:history.current.artifacts,inactiveInteractions:history.current.inactiveInteractions,history:{...next.history,moreQueue:activePages.current.queue.more,moreInteractions:activePages.current.interactions.more}});
       for(const kind of ['queue','interactions'] as const)if((kind!=='queue'||!next.features?.queueDispatch)&&activePages.current[kind].needsRead)void readActivePage(kind);
       setConnected(true); setConnectionError("");
-      if(mobileView)events.stateApplied();
+      events.stateApplied();
       // Neither an inactive callback nor absence from a bounded page erases
       // user drafts or immutable unconfirmed requests. Recovery is explicit.
 
@@ -3938,7 +3938,11 @@ function HomerApp() {
        let cache=taskViews.current.get(historyKey);
        if(!cache){cache={pages:[],before:null,revision:-1,details:false,task:tab.task};taskViews.current.set(historyKey,cache);}
        const original=(id:string,quote?:MessageQuote)=>{if(narrowPreview){canvasTrigger.current=null;closeCanvas();}locateMessage(id,quote);};
-       return <TaskConversation key={historyKey} cache={cache} readEpoch={state.history.readEpoch} threadId={state.threadId} revision={history.current.revision} connected={connected} hostStateFrame={hostStateFrame.current}
+       const versions=state.taskHistoryRevisions;
+       const taskRevision=versions?.byTask&&Number.isSafeInteger(versions.common)&&versions.common>=0?
+        Math.max(versions.common,Object.hasOwn(versions.byTask,tab.task.id)?versions.byTask[tab.task.id]!:0):undefined;
+       return <TaskConversation key={historyKey} cache={cache} readEpoch={state.history.readEpoch} threadId={state.threadId}
+        revision={history.current.revision} taskRevision={taskRevision} overviewRevision={state.taskOverviewRevision} connected={connected} hostStateFrame={hostStateFrame.current}
         onTask={task=>setPreviewTabs(old=>({...old,tabs:old.tabs.map(item=>item.id===tab.id&&'kind'in item&&item.kind==='task'&&(item.task.revision!==task.revision||item.title!==taskName(task).text)?{...item,task,title:taskName(task).text}:item)}))}
         onOriginal={original} render={(page,view,locate,task,refresh,onScroll,onRows)=><TaskReceiptNavigationContext.Provider value={canOpenTask?openTaskConversation:undefined}><TaskReader key={task.id} page={page} view={view} locate={(id,quote)=>{invalidatePosition();locate(id,quote);}}
          original={(id,source,onUnavailable)=>locateMessage(id,undefined,{generation:previewScope.current.generation,source,onUnavailable})} task={task} state={state}

@@ -39,7 +39,7 @@ test('desktop gateway authenticates Preview and privately supplies a fresh key o
    if(m.method==='schedules.read')value={input:m.input,credentialPassedToHost};
    if(m.method==='media.checkDraft')value={available:true};
    if(m.method==='media.selectLocal'||m.method==='media.useLocalAnnotationImage')value={method:m.method,input:m.input};
-   process.send({kind:'web_result',id:m.id,value});
+   process.send({kind:'web_result',id:m.id,value,historyBoundary:m.method==='history.state'&&m.desktopHistory===true});
   }
   if(m.kind==='desktop_account')process.send({kind:'web_result',id:m.id,value:{account:'none',connected:false,phase:m.method}});
   if(m.kind==='stop')process.send({kind:'desktop_stopped',confirmed:true},()=>process.disconnect());
@@ -79,14 +79,18 @@ test('desktop gateway authenticates Preview and privately supplies a fresh key o
    const reader=stream.body.pipeThrough(new TextDecoderStream()).getReader();let frame='';
    try{while(!frame.includes('\n\n')){const next=await reader.read();assert.equal(next.done,false);frame+=next.value;}}
    finally{await reader.cancel();}
+   assert.match(frame,/^trace: 1$/m);
    const sequence=Number(frame.match(/^id: (\d+)$/m)?.[1]);assert.ok(sequence>0);
-   const diagnostics=(credentials,origin,sample)=>fetch(event.url+'/api/history/diagnostics',{method:'POST',
-    headers:{...credentials,Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({frames:[sample],dropped:0})});
+   const diagnostics=(credentials,origin,sample,taskReads)=>fetch(event.url+'/api/history/diagnostics',{method:'POST',
+    headers:{...credentials,Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({frames:[sample],taskReads,dropped:0})});
    const timeOrigin=Date.now();
    assert.equal((await diagnostics({},event.url,[sequence,timeOrigin,2,6])).status,401);
    assert.equal((await diagnostics(headers,'http://127.0.0.1:1',[sequence,timeOrigin,2,6])).status,403);
    assert.equal((await diagnostics(headers,event.url,[sequence,timeOrigin,2,'PRIVATE-BROWSER-CONTENT'])).status,400);
-   assert.equal((await diagnostics(headers,event.url,[sequence,timeOrigin,2,6])).status,204);
+   const taskRead=[timeOrigin,1,'refresh',1,10,2,11,4,7,'superseded'];
+   assert.equal((await diagnostics(headers,event.url,[sequence,timeOrigin,2,6,7])).status,400);
+   assert.equal((await diagnostics(headers,event.url,[sequence,timeOrigin,2,6,3],[[...taskRead.slice(0,9),'PRIVATE-BROWSER-CONTENT']])).status,400);
+   assert.equal((await diagnostics(headers,event.url,[sequence,timeOrigin,2,6,3],[taskRead])).status,204);
    let log='',record;
    for(let attempt=0;attempt<50&&!record;attempt++){
     await delay(25);
@@ -94,7 +98,9 @@ test('desktop gateway authenticates Preview and privately supplies a fresh key o
     record=log.trim().split('\n').map(line=>JSON.parse(line)).find(row=>row.event==='browser_frame'&&row.timeOrigin===timeOrigin);
    }
    assert.equal(record?.sequence,sequence);
+   assert.equal(record?.adoptedMs,3);
    const rows=log.trim().split('\n').map(line=>JSON.parse(line));
+   assert.ok(rows.some(row=>row.event==='browser_task_read'&&row.timeOrigin===timeOrigin&&row.round===1&&row.result==='superseded'));
    const sse=rows.find(row=>row.event==='sse_state'&&row.session===record.session&&row.sequence===sequence);
    assert.ok(sse?.refreshId);
    assert.ok(rows.some(row=>row.event==='state_refresh'&&row.id===sse.refreshId&&row.phase==='dispatch'));

@@ -4,6 +4,8 @@ import { resolve } from "node:path";
 import { setImmediate as yieldTurn } from "node:timers/promises";
 import { CodexEngine, EngineRpcUnconfirmed, type EngineOptions } from "../src/engine.js";
 import type { Config } from "../src/config.js";
+import type {WebState} from '../src/web-contract.js';
+import {startHostStateTiming,recordHistoryTurnBoundaries} from '../src/host-state-timing.js';
 const config: Config = {
   workspace: resolve(".codex/scratch"),
   runtime: resolve(".codex/scratch/engine-tests"),
@@ -141,4 +143,18 @@ test('ILINK-ENGINE-001: stdio submits native image items without a model catalog
  try{await engine.start();const result=await engine.turn('describe',{images:[{url}]});const items=JSON.parse(result.text);assert.deepEqual(items,[{type:'text',text:'describe',text_elements:[]},{type:'image',url}]);}finally{await engine.close();}
  const text=new CodexEngine({...config,model:'text-only'},options,async()=>({}));
  try{await text.start();assert.equal((await text.turn('describe',{images:[{url}]})).status,'completed');}finally{await text.close();}
+});
+
+test('the default Main engine binds snapshot diagnostics to its native turn',async()=>{
+ const engine=new CodexEngine(config,options,async()=>({}));
+ const trace:object[]=[];
+ try{
+  startHostStateTiming(row=>trace.push(row));
+  await engine.start();
+  const reply=await engine.turn('first'),turnId=engine.turnId;
+  assert.ok(turnId);
+  const snapshot={messages:[{process:{sourceKind:'user',turnIds:[turnId],items:[]},finalAnswers:[{turnId,text:reply.text}]}]} as unknown as WebState;
+  assert.equal(recordHistoryTurnBoundaries(snapshot,'synthetic-refresh'),true);
+  assert.ok(trace.some(row=>'event' in row&&row.event==='history_turn_boundary'));
+ }finally{await engine.close();}
 });

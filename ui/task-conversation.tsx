@@ -3,21 +3,22 @@ import type {HistoryPage,HistoryPageRequest} from '../src/web-history-pages';
 import type {OverviewTask,OverviewWorker,TaskDetail} from '../src/task-overview';
 import type {MessageQuote} from '../src/web-history';
 import {taskName} from '../src/task-presentation';
-import {connectionFetch} from './web-connection-client';
+import {beginTaskReadTiming,connectionFetch,type TaskReadMode as ReadMode} from './web-connection-client';
 import {locateSourceQuote} from './message-source-selection';
 import {TaskRunningIcon} from './task-running-icon';
 import './task-conversation.css';
 
 type Anchor={id?:string;offset:number;scrollTop?:number;bottom:boolean;viewportTop?:number;keepScreenPosition?:boolean};
-type ReadMode='refresh'|'before'|'after'|'around'|'latest';
 type Direction='before'|'after';
+type VersionKind='task'|'global';
 const edgeThreshold=300, scanLimit=3, wheelIdleMs=180;
 export type TaskConversationWindow={
  pages:HistoryPage[]; before:string|null; revision:number; details:boolean; detached?:boolean; task:OverviewTask;
  anchor?:Anchor; continueBefore?:boolean; recoveryRequired?:boolean;
+ versionKind?:VersionKind; taskObserved?:number; globalObserved?:number; forceGlobal?:boolean;
 };
 type Props={
- cache:TaskConversationWindow; threadId:string; readEpoch:string; revision:number; connected:boolean; hostStateFrame:number;
+ cache:TaskConversationWindow; threadId:string; readEpoch:string; revision:number; taskRevision?:number; overviewRevision?:number; connected:boolean; hostStateFrame:number;
  onTask:(task:OverviewTask)=>void; onOriginal:(id:string,quote?:MessageQuote)=>void;
  render:(page:Pick<HistoryPage,'messages'|'artifacts'>,view:RefObject<HTMLDivElement|null>,locate:(id:string,quote?:MessageQuote)=>void,task:OverviewTask,refresh:()=>void,onScroll:()=>void,onRows:()=>void)=>ReactNode;
 };
@@ -51,18 +52,19 @@ function capture(view:HTMLElement,remaining?:ReadonlySet<string>):Anchor{
   bottom:view.scrollHeight-view.clientHeight-view.scrollTop<4,viewportTop:top};
 }
 
-export function TaskConversation({cache,threadId,readEpoch,revision,connected,hostStateFrame,onTask,onOriginal,render}:Props){
+export function TaskConversation({cache,threadId,readEpoch,revision,taskRevision,overviewRevision,connected,hostStateFrame,onTask,onOriginal,render}:Props){
  const {task,details}=cache;
  const view=useRef<HTMLDivElement>(null), request=useRef<{controller:AbortController;mode:ReadMode}|null>(null);
  const detailsRequest=useRef<{controller:AbortController;pending:boolean}|null>(null);
  const pendingAnchor=useRef<Anchor|null>(cache.anchor??{bottom:true,offset:0});
  const failedRead=useRef<{mode:ReadMode;target?:{id:string;quote?:MessageQuote}}|null>(null);
+ const resumeRead=useRef<typeof failedRead.current>(null);
  const pendingTarget=useRef<{id:string;quote?:MessageQuote}|null>(null);
  const [frame,update]=useState(0),[reading,setReading]=useState<ReadMode|null>(null),[notice,setNotice]=useState(''),[detailNotice,setDetailNotice]=useState('');
  const [detailVerified,setDetailVerified]=useState(false);
  const busy=reading!==null;
  const [attempt,retry]=useState(0);
- const failedRevision=useRef<number|undefined>(undefined);
+ const failedVersion=useRef<{kind:VersionKind;revision:number}|undefined>(undefined);
  const previousScrollTop=useRef(0),touchStartY=useRef<number|undefined>(undefined);
  const lastWheel=useRef({at:-Infinity,direction:undefined as Direction|undefined});
  const deliberateUp=useRef(false);
@@ -76,7 +78,15 @@ export function TaskConversation({cache,threadId,readEpoch,revision,connected,ho
   restoreActionFocus.current=false;
   if(document.activeElement===document.body)(historyAction.current??view.current)?.focus({preventScroll:true});
  });
- const latest=useRef({onOriginal,onTask,revision});latest.current={onOriginal,onTask,revision};
+ const latest=useRef({onOriginal,onTask,revision,taskRevision});latest.current={onOriginal,onTask,revision,taskRevision};
+ const versionKind=():VersionKind=>!cache.forceGlobal&&latest.current.taskRevision!==undefined?'task':'global';
+ const observed=(kind:VersionKind)=>kind==='task'?
+  Math.max(cache.taskObserved??-1,latest.current.taskRevision??-1):Math.max(cache.globalObserved??-1,latest.current.revision);
+ const needsRefresh=()=>!cache.pages.length||cache.versionKind!==versionKind()||cache.revision<observed(versionKind());
+ useLayoutEffect(()=>{
+  cache.globalObserved=observed('global');
+  cache.taskObserved=observed('task');
+ },[cache,revision,taskRevision]);
  const bump=()=>update(value=>value+1);
  const taskId=task.id;
  const read=useCallback(async (query:HistoryPageRequest, signal:AbortSignal)=>{
@@ -114,7 +124,7 @@ export function TaskConversation({cache,threadId,readEpoch,revision,connected,ho
   setDetailVerified(false);
   return ()=>{detailsRequest.current?.controller.abort();detailsRequest.current=null;};
  },[cache,taskId,readEpoch,connected,details]);
- useEffect(()=>{if(!cache.details)refreshTask();},[cache,refreshTask,revision,readEpoch]);
+ useEffect(()=>{if(!cache.details)refreshTask();},[cache,refreshTask,overviewRevision??revision,readEpoch]);
  useEffect(()=>{if(details)refreshTask();},[details,refreshTask,revision,readEpoch,hostStateFrame]);
  useLayoutEffect(()=>()=>request.current?.controller.abort(),[cache,readEpoch]);
  useLayoutEffect(()=>{if(!connected)cancelRead();},[connected]);
@@ -159,22 +169,40 @@ export function TaskConversation({cache,threadId,readEpoch,revision,connected,ho
    if((active.mode!=='before'&&active.mode!=='after')||!replacesWindow)return;
    active.controller.abort();
   }
-  failedRevision.current=undefined;
+  const kind=versionKind(), startedRevision=observed(kind);
+  const continuesWindow=mode==='before'||mode==='after';
+  if(continuesWindow&&needsRefresh()){
+   resumeRead.current={mode,target};scan('refresh');return;
+  }
+  failedVersion.current=undefined;
   const controller=new AbortController();request.current={controller,mode};setReading(mode);
-  if(mode!=='refresh'){failedRead.current=null;setNotice('');}
-  const signal=controller.signal, startedRevision=latest.current.revision;
-  const acceptedRevision=Math.max(cache.revision,...cache.pages.map(page=>page.revision));
+  if(mode!=='refresh'){resumeRead.current=null;failedRead.current=null;setNotice('');}
+  const signal=controller.signal,trace=beginTaskReadTiming(mode,startedRevision,kind==='task');
+  let pageNumber=0,lastReturned=-1;
   let readRevision:number|undefined;
-  const checkRevision=(value:number)=>{
-   if(value<Math.max(acceptedRevision,latest.current.revision)||readRevision!==undefined&&value!==readRevision)
+  function checkRevision(value:number){
+   if(kind!==versionKind()||value<observed(kind)||readRevision!==undefined&&value!==readRevision)
     throw Error('history_revision_changed');
-  };
-  const readPage=async(query:HistoryPageRequest)=>{
+  }
+  const readPage=async(query:HistoryPageRequest,continuation=continuesWindow)=>{
    signal.throwIfAborted();
+   pageNumber++;
    const page=await read(query,signal);
    signal.throwIfAborted();
-   checkRevision(page.revision);readRevision=page.revision;
-   return page;
+   if(request.current?.controller!==controller)throw Error('history_scope_changed');
+   const scoped=page.taskRevision;
+   if(!Number.isSafeInteger(page.revision)||page.revision<0)throw Error('history_revision_invalid');
+   cache.globalObserved=Math.max(cache.globalObserved??-1,page.revision);
+   if(kind==='task'&&(!Number.isSafeInteger(scoped)||scoped!<0||scoped!>page.revision)){
+    cache.forceGlobal=true;throw Error('history_revision_changed');
+   }
+   const value=kind==='task'?scoped!:page.revision;
+   lastReturned=value;trace?.(pageNumber,value,'page');
+   if(kind==='task')cache.taskObserved=Math.max(cache.taskObserved??-1,value);
+   checkRevision(value);
+   if(continuation&&readRevision===undefined&&value!==cache.revision)
+    throw Error('history_revision_changed');
+   readRevision=value;return page;
   };
   const expired=(error:unknown)=>error instanceof Error&&['history_cursor_expired','history_cursor_invalid'].includes(error.message);
   void (async()=>{
@@ -218,12 +246,13 @@ export function TaskConversation({cache,threadId,readEpoch,revision,connected,ho
     }
    }catch(error){
     if((mode!=='before'&&mode!=='after'&&mode!=='refresh')||!expired(error))throw error;
+    trace?.(pageNumber,lastReturned,'expired');
     signal.throwIfAborted();
     const id=readingAnchor()?.id;
     if(!id)throw Error('history_window_unavailable');
     readRevision=undefined;
     try{
-     const page=await readPage({around:id});
+     const page=await readPage({around:id},false);
      pages=[page];before=page.before;continueBefore=false;detached=true;
      recovered=true;focus=undefined;
     }catch(recoveryError){
@@ -244,16 +273,22 @@ export function TaskConversation({cache,threadId,readEpoch,revision,connected,ho
    if(replacesWindow)cache.recoveryRequired=false;
    if(mode==='latest')pendingAnchor.current={bottom:true,offset:0};
    cache.pages=pages;cache.before=before;cache.continueBefore=continueBefore;cache.detached=detached;
-   cache.revision=mode==='before'||mode==='after'?Math.min(...pages.map(page=>page.revision)):nextRevision;
+   cache.versionKind=kind;cache.revision=nextRevision;
+   trace?.(pageNumber,nextRevision,'adopted');
    failedRead.current=null;setNotice('');bump();
   })().catch(error=>{
-   if(signal.aborted)return;
+   if(signal.aborted){trace?.(pageNumber,lastReturned,'cancelled');return;}
+   const superseded=kind!==versionKind()||observed(kind)>startedRevision;
+   trace?.(pageNumber,lastReturned,superseded?'superseded':'failed');
+   if(superseded){
+    if(mode!=='refresh')resumeRead.current={mode,target};
+    return;
+   }
    if(mode==='around'&&target&&error.message==='history_message_outside_task'){latest.current.onOriginal(target.id,target.quote);return;}
    if(mode==='around'&&error.message==='history_message_not_found'){
     setNotice('原消息已不可读，引用摘录已保留。');return;
    }
-   failedRevision.current=startedRevision;
-   if(mode==='refresh'&&messages.length&&error.message==='history_revision_changed'&&latest.current.revision>startedRevision)return;
+   failedVersion.current={kind,revision:startedRevision};
    if((mode==='refresh'||mode==='before'||mode==='after')&&['history_window_unavailable','mobile_packet_size_limit'].includes(error.message)){
     preserveNoticeAnchor();
     failedRead.current=null;setNotice('');
@@ -268,9 +303,16 @@ export function TaskConversation({cache,threadId,readEpoch,revision,connected,ho
   });
  }
  useEffect(()=>{
-  if(cache.recoveryRequired)return;
-  if(failedRevision.current!==revision&&!cache.details&&connected&&(!cache.pages.length||cache.revision<revision))scan('refresh');
- },[cache,read,revision,connected,attempt,frame,busy]);
+  if(cache.details||!connected||busy)return;
+  const kind=versionKind();
+  if(failedVersion.current?.kind===kind&&failedVersion.current.revision===observed(kind))return;
+  const resume=resumeRead.current;
+  if(resume?.mode!=='latest'&&resume?.mode!=='around'){
+   if(cache.recoveryRequired)return;
+   if(needsRefresh()){scan('refresh');return;}
+  }
+  if(resume){resumeRead.current=null;scan(resume.mode,resume.target);}
+ },[cache,read,revision,taskRevision,connected,attempt,frame,busy]);
  const ordered=new Map<string,HistoryPage['messages'][number]>();
  for(const page of cache.pages)for(const message of page.messages){ordered.delete(message.id);ordered.set(message.id,message);}
  const owners=new Map(cache.pages.flatMap(page=>page.messages.map(message=>[message.id,page] as const)));
@@ -349,7 +391,7 @@ export function TaskConversation({cache,threadId,readEpoch,revision,connected,ho
    <button type="button" onClick={()=>{
     if(!details){saveAnchor();cancelRead();}
     else{pendingAnchor.current=cache.anchor??{bottom:true,offset:0};retry(n=>n+1);}
-    failedRevision.current=undefined;cache.details=!details;bump();
+    failedVersion.current=undefined;cache.details=!details;bump();
    }}>{details?'返回对话':'事项详情'}</button>
   </header>
   {details?<div className="task-conversation-info"><h2>{taskName(task).text}</h2>

@@ -183,5 +183,5 @@ export function readTaskConversation(db:DatabaseSync,reader:WebHistoryPages,thre
  return {protocol:result.protocol,threadId:thread,revision:result.revision,
   messages,units:messages.map(m=>m.id),queue:[],orderWarning:undefined,before:!fixed&&!forward&&more&&first!==undefined?encode(first):null,
   after:forward&&more&&last!==undefined?encode(last):null,
-  scope:{taskId,range:encode(start,cursorEnd),tail:encode(tail)}};
+  taskRevision:reader.taskRevision(taskId),scope:{taskId,range:encode(start,cursorEnd),tail:encode(tail)}};
 }

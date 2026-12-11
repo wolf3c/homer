@@ -4,6 +4,7 @@ import {ReceptionTimings} from '../src/reception-timings.js';
 import {homerWebBridge} from '../src/web-homer.js';
 import {Homer} from '../src/service.js';
 import {Files} from '../src/files.js';
+import {startHostStateTiming,trackMainNativeTurn,recordHistoryTurnBoundaries} from '../src/host-state-timing.js';
 import {historyFixture} from './web-history-loading-fixture.js';
 
 test('state read measurements preserve values and failures without retaining read content',()=>{
@@ -32,4 +33,35 @@ test('paged state reads expose their duration without changing persisted facts',
   assert.equal(f.store.db.prepare('SELECT total_changes() n').get()!.n,before);
   assert.equal(JSON.stringify(timings.read()).includes('合成问题'),false);
  }finally{timings.close();f.close();}
+});
+
+test('turn diagnostics match only text and terminal evidence in the actual history snapshot',async()=>{
+ const f=historyFixture(3),rows:object[]=[];
+ const app=Object.assign(Object.create(Homer.prototype),f,{workers:new Map(),registerWebSurface(){}}) as Homer;
+ const id='node-2',turn='turn-2',refresh='synthetic-refresh';
+ const node=JSON.parse(f.store.meta('publicMainNode:v1:'+id)!);
+ const save=()=>f.store.setMeta('publicMainNode:v1:'+id,JSON.stringify(node));
+ node.state='working';node.status='running';delete node.final;delete node.endEventId;
+ save();
+ try{
+  const history=homerWebBridge(app).history!;
+  const empty=await history.state();
+  startHostStateTiming(row=>rows.push(row));
+  trackMainNativeTurn(turn,257,42);
+  assert.equal(recordHistoryTurnBoundaries(empty,refresh),false);
+  f.processes.agent(id,{turnId:turn,itemId:'synthetic-item',phase:'final_answer',delta:'PRIVATE-TURN-CONTENT',completed:false});
+  const stream=await history.state();
+  assert.equal(recordHistoryTurnBoundaries(stream,refresh),true);
+  assert.equal(recordHistoryTurnBoundaries(empty,'wrong-refresh'),false);
+  assert.equal(recordHistoryTurnBoundaries(stream,'old-snapshot'),false);
+  const settled=JSON.parse(f.store.meta('publicMainNode:v1:'+id)!);
+  Object.assign(node,settled,{state:'worked',status:'completed',endEventId:'turn:'+turn+':terminal:completed'});
+  save();
+  assert.equal(recordHistoryTurnBoundaries(await history.state(),'terminal-refresh'),true);
+  assert.deepEqual(rows.map(({event,refreshId,enginePid,turn,boundary}:any)=>({event,refreshId,enginePid,turn,boundary})),[
+   {event:'history_turn_boundary',refreshId:refresh,enginePid:257,turn:42,boundary:'text'},
+   {event:'history_turn_boundary',refreshId:'terminal-refresh',enginePid:257,turn:42,boundary:'terminal'},
+  ]);
+  assert.doesNotMatch(JSON.stringify(rows),/PRIVATE-TURN-CONTENT|turn-2|node-2/);
+ }finally{f.close();}
 });

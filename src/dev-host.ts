@@ -15,7 +15,7 @@ import {wechatChannel} from './wechat-channel.js';
 import {DesktopChannels} from './desktop-channels.js';
 import type {PowerFacts} from './desktop-power.js';
 
-import {hostWorkStart, recordHostWork, recordHostTrace, startHostStateTiming, hostTraceSequence} from './host-state-timing.js';
+import {hostWorkStart, recordHostWork, recordHostTrace, startHostStateTiming, hostTraceSequence, recordHistoryTurnBoundaries} from './host-state-timing.js';
 
 const monotonicMs=()=>Number(process.hrtime.bigint()/1000000n);
 const send = (value: unknown) => new Promise<void>((resolve, reject) => {
@@ -324,7 +324,7 @@ async function receive(raw: unknown) {
     const stateRead=m.method==='history.state';
     const hostReceivedMs=stateRead?monotonicMs():undefined;
     if(stateRead)void send({kind:'history_state_received',id:m.id,hostReceivedMs}).catch(()=>{});
-    const reply=(result:{value?:unknown;error?:string;stateError?:string})=>{
+    const reply=(result:{value?:unknown;error?:string;stateError?:string;historyBoundary?:true})=>{
       const response={kind:'web_result',id:m.id,...result};
       if(!stateRead)return send(response);
       const hostFinishedMs=monotonicMs(),hostCpu=process.cpuUsage();
@@ -350,7 +350,11 @@ async function receive(raw: unknown) {
       const bridge = homerWebBridge(app,{draftUpload:webUploadProtocol,reportTaskSource});
       const desktopHistory=desktop&&m.desktopHistory===true&&!paired;
       let value: unknown;
-      if(m.method==='history.state')value=await bridge.history!.state(desktopHistory);
+      if(m.method==='history.state'){
+        const state=await bridge.history!.state(desktopHistory);
+        const historyBoundary=desktopHistory&&recordHistoryTurnBoundaries(state,m.id);
+        await reply({value:state,...(historyBoundary?{historyBoundary:true}:{})});return;
+      }
       else if(m.method==='main.control')value=await bridge.mainControl!(m.input,paired);
       else if(m.method==='favorites.status')value=await bridge.favorites!.status(m.input);
       else if(m.method==='favorites.page')value=await bridge.favorites!.page(m.input,desktopHistory);
