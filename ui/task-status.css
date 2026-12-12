@@ -44,6 +44,7 @@
 .homer-task-status :is([data-workers],[data-top-action]) .status-task-reference {inset-block-start:auto;inset-block-end:8px;transform:none}
 .homer-task-status .status-task-archive {inset-block-start:8px;height:var(--task-top-action-size)}
 .homer-task-status .status-task-archive[aria-disabled="true"] {cursor:progress}
+.task-archive-flight{position:fixed;z-index:51;pointer-events:none}
 @media (pointer:coarse){.homer-task-status .status-task-entry:is([data-reference],[data-top-action]){--task-action-size:44px;--task-top-action-size:44px}}
 @media (hover:hover) and (pointer:fine){
  .homer-task-status :is(.status-task-reference,.status-task-archive){opacity:0;pointer-events:none}

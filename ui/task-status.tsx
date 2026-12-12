@@ -29,9 +29,37 @@ function archiveReason(reason:string){
   default:return '仍有事项记录待处理。';
  }
 }
+function animateArchiveIcon(button:HTMLButtonElement){
+ const icon=button.querySelector('svg');
+ if(!icon?.animate||window.matchMedia('(prefers-reduced-motion: reduce)').matches)return;
+ const source=icon.getBoundingClientRect();
+ const target=document.querySelector('.preview-main-panel .composer')?.getBoundingClientRect();
+ const viewport=window.visualViewport;
+ const left=viewport?.offsetLeft??0,top=viewport?.offsetTop??0;
+ const width=viewport?.width??document.documentElement.clientWidth;
+ const height=viewport?.height??document.documentElement.clientHeight;
+ const x=source.left+source.width/2,y=source.top+source.height/2;
+ const clamp=(value:number,start:number,size:number)=>Math.max(start+16,Math.min(start+size-16,value));
+ const hasTarget=target&&target.width>0&&target.height>0;
+ const dx=clamp(hasTarget?target.left+target.width*.62:x-140,left,width)-x;
+ const dy=clamp(hasTarget?target.top+8:y+106,top,height)-y;
+ const copy=icon.cloneNode(true) as SVGSVGElement;
+ copy.classList.add('task-archive-flight');
+ Object.assign(copy.style,{left:source.left+'px',top:source.top+'px',width:source.width+'px',height:source.height+'px',color:getComputedStyle(icon).color});
+ const transform=(progress:number)=>`translate(${dx*progress}px, ${dy*progress}px) scale(${1-.3*progress})`;
+ const flight=copy.animate([
+  {transform:transform(0),opacity:1},
+  {transform:transform(.75),opacity:1,offset:.75},
+  {transform:transform(1),opacity:0},
+ ],{duration:240,easing:'linear',fill:'forwards'});
+ const hideSource=icon.animate({opacity:[0,0]},{duration:240,fill:'both'});
+ const finish=()=>{copy.remove();hideSource.cancel();};
+ void flight.finished.then(finish,finish);
+ document.body.append(copy);
+}
 function TaskStatusRow({label,workerCount,running,archived,active,onReference,onOpen,archive}:{
  label:string;workerCount:number;running:boolean;archived:boolean;active:boolean;onReference?:()=>void;onOpen?:(trigger:HTMLElement)=>void;
- archive?:{reason:string|null;pending:boolean;activate:()=>void};
+ archive?:{reason:string|null;pending:boolean;activate:(button:HTMLButtonElement)=>void};
 }){
  const archiveReasonId=useId();
  const Row=onOpen?'button':'div';
@@ -52,7 +80,7 @@ function TaskStatusRow({label,workerCount,running,archived,active,onReference,on
  </Row>
  {archive&&<button type="button" className="status-task-archive" aria-label={(archive.pending?'正在归档：':'归档事项：')+label}
   title={archive.reason??(archive.pending?'正在归档…':'归档事项')} disabled={!!archive.reason&&!archive.pending}
-  aria-disabled={archive.pending||undefined} aria-describedby={archive.reason?archiveReasonId:undefined} onClick={archive.activate}><ArchiveIcon size={16} aria-hidden/></button>}
+  aria-disabled={archive.pending||undefined} aria-describedby={archive.reason?archiveReasonId:undefined} onClick={event=>archive.activate(event.currentTarget)}><ArchiveIcon size={16} aria-hidden/></button>}
  {archive?.reason&&<span id={archiveReasonId} className="sr-only">{archive.reason}</span>}
  {onReference&&<button type="button" className="status-task-reference" aria-label={'引用事项：'+label} title="引用到对话" onClick={onReference}><MessageCirclePlus size={16} aria-hidden/></button>}
  </div>;
@@ -73,7 +101,7 @@ const archiveFeedback:Partial<Record<TaskArchiveStatus['state'],string>>={
 function TaskSection({archived,activeTaskId,connected,read,tasks,tail,running,onReference,onOpen,onArchive,archiving,archiveStates,showEmpty}:{
  archived:boolean;activeTaskId?:string;connected:boolean;read:TaskRead;tasks:OverviewTask[];tail:React.RefObject<HTMLDivElement|null>;
  running?:ReadonlySet<string>;onReference?:ListProps['onReference'];onOpen?:ListProps['onOpen'];
- onArchive?:(task:OverviewTask)=>void;archiving?:ReadonlySet<string>;archiveStates?:ReadonlyMap<string,ArchiveRowState>;showEmpty?:boolean;
+ onArchive?:(task:OverviewTask,button:HTMLButtonElement)=>void;archiving?:ReadonlySet<string>;archiveStates?:ReadonlyMap<string,ArchiveRowState>;showEmpty?:boolean;
 }){
  const {notice,stale}=read;
  return <section tabIndex={-1} aria-label={archived?'已归档事项':'当前事项'}>
@@ -87,7 +115,7 @@ function TaskSection({archived,activeTaskId,connected,read,tasks,tail,running,on
    const archiveState=currentArchiveState(task,archiveStates);
    const executing=!archived&&connected&&(running?running.has(task.id):!stale&&task.hasExecutingWorker===true);
    const archive=onArchive&&!archived&&!stale&&!executing&&task.archiveBlocker!==undefined?{
-    reason:task.archiveBlocker?archiveReason(task.archiveBlocker):null,pending:archiving?.has(task.id)===true||archiveActive(archiveState),activate:()=>onArchive(task),
+    reason:task.archiveBlocker?archiveReason(task.archiveBlocker):null,pending:archiving?.has(task.id)===true||archiveActive(archiveState),activate:(button:HTMLButtonElement)=>onArchive(task,button),
    }:undefined;
    return <section key={task.id} id={'task-'+encodeURIComponent(task.id)} data-todo-id={task.id} aria-label={title} tabIndex={-1}>
     <TaskStatusRow label={title} workerCount={task.workers.length} running={executing} archived={archived} active={task.id===activeTaskId} archive={archive} onOpen={onOpen?trigger=>onOpen(task,trigger):undefined}
@@ -293,7 +321,7 @@ function TaskList({activeTaskId,connected,refreshKey,running,onReference,onOpen,
   return()=>controller.abort();
  },[connected,visibleTargetId,overviewRevision,archiveRefresh]);
 
- async function archiveTask(task:OverviewTask){
+ async function archiveTask(task:OverviewTask,button:HTMLButtonElement){
   if(!archiveScope||!connected||task.archiveBlocker!==null||archiveRequests.current.has(task.id)||archiveActive(currentArchiveState(task,archiveStates)))return;
   const requests=archiveRequests.current;
   const uncertain=uncertainArchiveRequests.current;
@@ -303,6 +331,7 @@ function TaskList({activeTaskId,connected,refreshKey,running,onReference,onOpen,
   persistArchives();
   requests.add(task.id);
   setArchiving(new Set(requests));
+  try{animateArchiveIcon(button);}catch{/* Animation is independent of request submission. */}
   try{
    const response=await connectionFetch('/api/tasks/archive-request',{
     method:'POST',headers:{'Content-Type':'application/json'},signal:AbortSignal.timeout(15000),
