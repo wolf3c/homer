@@ -133,6 +133,9 @@ const businessMember=`CASE WHEN o.state='confirmed' AND json_valid(o.detailsJson
    AND json_extract(o.responseJson,'$.taskId')=m.taskId AND json_extract(o.responseJson,'$.version')=m.taskVersion
    AND json_extract(o.responseJson,'$.revision')=json_extract(m.payloadJson,'$.revision')
    AND EXISTS(SELECT 1 FROM task_versions v WHERE v.taskId=m.taskId AND v.version=m.taskVersion)
+ WHEN 'waiting_review' THEN o.actorAgentId='host' AND o.kind='waiting_review' AND o.scopeId=m.taskId
+   AND json_extract(o.detailsJson,'$.threadId')=${mainThread} AND json_extract(o.responseJson,'$.messageId')=m.id
+   AND json_type(m.payloadJson,'$.waitingId')='text'
  WHEN 'worker_reply' THEN o.actorAgentId='host' AND o.kind='worker_return' AND o.scopeId=m.taskId
    AND json_extract(o.responseJson,'$.messageId')=m.id AND ${taskVersionInMain}
    AND EXISTS(SELECT 1 FROM runs w WHERE w.id=m.senderRunId AND w.taskId=m.taskId AND w.version=m.taskVersion

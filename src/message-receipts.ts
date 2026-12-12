@@ -75,15 +75,27 @@ export function withMessageReceipts(db:DatabaseSync,messages:readonly DisplayMes
   const list=results.get(id)??[];
   list.push(receipt);results.set(id,list);
  }
- const taskUpdate=db.prepare("SELECT kind FROM operations WHERE id=? AND kind='task_update' AND state='confirmed'");
+ const messageOwners=new Set(eligible.map(message=>message.id));
+ const taskUpdate=db.prepare("SELECT scopeId,responseJson FROM operations WHERE id=? AND kind='task_update' AND state='confirmed'");
+ const visibleTask=db.prepare("SELECT 1 FROM tasks WHERE id=? AND historyState='visible'");
  return messages.map(message=>{
   const receipts=results.get(message.id)??[];
-  for(const source of message.taskSources??[]){
+  for(const source of messageOwners.has(message.id)?message.taskSources??[]:[]){
    const status=source.phaseLabel===activityOutcomes.update_confirmed?'已更新':
     source.phaseLabel===activityOutcomes.update_accepted?'调整已受理':undefined;
    const key=source.target.operationKey;
-   if(status&&source.previewVerified&&source.origin.kind==='activity'&&source.title&&key&&
-      !receipts.some(receipt=>receipt.key===key)&&taskUpdate.get(key))
+   if(!status||!source.previewVerified||source.origin.kind!=='activity'||!source.title||!key)continue;
+   const operation=taskUpdate.get(key);
+   if(!operation)continue;
+   const result=JSON.parse(String(operation.responseJson??'{}'));
+   if(Array.isArray(result.waitingReceipt)&&result.operationKey===key&&operation.scopeId===source.target.taskId&&result.taskId===operation.scopeId){
+    for(const row of result.waitingReceipt){
+     const receiptKey=key+':'+row.taskId;
+     if(typeof row.title!=='string'||typeof row.condition!=='string'||typeof row.taskId!=='string'||receipts.some(receipt=>receipt.key===receiptKey))continue;
+     receipts.push({key:receiptKey,kind:'waiting',status:'等待',title:row.title,condition:row.condition,
+      ...(visibleTask.get(row.taskId)?{targetId:row.taskId}:{})});
+    }
+   }else if(!Object.hasOwn(result,'waiting')&&!receipts.some(receipt=>receipt.key===key))
     receipts.push({key,kind:'task',status,title:source.title,targetId:source.target.taskId});
   }
   return receipts.length?{...message,receipts}:message;

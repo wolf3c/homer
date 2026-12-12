@@ -558,14 +558,14 @@ function AssistantMessage() {
       }
       const {key,kind,status,title,targetId}=receipt;
       const open=kind==='schedule'?openSchedule:openTask;
-      const Icon=kind==='schedule'?Clock3:ListTodoIcon;
+      const Icon=kind==='schedule'||kind==='waiting'?Clock3:ListTodoIcon;
       const contents=<><CornerDownRight size={14} strokeWidth={1.75} aria-hidden/>
         <span className="message-created-task-label">{status}</span>
         <Icon size={14} aria-hidden/>
-        {title&&<span className="message-created-task-name">{title}</span>}</>;
-      return <div key={key} className="message-created-task">{targetId&&open
+        {title&&<span className="message-created-task-name">{title}{kind==='waiting'&&<span className="message-waiting-condition"> · {receipt.condition}</span>}</span>}</>;
+      return <div key={key} className="message-created-task" data-waiting={kind==='waiting'||undefined}>{targetId&&open
         ? <button type="button" className="message-created-task-open" title={title}
-            aria-label={status+'，查看'+(kind==='schedule'?'定时任务详情':'事项预览')+'：'+title}
+            aria-label={status+'，查看'+(kind==='schedule'?'定时任务详情':'事项预览')+'：'+title+(kind==='waiting'?' · '+receipt.condition:'')}
             aria-haspopup={kind==='schedule'?'dialog':undefined} onClick={event=>open(targetId,event.currentTarget)}>{contents}</button>
         : <span className="message-created-task-open" title={title}>{contents}</span>}</div>;
     })}
@@ -4187,7 +4187,7 @@ function HomerApp() {
        return <TaskConversation key={historyKey} cache={cache} readEpoch={state.history.readEpoch} threadId={state.threadId}
         revision={history.current.revision} taskRevision={taskRevision} taskTitleRevision={state.taskTitleRevision} overviewRevision={state.taskOverviewRevision} connected={connected} hostStateFrame={hostStateFrame.current}
         onTask={task=>setPreviewTabs(old=>({...old,tabs:old.tabs.map(item=>item.id===tab.id&&'kind'in item&&item.kind==='task'&&(item.task.revision!==task.revision||item.title!==taskName(task).text)?{...item,task,title:taskName(task).text}:item)}))}
-        onOriginal={original} render={(page,view,locate,task,refresh,onScroll,onRows)=><TaskPreviewNavigationContext.Provider value={canOpenTask?openTaskConversation:undefined}><TaskReader key={task.id} page={page} view={view} locate={(id,quote)=>{invalidatePosition();locate(id,quote);}}
+        onOriginal={original} onOpenTask={canOpenTask?openTaskConversation:undefined} render={(page,view,locate,task,refresh,onScroll,onRows)=><TaskPreviewNavigationContext.Provider value={canOpenTask?openTaskConversation:undefined}><TaskReader key={task.id} page={page} view={view} locate={(id,quote)=>{invalidatePosition();locate(id,quote);}}
          original={(id,source,onUnavailable)=>locateMessage(id,undefined,{generation:previewScope.current.generation,source,onUnavailable})} task={task} state={state}
          connected={connected} onSend={sendInput} submitScoped={(...args)=>scopedSend.current?scopedSend.current(...args):args[3](false)} taskUploads={uploads} desktopDraft={desktopDraft} draftReadFailed={draftReadFailed} scopeReceipts={scopeReceipts} refresh={refresh} onScroll={onScroll} onRows={onRows} openFile={openArtifact} openLink={openBrowserLink}/></TaskPreviewNavigationContext.Provider>}/>;
       }} favoriteContent={<TaskPreviewNavigationContext.Provider value={canOpenTask?openTaskConversation:undefined}>

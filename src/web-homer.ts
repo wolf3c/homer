@@ -354,6 +354,7 @@ export function withTaskSources(db:DatabaseSync,messages:readonly DisplayMessage
   if(node?.sourceKind==='worker'&&node.turnIds.length)for(const id of node.sourceMessageIds){
    const notice=notices.get(id),run=notice?.senderRunId?runs.get(notice.senderRunId):undefined;
    const trusted=notice&&notice.senderAgentId==='host'&&notice.operationState==='confirmed'&&notice.scopeId===notice.taskId;
+   if(notice?.kind==='waiting_review'&&notice.operationKind==='waiting_review')continue;
    const runMatches=notice&&run&&run.taskId===notice.taskId&&run.version===notice.taskVersion&&notice.senderEpoch!=null&&notice.senderEpoch<=run.epoch;
    if(notice?.kind==='worker_compaction_notice'||notice?.operationKind==='worker_compaction_notice'){
     const verified=trusted&&notice.kind==='worker_compaction_notice'&&notice.operationKind==='worker_compaction_notice'&&notice.actorAgentId==='host'&&

@@ -1,4 +1,5 @@
 import {recordConfirmedUserTaskRelations} from './conversation-message-tasks.js';
+import {canConfirmReport,currentWaiting,dependencyEvidence,waitingDispatch,waitingProjection,waitingTask,waitingTasks,type Waiting,type WaitingEvidence,type WaitingInput} from './task-waiting.js';
 import {nativeImageOutputReport} from './native-generated-files.js';
 import {readRunAssignments,readWorkAssignments} from './task-overview.js';
 import {INTERACTION_LIMITS} from './interaction-limits.js';
@@ -15,7 +16,7 @@ import {attachmentReference} from './attachment-reference.js';
 import {publicActivityName,type PublicActivity,type ActivityTarget,type ActivityLink} from './activity-facts.js';
 
 // Captured by the host, never accepted from model tool arguments.
-export type Actor={agentId:string;sourceRequestId?:string;runId?:string;epoch?:number;threadId?:string;turnId?:string;inputMessageId?:string;mainProcessId?:string;operationPayload?:unknown};
+export type Actor={agentId:string;sourceRequestId?:string;runId?:string;epoch?:number;threadId?:string;turnId?:string;inputMessageId?:string;mainProcessId?:string;operationPayload?:unknown;waitingTaskIds?:Set<string>;waitingReads?:Set<string>};
 export type Authority={sourceRequestId:string;sourceRequestIds?:string[];description:string};
 export type Task={id:string;title:string;headVersion:number;notes:string;state:'open'|'paused';revision:number;historyState:'visible'|'archived';createdAt:number;updatedAt:number};
 export type TaskVersion={taskId:string;version:number;goal:string;authorityJson:string|null;sourceRequestId:string|null;triggerOpId:string;workingDirectory:string};
@@ -27,7 +28,7 @@ export type Worker={workerId:string;taskId:string;threadId:string|null;run:TaskR
 export type Operation={id:string;actorAgentId:string;scopeId:string;operationId:string;kind:string;payloadHash:string;state:string;detailsJson:string;responseJson:string|null;revision:number};
 export type AgentMessage={seq:number;id:string;senderAgentId:string;senderRunId:string|null;senderEpoch:number|null;recipientAgentId:string;taskId:string|null;taskVersion:number|null;targetRunId:string|null;kind:string;replyTo:string|null;causationId:string|null;operationKey:string;payloadJson:string};
 export type FileReceipt={path:string;sha256:string;bytes:number;state:'written';operationKey:string};
-export type RecursiveTaskLifecycle={validateActor(actor:Actor):void;validateFileRead?(path:string):void;reviewExitConfirmed?(run:TaskRun):boolean;unconfirmedWorkerEffects?(threadId:string):boolean;operationConfirmed?(actor:Actor,key:string,kind:string,response:Record<string,unknown>):void};
+export type RecursiveTaskLifecycle={validateActor(actor:Actor):void;validateFileRead?(path:string):void;reviewExitConfirmed?(run:TaskRun):boolean;unconfirmedWorkerEffects?(threadId:string):boolean;operationConfirmed?(actor:Actor,key:string,kind:string,response:Record<string,unknown>):void;validateWorkingDirectory?(path:string):void};
 type WorkerMessageReceipt={taskId:string;workerId:string;runId:string;version:number;threadId:string|null;reason?:string;messageId?:string;expectedTurnId?:string}&(
  {route:'blocked';state:'blocked';reason:string;status:Run['status'];phase:string}|
  {route:'steer';state:'requested';messageId:string;epoch:number;expectedTurnId:string;status:Run['status'];phase:string}|
@@ -37,6 +38,7 @@ export const taskSourceRequestsSql=`SELECT sourceRequestId FROM task_versions WH
  UNION SELECT s.value FROM task_versions v,json_each(v.authorityJson,'$.sourceRequestIds') s WHERE v.taskId=?
  UNION SELECT sourceRequestId FROM runs WHERE taskId=?`;
 export const RECURSIVE_SCHEMA_VERSION=STORE_SCHEMA_VERSION;
+const taskFields=['id','title','headVersion','notes','state','revision','historyState','createdAt','updatedAt'];
 const id=(kind:string)=>kind+'-'+randomUUID(),json=(value:unknown)=>JSON.stringify(value);
 function canonical(value:unknown):string{if(Array.isArray(value))return '['+value.map(canonical).join(',')+']';if(value&&typeof value==='object')return '{'+Object.entries(value).sort(([a],[b])=>a.localeCompare(b)).filter(([,v])=>v!==undefined).map(([k,v])=>json(k)+':'+canonical(v)).join(',')+'}';return json(value)??'null';}
 export const recursiveHash=(value:unknown)=>createHash('sha256').update(typeof value==='string'?value:canonical(value)).digest('hex');
@@ -77,8 +79,8 @@ export class RecursiveTasks{
  migrate(){
   if(this.store.meta('recursiveSchemaVersion')!==RECURSIVE_SCHEMA_VERSION)throw Error('recursive_schema_unsupported');
  }
- task(taskId:string):Task{const task=this.one<Task>('SELECT * FROM tasks WHERE id=?',taskId);if(!task)throw Error('task_not_found');return task;}
- tasks():Task[]{return this.all('SELECT * FROM tasks ORDER BY rowid');}
+ task(taskId:string):Task{const task=this.one<Task>(`SELECT ${taskFields.join(',')} FROM tasks WHERE id=?`,taskId);if(!task)throw Error('task_not_found');return task;}
+ tasks():Task[]{return this.all(`SELECT ${taskFields.join(',')} FROM tasks ORDER BY rowid`);}
  version(taskId:string,version:number):TaskVersion{const v=this.one<TaskVersion>('SELECT * FROM task_versions WHERE taskId=? AND version=?',taskId,version);if(!v)throw Error('task_version_not_found');return v;}
  run(runId:string):TaskRun{const r=this.store.run(runId);if(!r)throw Error('run_not_found');return r;}
  runs(taskId?:string,workerId?:string):TaskRun[]{return this.all('SELECT * FROM runs'+(taskId?' WHERE taskId=?'+(workerId?' AND workerId=?':''):workerId?' WHERE workerId=?':'')+' ORDER BY createdAt,rowid',...(taskId?[taskId]:[]),...(workerId?[workerId]:[]));}
@@ -123,10 +125,18 @@ export class RecursiveTasks{
     WHERE m.targetRunId=? AND i.state NOT IN ('answered','denied') LIMIT 1`,run.id))throw Error('question_not_deliverable');
  }
  private insertOperation(key:string,actor:string,scope:string,operationId:string,kind:string,payload:unknown,state='accepted',details:unknown={}){this.sql('INSERT INTO operations VALUES(?,?,?,?,?,?,?,?,NULL,0)',key,actor,scope,operationId,kind,recursiveHash(payload),state,json(details));}
- private mutation<T extends Record<string,unknown>>(actor:Actor,scope:string,operationId:string,kind:string,payload:unknown,write:(key:string)=>T):T&{operationKey:string}{
+ private mutation<T extends Record<string,unknown>>(actor:Actor,scope:string,operationId:string,kind:string,payload:unknown,write:(key:string)=>T,before?:()=>{operationKey:string}|undefined):T&{operationKey:string}{
   this.actorTask(actor);text(operationId,500);const operationPayload=actor.operationPayload??payload;
   return this.store.transaction(()=>{const prior=this.one<Operation>('SELECT * FROM operations WHERE actorAgentId=? AND scopeId=? AND operationId=?',actor.agentId,scope,operationId);
-   if(prior){const sameKind=prior.kind===kind||kind==='worker_message'&&prior.kind==='worker_steer'&&JSON.parse(prior.detailsJson).toolName===kind;if(!sameKind||prior.payloadHash!==recursiveHash(operationPayload))throw Error('operation_payload_conflict');if(!prior.responseJson)throw Error('operation_uncertain');return JSON.parse(prior.responseJson);}
+   if(prior){
+    const details=JSON.parse(prior.detailsJson);
+    const sameKind=prior.kind===kind||kind==='worker_message'&&prior.kind==='worker_steer'&&details.toolName===kind;
+    if(!sameKind||prior.payloadHash!==recursiveHash(operationPayload))throw Error('operation_payload_conflict');
+    if(details.waitingId&&(kind==='worker_open'||kind==='worker_message'))return waitingDispatch(this.db,prior.id) as T&{operationKey:string};
+    if(!prior.responseJson)throw Error('operation_uncertain');
+    return JSON.parse(prior.responseJson);
+   }
+   const original=before?.();if(original)return original as T&{operationKey:string};
    if(actor.runId)this.guard(actor);const key=id('op');this.insertOperation(key,actor.agentId,scope,operationId,kind,operationPayload,'accepted',{inputMessageId:actor.inputMessageId??null,sourceRequestId:actor.sourceRequestId??null,threadId:actor.threadId??null,turnId:actor.turnId??null,...(actor.mainProcessId?{mainProcessId:actor.mainProcessId}:{})});
    const response={...write(key),operationKey:key};this.lifecycle?.operationConfirmed?.(actor,key,kind,response);
    this.sql('UPDATE operations SET responseJson=?,state=?,revision=revision+1 WHERE id=?',json(response),response.state==='requested'?'accepted':'confirmed',key);
@@ -137,7 +147,16 @@ export class RecursiveTasks{
  }
  private details(key:string,patch:Record<string,unknown>){const op=this.operation(key);this.sql('UPDATE operations SET detailsJson=? WHERE id=?',json({...JSON.parse(op.detailsJson),...patch}),key);}
  operation(key:string):Operation{const op=this.one<Operation>('SELECT * FROM operations WHERE id=?',key);if(!op)throw Error('operation_not_found');return op;}
- inspectOperation(actor:Actor,operationId:string,scopeId?:string){this.requireMain(actor);text(operationId,500);const rows=this.all<Operation>('SELECT * FROM operations WHERE actorAgentId=? AND operationId=?'+(scopeId?' AND scopeId=?':'')+' ORDER BY rowid LIMIT 21',actor.agentId,operationId,...(scopeId?[scopeId]:[]));return {operations:rows.slice(0,20).map(({payloadHash:_hash,responseJson,detailsJson,...op})=>({...op,response:responseJson?JSON.parse(responseJson):null,details:JSON.parse(detailsJson)})),truncated:rows.length>20};}
+ inspectOperation(actor:Actor,operationId:string,scopeId?:string){
+  this.requireMain(actor);text(operationId,500);
+  const rows=this.all<Operation>('SELECT * FROM operations WHERE actorAgentId=? AND operationId=?'+(scopeId?' AND scopeId=?':'')+' ORDER BY rowid LIMIT 21',actor.agentId,operationId,...(scopeId?[scopeId]:[]));
+  return {operations:rows.slice(0,20).map(({payloadHash:_hash,responseJson,detailsJson,...op})=>{
+   const details=JSON.parse(detailsJson);
+   const response=details.waitingId&&(op.kind==='worker_open'||op.kind==='worker_message')
+    ?waitingDispatch(this.db,op.id):JSON.parse(responseJson??'null');
+   return {...op,response,details};
+  }),truncated:rows.length>20};
+ }
  operationsForInput(actor:Actor,messageId:string){this.requireMain(actor);return this.all<Operation>("SELECT * FROM operations WHERE actorAgentId=? AND json_extract(detailsJson,'$.inputMessageId')=? ORDER BY rowid",actor.agentId,messageId).map(({responseJson,detailsJson,...op})=>({...op,response:responseJson?JSON.parse(responseJson):null,details:JSON.parse(detailsJson)}));}
  private activeEvent(actor:Actor){
   if(!actor.inputMessageId)return;
@@ -191,7 +210,7 @@ export class RecursiveTasks{
    if(typeof (input.notes??'')!=='string'||(input.notes??'').length>24000)throw Error('task_invalid_input');
    const taskId=id('task'),now=Date.now(),title=input.title??defaultTaskTitle(input.goal);
    text(title,200);
-   this.sql("INSERT INTO tasks VALUES(?,?,1,?,'open',1,'visible',?,?)",taskId,title,input.notes??'',now,now);
+   this.sql("INSERT INTO tasks(id,title,headVersion,notes,state,revision,historyState,createdAt,updatedAt) VALUES(?,?,1,?,'open',1,'visible',?,?)",taskId,title,input.notes??'',now,now);
    this.sql('INSERT INTO task_versions VALUES(?,1,?,?,?,?,?)',taskId,input.goal,null,
      actor.sourceRequestId??null,key,directory(input.workingDirectory??this.files.workspace));
    return {taskId,version:1,revision:1,state:'open'};
@@ -205,7 +224,7 @@ export class RecursiveTasks{
  }
  listTasks(actor:Actor,query:{includeArchived?:boolean;threadId?:string;cursor?:string;limit?:number}={}){
   this.requireMain(actor);const limit=query.limit??20;if(!Number.isSafeInteger(limit)||limit<1||limit>80||Object.hasOwn(query,'state')||query.cursor!==undefined&&!/^\d+$/.test(query.cursor))throw Error('task_query_invalid');
-  const rows=this.all<Task&{position:number}>(`SELECT t.*,t.rowid position FROM tasks t WHERE t.rowid>?${query.includeArchived?'':" AND t.historyState='visible'"}${query.threadId?' AND EXISTS(SELECT 1 FROM runs r WHERE r.taskId=t.id AND r.threadId=?)':''} ORDER BY t.rowid LIMIT ?`,Number(query.cursor??0),...(query.threadId?[query.threadId]:[]),limit+1);
+  const rows=this.all<Task&{position:number}>(`SELECT ${taskFields.map(field=>'t.'+field).join(',')},t.rowid position FROM tasks t WHERE t.rowid>?${query.includeArchived?'':" AND t.historyState='visible'"}${query.threadId?' AND EXISTS(SELECT 1 FROM runs r WHERE r.taskId=t.id AND r.threadId=?)':''} ORDER BY t.rowid LIMIT ?`,Number(query.cursor??0),...(query.threadId?[query.threadId]:[]),limit+1);
   return boundedPage(Math.min(limit,rows.length),count=>({tasks:rows.slice(0,count).map(({position:_position,...task})=>task),nextCursor:rows.length>count?String(rows[count-1]!.position):null}));
  }
  readTask(actor:Actor,taskId:string){
@@ -213,7 +232,7 @@ export class RecursiveTasks{
   const sourceRequestIds=this.all<{sourceRequestId:string}>(taskSourceRequestsSql,taskId,taskId,taskId,taskId).map(row=>row.sourceRequestId);
   const current=this.workers(taskId),summaries=this.runSummaries(current.map(worker=>worker.run),current.map(worker=>worker.run.id)),workers=current.map((worker,index)=>({...worker,run:summaries[index]!}));
   const assignments=readWorkAssignments(this.db,taskId);
-  return {task,version,trigger:JSON.parse(this.operation(version.triggerOpId).detailsJson),goal:version.goal,sourceRequestIds:sourceRequestIds.filter(Boolean),workers:workers.map(worker=>({
+  return {task,version,...(this.main(actor)?this.inspectWaiting(task.id):{}),trigger:JSON.parse(this.operation(version.triggerOpId).detailsJson),goal:version.goal,sourceRequestIds:sourceRequestIds.filter(Boolean),workers:workers.map(worker=>({
    ...worker,assignments:assignments.filter(item=>item.workerId===worker.workerId),
   }))};
  }
@@ -226,6 +245,173 @@ export class RecursiveTasks{
    }
    this.sql('UPDATE tasks SET headVersion=?,notes=?,revision=revision+1,updatedAt=? WHERE id=?',version,patch.notes??task.notes,Date.now(),task.id);
    this.details(key,{action:'update',taskId:task.id,version});return {taskId:task.id,version,revision:task.revision+1,state:'updated',targets:[]};
+  });
+ }
+ private inspectWaiting(taskId:string){
+  const waiting=waitingProjection(this.db,taskId);
+  return {waiting,dependencyEvidence:waiting?.dependencies.map(({requiredCondition:_condition,...evidence})=>evidence)??[]};
+ }
+ updateWaiting(actor:Actor,input:TaskMutation&{waiting?:WaitingInput|null;waitingId?:string;waitingEvidence?:WaitingEvidence}){
+  this.requireMain(actor);
+  return this.mutation(actor,input.taskId,input.operationId,'task_update',input,key=>{
+   const task=this.check(actor,input);
+   if(task.historyState!=='visible')throw Error('task_history_not_visible');
+   const persisted=waitingTask(this.db,task.id)!.waitingJson;
+   let waiting=persisted?JSON.parse(persisted) as Waiting:null;
+   const updated=(revision:number)=>({taskId:task.id,version:task.headVersion,revision,state:'updated',targets:[],...this.inspectWaiting(task.id)});
+   let waitingReceipt:{taskId:string;title:string;condition:string}[]|undefined;
+   if(input.waiting){
+    this.writable(task);
+    const request=input.waiting;
+    text(request.nextStep,1000);
+    if(!request.dependencies.length||request.dependencies.length>8||new Set(request.dependencies.map(dep=>dep.taskId)).size!==request.dependencies.length||request.dependencies.some(dep=>dep.taskId===task.id))
+     throw Error('invalid_tool_arguments');
+    const dependencies=request.dependencies.map(dep=>{
+     this.visibleTask(actor,text(dep.taskId,200));text(dep.condition,500);
+     return {...dep,reviewedThroughSeq:0};
+    });
+    if(waiting?.taskVersion===task.headVersion){
+     if(waiting.nextStep!==request.nextStep||dependencies.length!==waiting.dependencies.length||
+        dependencies.some(dep=>!waiting!.dependencies.some(saved=>dep.taskId===saved.taskId&&dep.condition===saved.condition)))throw Error('waiting_conflict');
+     return updated(task.revision);
+    }
+    const original=this.version(task.id,task.headVersion).sourceRequestId;
+    if(!original)throw Error('task_authority_source_denied');
+    this.sourceRecord(actor.agentId,original);
+    const old=this.all<{id:string}>(`SELECT id FROM operations WHERE scopeId=? AND kind IN ('worker_open','worker_message')
+      AND json_type(detailsJson,'$.waitingId')='text' ORDER BY rowid DESC`,task.id);
+    if(old.some(({id})=>['queued','uncertain'].includes(waitingDispatch(this.db,id).state)))throw Error('operation_uncertain');
+    waiting={id:key,taskVersion:task.headVersion,sourceRequestId:original,nextStep:request.nextStep,dependencies};
+    waitingReceipt=dependencies.map(({taskId,condition})=>({taskId,title:this.task(taskId).title,condition}));
+   }else{
+    if(!waiting||waiting.id!==input.waitingId)throw Error('waiting_stale');
+    if(input.waiting===null)waiting=null;
+    else{
+     if(waiting.taskVersion!==task.headVersion)throw Error('waiting_stale');
+     this.writable(task);
+     const supplied=input.waitingEvidence!;
+     const dep=waiting.dependencies.find(item=>item.taskId===supplied.taskId);
+     if(!dep||supplied.messageId!=null&&supplied.messageId!==supplied.reviewedMessageId)throw Error('invalid_tool_arguments');
+     const evidence=dependencyEvidence(this.db,waiting);
+     const next=evidence.find(item=>item.taskId===dep.taskId)?.nextReport;
+     if(next?.messageId!==supplied.reviewedMessageId)
+      return {...updated(task.revision),state:'blocked',reason:'waiting_evidence_out_of_order'};
+     if(!actor.waitingReads?.has(next.messageId))throw Error('waiting_evidence_not_read');
+     if(supplied.messageId&&!canConfirmReport(this.db,next.messageId))throw Error('waiting_evidence_missing');
+     dep.reviewedThroughSeq=next.seq;
+     if(supplied.messageId===null)delete dep.confirmedMessageId;
+     else if(supplied.messageId)dep.confirmedMessageId=supplied.messageId;
+    }
+   }
+   this.sql('UPDATE tasks SET waitingJson=?,revision=revision+1,updatedAt=? WHERE id=?',waiting?json(waiting):null,Date.now(),task.id);
+   return {...updated(task.revision+1),...(waitingReceipt?{waitingReceipt}:{})};
+  });
+ }
+ private waitingEligible(taskId:string,waiting:Waiting){
+  const task=this.task(taskId);
+  this.writable(task);
+  if(task.headVersion!==waiting.taskVersion)throw Error('waiting_stale');
+  const original=this.version(task.id,task.headVersion).sourceRequestId;
+  if(!original||original!==waiting.sourceRequestId)throw Error('task_authority_source_denied');
+  this.sourceRecord(this.store.meta('mainAgentId')!,original);
+  const dependencies=dependencyEvidence(this.db,waiting);
+  if(dependencies.some(dep=>dep.nextReport))throw Error('waiting_evidence_pending');
+  if(dependencies.some(dep=>!dep.confirmation))throw Error('waiting_conditions_unconfirmed');
+  return original;
+ }
+ private beforeWaitingDispatch(actor:Actor,taskId:string,waitingId:string|undefined){
+  if(!waitingId){
+   if(actor.waitingTaskIds?.has(taskId)&&currentWaiting(waitingTask(this.db,taskId)))throw Error('invalid_tool_arguments');
+   return;
+  }
+  const candidate=waitingTask(this.db,taskId);
+  if(candidate?.historyState!=='visible')throw Error('task_history_not_visible');
+  const previous=this.one<{id:string}>(`SELECT id FROM operations WHERE scopeId=? AND kind IN ('worker_open','worker_message')
+    AND json_extract(detailsJson,'$.waitingId')=? AND responseJson IS NOT NULL ORDER BY rowid DESC LIMIT 1`,taskId,waitingId);
+  if(previous){
+   const receipt=waitingDispatch(this.db,previous.id);
+   if(receipt.state!=='not_sent')return receipt;
+   if(receipt.stopRequested&&!actor.sourceRequestId)throw Error('worker_stop_requested');
+  }
+  const waiting=currentWaiting(candidate);
+  if(!waiting||waiting.id!==waitingId)throw Error('waiting_stale');
+  this.waitingEligible(taskId,waiting);
+ }
+ private linkWaitingDispatch(task:Task,key:string,waiting:Waiting,cwd:string){
+  this.details(key,{waitingId:waiting.id,sourceRequestId:waiting.sourceRequestId,waitingWorkingDirectory:cwd});
+  this.sql('UPDATE tasks SET waitingJson=? WHERE id=?',json({...waiting,dispatchOperationKey:key}),task.id);
+ }
+ waitingDispatchOperation(runId:string){
+  return this.one<{id:string;detailsJson:string}>(`SELECT o.id,o.detailsJson FROM operations o JOIN agent_messages m ON m.operationKey=o.id
+   WHERE m.targetRunId=? AND m.kind='worker_input' AND json_type(o.detailsJson,'$.waitingId')='text'`,runId);
+ }
+ markWaitingNotSent(runId:string,epoch:number){
+  if(!this.waitingDispatchOperation(runId))return;
+  this.sql("UPDATE runs SET checkpointJson=json_set(coalesce(checkpointJson,'{}'),'$.waitingNotSent',1) WHERE id=? AND epoch=? AND phase='starting'",runId,epoch);
+ }
+ private guardWaitingStart(run:TaskRun){
+  const operation=this.waitingDispatchOperation(run.id);
+  if(!operation)return;
+  const details=JSON.parse(operation.detailsJson),waiting=currentWaiting(waitingTask(this.db,run.taskId));
+  try{
+   if(!waiting||waiting.id!==details.waitingId||waiting.dispatchOperationKey!==operation.id||run.version!==waiting.taskVersion)throw Error('waiting_stale');
+   if(this.waitingEligible(run.taskId,waiting)!==run.sourceRequestId)throw Error('task_authority_source_denied');
+   if(directory(run.workingDirectory)!==details.waitingWorkingDirectory)throw Error('task_working_directory_invalid');
+   this.lifecycle?.validateWorkingDirectory?.(run.workingDirectory);
+  }catch(error){
+   this.markWaitingNotSent(run.id,run.epoch);
+   throw error;
+  }
+ }
+ waitingContext(taskId:string,exact=false){
+  const matching=exact?[waitingTask(this.db,taskId)].filter(task=>task?.state==='open'&&task.historyState==='visible'):waitingTasks(this.db,taskId);
+  return matching.flatMap(task=>{const view=task&&waitingProjection(this.db,task.id);return view?[view]:[];});
+ }
+ waitingReviewIsCurrent(input:{messageId:string;taskId:string|null;taskVersion:number|null}){
+  if(!input.taskId)return false;
+  const row=this.one<{payloadJson:string;operationId:string}>(`SELECT m.payloadJson,o.operationId FROM agent_messages m JOIN operations o ON o.id=m.operationKey
+   WHERE m.id=? AND m.kind='waiting_review' AND m.taskId=? AND m.taskVersion=? AND m.senderAgentId='host' AND m.recipientAgentId=?
+   AND o.scopeId=m.taskId AND o.actorAgentId='host' AND o.kind=m.kind AND o.state='confirmed' AND json_extract(o.responseJson,'$.messageId')=m.id`,
+   input.messageId,input.taskId,input.taskVersion,this.store.meta('mainAgentId')!);
+  if(!row)return false;
+  const payload=JSON.parse(row.payloadJson),task=waitingTask(this.db,input.taskId),waiting=currentWaiting(task);
+  if(!waiting||task?.state!=='open'||task.historyState!=='visible'||waiting.taskVersion!==input.taskVersion||
+    payload.waitingId!==waiting.id||payload.threadId!==this.store.meta('mainThread'))return false;
+  const dispatch=waiting.dispatchOperationKey?waitingDispatch(this.db,waiting.dispatchOperationKey):undefined;
+  if(dispatch?.state==='uncertain'||dispatch?.stopRequested)return false;
+  try{this.sourceRecord(this.store.meta('mainAgentId')!,waiting.sourceRequestId);}catch{return false;}
+  const deps=dependencyEvidence(this.db,waiting);
+  if(payload.report)return row.operationId==='waiting-review:'+waiting.id+':'+payload.seq&&
+   deps.some(dep=>dep.nextReport?.seq===payload.seq&&dep.nextReport?.messageId===payload.report.messageId);
+  const seq=Math.max(...waiting.dependencies.map(dep=>dep.reviewedThroughSeq));
+  return row.operationId==='waiting-dispatch:'+waiting.id+':'+seq&&(!dispatch||dispatch.state==='not_sent')&&
+   deps.every(dep=>dep.confirmation&&!dep.nextReport)&&!this.workers(task.id).some(worker=>active(worker.run));
+ }
+ queueWaitingReviews(only?:readonly string[]){
+  return this.store.transaction(()=>{
+   const agent=this.store.meta('mainAgentId')!,threadId=this.store.meta('mainThread');
+   if(!threadId)return;
+   for(const task of waitingTasks(this.db)){
+    if(only&&!only.includes(task.id))continue;
+    const waiting=currentWaiting(task);
+    if(!waiting)continue;
+    const dispatch=waiting.dispatchOperationKey?waitingDispatch(this.db,waiting.dispatchOperationKey):undefined;
+    if(dispatch?.state==='uncertain'||dispatch?.stopRequested)continue;
+    const dependencies=dependencyEvidence(this.db,waiting),pending=dependencies.flatMap(dep=>dep.nextReport?[dep.nextReport]:[]);
+    const alreadyQueued=(operationId:string)=>this.one('SELECT 1 FROM operations WHERE actorAgentId=? AND scopeId=? AND operationId=?','host',task.id,operationId);
+    const missed=pending.find(report=>this.one<{state:string}>('SELECT state FROM agent_receipts WHERE messageId=? AND recipientAgentId=?',report.messageId,agent)?.state!=='pending'&&
+      !alreadyQueued('waiting-review:'+waiting.id+':'+report.seq));
+    if(pending.length&&!missed)continue;
+    if(!pending.length&&(dispatch&&dispatch.state!=='not_sent'||dependencies.some(dep=>!dep.confirmation)||this.workers(task.id).some(worker=>active(worker.run))))continue;
+    try{this.sourceRecord(agent,waiting.sourceRequestId);}catch{continue;}
+    const seq=missed?.seq??Math.max(...waiting.dependencies.map(dep=>dep.reviewedThroughSeq));
+    const operationId=(missed?'waiting-review:':'waiting-dispatch:')+waiting.id+':'+seq;
+    if(alreadyQueued(operationId))continue;
+    const key=id('op'),payload={waitingId:waiting.id,threadId,report:missed??null,seq};
+    this.insertOperation(key,'host',task.id,operationId,'waiting_review',payload,'confirmed',{threadId});
+    const messageId=this.message({agentId:'host'},key,agent,task.id,waiting.taskVersion,'waiting_review',payload);
+    this.sql('UPDATE operations SET responseJson=? WHERE id=?',json({messageId}),key);
+   }
   });
  }
  questionCurrent(item:{runId:string;threadId:string;turnId:string;runEpoch?:number;taskVersion?:number}){
@@ -272,18 +458,23 @@ export class RecursiveTasks{
   return this.message(actor,key,recipient(workerId),task.id,version,'worker_input',
     {workerId,text:input.text,...(input.workTitle?{workTitle:text(input.workTitle,80)}:{})},target);
  }
- workerOpen(actor:Actor,input:{operationId:string;taskId:string;text?:string;workTitle?:string;workingDirectory?:string}){
+ workerOpen(actor:Actor,input:{operationId:string;taskId:string;text?:string;workTitle?:string;workingDirectory?:string;waitingId?:string}){
   this.requireMain(actor);
   if(Object.hasOwn(input,'title'))throw Error('invalid_tool_arguments');
   const taskId=text(input.taskId,200);
   return this.mutation(actor,taskId,input.operationId,'worker_open',input,key=>{
    const task=this.task(taskId);
    this.writable(task);
-   const version=this.version(taskId,task.headVersion),message=text(input.text===undefined?version.goal:input.text);
-   const workerId=id('run'),messageId=this.workerInput(actor,key,task,workerId,{...input,text:message});
-   const runId=this.newRun(actor,task,workerId,messageId,null,input.workingDirectory);
-   return {taskId,workerId,runId,messageId,version:task.headVersion,state:'queued'};
-  });
+   const version=this.version(taskId,task.headVersion);
+   const waiting=input.waitingId?currentWaiting(waitingTask(this.db,taskId)):null;
+   const message=text(input.text??waiting?.nextStep??version.goal);
+   if(waiting&&(this.workers(taskId).length||input.workingDirectory!==undefined&&input.workingDirectory!==version.workingDirectory))throw Error('worker_not_ready');
+   const dispatchActor=waiting?{...actor,sourceRequestId:waiting.sourceRequestId}:actor;
+   const workerId=id('run'),messageId=this.workerInput(dispatchActor,key,task,workerId,{...input,text:message});
+   const runId=this.newRun(dispatchActor,task,workerId,messageId,null,input.workingDirectory);
+   if(waiting){this.lifecycle?.validateWorkingDirectory?.(this.workingDirectory(runId));this.linkWaitingDispatch(task,key,waiting,this.workingDirectory(runId));}
+   return {taskId,workerId,runId,messageId,version:task.headVersion,state:'queued',...(waiting?{waitingId:waiting.id}:{})};
+  },()=>this.beforeWaitingDispatch(actor,taskId,input.waitingId));
  }
  private workerMessageUnresolved(taskId:string,workerId:string){
   return this.unresolvedInteractions(taskId,workerId,true)||this.one(
@@ -292,13 +483,14 @@ export class RecursiveTasks{
  workerMessageRecovery(actor:Actor,workerId:string,operationId:string){
   this.requireMain(actor);
   const {run,taskId}=this.worker(workerId);
+  if(actor.waitingTaskIds?.has(taskId))return;
   if(this.one('SELECT 1 FROM operations WHERE actorAgentId=? AND scopeId=? AND operationId=?',actor.agentId,taskId,operationId))return;
   if(run.phase!=='ended'||this.stopExitUnconfirmed(run)||!this.workerEffectUnconfirmed(run)||this.workerMessageUnresolved(taskId,workerId))return;
   const task=this.task(taskId);
   this.writable(task);
   return {run,version:task.headVersion};
  }
- workerMessage(actor:Actor,input:{operationId:string;workerId:string;text:string;workTitle?:string},questionId?:string,recovery?:{run:TaskRun;version:number;apply?:()=>void},questionRunId?:string){
+ workerMessage(actor:Actor,input:{operationId:string;workerId:string;text:string;workTitle?:string;waitingId?:string},questionId?:string,recovery?:{run:TaskRun;version:number;apply?:()=>void},questionRunId?:string){
   this.requireMain(actor);const worker=this.worker(input.workerId);
   return this.mutation<WorkerMessageReceipt>(actor,worker.taskId,input.operationId,'worker_message',input,key=>{
    const task=this.task(worker.taskId),run=this.worker(worker.workerId).run;
@@ -317,6 +509,7 @@ export class RecursiveTasks{
    if(this.one("SELECT 1 FROM operations WHERE scopeId=? AND kind='worker_steer' AND json_extract(detailsJson,'$.workerId')=? AND state IN ('accepted','dispatching','uncertain')",task.id,run.workerId))return blocked('operation_uncertain');
    if(run.phase==='uncertain')return blocked('run_stop_unconfirmed');
    if(active(run)){
+    if(input.waitingId)return blocked('worker_not_ready');
     if(run.stopRequestedAt!==null)return blocked('worker_stop_requested');
     if(run.status!=='running'||run.phase!=='executing'||!run.threadId||!run.turnId||questionRunId&&questionRunId!==run.id)return blocked('worker_not_ready');
     const messageId=this.workerInput(actor,key,task,run.workerId,{...input,workTitle:undefined},run.id,run.version);
@@ -328,12 +521,17 @@ export class RecursiveTasks{
    if(this.workerMessageUnresolved(task.id,run.workerId))return blocked('operation_uncertain');
    recovery?.apply?.();
    if(this.workerEffectUnconfirmed(run))return blocked('operation_uncertain');
-   const neverSpawned=run.status==='failed'&&run.errorCode==='engine_spawn_failed'&&run.pid===null&&run.turnId===null;
+   const waiting=input.waitingId?currentWaiting(waitingTask(this.db,task.id)):null;
+   const previous=waiting?.dispatchOperationKey?waitingDispatch(this.db,waiting.dispatchOperationKey):undefined;
+   const neverSpawned=run.status==='failed'&&run.errorCode==='engine_spawn_failed'&&run.pid===null&&run.turnId===null||
+     previous?.state==='not_sent'&&previous.runId===run.id&&!run.turnId&&!run.threadId;
    if(!run.threadId&&!neverSpawned)return blocked('worker_thread_unavailable');
-   const messageId=this.workerInput(actor,key,task,run.workerId,neverSpawned?{...input,workTitle:undefined}:input);
-   const runId=this.newRun(actor,task,run.workerId,messageId,run.status==='interrupted'||neverSpawned?run.id:null);
-   return {taskId:task.id,workerId:run.workerId,runId,version:task.headVersion,threadId:run.threadId,route:'followup',state:'queued',messageId};
-  });
+   const dispatchActor=waiting?{...actor,sourceRequestId:waiting.sourceRequestId}:actor;
+   const messageId=this.workerInput(dispatchActor,key,task,run.workerId,neverSpawned?{...input,workTitle:undefined}:input);
+   const runId=this.newRun(dispatchActor,task,run.workerId,messageId,run.status==='interrupted'||neverSpawned?run.id:null);
+   if(waiting){this.lifecycle?.validateWorkingDirectory?.(this.workingDirectory(runId));this.linkWaitingDispatch(task,key,waiting,this.workingDirectory(runId));}
+   return {taskId:task.id,workerId:run.workerId,runId,version:task.headVersion,threadId:run.threadId,route:'followup',state:'queued',messageId,...(waiting?{waitingId:waiting.id}:{})};
+  },()=>this.beforeWaitingDispatch(actor,worker.taskId,input.waitingId));
  }
  workerRead(actor:Actor,input:{workerId:string;after?:number;limit?:number;messageId?:string;itemId?:string;offset?:number}){
   const worker=this.worker(input.workerId);this.readAllowed(actor,worker.taskId);if(actor.runId&&this.run(actor.runId).workerId!==input.workerId)throw Error('agent_scope_denied');
@@ -384,8 +582,10 @@ export class RecursiveTasks{
   return claimed;
  }
  guardStarting(runId:string,epoch:number,acknowledging=false){
-  const run=this.run(runId);if(run.status!=='running'||run.epoch!==epoch||run.phase!=='starting'||run.stopRequestedAt||!acknowledging&&!this.canStart(run))throw Error('run_epoch_or_phase_conflict');
+  const run=this.run(runId);if(run.status!=='running'||run.epoch!==epoch||run.phase!=='starting'||run.stopRequestedAt)throw Error('run_epoch_or_phase_conflict');
   if(!acknowledging){
+   this.guardWaitingStart(run);
+   if(!this.canStart(run))throw Error('run_epoch_or_phase_conflict');
    if(this.one(`SELECT 1 FROM agent_messages m JOIN agent_receipts r ON r.messageId=m.id
      WHERE r.offeredRunId=? AND r.offeredEpoch=? AND r.state='offered' AND m.kind='worker_input'
        AND json_array_length(m.payloadJson,'$.attachments')>0`,runId,epoch))throw Error('worker_input_attachment_upgrade_required');
@@ -502,6 +702,16 @@ export class RecursiveTasks{
  reconcile(pauseOldWork=false){
   for(const run of this.runs()){
    if(!['queued','running'].includes(run.status))continue;
+   // Preserve accepted Waiting dispatches which never crossed the claim boundary.
+   if(run.status==='queued'&&run.phase==='ready'&&run.startedAt===null&&!this.store.meta('lease:'+run.id)&&this.one(
+    `SELECT 1 FROM agent_messages m JOIN operations o ON o.id=m.operationKey JOIN agent_receipts r ON r.messageId=m.id AND r.recipientAgentId=m.recipientAgentId
+     WHERE m.targetRunId=? AND m.kind='worker_input' AND r.state='pending' AND json_type(o.detailsJson,'$.waitingId')='text'`,run.id)){
+    if(!pauseOldWork)continue;
+    this.store.transaction(()=>{
+     this.sql("UPDATE runs SET checkpointJson=json_set(coalesce(checkpointJson,'{}'),'$.waitingNotSent',1) WHERE id=?",run.id);
+     this.sql("UPDATE agent_receipts SET state='rejected',revision=revision+1 WHERE state='pending' AND messageId IN (SELECT id FROM agent_messages WHERE targetRunId=?)",run.id);
+    });
+   }
    // A pending reply with no engine owner has never left the queue.
    if(!pauseOldWork&&this.table('worker_interactions')&&run.status==='queued'&&run.phase==='ready'&&run.startedAt===null&&!this.store.meta('lease:'+run.id)&&this.one(
     `SELECT 1 FROM agent_messages m JOIN operations o ON o.id=m.operationKey JOIN agent_receipts r ON r.messageId=m.id
@@ -595,6 +805,8 @@ export class RecursiveTasks{
    this.saveReturn(run,terminal,exitConfirmed);
    this.sql("UPDATE runs SET status=?,phase=?,endedAt=?,checkpointJson=json_set(coalesce(checkpointJson,'{}'),'$.workerExitConfirmed',?),stateRevision=stateRevision+1 WHERE id=?",exitConfirmed?'cancelled':'interrupted',exitConfirmed?'ended':'uncertain',Date.now(),exitConfirmed?1:0,run.id);
    if(exitConfirmed){
+    if(run.startedAt===null&&run.pid===null&&this.waitingDispatchOperation(run.id))
+     this.sql("UPDATE runs SET checkpointJson=json_set(checkpointJson,'$.waitingNotSent',1) WHERE id=?",run.id);
     this.sql("UPDATE operations SET state='cancelled',revision=revision+1 WHERE kind='worker_steer' AND state IN ('accepted','dispatching','uncertain') AND json_extract(detailsJson,'$.runId')=?",run.id);
     const sentUnconfirmed=checkpoint.workerMigration==='dispatching'&&terminal.status==='unconfirmed';
     this.sql(`UPDATE agent_receipts SET state='rejected',revision=revision+1

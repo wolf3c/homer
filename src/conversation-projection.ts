@@ -8,6 +8,7 @@ import type {ChannelMessageSource} from './channel-plugin.js';
 export type DisplayQueueInput=QueuedInput & {user:ConversationMessage;editable:boolean;statusText:string};
 export type TaskMessageSource={key:string;target:import('./activity-facts.js').ActivityTarget;title:string;icon:import('./task-status.js').TaskSemanticIcon;origin:{kind:'activity';processId:string;itemId:string}|{kind:'message';processId?:string;messageId:string;senderEpoch?:number};phaseLabel:string;owner:'main'|'worker'|'ended'|'unknown';originalRequestMessageId?:string;previewVerified?:true};
 export type MessageReceipt =
+ | {key:string;kind:'waiting';status:'等待';title:string;condition:string;targetId?:string}
  | {key:string;kind:'task';status:'已更新'|'调整已受理';title:string;targetId:string}
  | {key:string;kind:'schedule';status:'已创建'|'已更新';title:string;targetId:string}
  | {key:string;kind:'schedule';status:'创建失败'|'更新失败'|'结果待核对';title?:undefined;targetId?:undefined}

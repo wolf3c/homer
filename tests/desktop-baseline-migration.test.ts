@@ -289,3 +289,25 @@ for(const revoked of [false,true])test('schema 12 repairs implicit membership an
   }
  }finally{rmSync(root,{recursive:true,force:true});}
 });
+
+test('schema 13 gains a nullable Waiting column without migrating existing notes or task versions',async()=>{
+ const root=mkdtempSync(join(tmpdir(),'homer-waiting-migration-'));
+ try{
+  const path=join(root,'homer.sqlite'),store=new Store(path);
+  try{
+   store.db.exec(`INSERT INTO tasks(id,title,headVersion,notes,state,revision,createdAt,updatedAt)
+    VALUES('A','Synthetic A',1,'Await B','open',1,0,0);
+    DROP INDEX tasks_active_waiting;
+    ALTER TABLE tasks DROP COLUMN waitingJson;`);
+   store.setMeta('recursiveSchemaVersion','13');
+  }finally{store.close();}
+  assert.throws(()=>new Store(path),/desktop_store_migration_required/);
+  await migrateDesktopBaseline(root,join(root,'unused-codex'));
+  const migrated=new Store(path);
+  try{
+   assert.deepEqual({...migrated.db.prepare('SELECT notes,waitingJson FROM tasks WHERE id=?').get('A')},{notes:'Await B',waitingJson:null});
+   assert.ok(migrated.db.prepare("SELECT 1 FROM sqlite_master WHERE type='index' AND name='tasks_active_waiting'").get());
+   assert.deepEqual(migrated.db.prepare('PRAGMA foreign_key_check').all(),[]);
+  }finally{migrated.close();}
+ }finally{rmSync(root,{recursive:true,force:true});}
+});

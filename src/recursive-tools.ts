@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto';
 import type {Tool} from './engine.js';
 import {object, string} from './tools.js';
 import type {Actor, Authority, RecursiveTasks, TaskRun} from './recursive-tasks.js';
+import type {WaitingEvidence,WaitingInput} from './task-waiting.js';
 import type {HistorySearchInput} from './history-search.js';
 const str = {type: 'string'}, text = {type: 'string', minLength: 1, maxLength: 24000};
 const integer = {type: 'integer', minimum: 0};
@@ -13,6 +14,14 @@ function tool(name: string, description: string, properties: Record<string, unkn
 
 const workTitle = {type: 'string', minLength: 1, maxLength: 80, pattern: '\\S'};
 const title = {type: 'string', minLength: 1, maxLength: 80, pattern: '\\S'};
+const waitingText=(maxLength:number)=>({type:'string',minLength:1,maxLength,pattern:'\\S'});
+const waitingId=waitingText(200);
+const nullable=(schema:Record<string,unknown>)=>({oneOf:[schema,{type:'null'}]});
+const waiting=nullable(obj({
+  nextStep:waitingText(1000),
+  dependencies:{type:'array',minItems:1,maxItems:8,items:obj({taskId:waitingId,condition:waitingText(500)})},
+}));
+const waitingEvidence=obj({taskId:waitingId,reviewedMessageId:waitingId,messageId:nullable(waitingId)},['taskId','reviewedMessageId']);
 export const RECURSIVE_TOOLS: Tool[] = [
   tool('task_create', 'Record the assignment goal without starting execution. To dispatch from a user or background turn, pass the returned taskId to worker_open.', {goal: text, notes: {type: 'string', maxLength: 24000}, title, workingDirectory: str}, ['goal', 'title']),
   tool('work_inspect', 'Select exactly one taskId, messageId or host-returned operationKey. Read a task, message or operation receipt. For a history_search result use messageId and offset:0 to read its visible text, then follow nextOffset if needed. With taskId, sourceRequestId selects an original instruction for review. History does not authorize replay.', {taskId: str, sourceRequestId: str, messageId: str, operationKey: str, offset:integer}, []),
@@ -20,10 +29,10 @@ export const RECURSIVE_TOOLS: Tool[] = [
     query:{type:'string',minLength:1,maxLength:128},from:{type:'string',format:'date-time',maxLength:29},to:{type:'string',format:'date-time',maxLength:29},
     role:enumeration('user','assistant'),limit:{type:'integer',minimum:1,maximum:20,default:10},cursor:{type:'string',minLength:1,maxLength:600},
   },['query']),
-  tool('task_update', 'Update goal or notes on a current task, or pause or resume execution. Pause immediately prevents new execution. Its blockers identify live Workers and outstanding effects. Interrupt a Worker separately when needed. Resume reopens a visible paused task and allows eligible queued Runs to start on their accepted versions. Edit goals separately. Notes replace the full text. Read existing notes first and retain conclusions and constraints still needed in later turns.',
-    {taskId: str, goal: text, notes: {type: 'string', maxLength: 24000}, action: enumeration('pause', 'resume'), reason: text}, ['taskId']),
-  tool('worker_open', 'Open a Worker on an existing task from a user or background turn, including another task’s report. Optionally name the initial assignment with workTitle. Omit message to assign its current goal, or provide this Worker’s specific instructions. Accepted means queued. Inspect existing sessions and receipts after recovery before retrying.', {taskId: str, message: text, workingDirectory: str, workTitle}, ['taskId']),
-  tool('worker_message', 'Message an existing Worker, including one on another task. Use workTitle only to name a new assignment on its idle thread. An active steer or first-spawn retry retains the previous title. A confirmed idle Worker can accept a new title after interruption. Steer its executing turn, continue its confirmed idle thread, or retry a confirmed first spawn failure. If unavailable, inspect its state or await its report. No message waits for a busy Worker to finish. Inspect the original receipt after an unknown result.', {workerId: str, message: text, workTitle}, ['workerId', 'message']),
+  tool('task_update', 'Update goal or notes on a current task, or pause or resume execution. Pause immediately prevents new execution. Its blockers identify live Workers and outstanding effects. Interrupt a Worker separately when needed. Resume reopens a visible paused task and allows eligible queued Runs to start on their accepted versions. Edit goals separately. Notes replace the full text. Read existing notes first and retain conclusions and constraints still needed in later turns. Use waiting to register a next step and prerequisites, waiting: null with waitingId to clear after verifying the outcome, or waitingEvidence with waitingId to review the next original report. For evidence, omit messageId to keep confirmation, use null to revoke it, or use reviewedMessageId as messageId to confirm it.',
+    {taskId: str, goal: text, notes: {type: 'string', maxLength: 24000}, action: enumeration('pause', 'resume'), reason: text, waiting, waitingId, waitingEvidence}, ['taskId']),
+  tool('worker_open', 'Open a Worker on an existing task from a user or background turn, including another task’s report. Optionally name the initial assignment with workTitle. Omit message to assign its current goal, or provide this Worker’s specific instructions. Accepted means queued. Inspect existing sessions and receipts after recovery before retrying.', {taskId: str, message: text, workingDirectory: str, workTitle, waitingId}, ['taskId']),
+  tool('worker_message', 'Message an existing Worker, including one on another task. Use workTitle only to name a new assignment on its idle thread. An active steer or first-spawn retry retains the previous title. A confirmed idle Worker can accept a new title after interruption. Steer its executing turn, continue its confirmed idle thread, or retry a confirmed first spawn failure. If unavailable, inspect its state or await its report. No message waits for a busy Worker to finish. Inspect the original receipt after an unknown result.', {workerId: str, message: text, workTitle, waitingId}, ['workerId', 'message']),
   tool('worker_read', 'Read original public messages and execution facts for one Worker conversation. Follow nextCursor using after. Select messageId and optionally itemId from nativeMessages to read one original public item. Follow nextOffset using offset for long text.', {workerId: str, after: integer, limit: {type: 'integer', minimum: 1, maximum: 50}, messageId: str, itemId: str, offset: integer}, ['workerId']),
   tool('worker_interrupt', 'Interrupt the selected Worker conversation current execution, retaining history and other sessions. Requested is distinct from confirmed exit. Do not replace or resume an execution whose exit or side effects remain unknown.', {workerId: str, reason: text}, ['workerId']),
   tool('archive_work', 'Move a current task to archive history, including a record that was never dispatched. Available in user and background turns. The receipt confirms archival and pause. Existing executions and pending receipts retain their own status. Interrupt separately when the user wants execution stopped.', {taskId: str}),
@@ -79,6 +88,9 @@ export function validateToolArguments(value: unknown, schema: Record<string, unk
     if (typeof value === 'string' && typeof schema.pattern === 'string' && !new RegExp(schema.pattern).test(value)) issue({path, rule: 'pattern'});
     if (typeof value === 'number' && (typeof schema.minimum === 'number' && value < schema.minimum || typeof schema.maximum === 'number' && value > schema.maximum)) issue({path, rule: 'range'});
     if (Array.isArray(value)) {
+      if(typeof schema.minItems==='number'&&value.length<schema.minItems||typeof schema.maxItems==='number'&&value.length>schema.maxItems){
+        issue({path,rule:'length'});return;
+      }
       for (const [index, item] of value.entries()) validate(item, object(schema.items), path + '[' + index + ']');
       return;
     }
@@ -145,13 +157,13 @@ export class RecursiveTools {
         title:a.title as string|undefined, workingDirectory:a.workingDirectory===undefined?this.effects.rootWorkingDirectory?.():string(a.workingDirectory,4096)});
     } else if (name === 'worker_open') {
       result=this.tasks.workerOpen(actor,{operationId,taskId:string(a.taskId,200),text:a.message as string|undefined,
-        workingDirectory:a.workingDirectory as string|undefined,workTitle:a.workTitle as string|undefined});
+        workingDirectory:a.workingDirectory as string|undefined,workTitle:a.workTitle as string|undefined,waitingId:a.waitingId as string|undefined});
     } else if (name === 'worker_message') {
       const workerId=string(a.workerId,200);
       const recover=this.effects.recoverWorkerMessage;
-      const recovery=recover&&this.tasks.workerMessageRecovery(actor,workerId,operationId);
+      const recovery=a.waitingId?undefined:recover&&this.tasks.workerMessageRecovery(actor,workerId,operationId);
       const apply=recovery&&await recover?.(recovery.run);
-      const receipt=this.tasks.workerMessage(actor,{operationId,workerId,text:string(a.message,24000),workTitle:a.workTitle as string|undefined},undefined,
+      const receipt=this.tasks.workerMessage(actor,{operationId,workerId,text:string(a.message,24000),workTitle:a.workTitle as string|undefined,waitingId:a.waitingId as string|undefined},undefined,
         recovery?{...recovery,apply}:undefined);
       if(receipt.route==='blocked')return receipt;
       result = receipt.route === 'steer' ? await this.effects.steer(receipt) : receipt;
@@ -161,7 +173,13 @@ export class RecursiveTools {
       const taskId = string(a.taskId, 200), task = this.tasks.task(taskId);
       const mutation = {operationId, taskId, expectedRevision: task.revision};
       if (name === 'task_update') {
-        if (a.action !== undefined) {
+        if(a.waiting!==undefined||a.waitingId!==undefined||a.waitingEvidence!==undefined){
+          const update=a.waiting!==undefined,evidence=a.waitingEvidence!==undefined,hasId=a.waitingId!==undefined;
+          if(update===evidence||hasId!==(evidence||a.waiting===null)||['goal','notes','action','reason'].some(key=>a[key]!==undefined))
+            throw Error('invalid_tool_arguments');
+          result=this.tasks.updateWaiting(actor,{...mutation,waiting:a.waiting as WaitingInput|null|undefined,
+            waitingId:a.waitingId as string|undefined,waitingEvidence:a.waitingEvidence as WaitingEvidence|undefined});
+        }else if (a.action !== undefined) {
           if(a.notes!==undefined||a.goal!==undefined)throw Error('invalid_tool_arguments');
           result = this.tasks.controlTask(actor, {...mutation, action: a.action as 'pause' | 'resume', ...(a.reason === undefined ? {} : {reason: string(a.reason, 24000)})});
         } else {

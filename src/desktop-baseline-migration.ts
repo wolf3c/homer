@@ -6,7 +6,7 @@ import {createInterface} from 'node:readline';
 import {backup,DatabaseSync} from 'node:sqlite';
 import {MAIN_TOOLS_HASH} from './recursive-tools.js';
 import {storedWorkSafeToUpgrade} from './recursive-tasks.js';
-import {STORE_SCHEMA_VERSION,RUN_COLUMNS,TASK_COLUMNS,TASK_INDEXES} from './store.js';
+import {STORE_SCHEMA_VERSION,RUN_COLUMNS,TASK_COLUMNS,TASK_INDEXES,TASK_WAITING_INDEX} from './store.js';
 
 const legacyHashes=new Set([
  '615506d5ebbfc9ade218daa6793de1b0318d10a3016463b99da0395d498aaccf',
@@ -94,7 +94,7 @@ export async function migrateDesktopBaseline(runtime:string,codexHome:string){
   if(existsSync(join(runtime,'cli.lock'))||existsSync(join(runtime,'gateway','cli.lock')))throw Error('desktop_run_review_required');
   if(meta('recursiveSchemaVersion')==='8')await migrateV8(db,codexHome);
   const version=meta('recursiveSchemaVersion');
-  if(version!=='9'&&version!=='10'&&version!=='11'&&version!=='12')throw Error('desktop_schema_incompatible');
+  if(version!=='9'&&version!=='10'&&version!=='11'&&version!=='12'&&version!=='13')throw Error('desktop_schema_incompatible');
   db.exec('PRAGMA synchronous=FULL; BEGIN IMMEDIATE;');
   try{
    if(version==='9'){
@@ -108,12 +108,15 @@ export async function migrateDesktopBaseline(runtime:string,codexHome:string){
    }
    if(version==='12'){
     repairImplicitQuestionTaskRelations(db);
-   }else{
+   }else if(version!=='13'){
     if(version!=='11')db.exec('ALTER TABLE schedules ADD COLUMN title TEXT');
     migrateConversationMessageTasks(db);
     backfillInteractionTaskRelations(db);
     backfillWorkerHistoryRelations(db);
    }
+   if(!db.prepare('PRAGMA table_info(tasks)').all().some(column=>column.name==='waitingJson'))
+    db.exec('ALTER TABLE tasks ADD COLUMN waitingJson TEXT');
+   db.exec(TASK_WAITING_INDEX);
    if(db.prepare('PRAGMA foreign_key_check').get())throw Error('desktop_schema_incompatible');
    db.prepare("UPDATE meta SET value=? WHERE key='recursiveSchemaVersion'").run(STORE_SCHEMA_VERSION);
    db.exec('COMMIT');

@@ -78,3 +78,8 @@
 .message-menu-item>svg{width:18px;height:18px;color:var(--muted);flex:none}
 .message-menu-item[data-disabled]{opacity:.55;cursor:default}
 @media(hover:none),(pointer:coarse),(any-pointer:coarse){.message-menu-item{min-height:44px}}
+
+.message-created-task[data-waiting] .message-created-task-open{align-items:flex-start}
+.message-created-task[data-waiting] svg{margin-top:3px}
+.message-created-task[data-waiting] .message-created-task-name{white-space:normal;overflow-wrap:anywhere}
+.message-waiting-condition{font-weight:400;color:var(--muted)}

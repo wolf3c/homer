@@ -1,3 +1,4 @@
+import {Clock3} from 'lucide-react';
 import {useCallback,useEffect,useLayoutEffect,useRef,useState,type ReactNode,type RefObject} from 'react';
 import type {HistoryPage,HistoryPageRequest} from '../src/web-history-pages';
 import type {OverviewTask,OverviewWorker,TaskDetail} from '../src/task-overview';
@@ -16,10 +17,12 @@ const edgeThreshold=300, scanLimit=3, wheelIdleMs=180;
 export type TaskConversationWindow={
  pages:HistoryPage[]; before:string|null; revision:number; details:boolean; detached?:boolean; task:OverviewTask;
  anchor?:Anchor; continueBefore?:boolean; recoveryRequired?:boolean;
+ waiting?:TaskDetail['waiting'];
  versionKind?:VersionKind; summaryTitleRevision?:number; taskObserved?:number; globalObserved?:number; forceGlobal?:boolean;
 };
 type Props={
  cache:TaskConversationWindow; threadId:string; readEpoch:string; revision:number; taskRevision?:number; taskTitleRevision?:number; overviewRevision?:number; connected:boolean; hostStateFrame:number;
+ onOpenTask?:(taskId:string,trigger:HTMLElement)=>void;
  onTask:(task:OverviewTask)=>void; onOriginal:(id:string,quote?:MessageQuote)=>void;
  render:(page:Pick<HistoryPage,'messages'|'artifacts'>,view:RefObject<HTMLDivElement|null>,locate:(id:string,quote?:MessageQuote)=>void,task:OverviewTask,refresh:()=>void,onScroll:()=>void,onRows:()=>void)=>ReactNode;
 };
@@ -53,7 +56,7 @@ function capture(view:HTMLElement,remaining?:ReadonlySet<string>):Anchor{
   bottom:view.scrollHeight-view.clientHeight-view.scrollTop<4,viewportTop:top};
 }
 
-export function TaskConversation({cache,threadId,readEpoch,revision,taskRevision,taskTitleRevision=0,overviewRevision,connected,hostStateFrame,onTask,onOriginal,render}:Props){
+export function TaskConversation({cache,threadId,readEpoch,revision,taskRevision,taskTitleRevision=0,overviewRevision,connected,hostStateFrame,onTask,onOriginal,onOpenTask,render}:Props){
  const {task,details}=cache;
  const view=useRef<HTMLDivElement>(null), request=useRef<{controller:AbortController;mode:ReadMode}|null>(null);
  const detailsRequest=useRef<{controller:AbortController;pending:boolean}|null>(null);
@@ -113,7 +116,7 @@ export function TaskConversation({cache,threadId,readEpoch,revision,taskRevision
    const result:TaskDetail=await response.json();
    if(controller.signal.aborted)return;
    if(!response.ok||result.overview?.id!==taskId)throw Error('task_overview_unavailable');
-   cache.task=result.overview;cache.summaryTitleRevision=titleRevision;latest.current.onTask(result.overview);setDetailNotice('');setDetailVerified(readingDetails);bump();
+   cache.task=result.overview;cache.waiting=result.waiting;cache.summaryTitleRevision=titleRevision;latest.current.onTask(result.overview);setDetailNotice('');setDetailVerified(readingDetails);bump();
   }).catch(()=>{
    if(controller.signal.aborted)return;
    setDetailVerified(false);setDetailNotice('事项资料暂未刷新，当前显示上次记录。');
@@ -437,6 +440,15 @@ export function TaskConversation({cache,threadId,readEpoch,revision,taskRevision
   </header>
   {details?<div className="task-conversation-info"><h2>{taskName(task).text}</h2>
    {detailNotice&&<p role="status">{detailNotice} <button type="button" onClick={refreshTask}>重试</button></p>}
+   {cache.waiting&&<div className="task-waiting">
+    {cache.waiting.state!=='waiting'&&<p className="task-waiting-status">{
+     {paused:'等待已暂停',ready:'等待条件已齐',queued:'续办已安排',uncertain:'续办结果待核对'}[cache.waiting.state]}</p>}
+    {!!cache.waiting.items.length&&<ul aria-label="等待的事项">{cache.waiting.items.map(item=><li key={item.taskId}>
+     <Clock3 size={15} aria-label="等待"/>
+     <span>{item.visible&&onOpenTask?<button type="button" onClick={event=>onOpenTask(item.taskId,event.currentTarget)}>{item.title}</button>:<strong>{item.title}</strong>}
+     <span className="task-waiting-condition"> · {item.condition}{item.reviewPending?' · 待核对':''}</span></span>
+    </li>)}</ul>}
+   </div>}
    <h3>事项内容</h3><p>{task.goal??'暂无事项内容'}</p>
    <h3>笔记</h3><p>{task.notes||'暂无笔记'}</p>
    <h3>Worker</h3>{task.workers.length?<ul className="task-detail-workers" role="list">{task.workers.map((worker,index)=>{

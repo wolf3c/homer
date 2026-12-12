@@ -1,3 +1,4 @@
+import {waitingProjection} from './task-waiting.js';
 import type {DatabaseSync} from 'node:sqlite';
 import {mainProcessSourceSql} from './main-process.js';
 import {taskName} from './task-presentation.js';
@@ -15,7 +16,8 @@ export type TaskRequirement={taskId:string;version:number;goal:string|null;sourc
 export type RecoveryFacts={operations:{id:string;taskId:string;kind:string;state:string;revision:number}[];receipts:{messageId:string;taskId:string;taskVersion:number;state:string;revision:number}[];interactions:{id:string;runId:string;taskVersion:number|null;kind:string;state:string}[]};
 export type WorkerConversationQuery={workerId:string;after?:number;messageId?:string;offset?:number};
 export type WorkerConversation={taskId:string;workerId:string;threadId:string|null;messages:{id:string;seq:number;kind:'worker_input'|'worker_reply';runId:string|null;version:number;workTitle?:string;text:string;offset:number;nextOffset:number|null;receipt?:string}[];nextCursor:number|null};
-export type TaskDetail={taskId:string;historyState?:OverviewTask['historyState'];creationOrder?:number;overview?:OverviewTask;publicMessages?:{id:string;role:'user'|'assistant';excerpt:string}[];moreMessages?:boolean;conversation?:WorkerConversation;requirements?:TaskRequirement[];moreHistory?:boolean;assignments?:WorkAssignment[];artifacts?:import('./web-contract.js').WebArtifact[];moreArtifacts?:boolean;recovery?:RecoveryFacts;runs:(OverviewRun&{stateRevision:number;activeMs:number;createdAt:number;startedAt:number|null;endedAt:number|null})[]};
+export type TaskWaiting={state:'waiting'|'paused'|'ready'|'queued'|'uncertain';items:{taskId:string;title:string;condition:string;reviewPending:boolean;visible:boolean}[]};
+export type TaskDetail={taskId:string;waiting?:TaskWaiting;historyState?:OverviewTask['historyState'];creationOrder?:number;overview?:OverviewTask;publicMessages?:{id:string;role:'user'|'assistant';excerpt:string}[];moreMessages?:boolean;conversation?:WorkerConversation;requirements?:TaskRequirement[];moreHistory?:boolean;assignments?:WorkAssignment[];artifacts?:import('./web-contract.js').WebArtifact[];moreArtifacts?:boolean;recovery?:RecoveryFacts;runs:(OverviewRun&{stateRevision:number;activeMs:number;createdAt:number;startedAt:number|null;endedAt:number|null})[]};
 const assignmentRows=`SELECT assigned.workerId,assigned.id runId,m.id messageId,json_extract(m.payloadJson,'$.workTitle') title
   FROM agent_messages m JOIN runs assigned ON assigned.id=m.targetRunId AND assigned.taskId=m.taskId AND assigned.version=m.taskVersion
   JOIN operations o ON o.id=m.operationKey AND o.kind IN ('worker_open','worker_message') AND o.state='confirmed'
@@ -123,12 +125,23 @@ function requireTask(db:DatabaseSync,id:string){
  if(!row)throw Error('task_not_found');
  return row.historyState as OverviewTask['historyState'];
 }
+function taskWaiting(db:DatabaseSync,taskId:string):TaskWaiting|undefined{
+ const current=waitingProjection(db,taskId);
+ if(!current)return;
+ const items=current.dependencies.filter(dep=>!dep.confirmation||dep.nextReport).map(dep=>({
+  taskId:dep.taskId,title:dep.title,condition:dep.requiredCondition,reviewPending:!!dep.nextReport,visible:dep.historyState==='visible'
+ }));
+ const state=current.waitingTask.state==='paused'?'paused':current.dispatchReceipt?.state==='uncertain'?'uncertain':
+  ['queued','sent'].includes(current.dispatchReceipt?.state??'')?'queued':items.length?'waiting':'ready';
+ return {items,state};
+}
 export function readTaskSummary(db:DatabaseSync,taskId:string):TaskDetail{
  if(!/^[\w:-]{1,100}$/.test(taskId))throw Error('task_not_found');
  const location=db.prepare('SELECT historyState,rowid AS creationOrder FROM tasks WHERE id=?').get(taskId) as Pick<TaskDetail,'historyState'|'creationOrder'>|undefined;
  if(!location)throw Error('task_not_found');
  const requirements=db.prepare(`SELECT v.taskId,v.version,v.goal,v.sourceRequestId FROM task_versions v JOIN tasks t ON t.id=v.taskId AND t.headVersion=v.version WHERE t.id=?`).all(taskId) as TaskRequirement[];
- return {taskId,...location,runs:[],requirements,overview:readTaskOverview(db,{},taskId).tasks[0]};
+ const waiting=taskWaiting(db,taskId);
+ return {taskId,...location,...(waiting?{waiting}:{}),runs:[],requirements,overview:readTaskOverview(db,{},taskId).tasks[0]};
 }
 export function readTaskReference(db:DatabaseSync,taskId:string){
  const task=db.prepare(`SELECT t.title,t.headVersion,t.state,t.historyState,v.goal
@@ -145,7 +158,8 @@ export function readTaskDetail(db:DatabaseSync,taskId:string,query?:WorkerConver
  const interactions=db.prepare(`SELECT i.id,i.runId,i.taskVersion,i.kind,i.state FROM worker_interactions i JOIN runs r ON r.id=i.runId WHERE r.taskId=? AND i.state IN ('expired','cancelled') ORDER BY i.rowid DESC LIMIT 81`).all(taskId) as RecoveryFacts['interactions'];
  const requirements=db.prepare(`SELECT taskId,version,goal,sourceRequestId FROM task_versions WHERE taskId=? ORDER BY version DESC LIMIT 81`).all(taskId) as TaskRequirement[];
  const assignments=runs.length?readWorkAssignments(db,taskId,81):[];
- return {taskId,historyState,assignments:assignments.slice(0,80),requirements:requirements.slice(0,80),runs:runs.slice(0,80),moreHistory:[requirements,runs,operations,receipts,interactions,assignments].some(rows=>rows.length>80),recovery:{operations:operations.slice(0,80),receipts:receipts.slice(0,80),interactions:interactions.slice(0,80)}};
+ const waiting=taskWaiting(db,taskId);
+ return {taskId,historyState,...(waiting?{waiting}:{}),assignments:assignments.slice(0,80),requirements:requirements.slice(0,80),runs:runs.slice(0,80),moreHistory:[requirements,runs,operations,receipts,interactions,assignments].some(rows=>rows.length>80),recovery:{operations:operations.slice(0,80),receipts:receipts.slice(0,80),interactions:interactions.slice(0,80)}};
 }
 
 function readWorkerConversation(db:DatabaseSync,taskId:string,query:WorkerConversationQuery):WorkerConversation{

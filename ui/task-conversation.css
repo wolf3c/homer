@@ -36,3 +36,11 @@
  .task-conversation :is(.task-conversation-toolbar,.task-conversation-history) button{min-height:44px}
  .task-conversation .thread-viewport{padding-inline:12px}
 }
+
+.task-waiting{margin-top:10px;color:var(--ink);font-size:14px}
+.task-waiting ul{display:grid;gap:6px;margin:0;padding:0;list-style:none}
+.task-waiting li{display:flex;align-items:baseline;gap:6px}
+.task-waiting li>span{min-width:0;overflow-wrap:anywhere}
+.task-waiting li>svg{flex:none;align-self:start;margin-block-start:3px;color:var(--muted)}
+.task-waiting .task-waiting-condition,.task-waiting .task-waiting-status{color:var(--muted)}
+.task-conversation-info .task-waiting button{display:inline;padding:0;min-height:0;text-align:start;overflow-wrap:anywhere}
