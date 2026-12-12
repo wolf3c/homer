@@ -227,7 +227,7 @@ const files = [{ id: 'file', messageId: 'a' }];
 const artifacts = React.createContext({ files });
 const calls: any[] = [];
 const taskNavigation = React.createContext<((id:string)=>void)|undefined>(undefined);
-Function('require', 'exports', 'useAuiState', 'useContext','useState','useRef','useEffect','locateSourceQuote', 'draftQuotes', 'MessagePrimitive', 'Markdown', 'MediaAttachments', 'MessageBubble', 'MessageDetails', 'InactiveInteractionNotes', 'ArtifactsContext', 'confirmedTerminal', 'ProcessMessageContent', 'ReactMarkdown', 'remarkGfm', 'ArtifactFiles', 'MessageDaySeparator', 'MessageTimestamp', 'isVisibleConversationMessage', 'QuoteBlock', 'ReferenceCard', 'MessageCirclePlus', 'referencesOf', 'useProcessParts', 'QuoteNavigationContext', 'MessageIdPrefixContext', 'ScheduleNavigationContext', 'TaskPreviewNavigationContext', 'ListTodoIcon', 'Clock3', 'scheduleMessageBody', wrapperJs + '\nexports.UserMessage=UserMessage;exports.AssistantMessage=AssistantMessage;exports.continuesReplyTask=continuesReplyTask;exports.replyPosition=replyPosition;')(
+Function('require', 'exports', 'useAuiState', 'useContext','useState','useRef','useEffect','locateSourceQuote', 'draftQuotes', 'MessagePrimitive', 'Markdown', 'MediaAttachments', 'MessageBubble', 'MessageDetails', 'InactiveInteractionNotes', 'ArtifactsContext', 'confirmedTerminal', 'ProcessMessageContent', 'ReactMarkdown', 'remarkGfm', 'ArtifactFiles', 'MessageDaySeparator', 'MessageTimestamp', 'isVisibleConversationMessage', 'QuoteBlock', 'ReferenceCard', 'MessageCirclePlus', 'referencesOf', 'useProcessParts', 'QuoteNavigationContext', 'MessageIdPrefixContext', 'ScheduleNavigationContext', 'TaskPreviewNavigationContext', 'ListTodoIcon', 'Clock3', 'scheduleMessageBody', 'CornerDownRight', 'dingtalkLogo', 'telegramLogo', wrapperJs + '\nexports.UserMessage=UserMessage;exports.AssistantMessage=AssistantMessage;exports.continuesReplyTask=continuesReplyTask;exports.replyPosition=replyPosition;')(
   require, wrappers, useAuiState, React.useContext,React.useState,React.useRef,React.useEffect,locateSourceQuote, (v: any) => v.quotes ?? [], MessagePrimitive,
   () => h(MessagePrimitive.Parts, { children: ({ part }: any) => part.type === 'text' ? h('p', null, part.text) : null }),
   (props: any) => { calls.push(['media', props]); return props.media?.length ? h('figure', null, '附件') : null; },
@@ -239,7 +239,7 @@ Function('require', 'exports', 'useAuiState', 'useContext','useState','useRef','
   () => null, () => null,
   (props: any) => { calls.push(['files', props]); return h('aside', null, '成果'); },
   timestampExports.MessageDaySeparator, timestampExports.MessageTimestamp, isVisibleConversationMessage, quoteExports.QuoteBlock, referenceExports.ReferenceCard,
-  MessageCirclePlus, referencesOf, processExports.useProcessParts, React.createContext(() => {}), React.createContext("message-"), React.createContext(undefined), taskNavigation, require("lucide-react").ListTodoIcon, require("lucide-react").Clock3, scheduleMessageBody);
+  MessageCirclePlus, referencesOf, processExports.useProcessParts, React.createContext(() => {}), React.createContext("message-"), React.createContext(undefined), taskNavigation, require("lucide-react").ListTodoIcon, require("lucide-react").Clock3, scheduleMessageBody, require("lucide-react").CornerDownRight, "dingtalk.svg", "telegram.svg");
 
 
 function ConversationHarness({ source, openTask }: { source: any[]; openTask?: (id:string)=>void }) {
@@ -248,6 +248,21 @@ function ConversationHarness({ source, openTask }: { source: any[]; openTask?: (
   return h(AssistantRuntimeProvider, { runtime }, h(timestampExports.MessageTimestamps, { messages: source }, h(ThreadPrimitive.Root, null, h(taskNavigation.Provider, { value: openTask }, h(ThreadPrimitive.Messages, { components: wrappers })))));
 }
 const renderConversation = (source: any[]) => renderToStaticMarkup(h(ConversationHarness, { source }));
+
+test('a send receipt shows only its channel, recipient names and sent text below the reply',()=>{
+  const html=renderConversation([m('sent','2025-01-01T10:00:00Z',{role:'assistant',text:'我去问交期。',receipts:[
+    {key:'send-1',kind:'channel-send',channel:'dingtalk',groupName:'交付群',userName:'李工',text:'请确认交期。\n谢谢。'},
+    {key:'send-2',kind:'channel-send',channel:'telegram',userName:'苏工',text:'请发一份出库单。'},
+    {key:'send-3',kind:'channel-send',channel:'dingtalk',groupName:'仓库群',text:'请预留窗口。'},
+    {key:'send-4',kind:'channel-send',channel:'dingtalk',text:'请查收。'},
+  ]})]);
+  assert.match(html,/我去问交期。[\s\S]*message-created-tasks/);
+  assert.match(html,/发消息<\/span><img[^>]+alt="钉钉"[^>]*><span[^>]+>交付群 · 李工：请确认交期。 谢谢。<\/span>/);
+  assert.match(html,/alt="Telegram"[^>]*><span[^>]+>苏工：请发一份出库单。<\/span>/);
+  assert.match(html,/>仓库群：请预留窗口。<\/span>/);
+  assert.match(html,/>请查收。<\/span>/);
+  assert.doesNotMatch(html,/undefined|结果待核对|已发送/);
+});
 
 test('an interrupted historical reply shows uncertainty and makes no retry claim',()=>{
   const process={id:'lost',threadId:'synthetic',sourceKind:'user',sourceMessageIds:[],turnIds:['turn'],state:'worked',status:'unknown',items:[]};

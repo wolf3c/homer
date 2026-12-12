@@ -287,7 +287,7 @@ export class DingtalkChannel implements ChannelAdapter{
     return token.value;
   }
 
-  async send({address,part,kind='direct',canSend}:ChannelPacket,signal:AbortSignal):ReturnType<ChannelAdapter['send']>{
+  async send({address,part,kind='direct',canSend,literalText}:ChannelPacket,signal:AbortSignal):ReturnType<ChannelAdapter['send']>{
     if(canSend&&!canSend())return {state:'revoked'};
     const root=address.adapterId===this.id&&this.plugin?.rootBinding?.(this.id,address.accountKey);
     const binding=root&&this.plugin!.findPeer(root.id,{...address,kind});
@@ -296,7 +296,7 @@ export class DingtalkChannel implements ChannelAdapter{
     let dispatch=false;
     try{
       let msgKey='sampleText',params:object;
-      const text=part.kind==='text'?stripHomerMessageLinks(part.text):undefined;
+      const text=part.kind==='text'?(literalText?part.text:stripHomerMessageLinks(part.text)):undefined;
       if(text!==undefined&&Buffer.byteLength(text)<=2048)params={content:text};
       else{
         const bytes=part.kind==='attachment'?Buffer.from(part.data,'base64'):Buffer.from(text!);

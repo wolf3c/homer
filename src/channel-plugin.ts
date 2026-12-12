@@ -1,11 +1,13 @@
 import {createHash, randomUUID} from 'node:crypto';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
-import {setImmediate as yieldTurn} from 'node:timers/promises';
+import {setImmediate as yieldTurn, setTimeout as delay} from 'node:timers/promises';
 import type {Homer} from './service.js';
 import type {TelegramContextMessage} from './telegram-context.js';
 import type {AttachmentRef} from './media-store.js';
 import {conversationInput} from './web-history.js';
+import type {MessageReceipt} from './conversation-projection.js';
+import {hasNonWebMessageLink,stripHomerMessageLinks} from './message-links.js';
 
 export type ChannelAddress = {
   adapterId: string;
@@ -24,14 +26,15 @@ type Request = {id:string; bindingId:string; inputHash:string; pendingText:strin
 type Subscription = {id:string; bindingId:string; taskId:string; requests:string; baseline:string; revokedAt:number|null};
 type Route = {bindingId:string; requestId:string} | {bindingId:string; subscriptionId:string};
 type Outbox = {messageId:string; bindingId:string; requestId:string|null; subscriptionId:string|null;
-  taskVersion:number|null; nextPart:number; receipts:string;notice:string|null};
+  taskVersion:number|null; nextPart:number; receipts:string;notice:string|null;directSourceRequestId?:string|null};
+type DirectChannelGrant = {requestId:string;destinationId:string;text:string;userName?:string;isCurrent:()=>boolean};
 export type TelegramImage = {fileId:string;filename:string;size?:number};
 export type TelegramImageMember = {messageId:number;caption:string;image?:TelegramImage;ref:AttachmentRef};
 type TelegramMediaRow = {requestId:string;firstAt:number;lastAt:number;sealed:number;state:string;members:string};
 type Committed = NonNullable<ReturnType<Homer['readCommittedMessage']>>;
 type Attachment = ReturnType<Homer['readAttachment']>;
 type Part = {kind:'text'; text:string} | ({kind:'attachment'} & Attachment);
-export type ChannelPacket = {address:ChannelAddress; messageId:string; attemptId:string; part:Part; kind?:ChannelPeer['kind']; canSend?:()=>boolean; telegramGroup?:TelegramGroupRoute; telegramReply?:false};
+export type ChannelPacket = {address:ChannelAddress; messageId:string; attemptId:string; part:Part; kind?:ChannelPeer['kind']; canSend?:()=>boolean; telegramGroup?:TelegramGroupRoute; telegramReply?:false; literalText?:true};
 type TransportResult = {state:'sent'|'failed'|'unknown'|'revoked'; receipt?:string};
 export type ChannelHealth='checking'|'ready'|'setup'|'offline'|'reauthorize';
 export type ChannelStatus={adapterId:string;accountKey:string;label:string;state:ChannelHealth;failed:number;unknown:number};
@@ -81,6 +84,8 @@ export class ChannelPlugin {
   private shutdown?:Promise<void>;
   private changing?:Promise<void>;
   private readonly paused=new Set<string>();
+  private readonly activeDirectSends=new Map<string,()=>boolean>();
+  private readonly directPumps=new Set<Promise<void>>();
   lastSyncError: 'channel_sync_failed' | null = null;
   lastConnectionError: 'channel_connect_failed' | null = null;
 
@@ -138,6 +143,7 @@ export class ChannelPlugin {
       }
       this.db.prepare("UPDATE telegram_media SET state='cleaned',members='[]' WHERE state IN ('pending','failed')").run();
       this.recoverSending();
+      this.revokePendingDirectSends();
       app.registerMainPluginTool({...subscriptionTool},(args,context)=>{
         const {taskId,messageId}=args as {taskId:string;messageId?:string};
         this.requireOpen();
@@ -157,6 +163,116 @@ export class ChannelPlugin {
   }
   private requireOpen() { if(this.shutdown)throw Error('channel_plugin_closed'); }
 
+  directTargets(){
+    this.requireOpen();
+    const bindings=this.db.prepare(`SELECT b.*,coalesce(b.displayName,(
+        SELECT json_extract(r.sender,'$.name') FROM channel_requests r
+        WHERE r.bindingId=b.id AND json_extract(r.sender,'$.id')=b.senderKey
+          AND json_type(r.sender,'$.name')='text'
+          AND NOT EXISTS (SELECT 1 FROM telegram_group_routes g WHERE g.requestId=r.id)
+        ORDER BY r.rowid DESC LIMIT 1)) AS recipientName
+      FROM channel_bindings b WHERE b.revokedAt IS NULL AND b.kind='direct'
+        AND b.adapterId IN ('dingtalk','telegram') ORDER BY b.rowid`).all() as (Binding&{recipientName:string|null})[];
+    return bindings.flatMap(({id,adapterId,accountKey,recipientName})=>{
+      const adapter=this.adapters.get(adapterId);
+      if(!recipientName||!adapter)return [];
+      const connectionLabel=adapter.accountLabel?.(accountKey);
+      return [{destinationId:id,channel:adapterId,label:recipientName,kind:'direct' as const,
+        capability:this.changing||this.paused.has(adapterId)?'unavailable':'ready',...(connectionLabel?{connectionLabel}:{})}];
+    });
+  }
+
+  directReceipts(requestIds:readonly string[]){
+    const result=new Map<string,Extract<MessageReceipt,{kind:'channel-send'}>>();
+    if(!requestIds.length||!this.db.prepare('PRAGMA table_info(channel_outbox)').all().some(col=>col.name==='directSourceRequestId'))return result;
+    const keys=requestIds.map(requestId=>'direct:'+createHash('sha256').update(requestId).digest('hex'));
+    const rows=this.db.prepare(`SELECT o.messageId,o.directSourceRequestId,o.notice,b.adapterId,
+      coalesce(json_extract(o.receipts,'$[0].userName'),b.displayName) AS displayName
+      FROM json_each(?) k JOIN channel_outbox o ON o.messageId=k.value JOIN channel_bindings b ON b.id=o.bindingId
+      WHERE o.directSourceRequestId IS NOT NULL AND o.state IN ('sent','unknown')`).all(JSON.stringify(keys));
+    for(const row of rows){
+      if((row.adapterId!=='dingtalk'&&row.adapterId!=='telegram')||typeof row.notice!=='string')continue;
+      result.set(String(row.directSourceRequestId),{kind:'channel-send',key:String(row.messageId),channel:row.adapterId,text:row.notice,
+        ...(typeof row.displayName==='string'?{userName:row.displayName}:{})});
+    }
+    return result;
+  }
+
+  // Called by the host only after it has bound the exact payload to a verified
+  // original user request. The model has no access to this entry point.
+  previousDirectSend({requestId,destinationId,text}:Omit<DirectChannelGrant,'isCurrent'>){
+    this.requireOpen();
+    if(!this.validKey(requestId))throw Error('channel_scope_denied');
+    const sendId='direct:'+createHash('sha256').update(requestId).digest('hex');
+    const prior=this.db.prepare('SELECT state,bindingId,notice FROM channel_outbox WHERE messageId=?').get(sendId);
+    if(!prior)return;
+    if(prior.bindingId!==destinationId||prior.notice!==text)throw Error('channel_send_conflict');
+    return {sendId,destinationId,state:prior.state==='direct_pending'?'queued':String(prior.state)};
+  }
+
+  async sendDirect({requestId,destinationId,text,userName,isCurrent}:DirectChannelGrant){
+    const envelope={requestId,destinationId,text};
+    const prior=this.previousDirectSend(envelope);
+    if(prior)return prior;
+    if(!isCurrent())throw Error('channel_scope_denied');
+    const binding=this.binding(destinationId);
+    if(!binding||binding.kind!=='direct')throw Error('channel_destination_not_found');
+    if(binding.adapterId!=='dingtalk'&&binding.adapterId!=='telegram')throw Error('channel_unsupported');
+    if(this.changing||this.paused.has(binding.adapterId)||!this.adapters.has(binding.adapterId))throw Error('channel_unavailable');
+    this.validateDirectText(text);
+    const sendId='direct:'+createHash('sha256').update(requestId).digest('hex');
+    this.ensureDirectOutbox();
+    // Older runtimes may open this database, but only scan ordinary queued
+    // rows. A direct item without a live grant must never be sent on rollback.
+    this.db.prepare(`INSERT INTO channel_outbox(messageId,bindingId,directSourceRequestId,state,notice,receipts)
+      VALUES(?,?,?,'direct_pending',?,?)`).run(sendId,destinationId,requestId,text,JSON.stringify(userName?[{userName}]:[]));
+    this.activeDirectSends.set(sendId,isCurrent);
+    const pump=Promise.resolve().then(async()=>{
+      // An existing pass may already have taken its snapshot of queued rows.
+      await this.running;
+      if(!this.shutdown)await this.synchronize();
+    }).catch(()=>{
+      this.lastSyncError='channel_sync_failed';
+    }).finally(()=>{
+      this.activeDirectSends.delete(sendId);
+      if(!this.shutdown){
+        this.revokePendingDirectSends(sendId);
+        this.refreshSources();
+      }
+      this.directPumps.delete(pump);
+    });
+    this.directPumps.add(pump);
+    await Promise.race([pump,delay(750,undefined,{ref:false})]);
+    return this.previousDirectSend(envelope)!;
+  }
+
+  validateDirectText(text:string){
+    if(!text.trim()||text.length>500||/[\p{Cc}\p{Cs}]/u.test(text.replace(/[\n\t]/g,''))||
+      /#homer\/v\d+\//i.test(text)||hasNonWebMessageLink(text)||stripHomerMessageLinks(text)!==text)
+      throw Error('channel_invalid_text');
+  }
+
+  private revokePendingDirectSends(sendId:string|null=null){
+    this.db.prepare("UPDATE channel_outbox SET state='revoked' WHERE state='direct_pending' AND (? IS NULL OR messageId=?)").run(sendId,sendId);
+  }
+
+  private ensureDirectOutbox(){
+    if(this.db.prepare('PRAGMA table_info(channel_outbox)').all().some(column=>column.name==='directSourceRequestId'))return;
+    this.db.exec('BEGIN IMMEDIATE');
+    try{
+      this.db.exec(`ALTER TABLE channel_outbox RENAME TO old_channel_outbox;
+        CREATE TABLE channel_outbox (
+          messageId TEXT PRIMARY KEY, bindingId TEXT NOT NULL REFERENCES channel_bindings(id),
+          requestId TEXT REFERENCES channel_requests(id), subscriptionId TEXT REFERENCES channel_subscriptions(id),
+          taskVersion INTEGER, state TEXT NOT NULL, attemptId TEXT, nextPart INTEGER NOT NULL DEFAULT 0,
+          receipts TEXT NOT NULL DEFAULT '[]', notice TEXT, directSourceRequestId TEXT,
+          CHECK((requestId IS NOT NULL)+(subscriptionId IS NOT NULL)+(directSourceRequestId IS NOT NULL)=1));
+        INSERT INTO channel_outbox(messageId,bindingId,requestId,subscriptionId,taskVersion,state,attemptId,nextPart,receipts,notice)
+          SELECT messageId,bindingId,requestId,subscriptionId,taskVersion,state,attemptId,nextPart,receipts,notice FROM old_channel_outbox;
+        DROP TABLE old_channel_outbox;
+        COMMIT;`);
+    }catch(error){this.db.exec('ROLLBACK');throw error;}
+  }
 
   private recoverSending(adapterId:string|null=null){
     this.db.prepare(`UPDATE channel_outbox SET state='unknown',
@@ -775,6 +891,8 @@ export class ChannelPlugin {
     this.telegramBackground.clear();
     await this.changing?.catch(()=>{});
     await Promise.allSettled([this.running,...Array.from(this.connections.values(),connection=>connection.done)]);
+    await Promise.allSettled(this.directPumps);
+    this.revokePendingDirectSends();
     this.db.close();
   }
 
@@ -799,7 +917,7 @@ export class ChannelPlugin {
         new Set<string>(JSON.parse(subscription.baseline)));
     }
     if(this.shutdown||this.changing)return;
-    for(const row of this.db.prepare("SELECT messageId FROM channel_outbox WHERE state='queued' ORDER BY rowid").all()){
+    for(const row of this.db.prepare("SELECT messageId FROM channel_outbox WHERE state IN ('queued','direct_pending') ORDER BY rowid").all()){
       if(this.shutdown||this.changing)return;
       await this.send(String(row.messageId));
     }
@@ -829,17 +947,18 @@ export class ChannelPlugin {
       return this.app.readCommittedMessage(row.messageId,{taskId:subscription.taskId,taskVersion:row.taskVersion});
   }
   private async send(messageId:string) {
-    const next=this.db.prepare("SELECT * FROM channel_outbox WHERE messageId=? AND state='queued'");
+    const next=this.db.prepare("SELECT * FROM channel_outbox WHERE messageId=? AND state IN ('queued','direct_pending')");
     while(!this.shutdown&&!this.changing){
       const row=next.get(messageId) as Outbox|undefined;
       if(!row)return;
       const binding=this.binding(row.bindingId),message=binding&&(row.notice===null?this.message(row):{text:row.notice});
       const adapter=binding&&this.adapters.get(binding.adapterId);
       const subscription=row.subscriptionId?this.subscription(row.subscriptionId):undefined;
+      const directAllowed=()=>row.directSourceRequestId==null||this.activeDirectSends.get(messageId)?.()===true;
       const origin=row.requestId??(subscription&&JSON.parse(subscription.requests)[0]);
       const group=origin?this.groupRoute(origin):undefined;
       if(binding&&group&&this.telegramSync.get(binding.id)!=='ready')return;
-      if(!binding||!message||!this.groupAllowed(binding.id,group)){this.db.prepare("UPDATE channel_outbox SET state='revoked' WHERE messageId=?").run(messageId);return;}
+      if(!binding||!message||!directAllowed()||!this.groupAllowed(binding.id,group)){this.db.prepare("UPDATE channel_outbox SET state='revoked' WHERE messageId=?").run(messageId);return;}
       if(!adapter||this.paused.has(binding.adapterId))return;
       const text='text' in message?message.text:message.status==='failed'?'Homer 未能完成本次请求。':'Homer 已中断本次回复。';
       const attachments='parts' in message&&message.parts?message.parts:'attachments' in message?message.attachments??[]:[];
@@ -859,8 +978,9 @@ export class ChannelPlugin {
       const {adapterId,accountKey,senderKey,conversationKey}=binding;
       const canSend=()=>!!this.binding(binding.id)&&
         (!row.subscriptionId||!!this.subscription(row.subscriptionId))&&this.groupAllowed(binding.id,group)&&
-        (row.notice!==null||!!this.message(row));
+        directAllowed()&&(row.notice!==null||!!this.message(row));
       const result=await this.transport(adapter,{address:{adapterId,accountKey,senderKey,conversationKey},messageId,attemptId,part,canSend,
+        ...(row.directSourceRequestId?{literalText:true}:{}),
         ...(binding.kind==='group'?{kind:binding.kind}:{}),...(group?{telegramGroup:group,...(!row.requestId?{telegramReply:false}:{})}:{})});
       receipts[receipts.length-1]={...attempt,state:result.state,
         ...(this.validKey(result.receipt)?{receipt:result.receipt}:{})};

@@ -10,7 +10,8 @@ export type TaskMessageSource={key:string;target:import('./activity-facts.js').A
 export type MessageReceipt =
  | {key:string;kind:'task';status:'已更新'|'调整已受理';title:string;targetId:string}
  | {key:string;kind:'schedule';status:'已创建'|'已更新';title:string;targetId:string}
- | {key:string;kind:'schedule';status:'创建失败'|'更新失败'|'结果待核对';title?:undefined;targetId?:undefined};
+ | {key:string;kind:'schedule';status:'创建失败'|'更新失败'|'结果待核对';title?:undefined;targetId?:undefined}
+ | {key:string;kind:'channel-send';channel:'dingtalk'|'telegram';groupName?:string;userName?:string;text:string;status?:undefined;title?:undefined;targetId?:undefined};
 type AnswerItem=Extract<ProcessItem,{kind:'commentary'}>;
 export type FinalAnswer={id:string;text:string;revision:number;completed:boolean;turnId?:string;itemId?:string};
 

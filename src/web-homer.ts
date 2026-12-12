@@ -415,7 +415,7 @@ export function withTaskSources(db:DatabaseSync,messages:readonly DisplayMessage
    ...(eventTargets?.length?{taskEventTargets:Object.fromEntries(eventTargets)}:{})};
  });
 }
-import {withMessageReceipts} from './message-receipts.js';
+import {withDirectChannelReceipts,withMessageReceipts} from './message-receipts.js';
 import { readTaskOverview, readTaskDetail, readTaskSummary } from './task-overview.js';
 import { businessOptions,projectQuestions } from './question-schema.js';
 import {revealAttachmentFile} from './artifact-reveal.js';
@@ -673,7 +673,7 @@ export function homerWebBridge(app: Homer,{draftUpload=true,reportTaskSource}:{d
   const mainMessages=(messages:DisplayMessage[],thread:string)=>{
     const db=app.store.db;
     const projected=withInteractionResponses(db,addReceipts(withFollowupTaskSources(db,withTaskSources(db,messages,thread,false,reportTaskSource),thread),thread),thread);
-    return withAssociatedTasks(db,projected,thread);
+    return withAssociatedTasks(db,withDirectChannelReceipts(db,projected,thread,app.channels),thread);
   };
   const favoriteScope=({threadId,readEpoch}:WebSendScope)=>{
     epoch(readEpoch);
@@ -948,6 +948,6 @@ export function homerWebBridge(app: Homer,{draftUpload=true,reportTaskSource}:{d
       if(app.interactions.inspect(id).details.historyThreadId!==app.store.meta('mainThread'))throw Error('interaction_scope_denied');
       return app.respondMcpElicitation(id,input);
     },
-    respond: async (id, input) => 'optionId' in input?app.submitBusinessOption(id,input):app.submitPreviewMessage({ ...input, interactionId: id }),
+    respond: async (id, input, paired) => 'optionId' in input?app.submitBusinessOption(id,input):app.submitPreviewMessage({ ...input, interactionId: id },undefined,undefined,paired),
   };
 }

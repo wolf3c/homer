@@ -449,3 +449,221 @@ macOS ARM64 本地候选包已通过签名校验和同线程重启回归。包�
 ## 后台调整渠道订阅
 
 Homer 可以在后台用同主会话的用户可见消息 ID 选择用户要求的已验证聊天。渠道插件核对现有账号绑定、群组与话题，并按原基线事务切换订阅。已有出箱保留原路由与分段尝试，按原回执处理撤销和未知结果。
+
+## 任务中的主动联系
+
+**修订候选，待评审。** 用户交办「跟进供应商交期」或「在交付群请李工确认」，Homer 在已授权任务范围内自行查找、发送，根据对方回复继续办事。目标、发送身份和披露范围能从真实用户交办和已核验任务上下文确定时，直接发送。仍有歧义时在主对话问一句，例如「你说的是研发交付群，还是供应交付群？」。只追问缺失事实或新增授权。原先的逐条确认流程保留在下节供对照。
+
+### 已明确的工具契约
+
+工具总数按四个规划，具体清单待确认。下表仅记录已有的查找目标与发消息两项候选契约。成员判断由 Main 或获委托的 Worker 读取结果并处理。平台不能按姓名查询时，适配器用已授权的数据源读取有界分页并本地筛选。平台能力与首批验收范围沿下节，群成员及提及逐项开放。
+
+| 工具 | 修订输入 | 返回与使用 |
+| --- | --- | --- |
+| `channel_find_targets` | `{query?,cursor?}` 查获准人或群。加 `destinationId` 时，只查该获准群可见的成员。未提供筛选条件时按页列现有绑定。 | `{items,nextCursor?,coverage}`。返回可识别的名称、组织、连接及宿主引用。群成员引用只在原群和连接有效，不能用来发私聊。范围标为可分页、仅已知或不可用。分页未结束、接口截断或只看到近期发言时，不能断言没有这个人。 |
+| `channel_send` | `{destinationId,text,mentions?}`，提及可用 `{memberIds:[…]}` 或 `{all:true}`，互斥。Member ID 使用前一步的宿主引用。 | 在已有任务授权内直接入现有发件箱，短暂等待并返回 `{sendId,destinationId,state}`。未取得终态时返回排队或发送中，随后由宿主更新原过程结果。未知结果保留原项。 |
+
+默认先查本地绑定、任务已有引用和获准入站。支持目录或群成员查询的连接才做远端检索。候选页及游标绑定同一连接、目标群和原搜索范围，逐页按需读取。同名时用当前事项中的组织、机器人身份和会话去消歧。目标已经确定时不遍历整个群，搜索一次无结果也不逐人调用 API。保留现有 Telegram 仅已知成员、企业微信不同应用类型及钉钉场景群等限制。历史消息和群正文无法为新发送授予权限。
+
+#### 首版候选输入 schema
+
+首批发送仅包含已绑定的钉钉和 Telegram 私聊文字。群成员分页及结构化提及沿上表契约分阶段开放，随对应适配器验收再扩展 schema。以下两项仍待注册。
+
+```json
+[
+  {
+    "name": "channel_find_targets",
+    "description": "按页查找当前交办范围内的已绑定渠道目标。省略 query 时列出该范围的有效绑定。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "query": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "cursor": { "type": "string", "minLength": 1, "maxLength": 256 }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "channel_send",
+    "description": "在当前交办的授权范围内向一个已绑定目标发送一条文字。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "destinationId": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 500 }
+      },
+      "required": ["destinationId", "text"],
+      "additionalProperties": false
+    }
+  }
+]
+```
+
+| 调用示例 | JSON 返回示例（模拟数据） |
+| --- | --- |
+| `channel_find_targets({"query":"李工"})` | `{"items":[{"destinationId":"binding-dm-1","channel":"dingtalk","connectionLabel":"项目助手","label":"李工","kind":"direct","capability":"ready"}],"coverage":"bound_only"}` |
+| `channel_send({"destinationId":"binding-dm-1","text":"请确认交期。"})` | `{"sendId":"send-1","destinationId":"binding-dm-1","state":"queued"}` |
+
+第一页和续页均在宿主核验当前作用域。游标仅在原作用域及筛选条件下有效，作用域不符返回 `channel_scope_denied`。无更多结果时省略 `nextCursor`，空结果只表明这一范围没有匹配绑定。发送前沿宿主工具错误通道返回 `channel_scope_denied`（来源或授权无法核验）、`channel_destination_not_found`（查不到可访问的有效绑定）、`channel_unsupported`（目标能力未开放）、`channel_unavailable`（已知连接不可用）、`channel_invalid_text`（正文无有效内容或包含非法字符）、`channel_send_conflict`（同操作身份参数有变）。上游结果只更新原发件项。
+
+### 发消息的气泡下方展示
+
+复用助手消息气泡左下方的标准回执行。每个实际发起的发送动作在对应的助手气泡下显示一行，沿现有回执身份与原发件项关联。相同操作重取回执沿用原行。查目标、查询成员和未发起发送的草稿或澄清不产生这行。目标仍不明确时，Homer 在普通助手气泡里提问，用户用普通消息回答。
+
+字段从左到右为**发消息、渠道图标、群名（若有）· 用户名（若有）：消息内容**。图标使用实际发送渠道，提供该渠道的可访问名称。群名和用户名取原发件项已核验的显示信息。群聊的用户名指该消息明确提及的人，有多位时按原发送顺序以顿号连接。群聊发给全群但未指定个人时只显示群名。私聊取收件人的名称。有且只有一个名称时省略中点，两个名称都缺省时紧接图标显示正文，省略冒号。渠道账号名、猜测的联系人姓名和原始平台 ID 不作为缺省名称的替代。
+
+| 情况 | 回执行示例 |
+| --- | --- |
+| 群聊并提及个人 | 发消息 ［钉钉图标］ 交付群 · 李工：请确认交期。 |
+| 仅有群名 | 发消息 ［钉钉图标］ 仓库群：周一上午九点收货，请预留窗口。 |
+| 私聊 | 发消息 ［钉钉图标］ 苏工：请发一份出库单。 |
+| 群名和用户名均缺省 | 发消息 ［钉钉图标］ 请预留收货窗口。 |
+
+正文读取原出站内容的可读投影，保留发出的文字含义及渠道已解析的提及，沿用现有脱敏和可见权限。多行正文在预览里按一行排版，超过可用宽度由标准回执的文本槽省略。窄屏沿用现有气泡布局，优先保留「发消息」与渠道图标，名称及正文在同一剩余文本槽自然截断。省略只影响这一行的呈现。保留现有可访问文本和完整标题读取方式，沿用原发件内容和记录。
+
+该行只展示发消息动作、对象和正文。发送状态、平台结果和持续跟进沿原任务与回执处理，在用户选择查看或需要报告的地方表达。渠道真人回复继续走用户侧气泡和来源标注。首版展示验收覆盖群名与用户名同时出现、两者分别或同时缺省、窄屏正文省略及回执重取无重复行。 [现有标准回执行](../../ui/homer-app.tsx#L542) · [回执单行样式](../../ui/message-details.css#L26)
+
+实现从原发件项投影稳定的回执键、渠道、可见名称和可读正文，沿现有助手消息归属核对会话、执行轮和原调用。由现有消息回执投影进入气泡下方渲染。回执键沿用 `sendId`，发件内容以原发件项为准。模型生成的回复正文、工具调用参数或引用中的渠道字段不能独立生成回执行。 [消息回执投影](../../src/message-receipts.ts)
+
+### 授权与继续办理
+
+- 宿主从真实用户请求或该任务已获准的委托校验发送身份、目标范围、允许披露的信息及任务有效性。明确的跨人协调委托可以覆盖完成工作所需的发送。目的地已绑定只表示地址可用。是否有权发送取决于当前交办。范围外联系人、群公开披露及全体提醒需要相应授权。由 Main 判断无法消解的业务歧义，Worker 只在已有委托内执行，超界回 Main 协调。产品实现须核验所用的原始授权记录及发送前撤销门槛。
+- 发件箱固定这一条业务发送的实际账号、目标、正文、提及及原授权。复用现有持久工具操作身份认领同一动作。恢复时查原项。同次操作重取须复用原回执，同一身份的参数变化报冲突。一项任务可以有多次获准的联系，不应按事项合并为一次发送。退群、解绑、任务撤权或权限失效时停止尚未发起的发送。平台明确拒绝和结果未知分别保存，已发起但未知时禁止自动重发或改投。
+- 主对话先回答任务进度，必要时可展开已有工具过程。发件箱继续记录排队、平台受理、失败或结果未知。平台受理只证明收到发送请求。对方回复沿原入站权限和真实渠道来源进入。可凭可信引用和同一会话把回应关联任务。关联不足时按新入站处理，内容歧义确实影响下一步才询问。持续联系沿已授权的同一任务范围并可停止。明确的定时跟进复用现有定时机制。
+
+现有 Main 插件核验真实调用与活动轮次，`historyToolScope` 可另行验证本机用户来源。插件的 `authorizeTask` 仅调用 `visibleTask`。现有渠道订阅权限只供按订阅投递。若原交办已能固定实际对象与披露范围，沿原请求核验。范围无法核定时可用现有 `openOperation` 本人决定绑定原请求、已核验对象及拟发送的完整正文。合成测试已验证模型自称批准无法释放原回调，收到实际用户决定后才能用同一目标及正文发起隔离投递。仍须在 Main 工具入口接上可信委托及本人回执，禁止用任务可见性或工具参数代替该证据。脱离原用户请求的后台轮或 Worker 同样需要可验证的原授权。 [主 Agent 插件核权](../../src/service.ts) · [本人决定](../../src/main-native-approvals.ts)
+
+正常启动时，装载钉钉或 Telegram 适配器即注册两项首版工具。Main 当前本机用户轮次可查找具名的已绑定私聊，每页最多 20 条。游标绑定原请求和筛选条件。可直接核验的输入包括「用钉钉问李工交期」对应唯一对象及正文「请问交期？」、原句直接给出对象与完整正文两种情况。其他发送交办需要补足对象或正文依据时，沿原对话或 `openOperation` 的本人决定处理。仅起草或明确暂缓发送时拒绝入箱。
+
+主动项复用现有发件箱。本人决定和入箱之后，工具最多等待 750 毫秒，再返回原发件项的最新状态。旧版读取迁移后的库时会跳过主动待发项。新版冷启动撤销失去原轮授权的待发项，在途项保留为结果未知。气泡回执由宿主按原请求、原会话和对应助手回复投影，私聊正文使用相同的字面文本。钉钉 `unknown.send.result` 分类已修复并通过离线模拟回归。正常启动、游标隔离、短等待及去重复用合成渠道验收。实际账号、安装版窄屏和两渠道真实收件待验。群成员和提及按已验平台逐项开放。
+
+## 主动联系已绑定目标
+
+2026-12-11 · **原交互方案，保留对照。** 群成员读取、提及、渠道限制和发件箱证据仍适用于上节修订候选。下文逐条本人确认及其工具和界面示例记录原设计。普通答复按原请求回送，事项后台消息按订阅投递。
+
+### 地址与能力
+
+用现有 `channel_bindings.id` 作为 `destinationId`，每次重绑使用新 ID。宿主根据该记录解析适配器、连接账号、绑定代次和实际地址。选择列表只返回有效绑定及可展示的渠道、发送身份、私聊或群、名称和可得的组织标签。名称有歧义时让用户选择，即使同名结果中只有一条暂时可发也一样。标签不足以区分时，复用桌面绑定详情辅助辨认。模型参数只收绑定引用，群名、员工 ID、平台会话 ID 和 Webhook 均不直接用作发送地址。
+
+目的地工具一次读取有效本地绑定，按连接复用已有健康状态和授权事实。能力判断只使用本地会话条件和已验收范围，耗时不依赖远端。返回 `ready`、`unavailable`、`unsupported` 或 `unverified`，遇到不可用可附简短原因。未声明主动能力默认 `unsupported`，`ready` 表示允许尝试，远端仍可拒绝。目录查询、远端历史、建群、DING 和互动卡片可在各自适用时通过独立授权的连接器或专用工具提供。发现的地址须经该渠道核验和用户确认后，才能用于统一发送。
+
+| 连接和目标 | 首版计划与现有依据 |
+| --- | --- |
+| 钉钉已绑定员工私聊 | 内部应用机器人沿现有 `oToMessages/batchSend` 向单个员工发送。历史隔离候选包已确认后台文字和文件收件。首次联系没有有效机器人会话的员工另验。 [钉钉单聊接口](https://s.apifox.cn/apidoc/docs-site/467052/api-140273128) |
+| 钉钉已授权内部群 | 复用子绑定与 `groupMessages/send`。实网核对 `conversationId` 到 `openConversationId` 的映射及客户端收件前为 `unverified`。群内移除机器人的响应须实测。 [钉钉群发送接口](https://open.dingtalk.com/document/development/the-robot-sends-a-group-message.md) |
+| Telegram 已绑定私聊 | 复用同一 Bot 的已核验 `chat_id`。现有群和话题发送依赖原请求的群路由，主动群发在有可独立核验的目标、话题和授权代次以前保持 `unsupported`。旧群继续原路回复和订阅。 [Telegram 官方教程](https://core.telegram.org/bots/tutorial#sending-messages) |
+| 微信已绑定私聊 | 依赖已取得的 `context_token`。缺少 token 或需重新授权时为 `unavailable`。历史证据覆盖无新入站 30 分钟，长期可达性未知。纳入前须让适配器消费 `canSend` 并在最终调用前复查撤销。 [Tencent iLink 协议](https://github.com/Tencent/openclaw-weixin/blob/main/docs/protocol_zh_CN.md) |
+
+### 群成员与结构化提及
+
+目的地列表附带群的 `members`（`paginated`、`known_only`、`unavailable`）、`mentionMembers` 和 `mentionAll`。后两项沿发送能力的四个状态独立报告，按实际发送连接、目标群和当前使用的消息模板判定。成员范围说明资料从哪里来。只有源明确完成分页且无截断时，界面才将结果呈现为该接口能读取的完整名单。读权限缺失、分页中断或平台截断时，展示相应限制，不能用空名单断言人不在群内。
+
+| 渠道与接入方式 | 查成员 | 提及与启用条件 |
+| --- | --- | --- |
+| 钉钉企业应用机器人 | 场景群 `members/batchQuery` 需要 chat 管理权限。内部应用和第三方企业应用可查询适用的模板群或安装了归属该应用的群聊酷应用的群。按 `openConversationId`、适用时的 `coolAppCode` 和 `nextToken` 查询，返回 `memberUserIds`、`hasMore`。普通群仅加机器人不等于授予名单读取。 | 官方 DWS 应用机器人 Markdown 支持按员工 ID 或 `openDingTalkId` 提及单人、多人及全体。Homer 当前 `groupMessages/send` 的文字和文件模板尚未验证结构化提及。 [群成员](https://s.apifox.cn/apidoc/docs-site/467052/api-140219232) · [DWS 群发](https://github.com/DingTalk-Real-AI/dingtalk-workspace-cli/blob/main/skills/multi/dingtalk-chat/references/chat/chat-bot.md) |
+| Telegram HTTP Bot API | 可读取管理员、人数及按已知 ID 查单人。管理员 Bot 的 `getChatMember` 查询有保证，显式订阅的成员变更也要求管理员权限。HTTP Bot API 没有全员枚举，名单最多为 `known_only`。MTProto 的分页成员接口属另一路径，有入群和管理员条件。 | 已核验成员可用用户名或按 ID 的行内提及，多个实体可同发。对非本群用户按 ID 提及受互动记录和隐私条件约束。Bot API 无原生 @ 全体。 [Bot API](https://core.telegram.org/bots/api#getchatmember) · [提及格式](https://core.telegram.org/bots/api#formatting-options) · [MTProto](https://core.telegram.org/method/channels.getParticipants) |
+| Slack App Bot | `conversations.members` 按频道及 `cursor` 返回成员 ID，要求能访问该频道并具有会话类型对应的读范围，例如 `channels:read` 或 `groups:read`。显示名称只从有权读取的资料补齐。 | `<@用户ID>` 可放多个，App 发出的提及只通知已在频道中的成员。频道全体用 `<!channel>`。`<!here>` 只通知活跃成员，`<!everyone>` 有 `#general` 语义。 [群成员](https://docs.slack.dev/reference/methods/conversations.members/) · [提及格式](https://docs.slack.dev/messaging/formatting-message-text/#mentioning-users) |
+| 飞书应用机器人 | 操作者在群内，持有 `im:chat.members:read` 或接口允许的权限时，按群和 `page_token` 分页读取人员，优先使用该应用的 `open_id`。群 Webhook 自身无读成员权限。 | 文本和富文本可放一个或多个有效 ID，`all` 取决于群设置。Webhook 可用已有的可用 ID 提及，格式另行转换。 [群成员](https://open.feishu.cn/document/server-docs/group/chat-member/get) · [应用机器人提及](https://open.feishu.cn/document/server-docs/im-v1/message-content-description/create_json?lang=zh-CN) · [自定义机器人](https://open.feishu.cn/document/client-docs/bot-v3/add-custom-bot?lang=zh-CN) |
+| 企业微信 | 自建应用的 `appchat/get` 只读该应用创建的群，要求应用可见范围为根部门，返回 `userlist`。获准客户群的详情可返回 `member_list`，并要求相应客户联系权限和群主在应用可见范围。智能机器人长连接 SDK 未确认通用群成员枚举。 | 普通群 Webhook 文本有 `mentioned_list`、`mentioned_mobile_list` 和 `@all`。智能机器人长连接用另一套协议，其公开发送类型未确认提醒能力。读到自建应用群或客户群的成员也不足以证明长连接 Bot 可提及。 [应用群](https://qiyeweixin.apifox.cn/api-10061356) · [客户群详情](https://qiyeweixin.apifox.cn/api-10061272) · [Webhook](https://developer.work.weixin.qq.com/document/path/91770) · [长连接类型](https://github.com/WecomTeam/aibot-node-sdk/blob/main/src/types/api.ts#L387-L398) |
+
+Homer 当前装载钉钉、Telegram 和个人微信。钉钉及 Telegram 源码可取得部分已核验入站发言人的身份，尚无统一成员列表和出站提及。Slack、飞书和企业微信为平台能力对照。提及按每种实际接入和消息模板的客户端证据启用。已经验证原路发送的证据不能替代 @ 提醒验证。
+
+“在交付群 @ 李工和陈工”仍调用 `channel_send`。模型传姓名作为选人提示。宿主只从该群、该组织和该连接的已授权来源查找，在原确认卡供本人核对或消歧。只匹配到曾发言的人时标明范围。目标缺失、同名或已退群时不得用相似名字替代。已有真实入站可用于识别该群发言人，当前成员资格仍按可用证据核验。读取时和最终发送前分别校验绑定、连接及权限。待发期间不能证实已选择的人仍可提及时，停止该发送。群成员读取权与群发权分别核验。选中成员的原始 ID 留在宿主，在确认时固定；客户端确认显示群、机器人身份、实际正文和被提及对象。提及只改变提醒对象，正文对群内有权阅读的人可见。
+
+打开群选人界面时读第一页，用户选“加载更多”才读取下一页。游标绑定原群和连接，姓名筛选只对本次已读的候选执行。已读页无匹配且仍有下一页时提示可以继续查找。权限被拒、游标失效或远端截断时展示部分可见。确认和发送复查只核对选中者的必要资格，优先复用有效证据或平台批量校验。无需逐个查询候选人、后台同步或成员库。用户明确要求“列出这个群里有哪些人”时优先复用获准的群成员连接器，出现独立且未满足的读需求时再考虑分页工具。
+
+### 授权、出箱和回复
+
+1. 两个工具注册到现有 Main 业务 MCP。沿固定原生调用证据匹配线程、轮次和调用参数，复用 `historyToolScope` 的本地用户来源判断，使用宿主取得的实际 `requestId`。外部渠道入站、Worker、后台轮和配对入口不取得首版工具权限。当前用户须明确交办发送，单有绑定或订阅只说明可用地址或订阅范围。 [本地用户来源与插件核权](../../src/service.ts) · [主 Agent 工具注册](main-agent-tool-registration.md)
+2. `channel_send` 沿用本人确认和原交互 ID。确认对象固定实际渠道、发送账号、目标绑定代次和会话范围、出站正文及已选提及。未入箱时变更这些内容须重新确认，已入箱后须有新的用户交办才能另发。涉及全体时卡面明确显示“提醒全体”。确认前可拒绝或停止，确认时核对原轮、绑定及能力再入箱。重复调用沿用同一次确认或既有回执。宿主重启后旧待答失效，若没有出箱行则显示未排队。
+3. 出箱沿用 `messageId` 唯一键，主动发送使用独立命名空间，由宿主按真实用户请求生成稳定的 `sendId`，同一请求只受理一次。建议仅增加可空的 `directSourceRequestId` 作为第三种来源，使其与 `requestId`、`subscriptionId` 三选一。复用现有 `notice` 内容列保存正文及已确认的结构化提及，只有显式主动来源行按这个结构解析。复用绑定、状态及回执列。它没有核心用户答复，也无需伪造 `channel_requests` 或订阅。旧行按原归属迁移，保留待发、已发和未知回执。首次批准后用一次本地事务写入出箱，入箱行是排队依据。提交成功但工具回包丢失时，同参数返回原记录；同请求修改目标、正文或提及返回冲突。首版保留原出箱回执，同一调用重取沿原项处理。 [现有发件箱与恢复](../../src/channel-plugin.ts)
+4. 发送泵保存 `attemptId` 并发一个文字分片。适配器按已确认且验收过的格式编码提及，把用户正文中的平台控制语法当作文字，沿现有链接保护。超过模板限制时拒绝发送。最终平台调用前通过 `canSend` 复核原绑定、账号和提及条件。解绑或换绑后撤销尚未发起的原项，已发起调用仍按原结果结算。明确拒绝为 `failed`。调用发出后的超时、断线、重启中断或钉钉 `unknown.send.result` 为 `unknown`。钉钉适配器已用离线协议替身验证该错误保留为结果未知。对未知结果保留原项，禁止自动重投或改投。钉钉 `processQueryKey` 表示平台受理，平台查询和已读单独处理。 [当前钉钉分类](../../src/dingtalk-channel.ts) · [钉钉群发送错误码](https://open.dingtalk.com/document/development/the-robot-sends-a-group-message.md) · [钉钉状态查询](https://s.apifox.cn/apidoc/docs-site/467052/api-140601737)
+5. 对方回复仍走现有收件、事件去重和原路回复。首版保留实际会话及回执，回复作为新的渠道输入。发送前后的时间接近或同名不足以把回复自动归到某事项。之后若有平台提供稳定原消息引用，可按同连接、同会话和原消息回执精确关联，再考虑事项登记。
+
+### 主对话展示
+
+沿用主对话原消息位置、既有选项界面和本人确认卡。工具调用细节沿现有可展开的过程显示。主对话的行内状态只显示需要用户决定或核对的内容。以同一条发件记录更新确认后的状态，审批回执仍用于说明本人决定。宿主以原交互和出箱关联投影状态，刷新、重连和重启从原记录读回。模型不需要为后续状态每次另发一条主对话消息。
+
+| 用户看到的流程 | 工具与宿主行为 |
+| --- | --- |
+| **用户**「在交付群 @ 李工，请他今天确认交期。」**Homer**「找到两个交付群，请选一个。」选项显示「钉钉 · 研发项目助手 · 交付群」和「钉钉 · 供应项目助手 · 交付群」。 | `channel_list_destinations({})` 读取本地绑定。Homer 用现有选项界面处理同名群。唯一匹配时直接进入确认。明确要求列目标时才在正文展示列表。 |
+| **卡片**「发送到钉钉 · 研发项目助手 · 交付群」。如目标群内有两位李工，展示可见的区分信息，请用户选中一位。选定后，卡面显示「提醒：李工」「正文：请今天确认交期。」「群内可见」，按钮为「发送」「不发送」。 | `channel_send({"destinationId":"binding-group-1","text":"请今天确认交期。","mentions":{"members":["李工"]}})`。同一交互内按需分页选人并核对预览，用户可以改选后再确认。无权读名单、无可信身份匹配或能力待验时，卡内说明原因，发送按钮不可用。 |
+| **确认后**同一卡显示「已排队」或「正在发送」，收到平台回执后更新为「钉钉已受理」。 | 发件箱写入完成后才显示已排队，短暂等待期间有终态就随工具结果返回。超过等待上限时返回待处理状态和 `sendId`，发送泵继续执行。受理、客户端可见、提醒和已读各按证据表达。 |
+| **不发送或失败**。本人点「不发送」时显示「已取消」；发送被平台限流时显示「发送失败 · 钉钉限流」。**结果不明**时显示「发送结果尚未确认 · 未自动重发」。 | 取消或确认过期不会入箱。已入箱的明确失败、结果未知均来自原回执。原调用回包丢失时先读原卡对应的发件记录，不以新调用替代。 |
+| **重启或撤权**。未确认的旧卡显示「确认已失效」。排队后撤销目标显示「目标授权已撤销 · 未发送」。重启时已发起而无回执的卡显示「发送结果尚未确认」。 | 读回原交互和发件项。旧绑解绑重绑不会恢复原发送权。重启后只续办已经入箱、仍授权且尚未发起的条目。 |
+| **对方回应**。主对话出现来自「钉钉 · 交付群 · 李工」的独立入站消息。 | 按现有入站授权、事件去重和来源显示处理。群里普通回复只有平台投递后才可见。首版不按同群、同名或时间自动归入原事项。 |
+
+以上为待实施的群发流程示例，首次上线的私聊跳过群内选人。原生批准表示用户同意，宿主发件回执决定显示的发送结果。 [既有本人决定与卡片投影](codex-user-interactions.md#统一操作权限) · [现有卡片与回执组件](../../ui/DESIGN.md)
+
+### 工具 schema
+
+以下为拟注册的 MCP 工具输入定义。宿主继续独立核验权限和状态。字符串长度沿现有校验按 UTF-16 码元计算，文字上限为 500 个码元。拒绝纯空白、未成对代理项和控制字符（换行与制表符除外），现有保护投影后为空同样拒绝。`mentions` 可省略，仅群目的地接受。现有共用校验支持 `oneOf` 和 `enum`。选人数组的数量及去重由渠道处理器显式校验，在任何远端查询前限制为 1 至 20 项，平台更低上限优先。去除首尾空白后须非空，宿主按已核验身份去重。 [现有工具参数校验](../../src/recursive-tools.ts)
+
+```json
+[
+  {
+    "name": "channel_list_destinations",
+    "description": "枚举本机所有有效渠道绑定及各目标的发送、群成员和提及能力。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "channel_send",
+    "description": "向一个已绑定目标发送一条文字，支持群内选人或全体提及，经本人确认后返回本次发件状态。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "destinationId": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "mentions": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "members": {
+                  "type": "array",
+                  "items": { "type": "string", "minLength": 1, "maxLength": 120 }
+                }
+              },
+              "required": ["members"],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": { "all": { "type": "boolean", "enum": [true] } },
+              "required": ["all"],
+              "additionalProperties": false
+            }
+          ]
+        }
+      },
+      "required": ["destinationId", "text"],
+      "additionalProperties": false
+    }
+  }
+]
+```
+
+| 调用示例 | 返回约定 | JSON 返回示例（模拟数据） |
+| --- | --- | --- |
+| `channel_list_destinations({})` | `{items}`，列出所有连接的有效本地绑定，包含暂时不能发的目标和原因。每项有 `destinationId`、`channel`、`connectionLabel`、`label`、`kind`、`capability`，可附 `organizationLabel`。群另有 `members`、`mentionMembers`、`mentionAll`，私聊省略这些字段。空列表表示没有有效绑定。 | `{"items":[`<br>`{"destinationId":"binding-dm-1","channel":"dingtalk","connectionLabel":"项目助手","label":"李工","kind":"direct","capability":"ready"},`<br>`{"destinationId":"binding-group-1","channel":"dingtalk","connectionLabel":"项目助手","label":"交付群","kind":"group","capability":"ready","members":"paginated","mentionMembers":"ready","mentionAll":"ready"}`<br>`]}` |
+| `channel_send({"destinationId":"binding-dm-1","text":"请确认交期。"})` | 本人确认并持久入箱后，在有限等待内返回 `{sendId,destinationId,state}`。已取得终态则直接返回，仍在处理则返回 `queued` 或 `sending`。 | `{"sendId":"send-1","destinationId":"binding-dm-1","state":"queued"}` |
+| `channel_send({"destinationId":"binding-group-1","text":"请确认交期。","mentions":{"members":["李工","陈工"]}})` | 先在该群内解析选人提示，用户在确认卡核对实际成员。只填一个名字可提及单人。出箱仍是同一条群消息。 | `{"sendId":"send-2","destinationId":"binding-group-1","state":"accepted","providerRef":"example-process-query-key"}` |
+| `channel_send({"destinationId":"binding-group-1","text":"请查收通知。","mentions":{"all":true}})` | 仅在该目标明确支持全体提及时可用。确认卡以“提醒全体”显示范围。若平台明确限流，返回失败及原因。 | `{"sendId":"send-3","destinationId":"binding-group-1","state":"failed","reason":"rate_limited"}` |
+
+发送示例共用同一返回结构，适配器有可安全展示的回执时可附 `providerRef`。发送泵独立推进，工具等待结束不会再发一遍。首版无单独状态查询工具，跨轮需要查询时可再从原出箱按 `sendId` 开放精确读取。
+
+发件状态为 `queued`（本地已入箱）、`sending`（正在处理）、`accepted`（映射现有 `sent`，平台已返回接受的证据）、`failed`（确认未发起或远端明确拒绝）、`unknown`（可能已产生远端效果）或 `revoked`（发起前因撤销停止）。`providerRef` 只作回执引用，平台受理、客户端可见和已读各有独立含义。
+
+入箱前沿现有 MCP 错误通道返回稳定错误码。身份或来源不符用 `channel_scope_denied`，目标不存在、已撤销或不可见统一用 `channel_destination_not_found`。能力不支持或待验用 `channel_unsupported` 或 `channel_unverified`，需要先建立会话、重授权或连接临时不可用用 `channel_unavailable`。确认被拒或过期用 `channel_send_declined` 或 `channel_send_expired`，同真实请求更改已登记参数用 `channel_send_conflict`，正文语义校验失败用 `channel_invalid_text`。在私聊指定提及、空白选人提示或使用非法组合用 `channel_invalid_mentions`。未能确认目标或没有权限读取所需成员时用 `channel_members_unavailable`，当前群或模板不能执行提及时用 `channel_mention_unsupported`，待验能力用 `channel_unverified`。这些错误表示本次调用没有创建发件项。冲突时原发件项仍可查。上游明确限流、无效地址等在入箱后沿原项返回 `failed`，能够可靠分类时状态项可附 `reason`（`rate_limited`、`destination_unavailable`、`mentions_unavailable` 或 `provider_rejected`）。
+
+### 实施和验收
+
+先用旧渠道库副本验证三来源迁移、旧请求／订阅和通知行的读取，确认旧版回退只使用迁移前副本。离线验证可信本机用户确认与正文一致，同名、失效地址和未知能力提示，群聊或 Worker 冒用，确认后回包丢失，同请求并发及改参，撤销和重绑，发送中断重启，以及原路回复和订阅回归。提及另覆盖第二页成员、游标越权、部分名单、跨群或跨组织同名、成员退群、权限变化、纯文本标记不触发提及、全体受限及编码后超长。复用现有固定引擎套件核对旧主线程恢复后的工具发现、真实调用和拒绝路径。
+
+离线验收还应观察宽窄桌面主对话的同名选项、群内选人、取消和状态更新。刷新、重启和旧卡点击只读取或结束原交互。用协议替身验证目标列表零远端调用、翻页只请求当前群、未知回执不重发，以及回执更新仅投影到原卡。用宿主校验器复核 `all:false`、两种提及混用和代理对长度，并验证渠道处理器拒绝空数组、超限和空白项。
+
+获准实网验收时，先用隔离钉钉和 Telegram 私聊验证同一工具。钉钉内部群验证准确的账号和群、客户端收件、无新入站时发送、撤销及平台拒绝，再开放该类目标。微信适配器在实际发送前落实 `canSend` 并验收撤销、token 缺失和客户端收件后再开放。每个拟启用的群连接分别验证单人、多人和全体的客户端提及标记及提醒，覆盖未入群、已退群和全体受限。最后核对候选包和真实模型对“起草”“查询”和“请发送”的处理。当前为文档方案，工具和专项均待实施。

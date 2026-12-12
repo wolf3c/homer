@@ -202,7 +202,7 @@ export function createWebChat(bridge:WebBridge,desktop=false){
       return bridge.respond(interaction[1]!,{requestId:input.requestId,optionId:input.optionId});
     }
     const valid = conversationInput({...input,interactionId:interaction[1]!});
-    return (await bridge.respond(interaction[1]!, { requestId: valid.requestId, text: valid.text,...(valid.questionAnswers?{questionAnswers:valid.questionAnswers}:{}) }));
+    return (await bridge.respond(interaction[1]!, { requestId: valid.requestId, text: valid.text,...(valid.questionAnswers?{questionAnswers:valid.questionAnswers}:{}) },paired));
   }
   throw Error('route_not_found');
  };

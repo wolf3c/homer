@@ -2,6 +2,20 @@ import type {DatabaseSync} from 'node:sqlite';
 import type {DisplayMessage,MessageReceipt} from './conversation-projection.js';
 import {activityOutcomes} from './activity-facts.js';
 import {isScheduleId,scheduleTitle} from './schedule-display.js';
+import type {ChannelPlugin} from './channel-plugin.js';
+
+export function withDirectChannelReceipts(db:DatabaseSync,messages:readonly DisplayMessage[],thread:string,channels:ChannelPlugin|undefined):DisplayMessage[]{
+ if(!channels)return [...messages];
+ const getOwner=db.prepare('SELECT 1 FROM conversation_inputs WHERE requestId=? AND threadId=? AND replyId=?');
+ const owners=new Map(messages.flatMap(m=>m.role==='assistant'&&m.threadId===thread&&m.revokedAt==null&&m.requestId&&
+  getOwner.get(m.requestId,thread,m.id)?[[m.id,m.requestId] as const]:[]));
+ const receipts=channels.directReceipts([...owners.values()]);
+ return messages.map(m=>{
+  const requestId=owners.get(m.id);
+  const receipt=requestId?receipts.get(requestId):undefined;
+  return receipt&&!m.receipts?.some(row=>row.key===receipt.key)?{...m,receipts:[...m.receipts??[],receipt]}:m;
+ });
+}
 
 export function withMessageReceipts(db:DatabaseSync,messages:readonly DisplayMessage[],thread:string,visibleSchedule:(ref:string)=>boolean,taskId?:string):DisplayMessage[]{
  const eligible=messages.filter(message=>message.role==='assistant'&&message.threadId===thread&&message.revokedAt==null&&

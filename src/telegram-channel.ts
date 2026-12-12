@@ -410,7 +410,7 @@ export class TelegramChannel implements ChannelAdapter {
     }
   }
 
-  async send({address,part,telegramGroup,telegramReply,canSend}:ChannelPacket,signal:AbortSignal):ReturnType<ChannelAdapter['send']>{
+  async send({address,part,telegramGroup,telegramReply,canSend,literalText}:ChannelPacket,signal:AbortSignal):ReturnType<ChannelAdapter['send']>{
     if(canSend&&!canSend())return {state:'revoked'};
     const root=address.adapterId===this.id&&this.plugin?.rootBinding?.(this.id,address.accountKey);
     const peer=root&&this.plugin!.findPeer(root.id,{...address,kind:'direct'});
@@ -420,7 +420,7 @@ export class TelegramChannel implements ChannelAdapter {
     const destination={chat_id,...(telegramGroup?.topicId?{message_thread_id:telegramGroup.topicId}:{}),
       ...(telegramGroup&&telegramReply!==false?{reply_parameters:{message_id:telegramGroup.messageId}}:{})};
     let body:object,method='sendMessage';
-    const rendered=part.kind==='text'?telegramMarkdown(part.text):{file:Buffer.from(part.data,'base64')};
+    const rendered=part.kind==='text'?(literalText?{text:part.text,entities:[]}:telegramMarkdown(part.text)):{file:Buffer.from(part.data,'base64')};
     if('text' in rendered){
       const {text,entities}=rendered;
       body={...destination,text,...(entities.length?{entities}:{}),link_preview_options:{is_disabled:true}};

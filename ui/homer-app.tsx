@@ -542,7 +542,21 @@ function AssistantMessage() {
     ...(original?.receipts??[]),
   ];
   const receiptRows=receipts.length>0&&<div className="message-created-tasks">
-    {receipts.map(({key,kind,status,title,targetId})=>{
+    {receipts.map(receipt=>{
+      if(receipt.kind==='channel-send'){
+        const {key,channel,groupName,userName,text}=receipt;
+        const name=[groupName,userName].filter(Boolean).join(' · ');
+        const summary=(name?name+'：':'')+text.replace(/\s+/g,' ').trim();
+        return <div key={key} className="message-created-task">
+          <span className="message-created-task-open" title={summary}>
+            <CornerDownRight size={14} strokeWidth={1.75} aria-hidden/>
+            <span className="message-created-task-label">发消息</span>
+            <img className="message-channel-icon" src={channel==='dingtalk'?dingtalkLogo:telegramLogo} alt={channel==='dingtalk'?'钉钉':'Telegram'}/>
+            <span className="message-created-task-name">{summary}</span>
+          </span>
+        </div>;
+      }
+      const {key,kind,status,title,targetId}=receipt;
       const open=kind==='schedule'?openSchedule:openTask;
       const Icon=kind==='schedule'?Clock3:ListTodoIcon;
       const contents=<><CornerDownRight size={14} strokeWidth={1.75} aria-hidden/>

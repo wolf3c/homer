@@ -143,5 +143,5 @@ export type WebBridge = {
     interrupt(input:ConversationInput,target:{messageId:string;generationId:string},paired?:WebPairedRequest):Promise<unknown>;
   };
   respondElicitation?(id:string, input:import('./mcp-elicitation.js').McpElicitationInput): unknown;
-  respond(id: string, input: Pick<ConversationInput,'requestId'|'text'|'questionAnswers'>|{requestId:string;optionId:string}): Promise<unknown>;
+  respond(id: string, input: Pick<ConversationInput,'requestId'|'text'|'questionAnswers'>|{requestId:string;optionId:string}, paired?:WebPairedRequest): Promise<unknown>;
 };

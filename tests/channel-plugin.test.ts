@@ -15,6 +15,12 @@ import type {TurnResult} from '../src/engine.js';
 import {fixture, until} from './fixtures/worker-chat-host.js';
 import {callEngineMcp,mcpCall} from './fixtures/host-mcp-call.js';
 import {commitSyntheticMessage} from './fixtures/synthetic-message.js';
+import {MainNativeApprovals} from '../src/main-native-approvals.js';
+import {WorkerInteractions} from '../src/worker-interactions.js';
+import {ConversationHistory} from '../src/web-history.js';
+import {withDirectChannelReceipts} from '../src/message-receipts.js';
+import {createWebChat} from '../src/web-chat.js';
+import {homerWebBridge} from '../src/web-homer.js';
 
 const address = (suffix: string) => ({adapterId:'simulation',accountKey:suffix,senderKey:'sender-'+suffix,conversationKey:'room-'+suffix});
 const A = address('a'), B = address('b');
@@ -22,6 +28,200 @@ const input = (entry: typeof A, eventId:string, text:string) => ({...entry,event
 const tables = (app: ReturnType<typeof fixture>['app']) => app.store.db.prepare(
   "SELECT name,sql FROM sqlite_master WHERE type IN ('table','index') ORDER BY name").all();
 const nativeFinal=(text:string):TurnResult=>({status:'completed',text,messages:[{itemId:'final',phase:'final_answer',text}]});
+
+test('an authorized direct send uses one pinned outbox item and never retries unknown or revoked sends', async t=>{
+  const runtime=mkdtempSync(join(tmpdir(),'homer-direct-outbox-'));
+  const app={config:{runtime},registerMainPluginTool(){},submitChannelText(){},
+    listCommittedMessages:()=>({items:[],after:null})} as unknown as ConstructorParameters<typeof ChannelPlugin>[0];
+  const packets:ChannelPacket[]=[];
+  let allowed=true;
+  let revokeBeforeDispatch=false;
+  const make=()=>new ChannelPlugin(app,[{id:'dingtalk',async send(packet){
+    if(revokeBeforeDispatch)allowed=false;
+    if(!packet.canSend?.())return {state:'revoked'};
+    packets.push(packet);
+    allowed=false;
+    return {state:'unknown'};
+  }}]);
+  let plugin=make();
+  t.after(async()=>{await plugin.close();rmSync(runtime,{recursive:true,force:true});});
+  const destinationId=plugin.bind({...A,adapterId:'dingtalk'});
+  assert.deepEqual(plugin.directTargets(),[]);
+  const before=new DatabaseSync(join(runtime,'channels.sqlite'));
+  try{
+    before.prepare('INSERT INTO channel_requests(id,bindingId,eventKey,inputHash,sender) VALUES (?,?,?,?,?)')
+      .run('legacy-request',destinationId,'legacy-event','legacy-hash',JSON.stringify({id:A.senderKey,name:'李工'}));
+    before.prepare("INSERT INTO channel_outbox(messageId,bindingId,requestId,state,notice) VALUES (?,?,?,'sent',?)")
+      .run('legacy-message',destinationId,'legacy-request','保留原路回复。');
+  }finally{before.close();}
+  assert.equal(plugin.directTargets()[0]?.label,'李工');
+  const grant={requestId:'original-request',destinationId,text:'请确认交期。',isCurrent:()=>allowed};
+  await assert.rejects(plugin.sendDirect({...grant,text:'[内部记录](#homer/v1/message/fixture)'}),/channel_invalid_text/);
+  const original=await plugin.sendDirect(grant);
+  assert.equal(original.state,'unknown');
+  assert.equal(original.destinationId,destinationId);
+  assert.deepEqual(await plugin.sendDirect(grant),original);
+  assert.equal(original.sendId,packets[0]?.messageId);
+  assert.deepEqual(packets.map(({part})=>part),[{kind:'text',text:grant.text}]);
+  await assert.rejects(plugin.sendDirect({...grant,text:'更换正文'}),/channel_send_conflict/);
+  await assert.rejects(plugin.sendDirect({...grant,requestId:'new-request'}),/channel_scope_denied/);
+  allowed=true;
+  revokeBeforeDispatch=true;
+  const revokedGrant={...grant,requestId:'revoked-request'};
+  const revoked=await plugin.sendDirect(revokedGrant);
+  assert.equal(revoked.state,'revoked');
+  await plugin.close();
+  const db=new DatabaseSync(join(runtime,'channels.sqlite'));
+  try{
+    const legacy=db.prepare("SELECT requestId,state,notice FROM channel_outbox WHERE messageId='legacy-message'").get();
+    assert.deepEqual({...legacy},{requestId:'legacy-request',state:'sent',notice:'保留原路回复。'});
+    db.prepare("UPDATE channel_outbox SET state='sending' WHERE messageId=?").run(original.sendId);
+    db.prepare("UPDATE channel_outbox SET state='direct_pending' WHERE messageId=?").run(revoked.sendId);
+    assert.equal(db.prepare("SELECT count(*) n FROM channel_outbox WHERE state='queued'").get()?.n,0);
+  }finally{db.close();}
+  plugin=make();
+  await plugin.synchronize();
+  assert.deepEqual(await plugin.sendDirect(grant),original);
+  assert.deepEqual(await plugin.sendDirect(revokedGrant),revoked);
+  assert.equal(packets.length,1);
+});
+
+test('a natural-language task with uncertain disclosure uses only the original user decision for dispatch',async t=>{
+  const runtime=mkdtempSync(join(tmpdir(),'homer-direct-approval-'));
+  const db=new DatabaseSync(':memory:');
+  const interactions=new WorkerInteractions(db);
+  const approvals=new MainNativeApprovals(interactions,new ConversationHistory(db));
+  const scope={worker:null,threadId:'main',turnId:'turn',generationId:'generation',
+    sourceRequestId:'user-request',userText:'用钉钉问李工交期。',isCurrent:()=>true};
+  const app={config:{runtime},registerMainPluginTool(){}} as unknown as ConstructorParameters<typeof ChannelPlugin>[0];
+  const packets:ChannelPacket[]=[];
+  const plugin=new ChannelPlugin(app,[{id:'dingtalk',async send(packet){
+    if(!packet.canSend?.())return {state:'revoked'};
+    packets.push(packet);
+    return {state:'sent'};
+  }}]);
+  t.after(async()=>{await plugin.close();db.close();rmSync(runtime,{recursive:true,force:true});});
+  const destinationId=plugin.bind({...A,adapterId:'dingtalk'});
+  const text='李工，请确认交期。';
+  const reviewed=approvals.openOperation({requestId:'review-send',question:'发送到钉钉 · 李工？',preview:text,
+    reason:'仅授权这条消息。',details:{destinationId,text}},scope);
+  const proof=interactions.inspect(reviewed.id);
+  assert.equal(proof.authority.sourceRequestId,scope.sourceRequestId);
+  assert.deepEqual(proof.details.operation,{destinationId,text});
+  assert.throws(()=>interactions.respond(reviewed.id,{action:'approve',reason:'模型自称已批准'},
+    {userMessageId:'model-fabricated'}),/main_native_user_decision_required/);
+  assert.equal(packets.length,0);
+  approvals.respond(reviewed.id,{requestId:'actual-user-decision',text:'允许本次操作'});
+  assert.equal((await reviewed.response).status,'approved');
+  assert.equal(interactions.inspect(reviewed.id).responseUserMessageId,'actual-user-decision');
+  assert.equal((await plugin.sendDirect({requestId:scope.sourceRequestId,destinationId,text,isCurrent:scope.isCurrent})).state,'sent');
+  assert.deepEqual(packets.map(({part})=>part),[{kind:'text',text}]);
+});
+
+test('a slow authorized transport returns the original in-flight receipt within the tool wait',async t=>{
+  const runtime=mkdtempSync(join(tmpdir(),'homer-direct-wait-'));
+  const app={config:{runtime},registerMainPluginTool(){}} as unknown as ConstructorParameters<typeof ChannelPlugin>[0];
+  let release!:()=>void,allowed=true;
+  const flight=new Promise<void>(resolve=>{release=resolve;});
+  const plugin=new ChannelPlugin(app,[{id:'dingtalk',async send(packet){
+    await flight;
+    return {state:packet.canSend?.()?'sent':'revoked'};
+  }}]);
+  t.after(async()=>{release();await plugin.close();rmSync(runtime,{recursive:true,force:true});});
+  const destinationId=plugin.bind({...A,adapterId:'dingtalk'});
+  const grant={requestId:'bounded-wait',destinationId,text:'请问交期？',isCurrent:()=>allowed};
+  let timeout:ReturnType<typeof setTimeout>|undefined;
+  const started=await Promise.race([plugin.sendDirect(grant),new Promise<never>((_,reject)=>{
+    timeout=setTimeout(()=>reject(Error('test_channel_wait_timeout')),3000);
+  })]).finally(()=>clearTimeout(timeout));
+  assert.equal(started.state,'sending');
+  allowed=false;
+  release();
+  await plugin.synchronize();
+  assert.deepEqual(plugin.previousDirectSend(grant),{...started,state:'revoked'});
+});
+
+test('isolated Main tools send an explicit ordinary request and reject drafts and ambiguous names',async t=>{
+  const packets:ChannelPacket[]=[];
+  const f=fixture([{id:'dingtalk',async send(packet){
+    assert.equal(packet.canSend?.(),true);
+    packets.push(packet);
+    return {state:'sent'};
+  }}]);
+  t.after(()=>f.close());
+  const channel=f.app.channels!,root={...A,adapterId:'dingtalk'};
+  const rootId=channel.bind(root);
+  const li=channel.authorizePeer(rootId,{kind:'direct',senderKey:'li',conversationKey:'li-dm',label:'李工'});
+  for(let i=0;i<21;i++)channel.authorizePeer(rootId,{kind:'direct',senderKey:'fixture-'+i,conversationKey:'fixture-dm-'+i,label:'分页目标 '+i});
+  let intent:'send'|'draft'|'explicit-stop'|'ambiguous'|'review'|'wrong-target'|'paired'='send';
+  let oldCursor:string|undefined;
+  f.setScript(async engine=>{
+    if(intent==='paired'){
+      await assert.rejects(callEngineMcp(engine,'channel_find_targets',{query:'李工'}),/tool_scope_denied/);
+      await assert.rejects(callEngineMcp(engine,'channel_send',{destinationId:li,text:'请问交期？'}),/tool_scope_denied/);
+      return nativeFinal('配对输入已隔离。');
+    }
+    if(intent==='send'){
+      const list=(args:unknown)=>callEngineMcp(engine,'channel_find_targets',args);
+      const first=await list({query:'分页目标'});
+      assert.equal(first.items.length,20);
+      oldCursor=first.nextCursor;
+      assert.equal(typeof oldCursor,'string');
+      const second=await list({query:'分页目标',cursor:oldCursor});
+      assert.equal(second.items.length,1);
+      assert.equal(second.nextCursor,undefined);
+      assert.ok(!first.items.some((item:{destinationId:string})=>item.destinationId===second.items[0].destinationId));
+      await assert.rejects(list({query:'李工',cursor:oldCursor}),/channel_scope_denied/);
+    }
+    if(intent==='draft')await assert.rejects(callEngineMcp(engine,'channel_find_targets',{query:'分页目标',cursor:oldCursor}),/channel_scope_denied/);
+    const {items}=await callEngineMcp(engine,'channel_find_targets',{query:'李工'});
+    assert.equal(items.length,intent==='ambiguous'?2:1);
+    const send=()=>callEngineMcp(engine,'channel_send',{destinationId:li,text:intent==='explicit-stop'?'请问交期先别发？':'请问交期？'});
+    if(intent==='send'||intent==='review')assert.equal((await send()).state,'sent');
+    if(intent==='draft'||intent==='explicit-stop'||intent==='wrong-target')await assert.rejects(send(),/channel_scope_denied/);
+    if(intent==='ambiguous')await assert.rejects(send(),/channel_destination_ambiguous/);
+    return nativeFinal('已处理。');
+  });
+  await f.app.start();
+  assert.equal(await f.app.message('用钉钉问李工交期。','explicit-send'),'已处理。');
+  intent='review';
+  const reviewed=f.app.message('联系李工，确认交期是否可以按原计划。','natural-review');
+  const pending=f.app.store.db.prepare("SELECT id FROM worker_interactions WHERE state='pending_user'");
+  await until(()=>!!pending.get());
+  const approvalId=String(pending.get()!.id);
+  assert.equal(f.app.interactions.inspect(approvalId).authority.sourceRequestId,'natural-review');
+  assert.equal(packets.length,1);
+  const pairedChat=createWebChat(homerWebBridge(f.app));
+  await assert.rejects(pairedChat('interactions.respond',{id:approvalId,input:{requestId:'paired-allow',text:'允许本次操作'}},
+    {deviceId:'fixture-paired',signal:new AbortController().signal}),/interaction_scope_denied/);
+  f.app.submitMessage({requestId:'allow-natural-review',interactionId:approvalId,text:'允许本次操作'});
+  assert.equal(await reviewed,'已处理。');
+  intent='draft';
+  assert.equal(await f.app.message('请只起草一条给李工的钉钉消息。','draft-only'),'已处理。');
+  intent='explicit-stop';
+  assert.equal(await f.app.message('用钉钉问李工交期先别发','no-send'),'已处理。');
+  intent='wrong-target';
+  assert.equal(await f.app.message('给钉钉的分页目标 0 发消息：请问交期？','wrong-target'),'已处理。');
+  intent='paired';
+  f.app.store.db.exec(`CREATE TABLE IF NOT EXISTS mobile_devices(id TEXT PRIMARY KEY,name TEXT NOT NULL,credentialHash TEXT NOT NULL UNIQUE,enabled INTEGER NOT NULL);
+    INSERT INTO mobile_devices VALUES('fixture-paired','合成设备','fixture-hash',1)`);
+  const paired=await f.app.submitPreviewMessage({requestId:'paired-send',text:'用钉钉问李工交期。'},undefined,undefined,
+    {deviceId:'fixture-paired',signal:new AbortController().signal});
+  await until(()=>f.app.history.message(paired.replyId)?.status==='completed');
+  assert.equal(f.app.history.message(paired.replyId)?.text,'配对输入已隔离。');
+  intent='ambiguous';
+  channel.authorizePeer(rootId,{kind:'direct',senderKey:'another-li',conversationKey:'another-dm',label:'李工'});
+  assert.equal(await f.app.message('用钉钉问李工交期。','ambiguous-send'),'已处理。');
+  assert.deepEqual(packets.map(packet=>[packet.address.senderKey,packet.part]),[
+    ['li',{kind:'text',text:'请问交期？'}],['li',{kind:'text',text:'请问交期？'}],
+  ]);
+  const db=f.app.store.db,thread=f.app.store.meta('mainThread')!;
+  const replies=f.app.history.list(thread).filter(message=>message.role==='assistant');
+  const projected=withDirectChannelReceipts(db,replies,thread,channel);
+  assert.deepEqual(projected.flatMap(message=>message.receipts??[]),packets.map(packet=>({
+    key:packet.messageId,kind:'channel-send',channel:'dingtalk',userName:'李工',text:'请问交期？',
+  })));
+});
 
 test('a child chat uses the root connection and revocation fences queued input and re-authorization',async()=>{
   const runtime=mkdtempSync(join(tmpdir(),'homer-channel-child-'));

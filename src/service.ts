@@ -53,7 +53,7 @@ import {HostToolCalls} from './host-tool-calls.js';
 import {resolve, join,isAbsolute,dirname,basename } from "node:path";
 import { fileURLToPath,pathToFileURL } from "node:url";
 import { accessSync,constants,realpathSync,existsSync,statSync,lstatSync,closeSync,readSync,fsyncSync } from "node:fs";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomUUID } from "node:crypto";
 import { Store, type Run } from "./store.js";
 import { Files, canonicalDir } from "./files.js";
 import {
@@ -440,6 +440,94 @@ export class Homer {
   }
 
   get modelConfig(){
+  private registerDirectChannelTools(channels:ChannelPlugin){
+    const cursorKey=randomUUID();
+    const original=()=>{
+      const {thread}=this.historyToolScope();
+      const context=this.mainContext!,input=context.queuedInput!,engine=this.main,turnId=engine?.turnId;
+      if(!engine||!turnId||!context.processId||input.input.interactionId)throw Error('channel_scope_denied');
+      const isCurrent=()=>this.mainContext===context&&this.main===engine&&engine.turnId===turnId&&
+        engine.turnActive!==false&&engine.available!==false&&
+        !this.closing&&!context.stopRequested&&!context.terminalConfirmed;
+      return {context,input:input.input,isCurrent,thread,turnId};
+    };
+    const str=(maxLength:number)=>({type:'string',minLength:1,maxLength} as const);
+    this.registerMainPluginTool({type:'function',name:'channel_find_targets',
+      description:'查找已绑定的钉钉或 Telegram 私聊。仅用于用户明确交办的联系。结果需要澄清时在对话里询问。',
+      inputSchema:{type:'object',properties:{query:str(120),cursor:str(256)},additionalProperties:false}},args=>{
+      const {input}=original();
+      const {query:raw,cursor}=args as {query?:string;cursor?:string};
+      const query=raw?.trim().toLowerCase()??'';
+      const sign=(id:string)=>id+'.'+createHmac('sha256',cursorKey).update(JSON.stringify([input.requestId,query,id])).digest('base64url');
+      const targets=channels.directTargets().filter(target=>!query||target.label.toLowerCase().includes(query));
+      const after=cursor===undefined?-1:targets.findIndex(target=>sign(target.destinationId)===cursor);
+      if(cursor!==undefined&&after<0)throw Error('channel_scope_denied');
+      const items=targets.slice(after+1,after+21);
+      return {items,coverage:'bound_only',...(targets.length>after+21?{nextCursor:sign(items.at(-1)!.destinationId)}:{})};
+    });
+    this.registerMainPluginTool({type:'function',name:'channel_send',
+      description:'只在用户交办实际发送时向一个已核验私聊发送一条文字。仅请起草或查询时勿调用。',
+      inputSchema:{type:'object',properties:{destinationId:str(256),text:str(500)},required:['destinationId','text'],additionalProperties:false}},async args=>{
+      const {context,input,isCurrent,thread,turnId}=original();
+      const {destinationId,text}=args as {destinationId:string;text:string};
+      const source=input.text.trim();
+      if(!isCurrent()||!source)
+        throw Error('channel_scope_denied');
+      channels.validateDirectText(text);
+      const envelope={requestId:input.requestId,destinationId,text};
+      const prior=channels.previousDirectSend(envelope);
+      if(prior)return prior;
+      const targets=channels.directTargets();
+      const target=targets.find(item=>item.destinationId===destinationId);
+      if(!target)throw Error('channel_destination_not_found');
+      if(target.capability!=='ready')throw Error('channel_unavailable');
+      if(targets.some(item=>item.destinationId!==destinationId&&item.channel===target.channel&&item.label===target.label))
+        throw Error('channel_destination_ambiguous');
+      const channel=target.channel==='dingtalk'?'钉钉':'Telegram';
+      const wording=source.replace(/^请/u,'');
+      const questionPrefix='用'+channel+'问'+target.label;
+      const implicitTargets=targets.filter(item=>wording.startsWith('用'+(item.channel==='dingtalk'?'钉钉':'Telegram')+'问'+item.label));
+      if(implicitTargets.length>1)throw Error('channel_destination_ambiguous');
+      if(implicitTargets.length===1&&implicitTargets[0]!.destinationId!==destinationId)throw Error('channel_scope_denied');
+      const topic=wording.startsWith(questionPrefix)?wording.slice(questionPrefix.length).replace(/[。？?]$/u,''):'';
+      const separator=wording.indexOf('发消息：');
+      const literal=separator>=0&&/^给(?:钉钉|Telegram)的/u.test(wording);
+      const exact=literal&&wording.slice(0,separator)==='给'+channel+'的'+target.label&&wording.slice(separator+4)===text;
+      if(literal&&!exact)throw Error('channel_scope_denied');
+      if(!exact&&/只(?:需|要)?起草|先别发|不要发|不用发|不发送/u.test(source))throw Error('channel_scope_denied');
+      const question=topic==='交期';
+      if(question&&text!=='请问'+topic+'？')throw Error('channel_scope_denied');
+      if(!exact&&!question){
+        if(!/(发送|发消息|发给|通知|提醒|问|联系|告知)/u.test(source))
+          throw Error('channel_scope_denied');
+        const requestId=randomUUID();
+        const reviewed=this.mainApprovals.openOperation({requestId,method:'homer_channel_send',
+          question:'发送到'+[channel,target.connectionLabel,target.label].filter(Boolean).join(' · ')+'？',preview:text,reason:'仅授权所示连接、收件人和这一条正文。',
+          details:{destinationId,text}},{threadId:thread,turnId,generationId:context.generation?.generationId??context.processId!,
+          worker:null,sourceRequestId:input.requestId,userText:source,isCurrent});
+        this.invalidateState();
+        const timer=setTimeout(()=>this.mainApprovals.invalidated(requestId,'channel_send_expired'),120_000);
+        timer.unref();
+        try{
+          if((await reviewed.response).status!=='approved'||!isCurrent())throw Error('channel_scope_denied');
+          this.mainApprovals.delivered(requestId);
+        }finally{
+          clearTimeout(timer);
+          this.mainApprovals.invalidated(requestId,'channel_send_expired');
+          this.invalidateState();
+        }
+      }
+      if(!isCurrent())throw Error('channel_scope_denied');
+      const stillAuthorized=()=>{
+        if(isCurrent())return true;
+        if(this.closing||context.stopRequested||this.store.meta('mainThread')!==thread)return false;
+        const reply=this.history.message(context.messageId??'');
+        return reply?.requestId===input.requestId&&reply.revokedAt==null&&reply.status==='completed';
+      };
+      return channels.sendDirect({...envelope,userName:target.label,isCurrent:stillAuthorized});
+    });
+  }
+
     const config=effectiveModelConfig(this.config);
     if(config.desktopModelSource!=='codex')return config;
     const selected=this.chatgptMainSelection;
@@ -1173,6 +1261,8 @@ export class Homer {
         this.invalidateState();
       });
       this.schedules=new Schedules(this.store.db,{transaction:fn=>this.store.transaction(fn),enqueue:delivery=>this.inputs.enqueueScheduled(delivery),changed:()=>{
+      if(this.channels&&channelAdapters.some(adapter=>adapter.id==='dingtalk'||adapter.id==='telegram'))
+        this.registerDirectChannelTools(this.channels);
         for(const listener of this.scheduleListeners)try{listener();}catch{}
         if(this.main&&!this.closing)this.scheduleInputs();
       }});
@@ -1705,7 +1795,12 @@ export class Homer {
   }
   private withOfficeProof<T>(input:ConversationInput,submit:()=>T,paired?:WebPairedRequest):T|Promise<T>{
     paired?.signal.throwIfAborted();
-    if(!referencesOf(input).some(requiresDocumentProof))return submit();
+    if(!referencesOf(input).some(requiresDocumentProof)){
+      if(!paired)return submit();
+      this.officeProof={keys:new Set(),paired};
+      try{return submit();}
+      finally{this.officeProof=undefined;}
+    }
     // All Office sources in the message share the same verification deadline.
     const deadline=new AbortController(),expires=performance.now()+officeValidationTimeoutMs;
     const timeout=setTimeout(()=>deadline.abort(Error('preview_office_timeout')),officeValidationTimeoutMs);
@@ -2546,6 +2641,7 @@ export class Homer {
     if(interaction?.details.standardElicitation)throw Error('interaction_response_kind');
     if(input.interactionId&&this.mainApprovals.owns(input.interactionId)){
       if(interrupt||acceptance&&[VIDEO_APPROVAL_METHOD,AUDIO_APPROVAL_METHOD].includes(String(this.interactions.inspect(input.interactionId).details.method)))throw Error('interaction_scope_denied');
+      if(this.officeProof?.paired&&interaction?.details.method==='homer_channel_send')throw Error('interaction_scope_denied');
       const accepted=this.mainApprovals.respond(input.interactionId,input,acceptance);if(accepted.fresh)this.invalidateState('user-input');return accepted;
     }
     if(input.attachments?.length){
