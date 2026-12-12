@@ -439,7 +439,6 @@ export class Homer {
     this.mainPluginTools.set(tool.name,{tool:registered,handle});
   }
 
-  get modelConfig(){
   private registerDirectChannelTools(channels:ChannelPlugin){
     const cursorKey=randomUUID();
     const original=()=>{
@@ -528,6 +527,7 @@ export class Homer {
     });
   }
 
+  get modelConfig(){
     const config=effectiveModelConfig(this.config);
     if(config.desktopModelSource!=='codex')return config;
     const selected=this.chatgptMainSelection;
@@ -1260,9 +1260,9 @@ export class Homer {
         this.pageReader?.refreshChannelSources();
         this.invalidateState();
       });
-      this.schedules=new Schedules(this.store.db,{transaction:fn=>this.store.transaction(fn),enqueue:delivery=>this.inputs.enqueueScheduled(delivery),changed:()=>{
       if(this.channels&&channelAdapters.some(adapter=>adapter.id==='dingtalk'||adapter.id==='telegram'))
         this.registerDirectChannelTools(this.channels);
+      this.schedules=new Schedules(this.store.db,{transaction:fn=>this.store.transaction(fn),enqueue:delivery=>this.inputs.enqueueScheduled(delivery),changed:()=>{
         for(const listener of this.scheduleListeners)try{listener();}catch{}
         if(this.main&&!this.closing)this.scheduleInputs();
       }});
@@ -2640,8 +2640,8 @@ export class Homer {
     const interaction=input.interactionId?this.interactions.inspect(input.interactionId):undefined;
     if(interaction?.details.standardElicitation)throw Error('interaction_response_kind');
     if(input.interactionId&&this.mainApprovals.owns(input.interactionId)){
-      if(interrupt||acceptance&&[VIDEO_APPROVAL_METHOD,AUDIO_APPROVAL_METHOD].includes(String(this.interactions.inspect(input.interactionId).details.method)))throw Error('interaction_scope_denied');
       if(this.officeProof?.paired&&interaction?.details.method==='homer_channel_send')throw Error('interaction_scope_denied');
+      if(interrupt||acceptance&&[VIDEO_APPROVAL_METHOD,AUDIO_APPROVAL_METHOD].includes(String(this.interactions.inspect(input.interactionId).details.method)))throw Error('interaction_scope_denied');
       const accepted=this.mainApprovals.respond(input.interactionId,input,acceptance);if(accepted.fresh)this.invalidateState('user-input');return accepted;
     }
     if(input.attachments?.length){
