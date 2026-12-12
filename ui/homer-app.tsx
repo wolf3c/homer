@@ -187,17 +187,18 @@ const MessageLinkNavigation=createContext<((id:string)=>void)|undefined>(undefin
 const MessageMarkdownLink:NonNullable<Components['a']>=({children,href,node})=>{
   const browser=useContext(BrowserPreviewContext);
   const navigate=useContext(MessageLinkNavigation);
+  const copyLinks=useContext(MessageIdPrefixContext)==='message-'&&!mobileView;
   if(href&&isHomerLink(href)){
     const id=historyMessageLinkId(href);
     if(!id||!navigate)return <span title={id?'此版本无法打开原消息':'原消息不可用'}>{children}</span>;
-    return <a href={href} onAuxClick={event=>event.preventDefault()} onClick={event=>{
+    return <a href={href} data-copy-link={copyLinks?href:undefined} onAuxClick={event=>event.preventDefault()} onClick={event=>{
       event.preventDefault();
       if(!event.metaKey&&!event.ctrlKey&&!event.shiftKey&&!event.altKey)navigate(id);
     }}>{children}</a>;
   }
   const destination=node?.properties.homerFileDestination;
   const skill=node?.properties.dataMessageSkill===true;
-  if(typeof destination==='string')return <a href={skill?undefined:'#'} data-preview-target={destination}
+  if(typeof destination==='string')return <a href={skill?undefined:'#'} data-preview-target={destination} data-copy-link={copyLinks&&!skill?destination:undefined}
     className={skill?'composer-skill-chip message-skill-chip':undefined}
     data-message-skill={skill||undefined} role={skill?'link':undefined} tabIndex={skill?0:undefined}
     draggable={skill?false:undefined}
@@ -219,7 +220,8 @@ const MessageMarkdownLink:NonNullable<Components['a']>=({children,href,node})=>{
     if(selection&&!selection.isCollapsed&&selection.containsNode(event.currentTarget,true))return;
     if(event.isTrusted&&!event.metaKey&&!event.ctrlKey&&!event.shiftKey&&!event.altKey)browser.openLink(destination,event.currentTarget);
   }}>{skill&&<BookOpen size={13} aria-hidden/>}{children}</a>;
-  return <a href={href} data-preview-target={href&&/^https?:/i.test(href)?href:undefined} target="_blank" rel="noreferrer noopener" onClick={event=>{if(event.isTrusted&&href&&!event.metaKey&&!event.ctrlKey&&!event.shiftKey&&!event.altKey&&browser.openLink(href,event.currentTarget))event.preventDefault();}}>{children}</a>;
+  const copyWeb=copyLinks&&window.homerBrowserPreview&&href&&/^(?:https?:|\/\/)/i.test(href);
+  return <a href={href} data-copy-link={copyWeb?'':undefined} data-preview-target={href&&/^https?:/i.test(href)?href:undefined} target="_blank" rel="noreferrer noopener" onClick={event=>{if(event.isTrusted&&href&&!event.metaKey&&!event.ctrlKey&&!event.shiftKey&&!event.altKey&&browser.openLink(href,event.currentTarget))event.preventDefault();}}>{children}</a>;
 };
 const MessageMarkdownImage:NonNullable<Components['img']>=({src,alt,node})=>{
   const {pairedFile,openInlineImage,openLinkedImage}=useContext(BrowserPreviewContext);

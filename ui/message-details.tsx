@@ -1,4 +1,4 @@
-import { createContext,useContext,useEffect,useLayoutEffect, useRef, useState, type ReactNode,type MouseEvent } from 'react';
+import { createContext,useContext,useEffect,useLayoutEffect, useRef, useState, type ReactNode,type MouseEvent,type KeyboardEvent } from 'react';
 import {PreviewActionsContext} from './preview-reference';
 import {useAuiState} from '@assistant-ui/react';
 import {useComposerInputFocus} from './homer-composer-input';
@@ -84,6 +84,12 @@ type MessageDetailsProps={
   children?:ReactNode;
   afterBubble?:ReactNode;
 };
+type CopySource='direct'|'menu'|'link';
+type LinkCopy={element:HTMLAnchorElement;value:string};
+type MessageMenuAnchor={getBoundingClientRect:()=>DOMRect;link?:LinkCopy};
+function focusLinkCopyItem(item:HTMLElement|null){
+  item?.focus({preventScroll:true});
+}
 type QuoteAction={run:()=>{notice:string;focus?:'composer'|'menu-close'}|undefined;disabled:boolean;focus:()=>void};
 
 export function MessageDetails(props:MessageDetailsProps){
@@ -96,10 +102,11 @@ function MessageActionDetails({message,children,afterBubble,quote,origin}:Messag
   const hasBody=hasMessageBody(message);
   const [notice, setNotice] = useState(''), [busy, setBusy] = useState(false);
   const copying = useRef(false), current=useRef(message.id);
-  const [copyFrom,setCopyFrom]=useState<'direct'|'menu'>('menu');
+  const [copyFrom,setCopyFrom]=useState<CopySource>('menu');
   const favorite=useMessageFavorite(message.id);
-  const [menu,setMenu]=useState<boolean|{getBoundingClientRect:()=>DOMRect}>(false);
+  const [menu,setMenu]=useState<boolean|MessageMenuAnchor>(false);
   const rowRef=useRef<HTMLDivElement>(null);
+  const restoreLinkFocus=useRef<HTMLAnchorElement|null>(null);
   useEffect(()=>{
     if(typeof menu!=='object')return;
     function closeOnScroll(event:Event){
@@ -166,16 +173,16 @@ function MessageActionDetails({message,children,afterBubble,quote,origin}:Messag
     return ()=>cancelAnimationFrame(frame);
   },[menu]);
 
-  async function copy(from:'direct'|'menu') {
+  async function copy(from:CopySource,value=sourceMessageText(message)) {
     if (copying.current) return;
     const id=message.id;
     copying.current = true; setBusy(true); setNotice(''); setCopyFrom(from);
     try {
       if (typeof navigator === 'undefined' || typeof navigator.clipboard?.writeText !== 'function') throw new Error('当前环境不支持剪贴板，请手动选择文本复制');
-      await navigator.clipboard.writeText(sourceMessageText(message));
+      await navigator.clipboard.writeText(value);
       if(current.current===id)setNotice('已复制');
     } catch (e) {
-      if(current.current===id)setNotice('复制失败：' + (e instanceof Error ? e.message : '请重试或手动选择文本复制'));
+      if(current.current===id)setNotice(from==='link'?'复制链接失败，请重试。':'复制失败：' + (e instanceof Error ? e.message : '请重试或手动选择文本复制'));
     } finally {
       if(current.current===id){copying.current = false; setBusy(false);}
     }
@@ -247,20 +254,32 @@ function MessageActionDetails({message,children,afterBubble,quote,origin}:Messag
     return trigger&&bubble?new DOMRect(trigger.x,bubble.y,trigger.width,bubble.height):trigger??new DOMRect();
   }}:undefined;
   const menuItems=typeof menu==='object'?available:hidden;
-  function openContextMenu(event:MouseEvent<HTMLDivElement>){
+  const linkMenu=typeof menu==='object'?menu.link:undefined;
+  function openContextMenu(event:MouseEvent<HTMLDivElement>|KeyboardEvent<HTMLDivElement>){
     const bubble=event.currentTarget.firstElementChild;
-    if(!available.length||!window.matchMedia(desktopActions).matches||
-      ('pointerType' in event.nativeEvent&&event.nativeEvent.pointerType==='touch')||
-      (event.button!==2&&!event.ctrlKey)||
+    const target=event.target;
+    if(event.defaultPrevented||!available.length||
       !bubble?.matches('.assistant-message-bubble,.user-message-bubble')||
-      !(event.target instanceof Element)||!bubble.contains(event.target)||
-      event.target.closest('a,button,input,textarea,select,summary,img,video,audio,[role="button"],[contenteditable]')||
+      !(target instanceof Element)||!bubble.contains(target)||
       window.getSelection()?.isCollapsed===false)return;
+
+    const keyboard='key' in event;
+    const control=target.closest('a,button,input,textarea,select,summary,img,video,audio,[role="button"],[contenteditable]');
+    const anchor=control instanceof HTMLAnchorElement?control:undefined;
+    const copyTarget=anchor?.dataset.copyLink;
+    const value=copyTarget===''&&anchor&&/^https?:$/.test(anchor.protocol)?anchor.href:copyTarget;
+    const link=anchor&&value?{element:anchor,value}:undefined;
+    if(keyboard){
+      if(!link||(event.key!=='ContextMenu'&&!(event.shiftKey&&event.key==='F10')))return;
+    }else if(('pointerType' in event.nativeEvent&&event.nativeEvent.pointerType==='touch')||
+      (!link&&(control||!window.matchMedia(desktopActions).matches||(event.button!==2&&!event.ctrlKey))))return;
+
     event.preventDefault();
-    const {clientX,clientY}=event;
     movedFocus.current=false;
+    restoreLinkFocus.current=null;
     holdSlots(slots);
-    setMenu({getBoundingClientRect:()=>clientX||clientY?new DOMRect(clientX,clientY,0,0):bubble.getBoundingClientRect()});
+    const rect=keyboard?undefined:new DOMRect(event.clientX,event.clientY,0,0);
+    setMenu({link,getBoundingClientRect:()=>rect&&(rect.x||rect.y)?rect:(link?.element??bubble).getBoundingClientRect()});
   }
   const actions=available.length>0&&<MessageActions className="message-actions" data-horizontal={horizontal||undefined} aria-label="消息操作"
     onFocus={event=>{
@@ -282,6 +301,9 @@ function MessageActionDetails({message,children,afterBubble,quote,origin}:Messag
       onClick={()=>{if(!action.disabled)action.run();}}>{action.icon}
       {action===copyAction&&copyFrom==='direct'&&notice==='已复制'&&<Check className="message-copy-confirmed" aria-hidden/>}</button>)}
     <Menu.Root modal={false} open={!!menu} onOpenChange={(open,details)=>{
+      if(!open&&linkMenu&&(details.reason==='escape-key'||details.reason==='item-press')){
+        restoreLinkFocus.current=linkMenu.element;
+      }
       setMenu(open);
       if(open){
         movedFocus.current=false;
@@ -296,11 +318,15 @@ function MessageActionDetails({message,children,afterBubble,quote,origin}:Messag
         side={compactAnchor?compactSide:undefined} sideOffset={4} align={typeof menu==='object'?'start':'end'}
         collisionAvoidance={compactAnchor?{side:'none',align:'shift'}:undefined}
         className="preview-more-positioner">
-        <Menu.Popup ref={menuRef} className="preview-more-menu" aria-label="消息菜单" finalFocus={()=>{
+        <Menu.Popup ref={menuRef} className="preview-more-menu" aria-label={linkMenu?'链接菜单':'消息菜单'} finalFocus={()=>{
+          const link=restoreLinkFocus.current;
+          restoreLinkFocus.current=null;
+          if(link?.isConnected)return link;
           const active=document.activeElement;
           return movedFocus.current||active!==document.body&&!menuRef.current?.contains(active)?false:moreRef.current??true;
         }}>
-          {menuItems.map(action=><Menu.Item key={action===favoriteAction?'favorite':action.label}
+          {linkMenu?<Menu.Item ref={focusLinkCopyItem} className="preview-more-item message-menu-item" disabled={busy}
+            onClick={()=>void copy('link',linkMenu.value)}><Copy aria-hidden/>复制链接</Menu.Item>:menuItems.map(action=><Menu.Item key={action===favoriteAction?'favorite':action.label}
             className="preview-more-item message-menu-item" disabled={action.disabled}
             aria-busy={action===originAction&&origin?.busy||undefined}
             onClick={action===copyAction?()=>void copy('menu'):action.run}>
@@ -314,9 +340,10 @@ function MessageActionDetails({message,children,afterBubble,quote,origin}:Messag
       onClick={originAction.run}>{originAction.icon}</button>}
     {!children&&(hasBody||!quote&&!origin)&&<MessageTimestamp messageId={message.id}/>}
   </MessageActions>;
-  const feedback=notice&&notice!=='已复制'&&<p className="message-action-notice" role="status">{notice}</p>;
+  const feedback=notice&&(notice!=='已复制'||copyFrom==='link')&&
+    <p className="message-action-notice" role="status">{notice==='已复制'?'已复制链接':notice}</p>;
   return children||afterBubble
-    ? <><div ref={rowRef} className="message-bubble-row" onContextMenu={openContextMenu}>{children}{afterBubble}{actions}{feedback}</div>{sources}</>
+    ? <><div ref={rowRef} className="message-bubble-row" onContextMenu={openContextMenu} onKeyDown={openContextMenu}>{children}{afterBubble}{actions}{feedback}</div>{sources}</>
     : <>{sources}{actions}{feedback}</>;
 }
 export function hasRuntimeMessageActions(message:Pick<import('../src/conversation-projection').DisplayMessage,'text'|'finalAnswers'>,hasOrigin=false){

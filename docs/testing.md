@@ -1682,6 +1682,7 @@ message_run=$(mktemp -d /private/tmp/homer-message-actions-XXXXXX)
 node scripts/build-preview-annotation.mjs
 node node_modules/vite/bin/vite.js build ui --config ui/vite.config.ts --configLoader runner --outDir "$message_run/web"
 HOMER_COMPONENT_BUILD="$message_run/web" HOMER_BROWSER_EVIDENCE="$message_run/evidence" node tests/message-actions.browser.mjs
+HOMER_COMPONENT_BUILD="$message_run/web" HOMER_BROWSER_EVIDENCE="$message_run/link-copy" node tests/message-link-copy.browser.mjs
 HOMER_COMPONENT_BUILD="$message_run/web" HOMER_BROWSER_EVIDENCE="$message_run/height-actions" node tests/message-height-actions.browser.mjs
 HOMER_COMPONENT_BUILD="$message_run/web" HOMER_BROWSER_EVIDENCE="$message_run/favorite-scroll" node tests/favorite-scroll.browser.mjs
 HOMER_COMPONENT_BUILD="$message_run/web" HOMER_BROWSER_EVIDENCE="$message_run/favorite-quote-focus" node tests/favorite-quote-focus.browser.mjs
