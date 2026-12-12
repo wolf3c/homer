@@ -2158,7 +2158,6 @@ export class Homer {
           }
         }
       }
-      if(archiveRequest&&publishFinal)this.history.record(context.processId,this.store.meta('mainThread')!,'','running',null,'internal');
       this.processes.finish(context.processId,status,context.terminalConfirmed?context.processEndEventId:undefined,publicText,
         context.explicitSent?undefined:localImageAnswer);
       const node=this.processes.exact(context.processId);
@@ -2308,6 +2307,7 @@ export class Homer {
         taskId=run.taskId;version=run.version;
       }else if(notice?.kind==='worker_reply')text='处理 Worker 结果回传';
       else if(notice?.kind==='task_archived')text='接收归档通知';
+      else if(notice?.kind==='archive_request')text='归档事项';
       if(taskId&&version){
         const title=publicActivityName(this.tasks.task(taskId).title);
         if(title)text+='：'+title;
@@ -2415,7 +2415,7 @@ export class Homer {
         this.store.transaction(()=>{
           if(acceptedBy.nativeThreadId)this.nativeThreads.bindTurn(acceptedBy.threadId!,acceptedBy.nativeThreadId,turnId,()=>!this.closing&&this.main===acceptedBy&&this.mainContext===context&&acceptedBy.turnId===turnId);
           const created=this.processes.start({id:processId,threadId:this.store.meta('mainThread')!,sourceKind:context.workerInput?.origin==='scheduled'?'scheduled':context.event?'worker':'user',sourceMessageIds:context.sourceMessageIds??(context.queuedInput?[context.queuedInput.messageId]:[]),sourceEventId:context.sourceEventId,messageId:processId,replyMessageId:context.messageId,replyPolicy:'explicitFinal'},turnId,timing??{observedAtMs:Date.now()},this.mainSourceText(context));
-          if(created&&!archiveRequest)this.history.record(processId,this.store.meta('mainThread')!,'','running',null,'internal');
+          if(created)this.history.record(processId,this.store.meta('mainThread')!,'','running',null,'internal');
           if(context.workerMessages){
             this.tasks.receiveMainMessagesInTransaction(context.workerMessages.map(m=>m.id),turnId);
             for(const message of context.workerMessages)this.recordWorkerReceipt(processId,message);
@@ -3540,6 +3540,11 @@ export class Homer {
     const {state,messageId}=this.tasks.requestArchiveFromWeb(this.workStatusActor(),input,{name,path:resolve(this.config.codexHome,'skills',name,'SKILL.md')});
     this.scheduleInternal();
     return {state,messageId};
+  }
+  archiveRequestStatusFromWeb({threadId,readEpoch,...input}:TaskArchiveRequest){
+    if(readEpoch!==this.webReadEpoch)throw Error('history_epoch_changed');
+    if(threadId!==this.store.meta('mainThread'))throw Error('queue_thread_conflict');
+    return this.tasks.archiveRequestStatus(this.workStatusActor(),input);
   }
   async archiveTaskFromWeb({threadId,readEpoch,...input}:TaskArchiveRequest){
     if(readEpoch!==this.webReadEpoch)throw Error('history_epoch_changed');

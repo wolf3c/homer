@@ -214,6 +214,11 @@ export function withTaskSources(db:DatabaseSync,messages:readonly DisplayMessage
       AND json_extract(i.payloadJson,'$.instanceId')=i.recipientAgentId
       AND json_extract(i.payloadJson,'$.threadId')=json_extract(o.detailsJson,'$.threadId')
       AND json_extract(io.detailsJson,'$.threadId')=json_extract(o.detailsJson,'$.threadId')
+    WHEN 'archive_request' THEN io.actorAgentId=i.recipientAgentId AND io.kind='archive_request' AND io.scopeId=i.taskId
+      AND i.senderRunId IS NULL AND i.senderEpoch IS NULL AND i.taskId=o.scopeId
+      AND json_extract(io.detailsJson,'$.threadId')=json_extract(o.detailsJson,'$.threadId')
+      AND json_extract(io.responseJson,'$.state')='queued' AND json_extract(io.responseJson,'$.messageId')=i.id
+      AND json_extract(i.payloadJson,'$.revision')=json_extract(o.detailsJson,'$.expectedRevision')
     WHEN 'task_archived' THEN io.actorAgentId=i.recipientAgentId AND io.kind='archive_work' AND io.scopeId=i.taskId
       AND json_extract(io.detailsJson,'$.threadId')=json_extract(o.detailsJson,'$.threadId')
       AND json_extract(io.responseJson,'$.state')='archived' AND json_extract(io.responseJson,'$.taskId')=i.taskId
@@ -239,6 +244,8 @@ export function withTaskSources(db:DatabaseSync,messages:readonly DisplayMessage
      THEN json_extract(m.payloadJson,'$.workerId') END END AS compactionWorkerId,
    CASE WHEN NOT ${compaction} AND o.kind='worker_return' THEN json_extract(o.responseJson,'$.messageId')=m.id
      AND json_extract(m.payloadJson,'$.runId')=m.senderRunId AND json_extract(m.payloadJson,'$.epoch')=m.senderEpoch END AS replyMatches,
+   CASE WHEN o.kind='archive_request' AND json_extract(o.responseJson,'$.state')='queued' AND json_extract(o.responseJson,'$.messageId')=m.id
+     THEN json_extract(o.detailsJson,'$.threadId') END AS archiveRequestThread,
    CASE WHEN NOT ${compaction} AND o.kind='archive_work' THEN json_extract(o.detailsJson,'$.threadId') END AS archiveThread,
    CASE WHEN NOT ${compaction} AND o.kind='archive_work' THEN
      json_extract(o.responseJson,'$.operationKey')=o.id AND json_extract(o.responseJson,'$.taskId')=m.taskId
@@ -316,6 +323,7 @@ export function withTaskSources(db:DatabaseSync,messages:readonly DisplayMessage
   !!runId&&operation.kind==='worker_open'&&operationIn(operation,node)&&operation.scopeId===taskId&&
   operation.responseTaskId===taskId&&operation.responseVersion===version&&operation.responseRunId===runId;
  const out=new Map<string,TaskMessageSource[]>(),seen=new Set<string>();
+ const archiveSources=new Map<string,NonNullable<DisplayMessage['archiveSource']>>();
  const push=(id:string,source:TaskMessageSource)=>{
   const kind=source.origin.kind==='activity'?'activity':source.origin.processId&&source.origin.messageId!==id?'notice':'message';
   const sourceId=source.origin.kind==='activity'?source.target.operationKey??source.key:source.origin.messageId;
@@ -344,7 +352,14 @@ export function withTaskSources(db:DatabaseSync,messages:readonly DisplayMessage
     continue;
    }
    if(eventMessages.has(id)&&!includeCoveredSources)continue;
-   if(notice?.kind==='archive_request'&&notice.senderAgentId==='host')continue;
+   if(notice?.kind==='archive_request'&&notice.senderAgentId==='host'){
+    const version=versions.get(JSON.stringify([notice.taskId,notice.taskVersion]));
+    if(trusted&&notice.actorAgentId===main&&notice.senderRunId==null&&notice.senderEpoch==null&&
+       notice.archiveRequestThread===threadId&&receivedIn(notice,node)&&version){
+     archiveSources.set(message.id,{messageId:id,taskId:notice.taskId,title:publicActivityName(version.title)??'事项名称暂不可用'});
+    }
+    continue;
+   }
    if(!trusted){report?.('notice',id,'notice_unverified');continue;}
    const received=typeof notice.receivedTurnId==='string'&&node.turnIds.includes(notice.receivedTurnId);
    if(includeCoveredSources&&!received)continue;
@@ -396,7 +411,7 @@ export function withTaskSources(db:DatabaseSync,messages:readonly DisplayMessage
    }
    return [[id,{taskId,version,runId}]] as const;
   });
-  return {...message,...(out.has(message.id)?{taskSources:out.get(message.id)}:{}),
+  return {...message,...(archiveSources.has(message.id)?{archiveSource:archiveSources.get(message.id)}:{}),...(out.has(message.id)?{taskSources:out.get(message.id)}:{}),
    ...(eventTargets?.length?{taskEventTargets:Object.fromEntries(eventTargets)}:{})};
  });
 }
@@ -699,7 +714,7 @@ export function homerWebBridge(app: Homer,{draftUpload=true,reportTaskSource}:{d
     const messages=mainMessages(result.messages,result.threadId).map(withMedia);
     return {...result,artifacts,inactiveInteractions,inactiveMore,messages:withMessageSkills(messages,result.threadId,desktop)};
   };
-  const queuePage=(after=0)=>{const page=pageReader().queuePage(after);return {...page,items:page.items.map(item=>({...item,user:{...item.user,...(item.user.attachments?{media:item.user.attachments.map(ref=>app.media.view(ref))}:{})}}))};};
+  const queuePage=(after=0,tolerateMissing=false)=>{const page=pageReader().queuePage(after,tolerateMissing);return {...page,items:page.items.map(item=>({...item,user:{...item.user,...(item.user.attachments?{media:item.user.attachments.map(ref=>app.media.view(ref))}:{})}}))};};
   const interactionPage=(after=0)=>{
     if(!Number.isSafeInteger(after)||after<0)throw Error('history_cursor_invalid');
     const rows=app.store.db.prepare("SELECT id,rowid position FROM worker_interactions WHERE state='pending_user' AND responseUserMessageId IS NULL AND json_extract(details,'$.standardElicitation') IS NULL AND rowid>? ORDER BY rowid LIMIT 81").all(after),selected=rows.slice(0,80);
@@ -785,8 +800,9 @@ export function homerWebBridge(app: Homer,{draftUpload=true,reportTaskSource}:{d
         return {messageId:String(message.id),...(user?{sourceMessageId:String(user.id)}:{})};
       },
       queue:async(after,readEpoch)=>{if(readEpoch!==undefined)epoch(readEpoch);const result=queuePage(after);return {...result,threadId:app.store.meta('mainThread')!,readEpoch:app.webReadEpoch,revision:pageReader().revision};},
-      dispatchQueue:async<S extends 'all'|undefined=undefined>({cursor,readEpoch,sources}:{cursor?:string;readEpoch:string;sources?:S})=>{
-        epoch(readEpoch);const result=pageReader().dispatchQueue(cursor,readEpoch,sources);
+      dispatchQueue:async<S extends import('./web-contract.js').QueueSourceView|undefined=undefined>({cursor,readEpoch,sources,threadId}:{cursor?:string;readEpoch:string;threadId?:string;sources?:S})=>{
+        epoch(readEpoch);if(sources==='business'&&threadId!==app.store.meta('mainThread'))throw Error('queue_thread_conflict');
+        const result=pageReader().dispatchQueue(cursor,readEpoch,sources);
         return {...result,view:'dispatch-v1',...(sources?{sources}:{}),threadId:app.store.meta('mainThread')!,readEpoch,revision:pageReader().revision,items:result.items.map(item=>('user' in item&&item.user)?{...item,user:{...item.user,...(item.user.attachments?{media:item.user.attachments.map(ref=>app.media.view(ref))}:{})}}:item)} as DispatchQueuePage<S>;
       },
       interactions:async(after,readEpoch,id)=>{
@@ -805,21 +821,24 @@ export function homerWebBridge(app: Homer,{draftUpload=true,reportTaskSource}:{d
         }
         return {...interactionPage(cursor??after),cursor,threadId,readEpoch:app.webReadEpoch,revision:pageReader().revision};
       },
-      receipts:async({requestIds,operations,threadId,readEpoch})=>{
+      receipts:async({requestIds,operations,archives,threadId,readEpoch})=>{
         if(!Array.isArray(requestIds)||requestIds.length>80||requestIds.some(id=>typeof id!=='string'||! /^[\w:-]{1,100}$/.test(id)))throw Error('receipt_ids_invalid');
         if(readEpoch!==undefined)epoch(readEpoch);
         if(threadId!==undefined&&threadId!==app.store.meta('mainThread'))throw Error('queue_thread_conflict');
         if(operations!==undefined&&(!Array.isArray(operations)||operations.length>80||operations.some(op=>!op||((typeof op.requestId!=='string'||!/^[\w:-]{1,100}$/.test(op.requestId))&&(typeof op.messageId!=='string'||!/^[\w:-]{1,100}$/.test(op.messageId)))||(op.requestId!==undefined&&op.messageId!==undefined)||typeof op.operationId!=='string'||!/^[\w:.-]{1,150}$/.test(op.operationId))))throw Error('queue_operation_invalid');
+        if(archives!==undefined&&(!threadId||!readEpoch||!Array.isArray(archives)||archives.length>80||archives.some(item=>!item||typeof item.taskId!=='string'||!/^[\w:-]{1,100}$/.test(item.taskId)||typeof item.operationId!=='string'||!/^[\w:.-]{1,150}$/.test(item.operationId)||!Number.isSafeInteger(item.expectedRevision)||item.expectedRevision<0||Object.keys(item).some(key=>!['taskId','operationId','expectedRevision'].includes(key)))))throw Error('task_archive_invalid');
+        const archiveStatuses=archives?.map(item=>app.archiveRequestStatusFromWeb({...item,threadId:threadId!,readEpoch:readEpoch!}));
         const thread=app.store.meta('mainThread')!,acceptedRequestIds=requestIds.filter(id=>!!app.store.db.prepare('SELECT 1 FROM conversation_inputs WHERE threadId=? AND requestId=?').get(thread,id));
         const states=new Map(app.inputs.byRequestIds(acceptedRequestIds).map(item=>[item.input.requestId,item]));
-        return {acceptedRequestIds,statuses:requestIds.map(requestId=>{const item=states.get(requestId);return {requestId,state:item?.state??(acceptedRequestIds.includes(requestId)?'accepted':'unconfirmed'),...(item?{revision:item.revision,inputRevision:item.inputRevision,editable:item.editable===true}:{})};}),...(operations?{operations:operations.map(op=>{
+        return {acceptedRequestIds,...(archiveStatuses?{archives:archiveStatuses}:{}),statuses:requestIds.map(requestId=>{const item=states.get(requestId);return {requestId,state:item?.state??(acceptedRequestIds.includes(requestId)?'accepted':'unconfirmed'),...(item?{revision:item.revision,inputRevision:item.inputRevision,editable:item.editable===true}:{})};}),...(operations?{operations:operations.map(op=>{
           const scopeId=op.messageId??op.requestId,belongs=op.messageId?app.inputs.messageBelongs(op.messageId):app.store.db.prepare('SELECT 1 FROM conversation_inputs WHERE threadId=? AND requestId=?').get(thread,op.requestId!),result=belongs?app.inputs.operationReceipt(scopeId!,op.operationId):undefined;
           return {...op,committed:!!result,...(result?{result}:{})};
         })}:{})};
       },
       state:async (desktop=false)=>{
         const build=():Awaited<ReturnType<NonNullable<WebBridge['history']>['state']>>=>{
-        const recent=page({},desktop),threadId=recent.threadId,queue=queuePage();
+        const recent=page({},desktop),threadId=recent.threadId,queue=queuePage(0,true);
+        const {legacy:queueDispatch,business}=app.inputs.dispatchSummaries();
         const {messages:_messages,queue:_queue,artifacts,inactiveInteractions,...pageInfo}=recent;
         const pending=interactionPage(),interactions=pending.items;
         const elicitationInteractions:WebInteraction[]=app.store.db.prepare(`SELECT w.id,w.runId,t.id taskId,t.title FROM worker_interactions w
@@ -850,7 +869,7 @@ export function homerWebBridge(app: Homer,{draftUpload=true,reportTaskSource}:{d
         }
         return {...current,threadId,messages:recent.messages,queue:queue.items,artifacts,inactiveInteractions,work:[],interactions,elicitationInteractions,elicitationReceipt,conversationView:CONVERSATION_VIEW,acceptedRequestIds:[],processNodes:[],taskOverviewRevision:pageReader().taskOverviewRevision,taskTitleRevision:pageReader().taskTitleRevision,taskHistoryRevisions:pageReader().taskRevisions(),
         composerSkillContext:createHash('sha256').update(app.store.meta('mainWorkingDirectory')??'').digest('hex'),
-        favoriteVisibilityRevision:pageReader().favoriteVisibilityRevision,queueDispatch:app.inputs.dispatchSummary(),runningTaskIds:app.runningTaskIds?.(),features:{historyMessageLink:1,composerSkills:1,messageFavorites:1,pairedFile:1,pairedHtml:1,pairedOffice:1,pdfAnnotations:1,pairedTransfer:1,draftUpload,taskOverview:true,taskRecentOrder:1,taskConversation:1,taskArchive:2,taskReference:1,scheduleReference:1,workerEventCards:1,queueDispatch:1,queueSources:1,nativeQuestionAnswers:1,previewReferences:1,previewReferenceCollections:2},upgrade:{phase:'running'},
+        favoriteVisibilityRevision:pageReader().favoriteVisibilityRevision,queueDispatch,businessQueue:{...business,owner:createHash('sha256').update(app.store.meta('mainAgentId')??threadId).digest('hex')},runningTaskIds:app.runningTaskIds?.(),features:{historyMessageLink:1,composerSkills:1,messageFavorites:1,pairedFile:1,pairedHtml:1,pairedOffice:1,pdfAnnotations:1,pairedTransfer:1,draftUpload,taskOverview:true,taskRecentOrder:1,taskConversation:1,taskArchive:2,taskReference:1,scheduleReference:1,workerEventCards:1,queueDispatch:1,queueSources:1,nativeQuestionAnswers:1,previewReferences:1,previewReferenceCollections:2},upgrade:{phase:'running'},
         history:{protocol:3,readEpoch:app.webReadEpoch,page:pageInfo,moreQueue:queue.after,moreInteractions:pending.after}};
         };
         return app.receptionTimings?app.receptionTimings.measure('state_history',build):build();

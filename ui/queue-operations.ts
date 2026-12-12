@@ -50,7 +50,8 @@ export function useQueueOperations(state:WebState,connected:boolean){
    if(receipt?.committed&&receipt.result)finish(operation);
   }catch{/* Unconfirmed reads retain the original operation and its lock. */}
  }
- useEffect(()=>{if(!pending||!connected)return;const controller=new AbortController();void reconcile(controller.signal);return()=>controller.abort();},[pending,connected,state.history?.readEpoch,state.queueDispatch?.orderVersion]);
+ const orderVersion=pending?.payload.view==='business'?state.businessQueue?.orderVersion:state.queueDispatch?.orderVersion;
+ useEffect(()=>{if(!pending||!connected)return;const controller=new AbortController();void reconcile(controller.signal);return()=>controller.abort();},[pending,connected,state.history?.readEpoch,orderVersion]);
  async function run(action:PendingQueueOperation['action'],payload:PendingQueueOperation['payload']){
   if(current.current||flight.current||!connected)return;
   const operation={action,payload};retain(operation);return send(operation);

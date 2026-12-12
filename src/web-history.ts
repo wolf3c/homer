@@ -174,8 +174,8 @@ export class ConversationHistory {
       throw error;
     }
   }
-  // Execution reads raw user input only.
-  inputs(threadId: string, requestIds: readonly string[]): Map<string, ConversationMessage> {
+  // Execution reads the original. Queue displays use confirmed public originals only.
+  inputs(threadId: string, requestIds: readonly string[], publicOnly=false): Map<string, ConversationMessage> {
     const result = new Map<string, ConversationMessage>();
     for (let offset = 0; offset < requestIds.length; offset += 500) {
       const ids = requestIds.slice(offset, offset + 500);
@@ -183,6 +183,9 @@ export class ConversationHistory {
         LEFT JOIN conversation_message_tasks d ON d.messageId=m.id AND d.deliveryTaskVersion IS NOT NULL
         LEFT JOIN conversation_attachments a ON a.messageId=m.id
         WHERE m.threadId=? AND m.requestId IN (${ids.map(() => '?').join(',')}) AND m.role='user'
+        ${publicOnly?`AND m.audience='user' AND m.revokedAt IS NULL AND NOT EXISTS(
+          SELECT 1 FROM conversation_messages other WHERE other.threadId=m.threadId AND other.requestId=m.requestId
+            AND other.role='user' AND other.id<>m.id)`:''}
         ORDER BY m.createdAt,m.rowid`).all(threadId, ...ids) as unknown as (Row & {refsJson:string|null})[];
       for (const {refsJson, ...row} of rows) if (!result.has(row.requestId!))
         result.set(row.requestId!, {...parse(row,true), ...(refsJson ? {attachments:JSON.parse(refsJson)} : {})});

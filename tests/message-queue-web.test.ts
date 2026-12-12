@@ -46,7 +46,8 @@ function ownerUnit(t:any,transport:(path:string,input:any,signal?:AbortSignal)=>
  const host=hookHost('ui/queue-operations.ts',{'./web-connection-client.js':{connectionFetch:(path:string,init:RequestInit)=>transport(path,JSON.parse(init.body as string),init.signal??undefined)}});
  let state:any={threadId:'T1',history:{readEpoch:'E1'},queueDispatch:{orderVersion:'V1'}};
  const render=()=>host.render(()=>host.exports.useQueueOperations(state,true));render();
- t.after(()=>host.unmount());return {storage,host,render,scope:(threadId:string)=>{state={...state,threadId};return render();}};
+ t.after(()=>host.unmount());return {storage,host,render,scope:(threadId:string)=>{state={...state,threadId};return render();},
+  businessVersion:(orderVersion:string)=>{state={...state,businessQueue:{orderVersion}};return render();}};
 }
 const settle=()=>new Promise<void>(done=>setImmediate(done));
 test('all-source queue keeps scheduled receipts without exposing payload or inventing Worker task metadata',()=>{
@@ -98,6 +99,26 @@ test('move owner times out only move, keeps exact unknown identity, then automat
  assert.deepEqual(reads[1].operations,[{messageId:'M',operationId:'original'}]);assert.deepEqual(writes[0],payload);
  assert.equal(unit.render().locked,false);assert.equal(unit.render().busy,false);assert.equal(unit.storage.size,0);
  assert.ok(deadlines.every(item=>item.ms===15000));
+});
+test('only the business version changes after a timed-out archive move, and its original receipt unlocks the queue',async t=>{
+ const timeout=new AbortController(),reads:unknown[]=[],writes:unknown[]=[];
+ let committed=false;
+ t.mock.method(AbortSignal,'timeout',()=>writes.length===0?timeout.signal:new AbortController().signal);
+ const unit=ownerUnit(t,async(path,input,signal)=>{
+  if(path.endsWith('/move')){
+   writes.push(input);return new Promise((_resolve,reject)=>signal?.addEventListener('abort',()=>reject(signal.reason),{once:true}));
+  }
+  reads.push(input);
+  return Response.json({operations:[{messageId:'archive-a',operationId:'archive-move',committed,result:committed?{changed:true}:undefined}]});
+ });
+ const payload={view:'business',threadId:'T1',readEpoch:'E1',messageId:'archive-a',beforeMessageId:'archive-b',operationId:'archive-move',expectedRevision:0,expectedOrderVersion:'business-before'};
+ const flight=unit.businessVersion('business-before').run('move',payload);unit.render();await settle();
+ timeout.abort(new DOMException('Synthetic timeout','TimeoutError'));await flight;await settle();
+ assert.equal(unit.render().locked,true);assert.equal(reads.length,2);
+ committed=true;unit.businessVersion('business-after');await settle();
+ assert.equal(unit.render().locked,false);assert.equal(unit.storage.size,0);
+ assert.deepEqual(writes,[payload]);
+ assert.deepEqual(reads[2],{requestIds:[],operations:[{messageId:'archive-a',operationId:'archive-move'}],threadId:'T1',readEpoch:'E1'});
 });
 test('unknown move retains its exact payload and lock; edit/cancel gain no deadline; old scope cannot clear new pending',async t=>{
  const deadlines:AbortController[]=[],writes:{path:string;input:any;signal?:AbortSignal}[]=[];let release:((value:Response)=>void)|undefined;
@@ -241,7 +262,7 @@ test('only an exact started Worker source hides a processing row without changin
   assert.equal(text(find(tree,node=>node?.props?.className==='queue-toggle')),'消息队列 · 已加载 '+(hidden?3:4)+' 条',name);
  }
  state={...state,history:{readEpoch:'new-epoch'}};
- assert.equal(find(render(),node=>node?.type==='queue').props.messages[0].hidden,false,'stale queue pages cannot hide rows');
+ assert.deepEqual(find(render(),node=>node?.type==='queue').props.messages,[],'a new read epoch removes the stale page from display');
  assert.equal(JSON.stringify(page),before);
 });
 test('hidden Worker barriers keep the two visible movable segments separate',()=>{
@@ -341,6 +362,72 @@ test('dispatch HTTP: scope, move, exact operation receipt, current state and leg
   assert.equal((await post('/api/history/queue',{view:'dispatch-v1',readEpoch:'stale'})).value.error,'history_epoch_changed');
  }finally{await server.close();app.close();}
 });
+test('business queue reads and moves using its own snapshot while a legacy all-source page remains readable',async()=>{
+ const app=host(),server=await createWebServer({bridge:homerWebBridge(app as unknown as Homer),port:0});
+ const post=async(path:string,input:unknown)=>{const response=await fetch(server.url+path,{method:'POST',headers:{Origin:server.url,'Content-Type':'application/json'},body:JSON.stringify(input)});return {status:response.status,value:await response.json()};};
+ try{
+  const scope={threadId:'synthetic-history',readEpoch:app.webReadEpoch};
+  const get=(sources:string)=>post('/api/history/queue',{...scope,view:'dispatch-v1',sources});
+  const legacy=await get('all'),business=await get('business');
+  assert.equal(legacy.status,200);assert.equal(business.status,200);
+  assert.equal(business.value.sources,'business');
+  assert.notEqual(business.value.orderVersion,legacy.value.orderVersion);
+  const [first,,last]=business.value.items;
+  const operation={...scope,messageId:last.messageId,beforeMessageId:first.messageId,expectedRevision:last.revision,
+   expectedOrderVersion:business.value.orderVersion,operationId:'business-move'};
+  assert.equal((await post('/api/messages/move',operation)).value.error,'queue_order_conflict');
+  assert.equal((await post('/api/messages/move',{...operation,view:'business'})).status,200);
+  assert.equal((await get('all')).value.items[0].messageId,last.messageId);
+ }finally{await server.close();app.close();}
+});
+
+test('business state remains readable when a scoped queued input has no conversation body',async()=>{
+ const app=host(),bridge=homerWebBridge(app as unknown as Homer);
+ try{
+  app.store.db.prepare("DELETE FROM conversation_messages WHERE requestId='B' AND role='user'").run();
+  const state=await bridge.history!.state();
+  const page=await bridge.history!.dispatchQueue!({threadId:state.threadId,readEpoch:app.webReadEpoch,sources:'business'});
+  assert.equal(state.businessQueue?.totalWaiting,3);
+  assert.equal(page.totalWaiting,3);
+  const item=page.items.find(row=>row.origin==='user'&&row.input.requestId==='B');
+  assert.equal(item?.unavailable,true);
+  assert.equal(item?.movable,false);
+ }finally{app.close();}
+});
+
+test('revoked, internal and duplicate originals cannot reappear in either web queue projection',async()=>{
+ const app=host(),bridge=homerWebBridge(app as unknown as Homer);
+ try{
+  app.store.db.prepare("UPDATE conversation_messages SET text='REVOKED_PRIVATE',revokedAt=1 WHERE requestId='B' AND role='user'").run();
+  app.store.db.prepare("UPDATE conversation_messages SET text='INTERNAL_PRIVATE',audience='internal' WHERE requestId='C' AND role='user'").run();
+  app.store.db.prepare("UPDATE conversation_messages SET text='DUPLICATE_PRIVATE' WHERE requestId='D' AND role='user'").run();
+  app.store.db.prepare("INSERT INTO conversation_messages(id,threadId,requestId,role,text,status,audience,createdAt) SELECT 'shadow',threadId,requestId,role,text,status,audience,createdAt FROM conversation_messages WHERE requestId='D' AND role='user'").run();
+  const state=await bridge.history!.state();
+  const business=await bridge.history!.dispatchQueue!({threadId:state.threadId,readEpoch:app.webReadEpoch,sources:'business'});
+  const legacy=await bridge.history!.dispatchQueue!({readEpoch:app.webReadEpoch,sources:'all'});
+  assert.equal(business.totalWaiting,3);
+  assert.equal(business.items.filter(row=>row.unavailable&&!row.user&&!row.movable).length,3);
+  assert.doesNotMatch(JSON.stringify([state.queue,legacy.items,business.items]),/_PRIVATE/);
+ }finally{app.close();}
+});
+
+test('business archive row uses the user icon role, has no cancel action and clears on owner change',async t=>{
+ const oldWindow=Object.getOwnPropertyDescriptor(globalThis,'window');Object.defineProperty(globalThis,'window',{value:new EventTarget(),configurable:true});
+ const jsx=(type:unknown,props:unknown,key?:string)=>({type,props,key});
+ const find=(node:any,predicate:(node:any)=>boolean):any=>predicate(node)?node:Array.isArray(node)?node.map(child=>find(child,predicate)).find(Boolean):node?.props?find(node.props.children,predicate):undefined;
+ const archive={origin:'worker',kind:'archive_request',messageId:'archive',state:'queued',receiptState:'pending',movable:true,revision:0,text:'归档〈合成事项〉'};
+ const page={items:[archive],threadId:'T',readEpoch:'E',orderVersion:'V',totalWaiting:1,nextCursor:null,sources:'business'};
+ let state={threadId:'T',messages:[],features:{queueSources:1},history:{readEpoch:'E'},businessQueue:{orderVersion:'V',totalWaiting:1,owner:'host-a'}};
+ const component=hookHost('ui/homer-message-queue.tsx',{'react/jsx-runtime':{jsx,jsxs:jsx},'lucide-react':{ChevronRightIcon:'chevron'},'@dnd-kit/react':{DragDropProvider:'provider'},'@dnd-kit/react/sortable':{isSortable:()=>false},'@dnd-kit/abstract/modifiers':{RestrictToVerticalAxis:{}},'./vendor/assistant-ui/message-queue':{MessageQueue:'queue'},'./queue-operations':{queuePost:async()=>page},'./homer-message-queue.css':{}});
+ t.after(()=>{component.unmount();oldWindow?Object.defineProperty(globalThis,'window',oldWindow):delete (globalThis as any).window;});
+ const render=()=>component.render(()=>component.exports.HomerMessageQueue({state,connected:true,operations:{locked:false,run:()=>assert.fail('display never writes')}}));
+ render();await settle();
+ const queue=()=>find(render(),node=>node?.type==='queue');
+ assert.deepEqual(queue().props.messages,[{id:'archive',origin:'user',state:'queued',position:undefined,text:'归档〈合成事项〉',movable:true,cancellable:false,hidden:false}]);
+ state={...state,businessQueue:{...state.businessQueue,owner:'host-b'}};
+ assert.deepEqual(queue().props.messages,[]);
+});
+
 function productionNode(file:string,predicate:(node:ts.Node)=>boolean){
  const source=ts.createSourceFile(file,readFileSync(file,'utf8'),ts.ScriptTarget.Latest,true);let found:ts.Node|undefined;
  const visit=(node:ts.Node)=>{if(predicate(node))found=node;else ts.forEachChild(node,visit);};visit(source);assert.ok(found);return found.getText(source);
@@ -351,9 +438,9 @@ test('actual gateway and business IPC forward dispatch cursor, mutation scope an
   const receive=productionNode('src/dev-host.ts',n=>ts.isFunctionDeclaration(n)&&n.name?.text==='receive');
   const js=ts.transpileModule(receive,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
   let response:{error?:string;value:unknown};
-  const dispatch=new Function('app','frozen','stopping','homerWebBridge','send','engineError','webUploadProtocol','wechat','telegramManagement','desktop',`${js};return receive;`)(app,false,false,homerWebBridge,(m:typeof response)=>{response=m;},(e:Error)=>e.message,false,undefined,undefined,false);
+  const dispatch=new Function('app','frozen','stopping','homerWebBridge','send','engineError','webUploadProtocol','wechat','telegramManagement','desktop','reportTaskSource',`${js};return receive;`)(app,false,false,homerWebBridge,(m:typeof response)=>{response=m;},(e:Error)=>e.message,false,undefined,undefined,false);
   const invokeWeb=async(method:string,input:unknown)=>{await dispatch({kind:'web',id:'queue-test',method,input});if(response.error)throw Error(response.error);return response.value;};
-  const gateway=new Function('invokeWeb','state','historyState','journal',`return (${literal});`)(invokeWeb,()=>({}),()=>({}),{receipts:()=>[]});
+  const gateway=new Function('invokeWeb','state','historyState','journal','pairedTransfer','closePairedTransfers','desktop',`return (${literal});`)(invokeWeb,()=>({}),()=>({}),{receipts:()=>[]},undefined,undefined,false);
   const page=await gateway.history.dispatchQueue({readEpoch:app.webReadEpoch});
   const operation={threadId:'synthetic-history',readEpoch:app.webReadEpoch,requestId:'D',operationId:'ipc-move',expectedRevision:0,expectedOrderVersion:page.orderVersion,beforeRequestId:'B'};
   const result=await gateway.queue.move(operation);assert.equal(app.inputs.runnableHead()!.input.requestId,'D');
@@ -366,6 +453,10 @@ test('actual gateway and business IPC forward dispatch cursor, mutation scope an
   const sharedResult=await gateway.queue.move(shared);
   const sharedReceipt=await gateway.history.receipts({requestIds:[],operations:[{messageId:user.messageId,operationId:shared.operationId}]});
   assert.deepEqual(sharedReceipt.operations[0].result,sharedResult,'sources and message identity survive actual gateway/IPC forwarding');
+ const business=await gateway.history.dispatchQueue({sources:'business',threadId:'synthetic-history',readEpoch:app.webReadEpoch});
+ const first=business.items[0],last=business.items.at(-1);
+ const moved=await gateway.queue.move({...shared,messageId:last.messageId,operationId:'ipc-business',expectedRevision:last.revision,expectedOrderVersion:business.orderVersion,beforeMessageId:first.messageId,view:'business'});
+ assert.equal(moved.messageId,last.messageId);
  }finally{app.close();}
 });
 

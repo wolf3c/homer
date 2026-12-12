@@ -46,6 +46,8 @@ type Row = {
   threadId: string;
   detailsJson: string | null;
   hasRequest: number;
+  hasOriginal?:number;
+  businessMember?:number;
 };
 const workerSource = `LEFT JOIN operations o ON o.id=m.operationKey`;
 const mainThread = "(SELECT value FROM meta WHERE key='mainThread')";
@@ -100,13 +102,55 @@ export type MainInputLifecycle = {
 };
 export type QueueScope={threadId?:string;readEpoch?:string};
 export type QueueChange=QueueScope&{requestId:string;operationId:string;expectedRevision:number};
-export type QueueMove=(QueueChange&{beforeRequestId:string|null}|{messageId:string;requestId?:never;operationId:string;expectedRevision:number;beforeMessageId:string|null})&{threadId:string;readEpoch:string;expectedOrderVersion:string};
+export type QueueMove=(QueueChange&{beforeRequestId:string|null;view?:never}|{messageId:string;requestId?:never;operationId:string;expectedRevision:number;beforeMessageId:string|null;view?:'business'})&{threadId:string;readEpoch:string;expectedOrderVersion:string};
 export type DispatchInput=QueuedInput&{movable:boolean;position?:number;segmentStartRequestId?:string;nextRequestId?:string|null;moveUpBeforeRequestId?:string;moveDownBeforeRequestId?:string|null};
-export type MainDispatchInput=MainInput&{movable:boolean;position?:number;firstMessageId?:string;nextMessageId?:string|null;previousMessageId?:string;moveDownBeforeMessageId?:string|null};
+export type MainDispatchInput=MainInput&{movable:boolean;position?:number;firstMessageId?:string;nextMessageId?:string|null;previousMessageId?:string;moveDownBeforeMessageId?:string|null;receiptState?:'pending'|'offered'|'received'|'uncertain';unavailable?:true};
 export type QueueOperationResult={requestId?:string;state:string;revision:number;inputRevision?:number;action?:'move';messageId?:string;orderVersion?:string;changed?:{requestId?:string;messageId?:string;revision:number}[];noOp?:true};
 const rank="coalesce(CASE WHEN m.kind='user_input' THEN json_extract(m.payloadJson,'$.queueOrder') ELSE json_extract(o.detailsJson,'$.mainQueueOrder') END,m.seq)";
 const dispatchOrder=rank+',m.seq';
 const activeUserSource="coalesce(json_extract(m.payloadJson,'$.source'),'')<>'first_launch'";
+const hasOriginal=`EXISTS(SELECT 1 FROM conversation_messages c WHERE c.requestId=i.requestId AND c.threadId=i.threadId
+  AND c.role='user' AND c.audience='user' AND c.revokedAt IS NULL AND NOT EXISTS(SELECT 1 FROM conversation_messages other
+    WHERE other.threadId=c.threadId AND other.requestId=c.requestId AND other.role='user' AND other.id<>c.id))`;
+const taskVersionInMain=`EXISTS(SELECT 1 FROM task_versions v JOIN operations source ON source.id=v.triggerOpId
+  WHERE v.taskId=m.taskId AND v.version=m.taskVersion AND source.actorAgentId=m.recipientAgentId
+    AND source.state='confirmed' AND json_extract(source.detailsJson,'$.threadId')=${mainThread})`;
+// Reading a pending notice requires its original producer scope, not a received turn.
+const businessMember=`CASE WHEN o.state='confirmed' AND json_valid(o.detailsJson) AND json_valid(coalesce(o.responseJson,'null'))
+ AND json_valid(m.payloadJson) THEN CASE m.kind
+ WHEN 'user_input' THEN m.senderAgentId='user:'||m.recipientAgentId AND ${activeUserSource}
+   AND o.kind='user_accept' AND o.actorAgentId=m.senderAgentId AND o.scopeId=i.requestId
+   AND json_extract(o.responseJson,'$.messageId')=m.id AND json_extract(o.responseJson,'$.replyId')=i.replyId
+ WHEN 'scheduled_message' THEN o.actorAgentId='host' AND o.kind='schedule_delivery' AND o.scopeId='scheduled-deliveries'
+   AND o.operationId=json_extract(m.payloadJson,'$.deliveryId') AND json_extract(o.responseJson,'$.messageId')=m.id
+   AND json_extract(m.payloadJson,'$.instanceId')=m.recipientAgentId AND json_extract(o.detailsJson,'$.threadId')=${mainThread}
+ WHEN 'archive_request' THEN o.actorAgentId=m.recipientAgentId AND o.kind='archive_request' AND o.scopeId=m.taskId
+   AND json_extract(o.detailsJson,'$.threadId')=${mainThread} AND json_extract(o.responseJson,'$.messageId')=m.id
+   AND json_extract(o.responseJson,'$.state')='queued' AND json_type(m.payloadJson,'$.revision')='integer'
+   AND EXISTS(SELECT 1 FROM task_versions v WHERE v.taskId=m.taskId AND v.version=m.taskVersion)
+ WHEN 'task_archived' THEN o.actorAgentId=m.recipientAgentId AND o.kind='archive_work' AND o.scopeId=m.taskId
+   AND json_extract(o.detailsJson,'$.threadId')=${mainThread} AND json_extract(o.responseJson,'$.state')='archived'
+   AND json_extract(o.responseJson,'$.taskId')=m.taskId AND json_extract(o.responseJson,'$.version')=m.taskVersion
+   AND json_extract(o.responseJson,'$.revision')=json_extract(m.payloadJson,'$.revision')
+   AND EXISTS(SELECT 1 FROM task_versions v WHERE v.taskId=m.taskId AND v.version=m.taskVersion)
+ WHEN 'worker_reply' THEN o.actorAgentId='host' AND o.kind='worker_return' AND o.scopeId=m.taskId
+   AND json_extract(o.responseJson,'$.messageId')=m.id AND ${taskVersionInMain}
+   AND EXISTS(SELECT 1 FROM runs w WHERE w.id=m.senderRunId AND w.taskId=m.taskId AND w.version=m.taskVersion
+     AND json_extract(m.payloadJson,'$.runId')=w.id AND json_extract(m.payloadJson,'$.epoch')=m.senderEpoch
+     AND m.senderEpoch BETWEEN 0 AND w.epoch
+     AND (w.sourceRequestId IS NULL OR EXISTS(SELECT 1 FROM conversation_inputs c WHERE c.requestId=w.sourceRequestId AND c.threadId=${mainThread})))
+ WHEN 'interaction_required' THEN o.actorAgentId='host' AND o.kind='interaction_notice' AND o.scopeId=m.taskId
+   AND ${taskVersionInMain} AND EXISTS(SELECT 1 FROM runs w
+     JOIN worker_interactions x ON x.runId=w.id AND x.id=json_extract(m.payloadJson,'$.interactionId')
+     WHERE w.id=m.senderRunId AND w.taskId=m.taskId AND w.version=m.taskVersion
+       AND o.operationId='interaction:'||x.id AND x.taskVersion=m.taskVersion
+       AND x.runEpoch=m.senderEpoch AND m.senderEpoch BETWEEN 0 AND w.epoch
+       AND x.threadId=json_extract(m.payloadJson,'$.threadId') AND x.turnId=json_extract(m.payloadJson,'$.turnId')
+       AND json_extract(m.payloadJson,'$.runId')=w.id AND json_extract(m.payloadJson,'$.workerId')=w.workerId
+       AND (json_extract(x.details,'$.historyThreadId') IS NULL OR json_extract(x.details,'$.historyThreadId')=${mainThread})
+       AND (json_extract(x.authority,'$.sourceRequestId') IS NULL OR EXISTS(SELECT 1 FROM conversation_inputs c
+         WHERE c.requestId=json_extract(x.authority,'$.sourceRequestId') AND c.threadId=${mainThread})))
+ ELSE 0 END ELSE 0 END`;
 export class MainInputClaimError extends Error{
   constructor(readonly messageId:string,readonly requestId:string,readonly revision:number,cause:unknown){
     super(cause instanceof Error&&/^[a-z][a-z0-9_]{1,70}$/.test(cause.message)?cause.message:'queue_claim_failed');
@@ -156,8 +200,13 @@ export class MainInputs {
     if (row?.replyId === replyId && ['received', 'rejected'].includes(row.receiptState))
       return this.payload(row).terminal;
   }
-  private rowEditable(row:Row){
+  private rowEditable(row:Row,view?:'business'){
     if(row.receiptState!=='pending'||row.offeredTurnId||row.hasRequest)return false;
+    if(view==='business'){
+      if(row.kind==='user_input'&&!row.hasOriginal)return false;
+      // The producer turn is not the archive notice's own dispatch claim.
+      if(row.kind==='task_archived')return true;
+    }
     const details=JSON.parse(row.detailsJson??'{}');
     return !details.turnId&&
       !(details.interactionId&&this.db.prepare('SELECT 1 FROM worker_interactions WHERE id=? AND responseUserMessageId=?').get(details.interactionId,this.payload(row).requestId));
@@ -185,10 +234,14 @@ export class MainInputs {
     const messages=new Map([...threads].map(([thread,ids])=>[thread,this.history.inputs(thread,ids)]));
     return rows.map(row=>this.current(row,messages.get(row.threadId)?.get(this.payload(row).requestId)));
   }
-  activePage(after=0){
+  activePage(after=0,tolerateMissing=false){
     if(!Number.isSafeInteger(after)||after<0)throw Error('input_cursor_invalid');
     const rows=this.db.prepare(inputRows.replace('FROM agent_messages m','FROM web_active_inputs w CROSS JOIN agent_messages m ON m.id=w.messageId')+" WHERE w.seq>? AND m.kind='user_input' AND m.recipientAgentId=? ORDER BY w.seq LIMIT 81").all(after,this.agent) as Row[];
-    return {items:rows.slice(0,80).map(row=>this.current(row)),after:rows.length>80?rows[79]!.seq:null};
+    const items=rows.slice(0,80).flatMap(row=>{
+      try{return [this.current(row)];}
+      catch(error){if(!tolerateMissing||!(error instanceof Error)||error.message!=='queue_input_missing')throw error;return [];}
+    });
+    return {items,after:rows.length>80?rows[79]!.seq:null};
   }
   private order(row:Row){return row.kind==='user_input'?this.payload(row).queueOrder??row.seq:JSON.parse(row.detailsJson??'{}').mainQueueOrder??row.seq;}
   private workerCurrent(row:Row,body?:string):InternalInput{
@@ -198,8 +251,9 @@ export class MainInputs {
     return {...(row.kind==='scheduled_message'?{origin:'scheduled' as const,source:'scheduled' as const}:{origin:'worker' as const,source:'worker'}),messageId:row.id,seq:row.seq,revision:row.revision,state:row.receiptState==='pending'?'queued':['offered','received'].includes(row.receiptState)?'processing':'uncertain',editable:false,kind:row.kind,taskId:row.taskId,taskVersion:row.taskVersion,senderAgentId:row.senderAgentId,runId:row.senderRunId??(row.senderAgentId==='host'&&typeof fields.runId==='string'?fields.runId:null),payload,text};
   }
   private rowByMessage(messageId:string){return this.db.prepare(inputRows+' WHERE m.id=? AND m.recipientAgentId=? AND m.targetRunId IS NULL').get(messageId,this.agent) as Row|undefined;}
-  private dispatchRows(view:'all'|'head'|'active'='all'){
-    const sql=inputRows.replace('FROM agent_messages m JOIN agent_receipts r ON r.messageId=m.id','FROM agent_receipts r CROSS JOIN agent_messages m ON m.id=r.messageId');
+  private dispatchRows(view:'all'|'head'|'active'|'business'='all'){
+    const sql=(view==='business'?inputRows.replace('SELECT m.id',`SELECT ${hasOriginal} AS hasOriginal,${businessMember} AS businessMember,m.id`):inputRows)
+      .replace('FROM agent_messages m JOIN agent_receipts r ON r.messageId=m.id','FROM agent_receipts r CROSS JOIN agent_messages m ON m.id=r.messageId');
     const state=view==='head'?"r.state='pending'":view==='active'?`(r.state='offered' OR r.state='received' AND ${mainInputProcessingSql()})`:`(r.state IN ('pending','offered','uncertain') OR r.state='received' AND ${mainInputProcessingSql()})`;
     const paused=view==='head'&&this.dispatchPolicy!==undefined;
     const cutoff=this.dispatchPolicy?.pausedThroughSeq??0;
@@ -230,15 +284,25 @@ export class MainInputs {
     // Ignore only owners inherited at startup. A newly claimed old message still owns dispatch.
     return view==='active'&&this.dispatchPolicy?rows.filter(row=>!this.pausedActiveMessages.has(row.id)):rows;
   }
-  private dispatchSnapshot(){
-    const rows=this.dispatchRows().filter(row=>row.kind!=='archive_request');
-    const movable=rows.map(row=>this.rowEditable(row));
-    const orderVersion=recursiveHash(rows.map((row,index)=>[row.id,row.revision,row.receiptState,this.order(row),movable[index]]));
+  private dispatchSnapshot(view?:'business',allRows=this.dispatchRows(view??'all')){
+    const rows=allRows.filter(row=>view==='business'?row.businessMember:row.kind!=='archive_request');
+    const movable=rows.map(row=>this.rowEditable(row,view));
+    const ranked=rows.map((row,index)=>[row.id,row.revision,row.receiptState,this.order(row),movable[index]]);
+    const orderVersion=recursiveHash(view==='business'?['business',ranked]:ranked);
     return {rows,movable,orderVersion,totalWaiting:rows.filter(row=>row.receiptState==='pending').length};
   }
   resumeWorkerMessages(userSeq:number){if(this.dispatchPolicy&&userSeq>this.dispatchPolicy.pausedThroughSeq)this.dispatchPolicy.resumeWorkers=true;}
-  dispatchSummary(){
-    const {rows,orderVersion,totalWaiting}=this.dispatchSnapshot();
+  dispatchSummary(view?:'business'){
+    if(view==='business')return this.dispatchSummaries().business;
+    return this.legacyDispatchSummary(this.dispatchSnapshot());
+  }
+  dispatchSummaries(){
+    const allRows=this.dispatchRows('business');
+    const legacy=this.legacyDispatchSummary(this.dispatchSnapshot(undefined,allRows));
+    const {orderVersion,totalWaiting}=this.dispatchSnapshot('business',allRows);
+    return {legacy,business:{orderVersion,totalWaiting,...(legacy.awaitingUser?{awaitingUser:true as const}:{})}};
+  }
+  private legacyDispatchSummary({rows,orderVersion,totalWaiting}:ReturnType<MainInputs['dispatchSnapshot']>){
     const awaitingUser=this.dispatchPolicy&&!this.dispatchPolicy.resumeWorkers&&rows.some(row=>row.kind!=='user_input'&&row.receiptState==='pending'&&row.seq<=this.dispatchPolicy!.pausedThroughSeq)
       ||rows.some(row=>row.kind!=='user_input'&&row.receiptState==='uncertain')&&!!this.db.prepare(`SELECT 1 ${recoveryRows} AND r.state='uncertain' LIMIT 1`).get(this.agent,this.store.meta('mainThread')!);
     const unscoped=Number(this.db.prepare(`SELECT count(*) total FROM agent_receipts r CROSS JOIN agent_messages m ON m.id=r.messageId
@@ -248,10 +312,11 @@ export class MainInputs {
     return {orderVersion,totalWaiting,...(awaitingUser?{awaitingUser:true as const}:{}),...(unscoped?{unscoped}:{})};
   }
   dispatchPage(cursor?:string,readEpoch?:string):{items:DispatchInput[];orderVersion:string;totalWaiting:number;nextCursor:string|null};
-  dispatchPage(cursor:string|undefined,readEpoch:string,sources:'all'):{items:MainDispatchInput[];orderVersion:string;totalWaiting:number;nextCursor:string|null};
-  dispatchPage(cursor?:string,readEpoch='',sources?:'all'){
-    const {rows,movable,orderVersion,totalWaiting}=this.dispatchSnapshot(),threadId=this.store.meta('mainThread')!;
-    if(sources!=='all'&&rows.some(row=>row.kind!=='user_input'))throw Error('queue_sources_required');
+  dispatchPage(cursor:string|undefined,readEpoch:string,sources:'all'|'business'):{items:MainDispatchInput[];orderVersion:string;totalWaiting:number;nextCursor:string|null};
+  dispatchPage(cursor?:string,readEpoch='',sources?:'all'|'business'){
+    const business=sources==='business';
+    const {rows,movable,orderVersion,totalWaiting}=this.dispatchSnapshot(business?'business':undefined),threadId=this.store.meta('mainThread')!;
+    if(sources===undefined&&rows.some(row=>row.kind!=='user_input'))throw Error('queue_sources_required');
     let start=0;
     if(cursor){
       let value;try{if(cursor.length>1000)throw Error();value=JSON.parse(Buffer.from(cursor,'base64url').toString('utf8'));}catch{throw Error('queue_cursor_invalid');}
@@ -259,21 +324,33 @@ export class MainInputs {
       const index=rows.findIndex(row=>row.id===value.last);if(index<0)throw Error('queue_cursor_expired');start=index+1;
     }
     const end=Math.min(start+80,rows.length),selected=rows.slice(start,end);
-    const messages=this.history.inputs(threadId,selected.filter(row=>row.kind==='user_input').map(row=>this.payload(row).requestId));
+    const messages=this.history.inputs(threadId,selected.filter(row=>row.kind==='user_input'&&(!business||row.hasOriginal)).map(row=>this.payload(row).requestId),business);
     const workerIds=selected.filter(row=>row.kind!=='user_input').map(row=>row.id);
     const bodies=new Map(workerIds.length?this.db.prepare(`SELECT id,payloadJson FROM agent_messages WHERE id IN (${workerIds.map(()=>'?').join(',')})`).all(...workerIds).map(row=>[String(row.id),String(row.payloadJson)]):[]);
     let position=rows.slice(0,start).filter(row=>row.receiptState==='pending').length;
     const pending=rows.filter(row=>row.receiptState==='pending');
     const positions=new Map(pending.map((row,index)=>[row.id,index]));
     const items=selected.map((row,offset)=>{
-      const index=start+offset,body=bodies.get(row.id),item=row.kind==='user_input'?this.current(row,messages.get(this.payload(row).requestId)):this.workerCurrent(row,body);
+      const index=start+offset,body=bodies.get(row.id);
+      const unavailable=business&&row.kind==='user_input'&&!row.hasOriginal;
+      const item=row.kind!=='user_input'?this.workerCurrent(row,body):unavailable
+        ?this.unavailableUser(row):this.current(row,messages.get(this.payload(row).requestId));
       const at=positions.get(row.id)??-1;
-      const shared={...item,movable:movable[index]!,...(row.receiptState==='pending'?{position:++position,firstMessageId:pending[0]?.id,nextMessageId:pending[at+1]?.id??null,previousMessageId:pending[at-1]?.id,moveDownBeforeMessageId:pending[at+2]?.id??null}:{})};
-      if(sources==='all'||item.origin==='worker')return shared;
+      const shared={...item,movable:movable[index]!,
+        ...(business?{receiptState:row.receiptState as NonNullable<MainDispatchInput['receiptState']>}:{}),
+        ...(unavailable?{unavailable:true as const}:{}),
+        ...(row.receiptState==='pending'?{position:++position,firstMessageId:pending[0]?.id,nextMessageId:pending[at+1]?.id??null,previousMessageId:pending[at-1]?.id,moveDownBeforeMessageId:pending[at+2]?.id??null}:{})};
+      if(sources!==undefined||item.origin==='worker')return shared;
       return {...shared,segmentStartRequestId:pending[0]?this.payload(pending[0]).requestId:undefined,nextRequestId:pending[at+1]?this.payload(pending[at+1]!).requestId:null,moveUpBeforeRequestId:pending[at-1]?this.payload(pending[at-1]!).requestId:undefined,moveDownBeforeRequestId:pending[at+2]?this.payload(pending[at+2]!).requestId:null};
     });
     const nextCursor=end<rows.length?Buffer.from(JSON.stringify({v:1,threadId,readEpoch,orderVersion,last:rows[end-1]!.id,...(sources?{sources}:{})})).toString('base64url'):null;
     return {items,orderVersion,totalWaiting,nextCursor};
+  }
+  private unavailableUser(row:Row):QueuedInput{
+    const {requestId,inputRevision,source,terminal}=this.payload(row);
+    const state=terminal??(row.receiptState==='pending'?'queued':row.receiptState==='uncertain'?'uncertain':'processing');
+    return {origin:'user',messageId:row.id,seq:row.seq,revision:row.revision,inputRevision,source,
+      input:{requestId,text:''},replyId:row.replyId,state,editable:false};
   }
   operationReceipt(scopeId:string,operationId:string){
     const row=this.db.prepare("SELECT responseJson FROM operations WHERE actorAgentId=? AND scopeId=? AND operationId=? AND kind='user_queue_change'").get('user:'+this.agent,scopeId,operationId);
@@ -298,19 +375,23 @@ export class MainInputs {
     const byMessage='messageId' in input,scopeId=byMessage?input.messageId:input.requestId;
     return this.mutate(scopeId,input.operationId,{action:'move',...input},row=>{
       this.scope(row,input);
+      const businessRows=input.view?this.dispatchRows('business'):undefined;
+      if(businessRows&&!businessRows.some(item=>item.id===row.id&&item.businessMember))throw Error('queue_input_not_found');
       if(row.receiptState!=='pending')throw Error('queue_input_processing');
       if(row.revision!==input.expectedRevision)throw Error('queue_revision_conflict');
-      if(!this.rowEditable(row))throw Error('queue_input_locked');
-      const {rows,orderVersion}=this.dispatchSnapshot();if(input.expectedOrderVersion!==orderVersion)throw Error('queue_order_conflict');
+      if(!input.view&&!this.rowEditable(row))throw Error('queue_input_locked');
+      const {rows,movable,orderVersion}=this.dispatchSnapshot(input.view,businessRows);if(input.expectedOrderVersion!==orderVersion)throw Error('queue_order_conflict');
       if(!byMessage&&rows.some(item=>item.kind!=='user_input'))throw Error('queue_sources_required');
       const pending=rows.filter(item=>item.receiptState==='pending'),anchor=byMessage?input.beforeMessageId:input.beforeRequestId;
       const identity=(item:Row)=>byMessage?item.id:this.payload(item).requestId;
       if(!pending.some(item=>item.id===row.id))throw Error('queue_input_not_movable');
+      const canMove=input.view?new Set(rows.filter((_,index)=>movable[index]).map(item=>item.id)):undefined;
+      if(canMove&&!canMove.has(row.id))throw Error('queue_input_locked');
       if(anchor!==null&&!pending.some(item=>identity(item)===anchor))throw Error('queue_anchor_invalid');
       const reordered=pending.filter(item=>item.id!==row.id);
       const insert=anchor===identity(row)?pending.findIndex(item=>item.id===row.id):anchor===null?reordered.length:reordered.findIndex(item=>identity(item)===anchor);
       reordered.splice(insert,0,row);
-      if(reordered.some((item,index)=>item.id!==pending[index]!.id&&!this.rowEditable(item)))throw Error('queue_input_locked');
+      if(reordered.some((item,index)=>item.id!==pending[index]!.id&&!(canMove?canMove.has(item.id):this.rowEditable(item))))throw Error('queue_input_locked');
       const changed:{messageId:string;requestId?:string;revision:number}[]=[];
       for(let n=0;n<pending.length;n++){
         const item=reordered[n]!;if(item.id===pending[n]!.id)continue;const slot=this.order(pending[n]!);
@@ -319,7 +400,20 @@ export class MainInputs {
         this.db.prepare('UPDATE agent_receipts SET revision=revision+1 WHERE messageId=?').run(item.id);
         changed.push({messageId:item.id,...(item.kind==='user_input'?{requestId:this.payload(item).requestId}:{}),revision:item.revision+1});
       }
-      return {...(!byMessage?{requestId:input.requestId}:{}),action:'move' as const,messageId:row.id,state:'queued',revision:row.revision+(changed.some(item=>item.messageId===row.id)?1:0),orderVersion:changed.length?this.dispatchSummary().orderVersion:orderVersion,changed,...(!changed.length?{noOp:true as const}:{})};
+      let updatedOrderVersion=orderVersion;
+      if(changed.length){
+        if(businessRows){
+          // Equal ranks use seq as a tie breaker, so a permutation may not fit existing slots.
+          let nextBusiness=0;
+          const expected=businessRows.filter(item=>item.receiptState==='pending')
+            .map(item=>item.businessMember?reordered[nextBusiness++]!.id:item.id);
+          const updated=this.dispatchRows('business');
+          const actual=updated.filter(item=>item.receiptState==='pending').map(item=>item.id);
+          if(actual.length!==expected.length||actual.some((id,index)=>id!==expected[index]))throw Error('queue_order_conflict');
+          updatedOrderVersion=this.dispatchSnapshot('business',updated).orderVersion;
+        }else updatedOrderVersion=this.dispatchSummary().orderVersion;
+      }
+      return {...(!byMessage?{requestId:input.requestId}:{}),action:'move' as const,messageId:row.id,state:'queued',revision:row.revision+(changed.some(item=>item.messageId===row.id)?1:0),orderVersion:updatedOrderVersion,changed,...(!changed.length?{noOp:true as const}:{})};
     },byMessage);
   }
   pendingInterrupts(){

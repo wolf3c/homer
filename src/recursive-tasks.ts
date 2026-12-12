@@ -21,6 +21,8 @@ export type Task={id:string;title:string;headVersion:number;notes:string;state:'
 export type TaskVersion={taskId:string;version:number;goal:string;authorityJson:string|null;sourceRequestId:string|null;triggerOpId:string;workingDirectory:string};
 export type TaskRun=Run;
 export type TaskMutation={operationId:string;taskId:string;expectedRevision:number};
+export type ArchiveRequestStatus={state:'absent'}|{state:'queued'|'offered'|'received'|'archived'|'not_archived'|'failed'|'uncertain';messageId:string};
+type ArchiveInputReceipt={id:string;taskVersion:number;state:string;turnId:string|null};
 export type Worker={workerId:string;taskId:string;threadId:string|null;run:TaskRun};
 export type Operation={id:string;actorAgentId:string;scopeId:string;operationId:string;kind:string;payloadHash:string;state:string;detailsJson:string;responseJson:string|null;revision:number};
 export type AgentMessage={seq:number;id:string;senderAgentId:string;senderRunId:string|null;senderEpoch:number|null;recipientAgentId:string;taskId:string|null;taskVersion:number|null;targetRunId:string|null;kind:string;replyTo:string|null;causationId:string|null;operationKey:string;payloadJson:string};
@@ -647,11 +649,74 @@ export class RecursiveTasks{
      AND t.historyState='visible' AND t.revision=json_extract(m.payloadJson,'$.revision')
      AND (? IS NULL OR t.id=?)`,messageId,this.store.meta('mainAgentId')!,taskId??null,taskId??null);
  }
+ private archiveRequestReceipts(actor:Actor,input:TaskMutation,messageId?:string){
+  return this.all<ArchiveInputReceipt&Pick<Operation,'operationId'|'payloadHash'>>(`SELECT m.id,m.taskVersion,r.state,
+   coalesce(r.offeredTurnId,r.processedBy) turnId,o.operationId,o.payloadHash FROM agent_messages m
+   JOIN agent_receipts r ON r.messageId=m.id AND r.recipientAgentId=m.recipientAgentId
+   JOIN operations o ON o.id=m.operationKey AND o.actorAgentId=m.recipientAgentId AND o.scopeId=m.taskId
+   JOIN task_versions v ON v.taskId=m.taskId AND v.version=m.taskVersion
+   WHERE m.taskId=? AND m.recipientAgentId=? AND m.kind='archive_request' AND m.senderAgentId='host'
+    AND m.senderRunId IS NULL AND m.senderEpoch IS NULL AND m.targetRunId IS NULL AND json_extract(m.payloadJson,'$.revision')=?
+    AND o.kind='archive_request' AND o.state='confirmed' AND json_extract(o.detailsJson,'$.threadId')=?
+    AND json_extract(o.responseJson,'$.state')='queued' AND json_extract(o.responseJson,'$.messageId')=m.id
+    AND json_extract(o.responseJson,'$.operationKey')=o.id
+    ${messageId?'AND m.id=?':''} ORDER BY m.seq`,input.taskId,actor.agentId,input.expectedRevision,actor.threadId!,...(messageId?[messageId]:[]))
+    .filter(row=>row.payloadHash===recursiveHash({...input,operationId:row.operationId}));
+ }
+ private archiveRequestStage(actor:Actor,input:TaskMutation,receipt:ArchiveInputReceipt):Exclude<ArchiveRequestStatus['state'],'absent'>{
+  if(receipt.state==='pending')return 'queued';
+  if(receipt.state==='offered')return 'offered';
+  if(receipt.state==='rejected')return 'failed';
+  if(!receipt.turnId||!['received','processed'].includes(receipt.state))return 'uncertain';
+  const process=this.one<{id:string;state:string;status:string;endEventId:string|null;unconfirmedEffects:number}>(`SELECT json_extract(p.value,'$.id') id,
+   json_extract(p.value,'$.state') state,json_extract(p.value,'$.status') status,
+   json_extract(p.value,'$.endEventId') endEventId,${unconfirmedNativeEffectsSql()} unconfirmedEffects
+   FROM meta p WHERE p.key GLOB 'publicMainNode:v1:*' AND json_extract(p.value,'$.threadId')=?
+    AND json_extract(p.value,'$.sourceKind')='worker'
+    AND ? IN (SELECT value FROM json_each(p.value,'$.sourceMessageIds'))
+    AND ? IN (SELECT value FROM json_each(p.value,'$.turnIds')) LIMIT 1`,actor.threadId!,receipt.id,receipt.turnId);
+  if(!process)return 'uncertain';
+  if(this.one(`SELECT 1 FROM operations o JOIN agent_messages n ON n.operationKey=o.id AND n.kind='task_archived'
+    AND n.senderAgentId='host' AND n.recipientAgentId=o.actorAgentId AND n.taskId=o.scopeId AND n.targetRunId IS NULL
+   WHERE o.actorAgentId=? AND o.scopeId=? AND o.kind='archive_work' AND o.state='confirmed'
+    AND json_extract(o.detailsJson,'$.inputMessageId')=? AND json_extract(o.detailsJson,'$.threadId')=?
+    AND json_extract(o.detailsJson,'$.turnId')=? AND json_extract(o.detailsJson,'$.mainProcessId')=?
+    AND json_extract(o.detailsJson,'$.expectedRevision')=? AND n.taskVersion=?
+    AND json_extract(o.responseJson,'$.state')='archived' AND json_extract(o.responseJson,'$.taskId')=o.scopeId
+    AND json_extract(o.responseJson,'$.version')=n.taskVersion AND json_extract(o.responseJson,'$.operationKey')=o.id
+    AND json_extract(o.responseJson,'$.revision')=? AND json_extract(n.payloadJson,'$.revision')=?
+    AND json_extract(n.payloadJson,'$.historyState')='archived'`,actor.agentId,input.taskId,receipt.id,actor.threadId!,
+    receipt.turnId,process.id,input.expectedRevision,receipt.taskVersion,input.expectedRevision+1,input.expectedRevision+1))return 'archived';
+  if(process.status==='unknown')return 'uncertain';
+  if(process.state==='working')return 'received';
+  if(process.state!=='worked'||!process.endEventId||process.unconfirmedEffects||this.one(`SELECT 1 FROM operations
+   WHERE actorAgentId=? AND json_extract(detailsJson,'$.inputMessageId')=? AND json_extract(detailsJson,'$.threadId')=?
+    AND (state IN ('accepted','dispatching','uncertain') OR
+     (kind='archive_work' AND state='confirmed' AND json_extract(responseJson,'$.state')='archived'))`,actor.agentId,receipt.id,actor.threadId!))return 'uncertain';
+  return process.status==='completed'?'not_archived':process.status==='failed'||process.status==='interrupted'?'failed':'uncertain';
+ }
+ archiveRequestStatus(actor:Actor,input:TaskMutation):ArchiveRequestStatus{
+  if(actor.inputMessageId||actor.sourceRequestId||!actor.threadId||actor.threadId!==this.store.meta('mainThread'))throw Error('history_source_required');
+  this.requireMain(actor);
+  const op=this.one<Operation>('SELECT * FROM operations WHERE actorAgentId=? AND scopeId=? AND operationId=?',
+   actor.agentId,input.taskId,input.operationId);
+  if(!op)return {state:'absent'};
+  if(op.kind!=='archive_request'||op.payloadHash!==recursiveHash(input))throw Error('operation_payload_conflict');
+  if(JSON.parse(op.detailsJson).threadId!==actor.threadId)throw Error('history_source_required');
+  const saved=JSON.parse(op.responseJson??'null');
+  if(op.state!=='confirmed'||saved?.state!=='queued'||saved.operationKey!==op.id||typeof saved.messageId!=='string')throw Error('operation_uncertain');
+  const [receipt]=this.archiveRequestReceipts(actor,input,saved.messageId);
+  if(!receipt)throw Error('operation_uncertain');
+  return {state:this.archiveRequestStage(actor,input,receipt),messageId:receipt.id};
+ }
  requestArchiveFromWeb(actor:Actor,input:TaskMutation,skill:{name:string;path:string}){
-  if(actor.inputMessageId||actor.sourceRequestId||actor.threadId!==this.store.meta('mainThread'))throw Error('history_source_required');
+  if(actor.inputMessageId||actor.sourceRequestId||!actor.threadId||actor.threadId!==this.store.meta('mainThread'))throw Error('history_source_required');
   return this.mutation(actor,input.taskId,input.operationId,'archive_request',input,key=>{
    const task=this.check(actor,input);
    if(task.historyState!=='visible')throw Error('task_history_not_visible');
+   const active=this.archiveRequestReceipts(actor,input).find(receipt=>
+    ['queued','offered','received','uncertain'].includes(this.archiveRequestStage(actor,input,receipt)));
+   if(active)return {state:'queued' as const,messageId:active.id};
    const text='请使用 $'+skill.name+' Skill 归档事项『'+task.title+'』（Task ID：'+task.id+'）。';
    const messageId=this.message({agentId:'host'},key,actor.agentId,task.id,task.headVersion,'archive_request',{text,skill,revision:task.revision});
    return {state:'queued' as const,messageId};

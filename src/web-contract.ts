@@ -22,6 +22,7 @@ export const WEB_CHAT_POST:Readonly<Record<string,{op:string;status:number}>>={
 };
 export type TaskArchiveRequest=import('./recursive-tasks.js').TaskMutation&{threadId:string;readEpoch:string};
 export type TaskArchiveRequestReceipt={state:'queued';messageId:string};
+export type TaskArchiveStatus=import('./recursive-tasks.js').ArchiveRequestStatus;
 export type TaskArchiveResult={state:'archived';revision:number}|{state:'skipped';reason:string};
 export function webChatPost(path:string):{op:string;status:number;id?:string}|undefined{
   const fixed=WEB_CHAT_POST[path];if(fixed)return fixed;
@@ -59,9 +60,10 @@ export type FavoritePage={items:{messageId:string;message?:WebState['messages'][
 export type ActiveReadVersion={threadId:string;readEpoch:string;revision:number};
 export type ActiveReadResult<T>=ActiveReadVersion&{items:T[];after:number|null};
 type QueueUser=import('./web-history.js').ConversationMessage&{media?:import('./media-store.js').MediaView[]};
-export type DispatchQueuePage<S extends 'all'|undefined=undefined>=ActiveReadVersion&{view:'dispatch-v1';sources?:S;orderVersion:string;totalWaiting:number;items:(S extends 'all'?MainDispatchInput&{user?:QueueUser;statusText:string}:DispatchInput&{user:QueueUser;statusText:string})[];nextCursor:string|null};
-export type QueueReceiptsRequest={requestIds:string[];threadId?:string;readEpoch?:string;operations?:({requestId:string;messageId?:never;operationId:string}|{messageId:string;requestId?:never;operationId:string})[]};
-export type QueueReceipts={acceptedRequestIds:string[];statuses:{requestId:string;state:string;error?:string;revision?:number;inputRevision?:number;editable?:boolean}[];operations?:{requestId?:string;messageId?:string;operationId:string;committed:boolean;result?:QueueOperationResult}[]};
+export type QueueSourceView='all'|'business';
+export type DispatchQueuePage<S extends QueueSourceView|undefined=undefined>=ActiveReadVersion&{view:'dispatch-v1';sources?:S;orderVersion:string;totalWaiting:number;items:(S extends QueueSourceView?MainDispatchInput&{user?:QueueUser;statusText:string}:DispatchInput&{user:QueueUser;statusText:string})[];nextCursor:string|null};
+export type QueueReceiptsRequest={requestIds:string[];threadId?:string;readEpoch?:string;archives?:import('./recursive-tasks.js').TaskMutation[];operations?:({requestId:string;messageId?:never;operationId:string}|{messageId:string;requestId?:never;operationId:string})[]};
+export type QueueReceipts={acceptedRequestIds:string[];statuses:{requestId:string;state:string;error?:string;revision?:number;inputRevision?:number;editable?:boolean}[];archives?:TaskArchiveStatus[];operations?:{requestId?:string;messageId?:string;operationId:string;committed:boolean;result?:QueueOperationResult}[]};
 export type MessageAttachment={messageId:string;assetId:string;revision:number};
 export type WebArtifact=MessageAttachment&{id:string;title:string;sha256:string;size?:number;destination?:string;localOriginal?:true};
 export type ArtifactOrigin={message:import('./web-history.js').ConversationMessage;files:WebArtifact[];originalPath?:string};
@@ -82,6 +84,7 @@ export type WebState = {
   elicitationReceipt?:{id:string; state:'awaiting_main'|'submitted'|'resolved'|'expired'|'uncertain'; action:'approve'|'deny'|'cancel'};
   orderWarning?:string;
   queueDispatch?:{orderVersion:string;totalWaiting:number;unscoped?:number;awaitingUser?:true};
+  businessQueue?:{orderVersion:string;totalWaiting:number;owner:string};
   conversationView?:typeof CONVERSATION_VIEW; acceptedRequestIds?:string[];
   artifacts?:WebArtifact[];
   mainActivity?:MainActivity|null;
@@ -125,7 +128,7 @@ export type WebBridge = {
     resolve(input:{readEpoch:string;id:string}):Promise<{messageId:string;sourceMessageId?:string}>;
     receipts(input:QueueReceiptsRequest):Promise<QueueReceipts>;
     queue(after:number,readEpoch?:string):Promise<ActiveReadResult<QueuedInput>>;
-    dispatchQueue?<S extends 'all'|undefined=undefined>(input:{readEpoch:string;cursor?:string;sources?:S}):Promise<DispatchQueuePage<S>>;
+    dispatchQueue?<S extends QueueSourceView|undefined=undefined>(input:{readEpoch:string;threadId?:string;cursor?:string;sources?:S}):Promise<DispatchQueuePage<S>>;
     interactions(after:number,readEpoch?:string,id?:string):Promise<ActiveReadResult<WebInteraction>&{cursor?:number}>;
   };
   onStateChange?(listener:()=>void):()=>void;

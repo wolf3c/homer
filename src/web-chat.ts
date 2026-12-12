@@ -124,8 +124,8 @@ export function createWebChat(bridge:WebBridge,desktop=false){
       if(input.view!==undefined){
         if(input.view!=='dispatch-v1'||typeof input.readEpoch!=='string'||input.readEpoch.length>100||(input.cursor!==undefined&&(typeof input.cursor!=='string'||input.cursor.length>1000)))throw Error('history_request_invalid');
         if(!bridge.history.dispatchQueue)throw Error('queue_dispatch_unavailable');
-        if(input.sources!==undefined&&input.sources!=='all')throw Error('history_request_invalid');
-        return (await boundedRead(()=>bridge.history!.dispatchQueue!({readEpoch:input.readEpoch,cursor:input.cursor,...(input.sources==='all'?{sources:'all' as const}:{})})));
+        if(input.sources!==undefined&&input.sources!=='all'&&input.sources!=='business'||input.sources==='business'&&!id(input.threadId))throw Error('history_request_invalid');
+        return (await boundedRead(()=>bridge.history!.dispatchQueue!({readEpoch:input.readEpoch,cursor:input.cursor,...(input.sources==='business'?{sources:'business' as const,threadId:input.threadId}:input.sources==='all'?{sources:'all' as const}:{})})));
       }
       return (await boundedRead(()=>bridge.history!.queue(input.after??0,input.readEpoch)));
     }
@@ -169,11 +169,12 @@ export function createWebChat(bridge:WebBridge,desktop=false){
     const scoped=input.threadId!==undefined||input.readEpoch!==undefined;
     if(scoped&&(typeof input.threadId!=='string'||!input.threadId||input.threadId.length>150||typeof input.readEpoch!=='string'||!input.readEpoch||input.readEpoch.length>100))throw Error('queue_scope_invalid');
     const change={requestId:input.requestId,operationId:input.operationId,expectedRevision:input.expectedRevision,...(scoped?{threadId:input.threadId,readEpoch:input.readEpoch}:{})};
+    if(input.view!==undefined&&(!messageMove||input.view!=='business'))throw Error('queue_mutation_invalid');
     if(path.endsWith('/move')){
       if(!bridge.queue.move)throw Error('queue_move_unavailable');
       if(messageMove){
         if(input.requestId!==undefined||! /^[\w:-]{1,100}$/.test(input.messageId)||!scoped||typeof input.expectedOrderVersion!=='string'||! /^[a-f0-9]{64}$/.test(input.expectedOrderVersion)||(input.beforeMessageId!==null&&(typeof input.beforeMessageId!=='string'||! /^[\w:-]{1,100}$/.test(input.beforeMessageId))))throw Error('queue_move_invalid');
-        return (await bridge.queue.move({messageId:input.messageId,beforeMessageId:input.beforeMessageId,operationId:input.operationId,expectedRevision:input.expectedRevision,threadId:input.threadId,readEpoch:input.readEpoch,expectedOrderVersion:input.expectedOrderVersion}));
+        return (await bridge.queue.move({messageId:input.messageId,beforeMessageId:input.beforeMessageId,operationId:input.operationId,expectedRevision:input.expectedRevision,threadId:input.threadId,readEpoch:input.readEpoch,expectedOrderVersion:input.expectedOrderVersion,...(input.view==='business'?{view:'business' as const}:{})}));
       }
       if(!scoped||typeof input.expectedOrderVersion!=='string'||! /^[a-f0-9]{64}$/.test(input.expectedOrderVersion)||(input.beforeRequestId!==null&&(typeof input.beforeRequestId!=='string'||! /^[\w:-]{1,100}$/.test(input.beforeRequestId))))throw Error('queue_move_invalid');
       return (await bridge.queue.move({...change,threadId:input.threadId,readEpoch:input.readEpoch,expectedOrderVersion:input.expectedOrderVersion,beforeRequestId:input.beforeRequestId}));

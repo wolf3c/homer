@@ -16,14 +16,18 @@ function QueueRow({message,index,group,dragDisabled,cancelDisabled,onCancel}:{me
   {onCancel&&message.origin==='user'&&message.state==='queued'&&message.cancellable!==false&&<button type="button" className="aui-queue-remove" aria-label={`取消发送第 ${position} 条待发送消息`} disabled={cancelDisabled} onClick={()=>onCancel(message.id)}><XIcon size={14} aria-hidden="true"/></button>}
  </li>;
 }
-export function MessageQueue({messages,onCancel,cancelDisabled,dragDisabled=true,className,...props}:Omit<ComponentProps<'div'>,'children'|'onCancel'>&{messages:readonly QueueMessage[];onCancel?:(id:string)=>void;cancelDisabled?:boolean;dragDisabled?:boolean}){
+export function MessageQueue({messages,onCancel,cancelDisabled,dragDisabled=true,pendingSortOnly=false,className,...props}:Omit<ComponentProps<'div'>,'children'|'onCancel'>&{messages:readonly QueueMessage[];onCancel?:(id:string)=>void;cancelDisabled?:boolean;dragDisabled?:boolean;pendingSortOnly?:boolean}){
  let start=0;
+ const sortableRows=pendingSortOnly?messages.filter(message=>message.state==='queued'):messages;
+ const positions=new Map(sortableRows.map((message,index)=>[message.id,index]));
  return <div data-slot="message-queue" className={['aui-message-queue',className].filter(Boolean).join(' ')} {...props}>
-  <ul className="aui-queue-list">{messages.map((message,index)=>{
+  <ul className="aui-queue-list">{messages.map((message,displayIndex)=>{
+   const index=positions.get(message.id);
+   if(index===undefined)return message.hidden?null:<QueueRow key={message.id} message={{...message,position:message.position??displayIndex+1}} index={0} group={message.id} dragDisabled cancelDisabled={cancelDisabled} onCancel={onCancel}/>;
    const movable=message.state==='queued'&&message.movable;
-   if(!movable||messages[index-1]?.state!=='queued'||!messages[index-1]?.movable)start=index;
-   const alone=start===index&&(messages[index+1]?.state!=='queued'||!messages[index+1]?.movable);
-   return message.hidden?null:<QueueRow key={message.id} message={{...message,position:message.position??index+1}} index={index-start} group={messages[start].id} dragDisabled={dragDisabled||!movable||alone} cancelDisabled={cancelDisabled} onCancel={onCancel}/>;
+   if(!movable||sortableRows[index-1]?.state!=='queued'||!sortableRows[index-1]?.movable)start=index;
+   const alone=start===index&&(sortableRows[index+1]?.state!=='queued'||!sortableRows[index+1]?.movable);
+   return message.hidden?null:<QueueRow key={message.id} message={{...message,position:message.position??displayIndex+1}} index={index-start} group={sortableRows[start].id} dragDisabled={dragDisabled||!movable||alone} cancelDisabled={cancelDisabled} onCancel={onCancel}/>;
   })}</ul>
  </div>;
 }

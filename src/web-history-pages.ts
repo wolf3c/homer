@@ -504,14 +504,14 @@ export class WebHistoryPages{
   const rows=this.db.prepare('SELECT DISTINCT w.nodeId,w.taskId FROM web_dirty_tasks d CROSS JOIN web_process_workers w ON w.taskId=d.taskId').all() as {nodeId:string;taskId:string}[];
   this.db.exec('DELETE FROM web_dirty_tasks');return rows;
  }
- queuePage(after=0){
-  const page=this.inputs.activePage(after);return {items:this.projectQueue(page.items),after:page.after};
+ queuePage(after=0,tolerateMissing=false){
+  const page=this.inputs.activePage(after,tolerateMissing);return {items:this.projectQueue(page.items),after:page.after};
  }
- dispatchQueue(cursor:string|undefined,readEpoch:string,sources?:'all'){
-  if(sources==='all'){
-   const page=this.inputs.dispatchPage(cursor,readEpoch,'all');
-   const users=page.items.filter(item=>item.origin==='user');
-   const visible=new Map(this.projectQueue(users).map(item=>[item.messageId,item]));
+ dispatchQueue(cursor:string|undefined,readEpoch:string,sources?:'all'|'business'){
+  if(sources){
+   const business=sources==='business',page=this.inputs.dispatchPage(cursor,readEpoch,sources);
+   const users=page.items.filter(item=>item.origin==='user').filter(item=>!item.unavailable);
+   const visible=new Map(this.projectQueue(users,business).map(item=>[item.messageId,item]));
    const workers=page.items.filter(item=>item.origin==='worker');
    const taskIds=[...new Set(workers.flatMap(item=>item.taskId?[item.taskId]:[]))];
    const interactionIds=[...new Set(workers.flatMap(item=>item.kind==='interaction_required'&&item.payload&&typeof item.payload==='object'&&typeof (item.payload as {interactionId?:unknown}).interactionId==='string'?[(item.payload as {interactionId:string}).interactionId]:[]))];
@@ -520,24 +520,26 @@ export class WebHistoryPages{
    try{if(interactionIds.length)interactions=new Map((this.db.prepare(`SELECT id,kind,runId FROM worker_interactions WHERE id IN (${marks(interactionIds)})`).all(...interactionIds) as {id:string;kind:string;runId:string}[]).map(row=>[row.id,row]));}catch{/* Fall back to a generic interaction. */}
    return {...page,items:page.items.flatMap<import('./recursive-main-inputs.js').MainDispatchInput&{user?:import('./web-history.js').ConversationMessage;statusText:string}>(item=>{
     if(item.origin!=='user'){
-     const statusText=item.state==='queued'?'等待 Homer 处理':item.state==='processing'?'Homer处理中':'接收状态待核对';
+     const statusText=item.state==='queued'?'等待 Homer 处理':item.state==='processing'?(business&&item.receiptState==='offered'?'已领取，正在送交':'Homer处理中'):'接收状态待核对';
      if(item.origin==='scheduled')return [{...item,payload:null,text:'定时消息 · '+statusText,statusText}];
      const payload=item.payload&&typeof item.payload==='object'?item.payload as {interactionId?:unknown}:{};
      const interaction=typeof payload.interactionId==='string'?interactions.get(payload.interactionId):undefined;
      const kind=item.kind==='interaction_required'?(interaction?.runId===item.runId?(interaction.kind==='question'?'提问':interaction.kind==='authorization'?'操作或授权请求':'交互请求'):'交互请求'):item.kind==='worker_reply'?'执行信息已返回':item.kind==='task_archived'?'事项归档通知':'协作消息';
      const title=item.taskId?titles.get(item.taskId)?.replace(/\s+/g,' ').trim():undefined;
+     if(business&&item.kind==='archive_request')return [{...item,payload:null,text:'归档〈'+(title||'事项名称暂不可用')+'〉',statusText}];
      return [{...item,payload:null,text:[kind,statusText,title?'事项：'+title:'事项标题暂不可用'].join(' · '),statusText}];
     }
-    const projected=visible.get(item.messageId);return projected?[{...item,...projected}]:[];
+    const projected=visible.get(item.messageId);
+    return projected?[{...item,...projected}]:business?[{...item,input:{requestId:item.input.requestId,text:''},movable:false,editable:false,statusText:'消息内容暂不可用'}]:[];
    })};
   }
   const page=this.inputs.dispatchPage(cursor,readEpoch),visible=new Map(this.projectQueue(page.items).map(item=>[item.messageId,item]));
   return {...page,items:page.items.flatMap(item=>{const projected=visible.get(item.messageId);return projected?[{...item,...projected}]:[];})};
  }
- private projectQueue(items:import('./recursive-main-inputs.js').QueuedInput[]){
-  const requests=items.map(item=>item.input.requestId),users=[...this.history.inputs(String(this.db.prepare("SELECT value FROM meta WHERE key='mainThread'").get()!.value),requests).values()];
+ private projectQueue(items:import('./recursive-main-inputs.js').QueuedInput[],business=false){
+  const requests=items.map(item=>item.input.requestId),users=[...this.history.inputs(String(this.db.prepare("SELECT value FROM meta WHERE key='mainThread'").get()!.value),requests,true).values()];
   const requestsWithNodes=new Set<string>(),legacyReplies=new Set<string>();
-  for(const requestId of requests){
+  for(const requestId of business?[]:requests){
    const thread=users.find(user=>user.requestId===requestId)?.threadId;if(!thread)continue;
    if(this.db.prepare("SELECT 1 FROM web_process_ids WHERE threadId=? AND requestId=? AND sourceKind='user' AND position IS NOT NULL LIMIT 1").get(thread,requestId))requestsWithNodes.add(requestId);
    if(this.db.prepare(`SELECT 1 FROM web_legacy_ids WHERE threadId=? AND requestId=? AND NOT EXISTS(SELECT 1 FROM conversation_messages o WHERE o.threadId=? AND o.requestId=? AND o.id GLOB 'input-outcome:*') LIMIT 1`).get(thread,requestId,thread,requestId))legacyReplies.add(requestId);

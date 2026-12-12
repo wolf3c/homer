@@ -68,10 +68,76 @@ test('new requirements preserve the version and text of a previously committed a
 });
 
 
+test('archive receipt is bound to the original submission, native turn and archive write',()=>{
+ const f=fixture();
+ try{
+  const actor={agentId:main.agentId,threadId:main.threadId},input=mutation(f,'click-archive');
+  const skill={name:'homer-archive-task',path:join(f.dir,'SKILL.md')};
+  const status=(request=input)=>f.tasks.archiveRequestStatus(actor,request);
+  assert.deepEqual(status(),{state:'absent'});
+  const {messageId}=f.tasks.requestArchiveFromWeb(actor,input,skill);
+  assert.deepEqual(status(),{state:'queued',messageId});
+  const other={...input,operationId:'other-client'};
+  assert.equal(f.tasks.requestArchiveFromWeb(actor,other,skill).messageId,messageId);
+  assert.deepEqual(status(other),{state:'queued',messageId});
+  assert.throws(()=>status({...other,expectedRevision:input.expectedRevision+1}),/operation_payload_conflict/);
+  assert.throws(()=>f.tasks.archiveRequestStatus({...actor,threadId:'foreign'},input),/history_source_required/);
+  assert.equal(f.inputs.claim([],'all')!.messageId,messageId);
+  assert.deepEqual(status(),{state:'offered',messageId});
+  const turnId='archive-turn',processId='archive-process';
+  f.store.transaction(()=>{
+   f.processes.start({id:processId,threadId:actor.threadId!,sourceKind:'worker',sourceMessageIds:[messageId],messageId:processId},turnId);
+   f.tasks.receiveMainMessagesInTransaction([messageId],turnId);
+  });
+  assert.deepEqual(status(),{state:'received',messageId});
+  f.tasks.archiveHistory({...actor,inputMessageId:messageId,turnId,mainProcessId:processId},mutation(f,'actual-archive'),true);
+  assert.deepEqual(status(other),{state:'archived',messageId});
+  f.tasks.archiveHistory(actor,mutation(f,'restore'),false);
+  assert.deepEqual(status(),{state:'archived',messageId});
+  assert.equal(f.store.db.prepare("SELECT count(*) n FROM agent_messages WHERE kind='archive_request'").get()!.n,1);
+ }finally{f.close();}
+});
+
+test('unknown archive delivery reuses the original; a confirmed no-write round allows a new request',()=>{
+ const f=fixture();
+ try{
+  const actor={agentId:main.agentId,threadId:main.threadId},input=mutation(f,'first-archive');
+  const skill={name:'homer-archive-task',path:join(f.dir,'SKILL.md')};
+  const {messageId}=f.tasks.requestArchiveFromWeb(actor,input,skill);
+  f.store.db.prepare("UPDATE agent_receipts SET state='uncertain' WHERE messageId=?").run(messageId);
+  assert.deepEqual(f.tasks.archiveRequestStatus(actor,input),{state:'uncertain',messageId});
+  assert.equal(f.tasks.requestArchiveFromWeb(actor,{...input,operationId:'another-client'},skill).messageId,messageId);
+  f.store.db.prepare("UPDATE agent_receipts SET state='offered' WHERE messageId=?").run(messageId);
+  const turnId='archive-turn',processId='archive-process';
+  f.store.transaction(()=>{
+   f.processes.start({id:processId,threadId:actor.threadId!,sourceKind:'worker',sourceMessageIds:[messageId],messageId:processId},turnId);
+   f.tasks.receiveMainMessagesInTransaction([messageId],turnId);
+  });
+  f.processes.finish(processId,'completed','turn:'+turnId+':terminal:completed');
+  assert.deepEqual(f.tasks.archiveRequestStatus(actor,input),{state:'not_archived',messageId});
+  assert.notEqual(f.tasks.requestArchiveFromWeb(actor,{...input,operationId:'explicit-retry'},skill).messageId,messageId);
+ }finally{f.close();}
+});
+
+test('a direct archive does not settle a separately queued button request',()=>{
+ const f=fixture();
+ try{
+  const actor={agentId:main.agentId,threadId:main.threadId},input=mutation(f,'first-archive');
+  const skill={name:'homer-archive-task',path:join(f.dir,'SKILL.md')};
+  const {messageId}=f.tasks.requestArchiveFromWeb(actor,input,skill);
+  f.tasks.archiveFromWeb(actor,{...input,operationId:'direct-archive'});
+  assert.deepEqual(f.tasks.archiveRequestStatus(actor,input),{state:'queued',messageId});
+  f.store.db.prepare("UPDATE agent_receipts SET state='rejected' WHERE messageId=?").run(messageId);
+  assert.deepEqual(f.tasks.archiveRequestStatus(actor,input),{state:'failed',messageId});
+ }finally{f.close();}
+});
+
 test('the archive button delivers a hidden request before actually archiving',async()=>{
  const f=hostFixture();
  let allowArchive!:()=>void;
  const readyToArchive=new Promise<void>(resolve=>{allowArchive=resolve;});
+ let enteredArchive!:()=>void;
+ const entered=new Promise<void>(resolve=>{enteredArchive=resolve;});
  try{
   let taskId='',requestTurns=0,notices=0;
   const bridge=homerWebBridge(f.app),chat=createWebChat(bridge);
@@ -89,6 +155,7 @@ test('the archive button delivers a hidden request before actually archiving',as
     assert.ok(text.includes('（Task ID：'+taskId+'）。'));
     assert.deepEqual(main.skills,[{name:'homer-archive-task',path:join(f.app.config.codexHome,'skills/homer-archive-task/SKILL.md')}]);
     assert.equal(f.app.tasks.task(taskId).historyState,'visible');
+    enteredArchive();
     await readyToArchive;
     unlinkSync(preview);
     await main.call('archive_work',{taskId});
@@ -111,13 +178,29 @@ test('the archive button delivers a hidden request before actually archiving',as
   await assert.rejects(()=>chat('tasks.archiveRequest',{...request,threadId:'foreign'}),/queue_thread_conflict/);
   await assert.rejects(()=>chat('tasks.archiveRequest',{...request,skill:{name:'forged'}}),/task_archive_invalid/);
   await assert.rejects(()=>chat('tasks.archiveRequest',{...request,expectedRevision:request.expectedRevision+1}),/task_revision_conflict/);
+  const lookup=async({...input}=request)=>{
+   const {threadId,readEpoch,...archive}=input;
+   return (await chat('history.receipts',{requestIds:[],threadId,readEpoch,archives:[archive]}) as {archives:unknown[]}).archives[0];
+  };
+  await assert.rejects(()=>lookup({...request,threadId:'foreign'}),/queue_thread_conflict/);
+  assert.deepEqual(await lookup(),{state:'absent'});
   const queued=f.app.inputs.dispatchPage(undefined,f.app.webReadEpoch,'all');
   const receipt=await chat('tasks.archiveRequest',request);
   assert.equal((receipt as {state:string}).state,'queued');
+  const accepted=receipt as {messageId:string};
   assert.deepEqual(await chat('tasks.archiveRequest',request),receipt);
   assert.deepEqual(f.app.inputs.dispatchPage(undefined,f.app.webReadEpoch,'all'),queued);
   assert.equal((await bridge.taskOverview!.list()).tasks[0]?.id,taskId);
   assert.equal(existsSync(preview),true);
+  await entered;
+  assert.deepEqual(await lookup(),{state:'received',messageId:accepted.messageId});
+  const {items}=await bridge.history!.dispatchQueue!({threadId:request.threadId,readEpoch:request.readEpoch,sources:'business'});
+  assert.equal(items.filter(item=>item.origin==='worker').find(item=>item.messageId===accepted.messageId)?.text,'归档〈Keep the source〉');
+  assert.doesNotMatch(JSON.stringify(items),/请使用|SKILL.md/);
+  const visibleSource=async()=> (await bridge.history!.page({readEpoch:request.readEpoch,request:{limit:20}})).messages.find(message=>message.archiveSource?.messageId===accepted.messageId);
+  assert.equal((await visibleSource())?.archiveSource?.taskId,taskId);
+  const other={...request,operationId:'second-client'};
+  assert.deepEqual(await chat('tasks.archiveRequest',other),receipt);
   allowArchive();
   await f.app.idle();
   assert.equal(requestTurns,1);assert.equal(notices,1);
@@ -128,8 +211,10 @@ test('the archive button delivers a hidden request before actually archiving',as
     WHERE key GLOB 'publicMainNode:v1:*' AND ? IN (SELECT value FROM json_each(meta.value,'$.sourceMessageIds'))`)
     .get((receipt as {messageId:string}).messageId)?.id;
   assert.ok(processId);
-  assert.equal(f.app.history.message(String(processId)),undefined);
+  assert.equal(f.app.history.message(String(processId))?.audience,'internal');
+  assert.equal((await visibleSource())?.archiveSource?.messageId,accepted.messageId);
   assert.deepEqual(await chat('tasks.archiveRequest',request),receipt);
+  assert.deepEqual(await lookup(other),{state:'archived',messageId:accepted.messageId});
  }finally{allowArchive();await f.close();}
 });
 

@@ -1,10 +1,11 @@
 import {useEffect,useEffectEvent,useId,useLayoutEffect,useMemo,useRef,useState} from 'react';
 import {ArchiveIcon,ListTodoIcon,ChevronRightIcon,BotIcon,MessageCirclePlus} from 'lucide-react';
 import {Collapsible} from '@base-ui/react/collapsible';
-import type {TaskArchiveRequestReceipt,WebState} from '../src/web-contract';
+import type {QueueReceipts,TaskArchiveRequestReceipt,TaskArchiveStatus,WebState} from '../src/web-contract';
 import type {OverviewTask,TaskDetail,TaskOverview} from '../src/task-overview';
 import type {TaskReference} from '../src/web-history';
 import {connectionFetch} from './web-connection-client';
+import {queuePost,queueStorage,saveQueueStorage} from './queue-operations';
 import {taskName} from '../src/task-presentation';
 import {cn} from './vendor/task-status/utils';
 import {useTaskStatusData} from './task-status-data';
@@ -59,10 +60,20 @@ function TaskStatusRow({label,workerCount,running,archived,active,onReference,on
 type TaskLocation={taskId:string;threadId:string;readEpoch?:string};
 type ListProps={activeTaskId?:string;connected:boolean;refreshKey:unknown;running?:ReadonlySet<string>;onReference?:(value:TaskReference)=>void;location?:TaskLocation;onLocated?:()=>void;onOpen?:(task:OverviewTask,trigger:HTMLElement)=>void};
 type TaskRead=ReturnType<typeof useTaskStatusData>;
-function TaskSection({archived,activeTaskId,connected,read,tasks,tail,running,onReference,onOpen,onArchive,archiving,showEmpty}:{
+type ArchivePending={revision:number;operationId:string};
+type ArchiveRowState={revision:number;state:TaskArchiveStatus['state']};
+function currentArchiveState(task:OverviewTask,states:ReadonlyMap<string,ArchiveRowState>|undefined){
+ const match=states?.get(task.id);return match?.revision===task.revision?match.state:undefined;
+}
+const archiveActive=(state:TaskArchiveStatus['state']|undefined)=>state==='queued'||state==='offered'||state==='received'||state==='uncertain'||state==='archived';
+const archiveFeedback:Partial<Record<TaskArchiveStatus['state'],string>>={
+ absent:'归档请求尚未确认，可再次点击核对。',uncertain:'归档结果待核对。',
+ not_archived:'已处理，未归档。',failed:'归档请求未完成。',
+};
+function TaskSection({archived,activeTaskId,connected,read,tasks,tail,running,onReference,onOpen,onArchive,archiving,archiveStates,showEmpty}:{
  archived:boolean;activeTaskId?:string;connected:boolean;read:TaskRead;tasks:OverviewTask[];tail:React.RefObject<HTMLDivElement|null>;
  running?:ReadonlySet<string>;onReference?:ListProps['onReference'];onOpen?:ListProps['onOpen'];
- onArchive?:(task:OverviewTask)=>void;archiving?:ReadonlySet<string>;showEmpty?:boolean;
+ onArchive?:(task:OverviewTask)=>void;archiving?:ReadonlySet<string>;archiveStates?:ReadonlyMap<string,ArchiveRowState>;showEmpty?:boolean;
 }){
  const {notice,stale}=read;
  return <section tabIndex={-1} aria-label={archived?'已归档事项':'当前事项'}>
@@ -73,13 +84,15 @@ function TaskSection({archived,activeTaskId,connected,read,tasks,tail,running,on
   </div>}
   <div className="flex flex-col gap-1">{tasks.map(task=>{
    const title=taskName(task).text;
+   const archiveState=currentArchiveState(task,archiveStates);
    const executing=!archived&&connected&&(running?running.has(task.id):!stale&&task.hasExecutingWorker===true);
    const archive=onArchive&&!archived&&!stale&&!executing&&task.archiveBlocker!==undefined?{
-    reason:task.archiveBlocker?archiveReason(task.archiveBlocker):null,pending:archiving?.has(task.id)===true,activate:()=>onArchive(task),
+    reason:task.archiveBlocker?archiveReason(task.archiveBlocker):null,pending:archiving?.has(task.id)===true||archiveActive(archiveState),activate:()=>onArchive(task),
    }:undefined;
    return <section key={task.id} id={'task-'+encodeURIComponent(task.id)} data-todo-id={task.id} aria-label={title} tabIndex={-1}>
     <TaskStatusRow label={title} workerCount={task.workers.length} running={executing} archived={archived} active={task.id===activeTaskId} archive={archive} onOpen={onOpen?trigger=>onOpen(task,trigger):undefined}
      onReference={onReference&&!stale?()=>onReference({taskId:task.id,version:task.headVersion,title}):undefined}/>
+    {!archived&&archiveState&&archiveFeedback[archiveState]&&<p className="status-archive-notice" role="status">{archiveFeedback[archiveState]}</p>}
     {archived&&task.archiveReviewIssue&&<p className="status-archive-notice" role="status">{task.archiveReviewIssue==='failed'?'归档复核失败，事项已归档。':'归档复核结果待确认。'}</p>}
    </section>;
   })}</div>
@@ -90,7 +103,7 @@ function TaskSection({archived,activeTaskId,connected,read,tasks,tail,running,on
  </section>;
 }
 
-function TaskList({activeTaskId,connected,refreshKey,running,onReference,onOpen,location,onLocated,archiveScope,recentEpoch,overviewRevision}:ListProps&{archiveScope?:{threadId:string;readEpoch:string};recentEpoch?:string;overviewRevision?:number}){
+function TaskList({activeTaskId,connected,refreshKey,running,onReference,onOpen,location,onLocated,archiveScope,archiveOwner,archiveQueueVersion,recentEpoch,overviewRevision}:ListProps&{archiveScope?:{threadId:string;readEpoch:string};archiveOwner?:string;archiveQueueVersion?:string;recentEpoch?:string;overviewRevision?:number}){
  const [archived,setArchived]=useState(false);
  const list=useRef<HTMLDivElement>(null);
  const beforeArchive=useRef<ReturnType<typeof readAnchor>>(null);
@@ -104,7 +117,35 @@ function TaskList({activeTaskId,connected,refreshKey,running,onReference,onOpen,
  const archiveRequests=useRef(new Set<string>());
  const [archiving,setArchiving]=useState<ReadonlySet<string>>(()=>new Set());
  const [archiveRefresh,setArchiveRefresh]=useState(0);
- const uncertainArchiveRequests=useRef(new Map<string,{revision:number;operationId:string}>());
+ const archiveKey=archiveScope&&archiveOwner?'homer-archive:'+archiveOwner+':'+archiveScope.threadId:undefined;
+ const [archiveStates,setArchiveStates]=useState<ReadonlyMap<string,ArchiveRowState>>(()=>new Map());
+ const uncertainArchiveRequests=useRef(new Map<string,ArchivePending>(archiveKey?queueStorage<[string,ArchivePending][]>(archiveKey):undefined));
+ const persistArchives=()=>{if(archiveKey)saveQueueStorage(archiveKey,[...uncertainArchiveRequests.current]);};
+ const archiveThread=archiveScope?.threadId,archiveEpoch=archiveScope?.readEpoch;
+ useEffect(()=>{
+  if(!archiveKey||!connected||!archiveThread||!archiveEpoch)return;
+  const pending=[...uncertainArchiveRequests.current].filter(([id])=>!archiveRequests.current.has(id));
+  if(!pending.length)return;
+  const controller=new AbortController();
+  void Promise.all(Array.from({length:Math.ceil(pending.length/80)},(_,i)=>{
+   const batch=pending.slice(i*80,(i+1)*80);
+   return queuePost<QueueReceipts>('/api/history/receipts',{requestIds:[],threadId:archiveThread,readEpoch:archiveEpoch,
+    archives:batch.map(([taskId,item])=>({taskId,expectedRevision:item.revision,operationId:item.operationId}))},controller.signal)
+    .then(result=>batch.map(([id,item],index)=>({id,item,state:result.archives?.[index]?.state})));
+  })).then(results=>{
+   if(controller.signal.aborted)return;
+   const confirmed=results.flat().filter(row=>row.state&&uncertainArchiveRequests.current.get(row.id)===row.item);
+   if(!confirmed.length)return;
+   for(const {id,state} of confirmed)if(state==='archived'||state==='failed'||state==='not_archived')uncertainArchiveRequests.current.delete(id);
+   persistArchives();
+   setArchiveStates(previous=>{
+    const next=new Map(previous);
+    for(const {id,item,state} of confirmed)next.set(id,{revision:item.revision,state:state!});
+    return next;
+   });
+  }).catch(()=>{});
+  return ()=>controller.abort();
+ },[archiveKey,archiveThread,archiveEpoch,connected,archiveRefresh,archiveQueueVersion,overviewRevision]);
  const latestOverviewRevision=useRef(0);
  const listRefreshKey=useMemo(()=>({refreshKey,archiveRefresh}),[refreshKey,archiveRefresh]);
 
@@ -253,12 +294,13 @@ function TaskList({activeTaskId,connected,refreshKey,running,onReference,onOpen,
  },[connected,visibleTargetId,overviewRevision,archiveRefresh]);
 
  async function archiveTask(task:OverviewTask){
-  if(!archiveScope||!connected||task.archiveBlocker!==null||archiveRequests.current.has(task.id))return;
+  if(!archiveScope||!connected||task.archiveBlocker!==null||archiveRequests.current.has(task.id)||archiveActive(currentArchiveState(task,archiveStates)))return;
   const requests=archiveRequests.current;
   const uncertain=uncertainArchiveRequests.current;
   const previous=uncertain.get(task.id);
   const operationId=previous?.revision===task.revision?previous.operationId:crypto.randomUUID();
   uncertain.set(task.id,{revision:task.revision,operationId});
+  persistArchives();
   requests.add(task.id);
   setArchiving(new Set(requests));
   try{
@@ -268,14 +310,21 @@ function TaskList({activeTaskId,connected,refreshKey,running,onReference,onOpen,
    });
    if(response.ok){
     const result:TaskArchiveRequestReceipt=await response.json();
-    if(result.state==='queued')uncertain.delete(task.id);
+    if(result.state==='queued'){
+     if(archiveKey)setArchiveStates(previous=>new Map(previous).set(task.id,{revision:task.revision,state:'queued'}));
+     else uncertain.delete(task.id);
+    }
    }else if(response.status<500){
     const failure=await response.json().catch(()=>null);
-    if(failure?.error!=='web_receipt_unconfirmed')uncertain.delete(task.id);
+    if(failure?.error!=='web_receipt_unconfirmed'){
+     uncertain.delete(task.id);
+     if(archiveKey)setArchiveStates(previous=>new Map(previous).set(task.id,{revision:task.revision,state:'failed'}));
+    }
    }
   }catch{/* Keep the original operation ID if the response was lost. */}
   finally{
    requests.delete(task.id);
+   persistArchives();
    setArchiving(new Set(requests));
    setArchiveRefresh(value=>value+1);
   }
@@ -291,10 +340,10 @@ function TaskList({activeTaskId,connected,refreshKey,running,onReference,onOpen,
   {target?<><button type="button" className={ghostButton+' min-h-11 px-2 text-xs'} onClick={()=>{setTarget(null);list.current?.focus({preventScroll:true});}}>返回事项列表</button>
    <TaskSection activeTaskId={activeTaskId} archived={target.view==='archived'} connected={connected} read={{...current,notice:!connected&&current.notice==='refresh'?'refresh':null,stale:!connected}}
     tasks={target.data.tasks} tail={currentTail}
-    running={running} onReference={onReference} onOpen={onOpen} onArchive={onArchive} archiving={archiving}/>
+    running={running} onReference={onReference} onOpen={onOpen} onArchive={onArchive} archiving={archiving} archiveStates={archiveStates}/>
   </>:<>
   <TaskSection activeTaskId={activeTaskId} archived={false} connected={connected} read={current} tail={currentTail} running={running} onReference={onReference} onOpen={onOpen}
-   showEmpty={current.confirmedEmpty&&(archiveAvailable||history.confirmedEmpty)} onArchive={onArchive} archiving={archiving} tasks={currentTasks.filter(task=>task.revision>=(archivedRevisions.get(task.id)??-1))}/>
+   showEmpty={current.confirmedEmpty&&(archiveAvailable||history.confirmedEmpty)} onArchive={onArchive} archiving={archiving} archiveStates={archiveStates} tasks={currentTasks.filter(task=>task.revision>=(archivedRevisions.get(task.id)??-1))}/>
   {!archiveAvailable&&<p className="status-list-notice" role="status">
    {history.notice==='refresh'&&(current.notice!=='refresh'||currentTasks.length>0)?'暂时无法显示已归档事项。':''}
   </p>}
@@ -333,8 +382,9 @@ export function TaskStatusPopover({state,activeTaskId,connected,refreshKey,aside
  const count=connected?running?.size:undefined;
  const title=count===undefined?(running?'工作状态，运行数量待核实':'工作状态'):count?'工作状态，'+count+' 项事项运行中':'工作状态，无运行中事项';
  const recentEpoch=state.features?.taskRecentOrder===1?state.history?.readEpoch:undefined;
- const content=<TaskList activeTaskId={activeTaskId} key={state.threadId+':'+(state.history?.readEpoch??'legacy')+':'+(recentEpoch?'recent':'created')}
+ const content=<TaskList activeTaskId={activeTaskId} key={(state.businessQueue?.owner??'')+':'+state.threadId+':'+(state.history?.readEpoch??'legacy')+':'+(recentEpoch?'recent':'created')}
   connected={connected} refreshKey={state.taskOverviewRevision??refreshKey} recentEpoch={recentEpoch} overviewRevision={state.taskOverviewRevision}
+  archiveOwner={state.businessQueue?.owner} archiveQueueVersion={state.businessQueue?.orderVersion}
   archiveScope={state.features?.taskArchive===2&&state.history&&state.threadId?{threadId:state.threadId,readEpoch:state.history.readEpoch}:undefined}
   running={running} onOpen={onOpen&&((task,trigger)=>{if(!wide)setPopupOpen(false);onOpen(task,wide?trigger:document.getElementById('task-status-trigger')??trigger);})} location={scopedLocation} onLocated={onLocated} onReference={onReference&&((ref)=>{
    if(onReference(ref)&&!wide){focusComposer.current=true;setPopupOpen(false);}

@@ -30,6 +30,117 @@ function fixture(database=':memory:'){
 
  return {...f,send,agentId,actor,consume,task};
 }
+test('business queue assigns positions only to verified business inputs and leaves legacy movement slots intact',()=>{
+ const f=fixture();try{
+  const a=f.inputs.accept({requestId:'a',text:'A'}).queueMessageId!;
+  const archive=f.tasks.requestArchiveFromWeb({agentId:f.agentId,threadId:f.actor.threadId},{
+   taskId:f.task.taskId,operationId:'click',expectedRevision:f.task.revision,
+  },{name:'homer-archive-task',path:'/synthetic/skill'}).messageId;
+  const worker=f.send('business-worker').messageId;
+  const orphan=f.send('orphan-worker').messageId;
+  f.store.db.prepare('UPDATE agent_messages SET taskVersion=999 WHERE id=?').run(orphan);
+  const b=f.inputs.accept({requestId:'b',text:'B'}).queueMessageId!;
+  const schedule=f.store.transaction(()=>f.inputs.enqueueScheduled({
+   scheduleId:'schedule',deliveryId:'booking',scheduledAt:1,text:'Scheduled',sourceRef:'synthetic',
+  }));
+  const all=()=>f.inputs.dispatchPage(undefined,'epoch','all');
+  const business=()=>f.inputs.dispatchPage(undefined,'epoch','business');
+  assert.deepEqual(all().items.map(item=>item.messageId),[schedule,a,worker,orphan,b]);
+  assert.deepEqual(business().items.map(item=>[item.messageId,item.position]),[[schedule,1],[a,2],[archive,3],[worker,4],[b,5]]);
+  assert.deepEqual(business().items.map(item=>item.movable),[true,true,true,true,true]);
+  assert.equal(f.inputs.dispatchSummary('business').totalWaiting,5);
+  assert.notEqual(f.inputs.dispatchSummary('business').orderVersion,all().orderVersion);
+  assert.equal(f.inputs.dispatchSummaries().legacy.orderVersion,all().orderVersion);
+  assert.equal(f.inputs.dispatchSummaries().business.orderVersion,business().orderVersion);
+  const move=(source:ReturnType<typeof business>,messageId:string,beforeMessageId:string|null,operationId:string,view?:'business')=>
+   f.inputs.move({messageId,beforeMessageId,operationId,expectedRevision:source.items.find(item=>item.messageId===messageId)!.revision,
+    threadId:f.actor.threadId,readEpoch:'epoch',expectedOrderVersion:source.orderVersion,...(view?{view}:{})});
+  move(all(),b,a,'old-move');
+  assert.deepEqual(business().items.map(item=>item.messageId),[schedule,b,archive,a,worker]);
+  assert.throws(()=>move(business(),b,a,'wrong-view'),/queue_order_conflict/);
+  assert.throws(()=>move(business(),b,orphan,'wrong-anchor','business'),/queue_anchor_invalid/);
+  move(business(),archive,schedule,'business-move','business');
+  assert.deepEqual(business().items.map(item=>item.messageId),[archive,schedule,b,a,worker]);
+  assert.equal(f.inputs.runnableHead('all')?.messageId,archive);
+  const claimed=f.inputs.claim([],'all')!;
+  assert.equal(claimed.messageId,archive);
+  assert.equal(business().items[0]?.receiptState,'offered');
+  assert.equal(f.inputs.dispatchSummary('business').totalWaiting,4);
+ }finally{f.close();}
+});
+test('business queue excludes wrong-thread provenance before counting and keeps an in-scope missing original read-only',()=>{
+ const f=fixture();try{
+  const user=f.inputs.accept({requestId:'missing',text:'An original'}).queueMessageId!;
+  const reply=f.send('from-different-thread').messageId;
+  f.store.db.prepare("UPDATE operations SET detailsJson=json_set(detailsJson,'$.threadId','other') WHERE id=(SELECT triggerOpId FROM task_versions WHERE taskId=?)").run(f.task.taskId);
+  f.store.db.prepare("DELETE FROM conversation_messages WHERE requestId='missing' AND role='user'").run();
+  const business=f.inputs.dispatchPage(undefined,'epoch','business');
+  assert.deepEqual(business.items.map(item=>[item.messageId,item.position,item.unavailable,item.movable]),[[user,1,true,false]]);
+  assert.equal(business.totalWaiting,1);
+  assert.equal(business.items.some(item=>item.messageId===reply),false);
+ }finally{f.close();}
+});
+test('business queue uses verified cross-page successors and leaves hidden maintenance in its original slot',()=>{
+ const f=fixture();try{
+  const ids=Array.from({length:79},(_,i)=>f.inputs.accept({requestId:'u'+i,text:'Queued '+i}).queueMessageId!);
+  const opened=f.tasks.workerOpen(f.actor,{operationId:'maintenance-worker',taskId:f.task.taskId,text:'Synthetic work'});
+  const run=f.tasks.claim(opened.runId)!;
+  f.tasks.bind(run.id,run.epoch,'maintenance-thread','maintenance-turn');
+  const maintenance=f.tasks.notifyWorkerCompaction(f.tasks.run(run.id),'Maintenance')!;
+  const a=f.inputs.accept({requestId:'a',text:'A'}).queueMessageId!;
+  const b=f.inputs.accept({requestId:'b',text:'B'}).queueMessageId!;
+  const first=f.inputs.dispatchPage(undefined,'epoch','business');
+  const second=f.inputs.dispatchPage(first.nextCursor!,'epoch','business');
+  assert.equal(first.totalWaiting,81);
+  assert.equal(first.items[79]?.messageId,a);
+  assert.equal(first.items[79]?.nextMessageId,b);
+  assert.deepEqual(second.items.map(item=>[item.messageId,item.position]),[[b,81]]);
+  assert.throws(()=>f.inputs.dispatchPage(first.nextCursor!,'epoch','all'),/queue_cursor_expired/);
+  f.inputs.move({view:'business',messageId:b,beforeMessageId:ids.at(-1)!,operationId:'cross-page-move',
+   expectedRevision:second.items[0]!.revision,threadId:f.actor.threadId,readEpoch:'epoch',expectedOrderVersion:first.orderVersion});
+  const after=f.inputs.dispatchPage(undefined,'epoch','all');
+  assert.deepEqual(after.items.slice(78).map(item=>item.messageId),[b,maintenance]);
+  assert.throws(()=>f.inputs.dispatchPage(first.nextCursor!,'epoch','business'),/queue_cursor_expired/);
+ }finally{f.close();}
+});
+test('business queue distinguishes an interaction or archive fact from its originating turn',()=>{
+ const f=fixture();try{
+  const opened=f.tasks.workerOpen(f.actor,{operationId:'scoped-worker',taskId:f.task.taskId,text:'Synthetic work'});
+  const run=f.tasks.claim(opened.runId)!;
+  f.tasks.bind(run.id,run.epoch,'interaction-thread','interaction-turn');
+  const question=f.interactions.open({runId:run.id,threadId:'interaction-thread',turnId:'interaction-turn',
+   requestId:'question',source:'native',kind:'question',runEpoch:run.epoch,taskVersion:run.version,
+   details:{historyThreadId:f.actor.threadId},authority:{sourceRequestId:'source',description:'Synthetic',nativeApprovals:false}},()=>true);
+  f.tasks.queueInteraction(question.id);
+  const task=f.tasks.createTask(f.actor,{operationId:'archive-target',title:'To archive',goal:'Synthetic archive'});
+  f.tasks.archiveHistory(f.actor,{taskId:task.taskId,operationId:'archive',expectedRevision:task.revision},true);
+  const legacy=f.inputs.dispatchPage(undefined,'epoch','all');
+  const business=()=>f.inputs.dispatchPage(undefined,'epoch','business');
+  const kinds=(page:ReturnType<typeof business>)=>page.items.map(item=>item.origin==='worker'?[item.kind,item.movable]:undefined);
+  assert.deepEqual(kinds(legacy),[['interaction_required',true],['task_archived',false]]);
+  assert.deepEqual(kinds(business()),[['interaction_required',true],['task_archived',true]]);
+  f.store.db.prepare("UPDATE worker_interactions SET details=json_set(details,'$.historyThreadId','other') WHERE id=?").run(question.id);
+  assert.deepEqual(kinds(business()),[['task_archived',true]]);
+ }finally{f.close();}
+});
+test('business move rolls back when an equal rank would displace a hidden waiting slot',()=>{
+ const f=fixture();try{
+  const a=f.inputs.accept({requestId:'a',text:'A'}).queueMessageId!;
+  const opened=f.tasks.workerOpen(f.actor,{operationId:'same-rank-worker',taskId:f.task.taskId,text:'Synthetic work'});
+  const run=f.tasks.claim(opened.runId)!;
+  f.tasks.bind(run.id,run.epoch,'same-rank-thread','same-rank-turn');
+  const maintenance=f.tasks.notifyWorkerCompaction(f.tasks.run(run.id),'Maintenance')!;
+  const b=f.inputs.accept({requestId:'b',text:'B'}).queueMessageId!;
+  const rank=Number(f.store.db.prepare('SELECT seq FROM agent_messages WHERE id=?').get(maintenance)!.seq);
+  f.store.db.prepare("UPDATE agent_messages SET payloadJson=json_set(payloadJson,'$.queueOrder',?) WHERE id=?").run(rank,b);
+  const page=f.inputs.dispatchPage(undefined,'epoch','business'),legacy=f.inputs.dispatchPage(undefined,'epoch','all');
+  assert.deepEqual(legacy.items.map(item=>item.messageId),[a,maintenance,b]);
+  assert.throws(()=>f.inputs.move({view:'business',messageId:b,beforeMessageId:a,operationId:'same-rank-move',
+   expectedRevision:page.items[1]!.revision,threadId:f.actor.threadId,readEpoch:'epoch',expectedOrderVersion:page.orderVersion}),/queue_order_conflict/);
+  assert.deepEqual(f.inputs.dispatchPage(undefined,'epoch','all'),legacy);
+  assert.equal(f.inputs.operationReceipt(b,'same-rank-move'),undefined);
+ }finally{f.close();}
+});
 test('worker queue presents type, task title and receipt state without exposing message bodies',()=>{
  const f=fixture();try{
   const opened=f.tasks.workerOpen(f.actor,{operationId:'questions',taskId:f.task.taskId,text:'Synthetic work'}),run=f.tasks.claim(opened.runId)!;

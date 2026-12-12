@@ -505,7 +505,7 @@ function emptyWorkerProcess({message,hasBody}:ReplyPosition,notes:WebState['inac
   return message.role==='assistant'&&message.audience==='internal'&&message.status==='completed'&&
     process?.sourceKind==='worker'&&process.threadId===message.threadId&&process.messageId===message.id&&
     confirmedTerminal(process)&&process.status==='completed'&&
-    !hasAssistantBubble(message,hasBody,hasFiles)&&!message.receipts?.length&&
+    !message.archiveSource&&!hasAssistantBubble(message,hasBody,hasFiles)&&!message.receipts?.length&&
     !process.items.some(processStartFailure)&&!notes?.length&&!message.interaction&&
     !hasRuntimeMessageActions(message)&&!visibleMessageSources(message.sources).length;
 }
@@ -527,6 +527,7 @@ function AssistantMessage() {
   const scheduleTitle=scheduledSource?.title??'定时任务';
   const scheduleId=scheduledSource?.scheduleId;
   const internal=process?.sourceKind==='worker';
+  const archive=original.archiveSource;
   const hasBody=parts.hasBody;
   const messageFiles=files.filter(file=>file.messageId===original.id&&isStandaloneArtifact(file));
   const hasBubble=hasAssistantBubble(original,hasBody,messageFiles.length>0);
@@ -565,6 +566,7 @@ function AssistantMessage() {
       ?<button type="button" className="schedule-source" title={scheduleTitle} aria-haspopup="dialog" onClick={event=>openSchedule(scheduleId,event.currentTarget)}><Clock3 size={15} aria-hidden/><span>{scheduleTitle}</span></button>
       :<span className="schedule-source" title={scheduleTitle}><Clock3 size={15} aria-hidden/><span>{scheduleTitle}</span></span>}</p>:!!metadata.sourceLabel&&!internal&&<p className="message-source-label">{metadata.sourceMessageId?<a href={'#message-'+String(metadata.sourceMessageId)}>{String(metadata.sourceLabel)}</a>:String(metadata.sourceLabel)}</p>}
     {internal&&taskTitle}
+    {archive&&<div className="message-task-title">{openTask?<button type="button" className="message-task-open" data-message-task={archive.taskId} onClick={event=>openTask(archive.taskId,event.currentTarget)}><ListTodoIcon size={15} aria-hidden/><span>归档〈{archive.title}〉</span></button>:<span>归档〈{archive.title}〉</span>}</div>}
     <ProcessMessageContent node={process}>
     {hasBubble&&!internal&&taskTitle}
     {(hasBubble||receiptRows)&&<MessageDetails runtime message={original} afterBubble={receiptRows}>{bubble}</MessageDetails>}
