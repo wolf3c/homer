@@ -71,6 +71,7 @@ const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(va
 // from Store.events and has no logger, console output, or diagnostic payload hook.
 export class WorkerInteractions {
   private live = new Map<string, Live>();
+  private pendingApprovals = new Set<string>();
   constructor(readonly db: DatabaseSync, private hooks: Hooks = {}) {
     db.exec(`CREATE TABLE IF NOT EXISTS worker_interactions(
       id TEXT PRIMARY KEY, identity TEXT NOT NULL UNIQUE, fingerprint TEXT NOT NULL,
@@ -179,7 +180,16 @@ export class WorkerInteractions {
   }
   actionable(id:string) {
     const item=this.inspect(id);
-    return item.waitingFor==='user'&&(this.live.get(id)?.isCurrent()??(item.source==='ask_main'&&this.hooks.questionCurrent?.(item)===true));
+    return this.awaitingUser(item);
+  }
+  private awaitingUser(item:InteractionRecord) {
+    return item.waitingFor==='user'&&(this.live.get(item.id)?.isCurrent()??(item.source==='ask_main'&&this.hooks.questionCurrent?.(item)===true));
+  }
+  userApprovals(historyThreadId:string) {
+    // Insertion order is the host's order of handoff to the user. Native
+    // callbacks are process-local, so this order has the same lifetime.
+    return [...this.pendingApprovals].map(id=>this.inspect(id)).filter(item=>
+      (item.details.historyThreadId??item.threadId)===historyThreadId&&this.awaitingUser(item));
   }
   private current(id: string): Live | undefined {
     const row = this.row(id), live = this.live.get(id);
@@ -207,6 +217,7 @@ export class WorkerInteractions {
     if (row.state !== "pending_main") throw new Error("interaction_already_resolved");
     this.db.prepare("UPDATE worker_interactions SET state='pending_user',userQuestion=?,escalationReason=?,details=?,updatedAt=? WHERE id=?")
       .run(question, reason, options?JSON.stringify({...details,userOptions:options}):row.details, Date.now(), id);
+    if (row.source === "native" && row.kind === "authorization" && !details.standardElicitation) this.pendingApprovals.add(id);
     this.hooks.userPending?.(id);
     return { duplicate: false };
   }
@@ -309,6 +320,7 @@ export class WorkerInteractions {
     // The transport may wait before sending. Recheck the same live approval at delivery.
     const assertApprovalCurrent = state === 'approved' && row.source === 'native' && !row.runId.startsWith('main-native:')
       ? () => { this.current(id); } : undefined;
+    this.pendingApprovals.delete(id);
     live?.resolve({ status: state, decision: original, ...(assertApprovalCurrent ? {assertApprovalCurrent} : {}) });
     if (live && !this.hasPending(row.runId,row.source==='native')) this.hooks.waiting?.(row.runId, false);
     return { duplicate: false };
@@ -344,6 +356,7 @@ export class WorkerInteractions {
   }
   private invalidate(id: string, state: "cancelled" | "expired", code: string) {
     const row = this.row(id);
+    this.pendingApprovals.delete(id);
     if ((row.state === "cancelled" && !(row.code === "interaction_user_cancelled" && row.deliveredAt === null)) || row.state === "expired") {
       const live = this.live.get(id); this.live.delete(id);
       live?.resolve({status:row.state,code:row.code ?? code});

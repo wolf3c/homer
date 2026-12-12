@@ -1737,3 +1737,12 @@ HOMER_TEST_CODEX_BIN=/absolute/path/to/codex node --import tsx --test tests/nati
 ## Codex 0.177.3 升级定向验证
 
 用项目规定的 Node 22.22.0，以独立 HOME、CODEX_HOME、runtime 和数据库分别运行 B（0.177.0）与 C（0.177.3）。模型过滤和保存使用 `native-account-service.test.ts`，网关精确旧绑定使用 `desktop-update-runtime.test.mjs` 和 `dev-ingress.test.mjs`。原生回环通过 `HOMER_TEST_CODEX_BIN` 明确选择各候选二进制。 `worker-message.engine.test.ts` 验证真实宿主把压缩期间的续派在压缩后首条模型请求中交付一次，并核对原生终态和宿主持久回执；`native-main-async-compaction.engine.test.mjs` 验证 Main 后台压缩及连接。各用例已登记在原专项清单。审批、故障与成品状态见[升级记录](superpowers/plans/2026-12-12-codex-0.177.3-upgrade.md#隔离候选验证)。
+
+
+### 主输入区待审批
+
+用 Node 22.22.0 及本机 Chrome，在隔离源码构建完成后运行下列专项。夹具只提供合成历史、待批快照和回执，核对桌面、390px、320px 的队列位置、切换、焦点、草稿、通知先于快照、明确拒收后复核、未知决定锁定及历史原消息链接。专项也以合成 RTC 传输运行产品配对端连接客户端，核对旧快照和迟到点查。测试会保存截图和 Chrome 退出回执。
+
+```sh
+HOMER_APPROVAL_WEB_DIR="$PWD/dist/web" HOMER_BROWSER_EVIDENCE=/path/to/task-evidence   node tests/pending-approvals.browser.mjs
+```

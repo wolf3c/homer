@@ -62,7 +62,7 @@ export type ActiveReadResult<T>=ActiveReadVersion&{items:T[];after:number|null};
 type QueueUser=import('./web-history.js').ConversationMessage&{media?:import('./media-store.js').MediaView[]};
 export type QueueSourceView='all'|'business';
 export type DispatchQueuePage<S extends QueueSourceView|undefined=undefined>=ActiveReadVersion&{view:'dispatch-v1';sources?:S;orderVersion:string;totalWaiting:number;items:(S extends QueueSourceView?MainDispatchInput&{user?:QueueUser;statusText:string}:DispatchInput&{user:QueueUser;statusText:string})[];nextCursor:string|null};
-export type QueueReceiptsRequest={requestIds:string[];threadId?:string;readEpoch?:string;archives?:import('./recursive-tasks.js').TaskMutation[];operations?:({requestId:string;messageId?:never;operationId:string}|{messageId:string;requestId?:never;operationId:string})[]};
+export type QueueReceiptsRequest={requestIds:string[];interactionId?:string;threadId?:string;readEpoch?:string;archives?:import('./recursive-tasks.js').TaskMutation[];operations?:({requestId:string;messageId?:never;operationId:string}|{messageId:string;requestId?:never;operationId:string})[]};
 export type QueueReceipts={acceptedRequestIds:string[];statuses:{requestId:string;state:string;error?:string;revision?:number;inputRevision?:number;editable?:boolean}[];archives?:TaskArchiveStatus[];operations?:{requestId?:string;messageId?:string;operationId:string;committed:boolean;result?:QueueOperationResult}[]};
 export type MessageAttachment={messageId:string;assetId:string;revision:number};
 export type WebArtifact=MessageAttachment&{id:string;title:string;sha256:string;size?:number;destination?:string;localOriginal?:true};
@@ -80,6 +80,7 @@ export type WebState = {
   favoriteVisibilityRevision?:number;
   history?:{protocol:3;readEpoch:string;page:Omit<import('./web-history-pages.js').HistoryPage,'messages'|'queue'>;moreQueue:number|null;moreInteractions:number|null};
   inactiveInteractions?:InactiveInteraction[];
+  pendingApprovals?:{items:Pick<WebInteraction,'id'|'taskId'|'workTitle'|'sourceMessageId'>[];first?:WebInteraction};
   elicitationInteractions?:WebInteraction[];
   elicitationReceipt?:{id:string; state:'awaiting_main'|'submitted'|'resolved'|'expired'|'uncertain'; action:'approve'|'deny'|'cancel'};
   orderWarning?:string;
@@ -129,7 +130,7 @@ export type WebBridge = {
     receipts(input:QueueReceiptsRequest):Promise<QueueReceipts>;
     queue(after:number,readEpoch?:string):Promise<ActiveReadResult<QueuedInput>>;
     dispatchQueue?<S extends QueueSourceView|undefined=undefined>(input:{readEpoch:string;threadId?:string;cursor?:string;sources?:S}):Promise<DispatchQueuePage<S>>;
-    interactions(after:number,readEpoch?:string,id?:string):Promise<ActiveReadResult<WebInteraction>&{cursor?:number}>;
+    interactions(after:number,readEpoch?:string,id?:string):Promise<ActiveReadResult<WebInteraction>&{cursor?:number;approval?:WebInteraction}>;
   };
   onStateChange?(listener:()=>void):()=>void;
   taskOverview?: {archiveRequest?(input:TaskArchiveRequest):Promise<TaskArchiveRequestReceipt>;archive?(input:TaskArchiveRequest):Promise<TaskArchiveResult>;execution?(selector:import('./worker-execution.js').ExecutionSelector,before?:string):Promise<import('./worker-execution.js').WorkerExecutionPage>;call?(selector:import('./worker-execution.js').ExecutionSelector,callKey:string):Promise<import('./worker-execution.js').WorkerCallDetail>;progress?(id:string):Promise<import('./task-status.js').TaskProgress>;list(page?:import('./task-overview.js').OverviewPage):Promise<import('./task-overview.js').TaskOverview>;detail(id:string,query?:import('./task-overview.js').WorkerConversationQuery):Promise<import('./task-overview.js').TaskDetail>;summary?(id:string):Promise<import('./task-overview.js').TaskDetail>;origin?(id:string,messageId:string):Promise<ArtifactOrigin>};

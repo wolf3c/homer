@@ -2650,7 +2650,7 @@ export class Homer {
     if(input.interactionId&&this.mainApprovals.owns(input.interactionId)){
       if(this.officeProof?.paired&&interaction?.details.method==='homer_channel_send')throw Error('interaction_scope_denied');
       if(interrupt||acceptance&&[VIDEO_APPROVAL_METHOD,AUDIO_APPROVAL_METHOD].includes(String(this.interactions.inspect(input.interactionId).details.method)))throw Error('interaction_scope_denied');
-      const accepted=this.mainApprovals.respond(input.interactionId,input,acceptance);if(accepted.fresh)this.invalidateState('user-input');return accepted;
+      const accepted=this.mainApprovals.respond(input.interactionId,input,this.pairedAcceptance(acceptance));if(accepted.fresh)this.invalidateState('user-input');return accepted;
     }
     if(input.attachments?.length){
       if(acceptance)throw Error('media_source_required');
@@ -2685,9 +2685,7 @@ export class Homer {
     if(input.attachments?.some(ref=>this.media.asset(ref).bindingId!=='web:'+this.store.meta('mainThread')))throw Error('media_source_required');
   }
 
-  private acceptMessage(input:ConversationInput,acceptance?:ConversationAcceptance,interrupt?:{generationId:string;messageId:string}){
-    // Initialize the history reader outside the input transaction, which may roll back.
-    if(referencesOf(input).some(ref=>ref.source.kind==='message-file'))this.webHistoryPages();
+  private pairedAcceptance(acceptance?:ConversationAcceptance){
     this.officeProof?.paired?.signal.throwIfAborted();
     const paired=this.officeProof?.paired;
     if(paired){
@@ -2700,6 +2698,13 @@ export class Homer {
         persist?.(receipt);
       }};
     }
+    return acceptance;
+  }
+
+  private acceptMessage(input:ConversationInput,acceptance?:ConversationAcceptance,interrupt?:{generationId:string;messageId:string}){
+    // Initialize the history reader outside the input transaction, which may roll back.
+    if(referencesOf(input).some(ref=>ref.source.kind==='message-file'))this.webHistoryPages();
+    acceptance=this.pairedAcceptance(acceptance);
     const accepted=this.inputs.accept(input,acceptance,interrupt);
     if(accepted.fresh)this.invalidateState('user-input');
     if(accepted.fresh)this.receptionTimings?.mark('accepted',{requestId:input.requestId,messageId:accepted.queueMessageId,kind:'user'});

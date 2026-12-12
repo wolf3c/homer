@@ -308,3 +308,40 @@ test('Worker record overflow is distinct from invalid input and preserves no pen
   assert.equal(f.interactions.list().length,0);
  }finally{f.close();}
 });
+
+test('the original Main decision survives a restart between accepting it and releasing the callback', async () => {
+    const f = fixture();
+    try {
+        const opened = f.approvals.open(f.native, f.scope);
+        const input = { requestId: 'interrupted-receipt', text: '拒绝本次操作' };
+        let released = false;
+        void opened.response.then(() => { released = true; });
+        assert.throws(() => f.approvals.respond(opened.id, input, {persist() { throw Error('intake_rolled_back'); }}), /intake_rolled_back/);
+        assert.equal(f.interactions.inspect(opened.id).responseUserMessageId, null);
+        assert.equal(f.history.list(f.scope.threadId).length, 0);
+        await Promise.resolve();
+        assert.equal(released, false);
+
+        const respond = f.interactions.respond;
+        try {
+            f.interactions.respond = () => { throw Error('host_stopped_after_commit'); };
+            assert.throws(() => f.approvals.respond(opened.id, input), /host_stopped_after_commit/);
+        } finally {
+            f.interactions.respond = respond;
+        }
+        const restarted = new WorkerInteractions(f.db);
+        restarted.reconcile();
+        const item = restarted.inspect(opened.id);
+        assert.equal(item.responseUserMessageId, input.requestId);
+        assert.equal(item.responseUserText, input.text);
+        assert.equal(item.state, 'expired');
+        assert.equal(item.deliveredAt, null);
+        const approvals = new MainNativeApprovals(restarted, f.history);
+        assert.equal(approvals.respond(opened.id, input).fresh, false);
+        assert.throws(() => approvals.respond(opened.id, {...input, requestId:'new-receipt'}), /interaction_not_live/);
+        await Promise.resolve();
+        assert.equal(released, false);
+    } finally {
+        f.close();
+    }
+});

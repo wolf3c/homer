@@ -408,6 +408,7 @@ function CompletedInteractionCard({item}:{item:NonNullable<WebState['messages'][
   return <ApprovalCard state={decision==='你已允许本次操作'||decision==='你已选择记住此站点'?'done':['你已拒绝本次操作','你已取消本次请求'].includes(decision??'')?'denied':'request'}
    title={item.title||'授权请求'} subtitle={item.scope}
    description={[item.description,item.unavailable?'原请求详情不可用。':undefined].filter(Boolean).join('\n')}
+   reviewDetails={item.sourceMessageId&&<a href={'#message-'+item.sourceMessageId}>查看原请求</a>}
    statusLabel={decision}/>;
  }
  if(!item.answers.length&&!item.unavailable)return <p>{item.title}</p>;
@@ -729,7 +730,7 @@ function DraftStorageNotice({store,draftKey}:{store:DesktopComposerDrafts;draftK
   </>;
 }
 
-function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connected, onSend,editDraft,attachmentOwner,composerRuntime,bindAttachments,queueContent,onQueueBusy,answerTarget,onAnswerTarget,interactionsVerified,onAccount,captureShortcutRecording,splitPreview,boundTask,scopeReceipts,submitScoped,bindScopedSend,onScopedReceipt,onTaskStale,taskUploads,desktopDraft,draftReadFailed,receiptRevision }: {
+function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connected, onSend,editDraft,attachmentOwner,composerRuntime,bindAttachments,approvalContent,queueContent,onQueueBusy,answerTarget,onAnswerTarget,interactionsVerified,onAccount,captureShortcutRecording,splitPreview,boundTask,scopeReceipts,submitScoped,bindScopedSend,onScopedReceipt,onTaskStale,taskUploads,desktopDraft,draftReadFailed,receiptRevision }: {
   annotationDraft:AnnotationDraft;bindPreview:(value:PreviewComposer|null)=>void;state: WebState; connected: boolean;
   bindFeedback:(start:StartFeedback|null)=>void;
   editDraft?: {text:string;id:string;source?:'welcome'};
@@ -737,7 +738,7 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
   attachmentOwner:HomerAttachmentAdapter;composerRuntime:ThreadComposerRuntime;bindAttachments:(read:()=>DraftContext)=>void;
   onSend: (input: ConversationInput,target?:UnconfirmedInput['target'],scope?:WebSendScope,isCurrent?:()=>boolean,resume?:{pauseId:string;onResumed:()=>void}) => Promise<void>;
   desktopDraft?:DesktopComposerDrafts;draftReadFailed?:boolean;receiptRevision?:number;
-  queueContent?:ReactNode;onQueueBusy?:(busy:boolean)=>void;onAccount?:()=>void;captureShortcutRecording?:boolean;splitPreview:boolean;boundTask?:TaskReference;
+  approvalContent?:ReactNode;queueContent?:ReactNode;onQueueBusy?:(busy:boolean)=>void;onAccount?:()=>void;captureShortcutRecording?:boolean;splitPreview:boolean;boundTask?:TaskReference;
   scopeReceipts?:ReadonlyMap<string,ScopedReceipt>;submitScoped?:SubmitScoped;bindScopedSend?:(send:SubmitScoped|null)=>void;
   onScopedReceipt?:(receipt:ScopedReceipt)=>void;onTaskStale?:()=>void;taskUploads?:TaskUploads;
 }) {
@@ -2233,6 +2234,7 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
       </Popover.Popup>
      </Popover.Positioner></Popover.Portal>
     </Popover.Root>
+    {approvalContent}
     {queueContent}
     {draftReadFailed&&<div className="composer-notices" role="status">本地草稿未能读取。当前输入仅在本次页面保留。</div>}
     {desktopDraft&&<DraftStorageNotice key={answerKey??durableKey} store={desktopDraft} draftKey={answerEditing?'answer:'+answerEditing.item.id:durableKey}/>}
@@ -2338,9 +2340,10 @@ function interactionTaskTitle({workTitle,taskId}:WebInteraction,openTask?:(id:st
       :<span className="message-task-open">{workTitle}</span>}
   </div>;
 }
-function InteractionCard({ item, threadId, readEpoch, messages, acceptedRequestIds, onError,onNotLive,verified,desktopDraft,onOpenTask,onReveal,onShowPreview,structuredAnswers=true }: { verified:boolean; item: WebInteraction; threadId: string;readEpoch?:string; messages: WebState["messages"]; acceptedRequestIds:string[]; onError: (message: string) => void;onNotLive:(item:WebInteraction)=>void;desktopDraft?:DesktopComposerDrafts;onOpenTask?:(id:string,trigger:HTMLElement)=>void;onReveal?:(card:Element)=>void;onShowPreview?:(pageId:string)=>void;structuredAnswers?:boolean }) {
+function InteractionCard({ item, threadId, readEpoch, messages, acceptedRequestIds, onError,onNotLive,verified,desktopDraft,onOpenTask,onReveal,onShowPreview,onSource,onSettled,onRecheckApproval,checkingApproval=false,structuredAnswers=true }: { verified:boolean; item: WebInteraction; threadId: string;readEpoch?:string; messages: WebState["messages"]; acceptedRequestIds:string[]; onError: (message: string) => void;onNotLive:(item:WebInteraction)=>void;desktopDraft?:DesktopComposerDrafts;onOpenTask?:(id:string,trigger:HTMLElement)=>void;onReveal?:(card:Element)=>void;onShowPreview?:(pageId:string)=>void;onSource?:(id:string)=>void;onSettled?:(item:WebInteraction,refused?:true)=>void;onRecheckApproval?:()=>void;checkingApproval?:boolean;structuredAnswers?:boolean }) {
   const key = "homer-interaction:" + threadId + ":" + item.id;
   const answerKey='answer:'+item.id;
+  const composerApproval=!!onSettled;
   const free=item.kind==='question'&&(!item.questions?.length||item.questions.length===1&&item.questions[0]!.allowOther);
   const readInline=()=>desktopDraft?.read<InlineAnswerDraft>(answerKey)??storage.read<InlineAnswerDraft>(key+':draft');
   const legacyPending=()=>desktopDraft?.read<UnconfirmedInput[]>('pending')?.find(entry=>entry.input.interactionId===item.id)?.input;
@@ -2373,7 +2376,23 @@ function InteractionCard({ item, threadId, readEpoch, messages, acceptedRequestI
   useLayoutEffect(()=>{const owner={key,live:true,submitting:false,verified,acceptedRequestIds};responseOwner.current=owner;return()=>{owner.live=false;};},[key,readEpoch]);
   useLayoutEffect(()=>{responseOwner.current.verified=verified;responseOwner.current.acceptedRequestIds=acceptedRequestIds;},[verified,acceptedRequestIds]);
   const pending=readPending();
-  const accepted=received||!!pending&&acceptedRequestIds.includes(pending.requestId),busy=sending||accepted;
+  const accepted=received||!composerApproval&&!!pending&&acceptedRequestIds.includes(pending.requestId),busy=sending||accepted;
+  const [receiptCheck,setReceiptCheck]=useState(0);
+  const [inactive,setInactive]=useState(false);
+  useEffect(()=>{
+    if(!composerApproval||!verified||sending||accepted||!pending||!readEpoch)return;
+    const controller=new AbortController();
+    const requestId=pending.requestId;
+    void fetch('/api/history/receipts',{method:'POST',headers:{'Content-Type':'application/json'},signal:controller.signal,
+      body:JSON.stringify({requestIds:[requestId],interactionId:item.id,threadId,readEpoch})}).then(async response=>{
+      if(!response.ok)return;
+      const receipt:QueueReceipts=await response.json();
+      if(controller.signal.aborted||!receipt.acceptedRequestIds.includes(requestId)||readPending()?.requestId!==requestId)return;
+      setReceived(true);
+      onSettled?.(item);
+    }).catch(()=>{});
+    return ()=>controller.abort();
+  },[composerApproval,verified,sending,accepted,pending?.requestId,readEpoch,threadId,item.id,receiptCheck]);
   function clearInlineReceipt(requestId:string){
     const draft=readInline();
     if(draft?.pending?.requestId===requestId&&draft.revision===inline.revision)
@@ -2389,7 +2408,7 @@ function InteractionCard({ item, threadId, readEpoch, messages, acceptedRequestI
     if(item.questions&&item.questions.length>1&&item.questions.some(q=>q.allowOther))storage.write(key+':draft',{answers});
   },[key,answers,accepted]);
   useEffect(()=>{
-    if(!pending||accepted||!verified)return;
+    if(composerApproval||!pending||accepted||!verified)return;
     const controller=new AbortController();
     void fetch('/api/history/receipts',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({requestIds:[pending.requestId],threadId,readEpoch}),signal:controller.signal}).then(async response=>{
       if(!response.ok)return;const receipt=await response.json();if(!controller.signal.aborted&&receipt.acceptedRequestIds?.includes(pending.requestId))setReceived(true);
@@ -2397,9 +2416,9 @@ function InteractionCard({ item, threadId, readEpoch, messages, acceptedRequestI
   },[pending?.requestId,accepted,verified,threadId,readEpoch,acceptedRequestIds]);
   async function respond(event?:FormEvent,decision="",questionAnswers?:ConversationInput['questionAnswers'],optionId?:string):Promise<void>{
     event?.preventDefault();const owner=responseOwner.current;
-    if(!decision.trim()||accepted||!owner.verified||!owner.live||owner.submitting)throw Error('当前问题暂不可提交，请核对连接和原请求。');
+    if(!decision.trim()||accepted||!owner.verified||!owner.live||owner.submitting||checkingApproval)throw Error('当前问题暂不可提交，请核对连接和原请求。');
     const previous=readPending();
-    if(item.kind==='question'&&previous)throw Error('上次答复的送达情况尚未确认。');
+    if((item.kind==='question'||composerApproval)&&previous)throw Error('上次答复的送达情况尚未确认。');
     const input={
       ...prepareInteractionResponse(decision,item.id,previous?.optionId===optionId?previous:undefined,()=>crypto.randomUUID(),questionAnswers),
       ...(optionId?{optionId}:{}),
@@ -2418,27 +2437,35 @@ function InteractionCard({ item, threadId, readEpoch, messages, acceptedRequestI
       }
       await post('/api/interactions/'+item.id,input.optionId?{requestId:input.requestId,optionId:input.optionId}:{requestId:input.requestId,text:input.text,...(input.questionAnswers?{questionAnswers:input.questionAnswers}:{})});
       if(free)clearInlineReceipt(input.requestId);
-      if(sameSubmission())setReceived(true);
+      if(sameSubmission()){
+        setReceived(true);
+        onSettled?.(item);
+      }
     }catch(error){
-      if((owner.live?owner:responseOwner.current).acceptedRequestIds.includes(input.requestId)){
+      if(!composerApproval&&(owner.live?owner:responseOwner.current).acceptedRequestIds.includes(input.requestId)){
         if(free)clearInlineReceipt(input.requestId);
         if(sameSubmission())setReceived(true);
         return;
       }
       const code=error instanceof Error?error.message:'web_request_failed';
-      const refused=code==='interaction_response_not_sent'||isInteractionRefusal(code,item.kind==='question');
+      const refused=code==='interaction_response_not_sent'||isInteractionRefusal(code,composerApproval||item.kind==='question');
       const draft=readInline();
       if(refused&&free&&draft?.pending?.requestId===input.requestId){
         await writeInline({...inline,...(optionId?{answers:{[item.id]:optionId}}:{})});
       }
       const questionError=refused?'原问题未接收这次答复，选择已保留。':'暂时无法确认这次答复是否送达。';
-      if((owner.live||item.kind==='question')&&refused&&storage.read<ConversationInput>(key+':pending')?.requestId===input.requestId){
+      if((owner.live||item.kind==='question'||composerApproval)&&refused&&storage.read<ConversationInput>(key+':pending')?.requestId===input.requestId){
+        // Record the recheck in the conversation before releasing the stored
+        // submission lock. The card that sent the decision may have unmounted.
+        if(composerApproval)onSettled?.(item,true);
         storage.write(key+':pending',undefined);
       }
       if(owner.live){owner.submitting=false;setSending(false);
-        if(['interaction_not_live','interaction_not_waiting_user','interaction_already_resolved'].includes(code)&&owner.verified)onNotLive(item);
-        if(owner.verified&&code!=='interaction_not_live')onError(item.kind==='authorization'
-          ?'答复尚未确认，输入已保留；可核对并重试原答复：'+code:questionError);
+        const inactive=['interaction_not_live','interaction_not_waiting_user','interaction_already_resolved'].includes(code);
+        if(inactive&&composerApproval)setInactive(true);
+        else if(inactive&&owner.verified)onNotLive(item);
+        if(owner.verified&&code!=='interaction_not_live'&&(!composerApproval||refused))onError(item.kind==='authorization'
+          ?composerApproval?'宿主未接收这次决定。重新核对原请求后可再次选择。':'答复尚未确认，输入已保留；可核对并重试原答复：'+code:questionError);
       }
       throw Error(item.kind==='question'?questionError:'暂时无法确认这次答复是否送达。');
     }finally{
@@ -2446,7 +2473,7 @@ function InteractionCard({ item, threadId, readEpoch, messages, acceptedRequestI
       if(sameSubmission()){submission.current=undefined;setSending(false);}
     }
   }
-  const source=item.sourceRequestId?messages.find(message=>message.role==='user'&&message.requestId===item.sourceRequestId):undefined;
+  const source=!composerApproval&&item.sourceRequestId?messages.find(message=>message.role==='user'&&message.requestId===item.sourceRequestId):undefined;
   const taskTitle=interactionTaskTitle(item,onOpenTask);
   if(item.kind==='authorization'){
     const approval:NonNullable<WebInteraction['approval']>=item.approval??{title:'需要你确认',scope:item.reason??'',details:item.question};
@@ -2467,16 +2494,19 @@ function InteractionCard({ item, threadId, readEpoch, messages, acceptedRequestI
           <summary>{approval.detailLabel??'查看操作详情'}</summary>
           <pre className="approval-review-text" tabIndex={0} aria-label="完整操作详情">{approval.details}</pre>
         </details>}
-        {sourceId&&<a href={'#message-'+sourceId}>查看原请求</a>}
+        {sourceId&&<a href={'#message-'+sourceId} onClick={onSource?event=>{event.preventDefault();onSource(sourceId);}:undefined}>查看原请求</a>}
         {approval.previewPageId&&onShowPreview&&<button type="button" onClick={()=>onShowPreview(approval.previewPageId!)}>查看原网页</button>}
       </div>}
-      disabled={busy||!verified} aria-busy={busy}
-      statusLabel={!verified?'正在核对当前请求，暂不能提交。':accepted?'决定已送达，等待处理；尚未确认执行结果。':sending?'决定已提交，等待确认。':pending?'上次决定尚未确认；重试相同决定会沿用原请求标识。':undefined}
+      disabled={inactive||busy||!verified||checkingApproval||composerApproval&&!!pending} aria-busy={busy}
+      statusLabel={!verified?'正在核对当前请求，暂不能提交。':checkingApproval?'需重新核对原请求，暂不能提交。':inactive?'原请求已处理或失效。':accepted?'决定已送达，等待处理；尚未确认执行结果。':sending?'决定已提交，等待确认。':pending?(composerApproval?'上次决定的接收情况尚未确认。':'上次决定尚未确认；重试相同决定会沿用原请求标识。'):undefined}
       allowOnceLabel="允许本次操作" denyLabel="拒绝本次操作"
       alwaysAllowLabel="记住此站点"
       onAlwaysAllow={approval.rememberLocation?()=>{void respond(undefined,'记住此站点').catch(()=>{});}:undefined}
       onAllowOnce={approval.canApprove===false?undefined:()=>{void respond(undefined,'允许本次操作').catch(()=>{});}}
-      onDeny={()=>{void respond(undefined,'拒绝本次操作').catch(()=>{});}}/></section>;
+      onDeny={()=>{void respond(undefined,'拒绝本次操作').catch(()=>{});}}/>
+      {checkingApproval&&verified&&<button type="button" className="approval-receipt-check" onClick={onRecheckApproval}>核对原请求</button>}
+      {composerApproval&&pending&&!busy&&verified&&<button type="button" className="approval-receipt-check" onClick={()=>setReceiptCheck(value=>value+1)}>核对原决定</button>}
+    </section>;
   }
   const questions=item.questions,closed=!!questions?.length&&questions.every(q=>q.options.length&&!q.allowOther);
   let receiptAnswers=accepted?pending?.questionAnswers:undefined;
@@ -2691,12 +2721,12 @@ function FavoriteRows({items,onRows}:{items:import('../src/web-contract').Favori
 type TaskReaderProps={
   page:Pick<import('../src/web-history-pages').HistoryPage,'messages'|'artifacts'>;view:React.RefObject<HTMLDivElement|null>;
   locate:(id:string,quote?:MessageQuote)=>void; original:(id:string,source:HTMLElement,onUnavailable:()=>void,quote?:MessageQuote)=>Promise<void>|void;task:OverviewTask;
-  state:WebState;connected:boolean;onSend:(input:ConversationInput)=>Promise<void>;submitScoped:SubmitScoped;taskUploads:TaskUploads;
+  state:WebState;connected:boolean;onApproval:(id:string)=>void;onSend:(input:ConversationInput)=>Promise<void>;submitScoped:SubmitScoped;taskUploads:TaskUploads;
   desktopDraft?:DesktopComposerDrafts;draftReadFailed?:boolean;scopeReceipts:ReadonlyMap<string,ScopedReceipt>;refresh:()=>void;onScroll:()=>void;onRows:()=>void;
   openFile:(file:CanvasArtifact,trigger?:HTMLElement,focus?:{key:string;id:string})=>void;
   openLink:(link:string,trigger:HTMLAnchorElement,resources:WebArtifact[])=>boolean;
 };
-function TaskReader({page,view,locate,original,task,state,connected,onSend,submitScoped,taskUploads,desktopDraft,draftReadFailed,scopeReceipts,refresh,onScroll,onRows,openFile,openLink}:TaskReaderProps){
+function TaskReader({page,view,locate,original,task,state,connected,onApproval,onSend,submitScoped,taskUploads,desktopDraft,draftReadFailed,scopeReceipts,refresh,onScroll,onRows,openFile,openLink}:TaskReaderProps){
  const context=useRef<()=>DraftContext>(()=>({threadId:'',requestId:'',enabled:false,notice:()=>{}}));
  const attachmentOwner=useMemo(()=>createHomerAttachmentAdapter(()=>context.current()),[]);
  const annotationDraft=useMemo(()=>createAnnotationDraft(),[]);
@@ -2705,6 +2735,7 @@ function TaskReader({page,view,locate,original,task,state,connected,onSend,submi
  const origin=useMessageOrigin(view,original);
  const browser=useContext(BrowserPreviewContext);
  const resources=page.artifacts??[];
+ const pendingApproval=state.pendingApprovals?.items.find(item=>item.taskId===task.id);
  const messageMap=useMemo(()=>new Map(page.messages.map(m=>[m.id,m])),[page.messages]);
  const messages=useMemo(()=>page.messages.map(message=>runtimeConversationMessage(message)),[page.messages]);
  const runtime=useExternalStoreRuntime({messages,convertMessage:useCallback((message:ThreadMessageLike)=>message,[]),
@@ -2724,6 +2755,7 @@ function TaskReader({page,view,locate,original,task,state,connected,onSend,submi
     </MessageTimestamps></div>
    </div>
    <MainComposer state={state} connected={connected} onSend={onSend} desktopDraft={desktopDraft} draftReadFailed={draftReadFailed}
+    approvalContent={pendingApproval&&<button type="button" className="task-approval-link" disabled={!connected} onClick={()=>onApproval(pendingApproval.id)}>查看待审批</button>}
     boundTask={{taskId:task.id,version:task.headVersion,title:taskName(task).text}} scopeReceipts={scopeReceipts} submitScoped={submitScoped} taskUploads={taskUploads} onTaskStale={refresh}
     composerRuntime={runtime.thread.composer} attachmentOwner={attachmentOwner} annotationDraft={annotationDraft}
     bindAttachments={read=>{context.current=read;}} bindPreview={value=>{composer.current=value;}} bindFeedback={()=>{}} onAnswerTarget={()=>{}} interactionsVerified={false} splitPreview/>
@@ -3098,13 +3130,16 @@ function HomerApp() {
     claimPosition();reader.current.pending={kind:'latest',scope:positionScope(),navigation:navigation.current,user:userScroll.current};
     if(!reader.current.connected)setPageNotice('正在等待有效的最新消息；当前阅读位置已保留。');else setPageNotice('');prepareLatest();}
 
-  async function readActivePage(kind:'queue'|'interactions',after?:number,id?:string){
+  async function readActivePage(kind:'queue'|'interactions',after?:number,id?:string,pointPage?:import('../src/web-contract').ActiveReadResult<WebInteraction|NonNullable<WebState['queue']>[number]>&{cursor?:number}){
     const selected=activePages.current[kind];if(id)selected.invalidate();
     const token=selected.begin(after);if(!token||activeReads.current.disposed)return;
     const controller=new AbortController();activeReads.current.controllers.add(controller);
     setState(old=>({...old}));let retry=false;
-    try{const response=await fetch('/api/history/'+kind,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({after:token.after,readEpoch:token.readEpoch,...(id?{id}:{})}),signal:controller.signal});
-      const page=await response.json();if(controller.signal.aborted||activeReads.current.disposed)return;if(!response.ok)throw Error(page.error??'history_read_failed');
+    try{
+      const response=pointPage?undefined:await fetch('/api/history/'+kind,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({after:token.after,readEpoch:token.readEpoch,...(id?{id}:{})}),signal:controller.signal});
+      const page=pointPage??await response!.json();
+      if(response&&!response.ok)throw Error(page.error??'history_read_failed');
+      if(controller.signal.aborted||activeReads.current.disposed)return;
       if(!selected.complete(token,page)){retry=true;return;}
       setState(old=>!old.history||old.threadId!==page.threadId||old.history.readEpoch!==page.readEpoch?old:{...old,[kind]:selected.items,history:{...old.history,[kind==='queue'?'moreQueue':'moreInteractions']:selected.more}});
       return true;
@@ -3148,8 +3183,73 @@ function HomerApp() {
   const favorites=useFavorites(state.features?.messageFavorites&&state.history?{threadId:state.threadId,readEpoch:state.history.readEpoch}:undefined,connected,state.favoriteVisibilityRevision);
   useEffect(()=>{if(!connected)setScheduleSelection(undefined);},[connected]);
   const [notificationTarget,setNotificationTarget]=useState<DesktopNotice>();
-  const latestNotificationTarget=useRef<DesktopNotice|undefined>(undefined);
   const [interactionFocus,setInteractionFocus]=useState<string>();
+  const [approvalSelection,setApprovalSelection]=useState<{scope:string;item:WebInteraction;focus?:{request:number;revision:number}}>();
+  const selectedRead=useRef(0);
+  const approvalRechecks=useRef(new Map<string,symbol|'inactive'>());
+  const snapshotApprovals=state.pendingApprovals;
+  const approvalItems=snapshotApprovals?.items.filter(item=>approvalRechecks.current.get(item.id)!=='inactive');
+  const firstId=approvalItems?.[0]?.id;
+  const approvals=snapshotApprovals&&approvalItems&&approvalItems.length!==snapshotApprovals.items.length?{
+    items:approvalItems,
+    first:snapshotApprovals.first?.id===firstId?snapshotApprovals.first:state.interactions.find(item=>item.id===firstId),
+  }:snapshotApprovals;
+  const approvalScope=JSON.stringify([state.threadId,state.history?.readEpoch]);
+  const selectedSource=approvalSelection?.scope===approvalScope&&(!approvalSelection.focus||approvalSelection.focus.request===selectedRead.current)?approvals?.items.find(item=>item.id===approvalSelection.item.id):undefined;
+  const currentApproval=approvalSelection&&selectedSource?{
+    ...approvalSelection.item,taskId:selectedSource.taskId,workTitle:selectedSource.workTitle,sourceMessageId:selectedSource.sourceMessageId,
+  }:approvals?.first;
+  const approvalContext=useRef({scope:approvalScope,connected,approvals});
+  useLayoutEffect(()=>{approvalContext.current={scope:approvalScope,connected,approvals};},[approvalScope,connected,approvals]);
+  useLayoutEffect(()=>{
+    if(!approvalSelection)return;
+    const {scope,item,focus}=approvalSelection;
+    if(scope!==approvalScope||focus&&focus.request!==selectedRead.current){
+      setApprovalSelection(undefined);
+    }else if(focus&&selectedSource&&connected){
+      setApprovalSelection({scope,item});
+      setInteractionFocus(item.id);
+    }else if(!selectedSource&&(!focus||(state.history?.page.revision??-1)>=focus.revision)){
+      if(focus)setPageNotice('原请求已处理、失效或不可访问。');
+      setApprovalSelection(undefined);
+    }
+  },[approvalSelection,approvalScope,selectedSource,connected,state.history?.page.revision]);
+  useEffect(()=>{
+    if(connected&&firstId&&!currentApproval)void recheckApproval(firstId,true);
+  },[approvalScope,connected,firstId,currentApproval?.id]);
+  const approvalHadFocus=useRef(false);
+  const priorApproval=useRef<string|undefined>(undefined);
+  useLayoutEffect(()=>{
+    const previous=priorApproval.current;
+    priorApproval.current=currentApproval?.id;
+    if(!previous||previous===currentApproval?.id||!approvalHadFocus.current||document.activeElement!==document.body)return;
+    const replacement=currentApproval&&document.getElementById('task-interaction-'+currentApproval.id);
+    if(replacement)replacement.focus();
+    else if(!currentApproval)focusEditor.current?.();
+  },[currentApproval?.id]);
+  async function locateInteraction(id:string,onlyApproval=false){
+    const request=++selectedRead.current,scope=approvalScope;
+    const current=()=>request===selectedRead.current&&approvalContext.current.scope===scope&&approvalContext.current.connected;
+    if(!connected||!state.history)return;
+    if(state.elicitationInteractions?.some(item=>item.id===id)){setInteractionFocus(id);return;}
+    try{
+      const after=activePages.current.interactions.cursor;
+      const page=approvals?await post('/api/history/interactions',{after,id,readEpoch:state.history.readEpoch}):undefined;
+      if(!current())return;
+      if(page&&(page.threadId!==state.threadId||page.readEpoch!==state.history.readEpoch))throw Error('history_epoch_changed');
+      if(page?.approval?.id===id){
+        setApprovalSelection({scope,item:page.approval,focus:{request,revision:page.revision}});
+        return;
+      }
+      if(onlyApproval)throw Error('interaction_not_live');
+      const found=await readActivePage('interactions',after,id,page);
+      if(!current())return;
+      if(found===true)setInteractionFocus(id);
+      else throw Error(found==='inactive'?'interaction_not_live':'history_read_failed');
+    }catch(error){
+      if(current())setPageNotice(error instanceof Error&&error.message==='interaction_not_live'?'原请求已处理、失效或不可访问。':'暂时无法核对原请求。');
+    }
+  }
   const visibilityChecks=useRef(new Map<string,{notice:DesktopNotice;timer:number}>());
   const [,updateVisibilityChecks]=useState(0);
   useEffect(()=>{
@@ -3165,7 +3265,7 @@ function HomerApp() {
       checks.set(id,{notice,timer});
       updateVisibilityChecks(value=>value+1);
     },notice=>{
-      latestNotificationTarget.current=notice;
+      selectedRead.current++;
       invalidatePosition();
       setInteractionFocus(undefined);
       setNotificationTarget(notice);
@@ -3183,12 +3283,14 @@ function HomerApp() {
       const pairing=notice.kind==='pairing';
       const card=document.getElementById((pairing?'pairing-':'task-interaction-')+notice.id);
       if(!card)continue;
-      const scrollBounds=viewport.current?.getBoundingClientRect();
+      const scrollBounds=(card.closest('.composer-area')??viewport.current)?.getBoundingClientRect();
       const top=pairing?0:scrollBounds?.top??0;
       const bottom=pairing?innerHeight:scrollBounds?.bottom??0;
-      const actionable=Array.from(card.querySelectorAll('button:not(:disabled),textarea:not(:disabled),input:not(:disabled)')).some(control=>{
-        const box=control.getBoundingClientRect();
-        return box.height>0&&box.top>=top&&box.bottom<=bottom;
+      const actionable=Array.from(card.querySelectorAll(card.closest('.composer-area')
+        ?'[data-slot^="approval-card-"]:is(button:not(:disabled))'
+        :'button:not(:disabled),textarea:not(:disabled),input:not(:disabled)')).some(control=>{
+        const box=control.getBoundingClientRect(),hit=document.elementFromPoint(box.x+box.width/2,box.y+box.height/2);
+        return box.height>0&&box.top>=top&&box.bottom<=bottom&&control.contains(hit);
       });
       const visible=document.visibilityState==='visible'&&actionable&&
         (pairing?settingsOpen:notice.threadId===state.threadId&&connected&&!settingsOpen&&!(canvasOpen&&narrowPreview));
@@ -3214,20 +3316,19 @@ function HomerApp() {
       void loadPage('around',notice.id,undefined,undefined,true);
       return;
     }
-    if(state.elicitationInteractions?.some(item=>item.id===notice.id)){setInteractionFocus(notice.id);return;}
-    void readActivePage('interactions',activePages.current.interactions.cursor,notice.id).then(found=>{
-      if(latestNotificationTarget.current!==notice)return;
-      if(found===true)setInteractionFocus(notice.id);
-      else setPageNotice(found==='inactive'?'原请求已处理、失效或不可访问。':'暂时无法核对原请求。');
-    });
+    void locateInteraction(notice.id);
   },[notificationTarget,connected,state.threadId,state.history,state.elicitationInteractions]);
   useLayoutEffect(()=>{
     if(!interactionFocus)return;
     const card=document.getElementById('task-interaction-'+interactionFocus);
-    if(card)claimPosition()(()=>{card.scrollIntoView({block:'nearest',behavior:'instant'});card.focus({preventScroll:true});});
-    else setPageNotice('原请求已处理或失效。');
+    if(!draftReady||settingsOpen||narrowPreview&&canvasOpen)return;
+    if(card){
+      const focus=()=>{card.scrollIntoView({block:'nearest',behavior:'instant'});card.focus({preventScroll:true});};
+      if(card.closest('.composer-area'))focus();
+      else claimPosition()(focus);
+    }else setPageNotice('原请求已处理或失效。');
     setInteractionFocus(undefined);
-  },[interactionFocus,state.interactions]);
+  },[interactionFocus,currentApproval?.id,state.interactions,draftReady,settingsOpen,narrowPreview,canvasOpen]);
 
   const tailRead=useRef<{controller?:AbortController;scope?:string;attempt?:number;observed?:number;blocked?:boolean}>({});
   useEffect(()=>()=>{const owner=tailRead.current;owner.controller?.abort();owner.controller=undefined;owner.attempt=undefined;},[]);
@@ -3354,6 +3455,7 @@ function HomerApp() {
       const firstThread=reader.current.initializedThread!==next.threadId;
       if(newScope){if(reader.current.initializedThread===next.threadId&&anchor.current&&!next.messages.some(m=>m.id===anchor.current!.id))setPageNotice('原阅读位置已变化，可查看最新消息');invalidatePosition();anchor.current=null;}
       if(!history.current.snapshot(next,readingPins())){setPageNotice('当前阅读位置需要保留，最新页尚未替换。');return;}
+      if(newScope)approvalRechecks.current.clear();
       reader.current.connected=true;observeContent(next,newScope);
       if(firstThread){const allow=!!reader.current.initializedThread||navigation.current===(newScope?1:0)&&userScroll.current===0;reader.current.initializedThread=next.threadId;
         if(allow&&next.messages.length)reader.current.pending={kind:'initialize',scope:positionScope(),navigation:navigation.current,user:userScroll.current};
@@ -3403,6 +3505,46 @@ function HomerApp() {
     });
     setStateRefresh(n=>n+1);
   }
+  async function recheckApproval(id:string,loadFirst=false){
+    const scope=approvalScope,readEpoch=state.history?.readEpoch;
+    if(!readEpoch||approvalContext.current.scope!==scope||approvalRechecks.current.get(id)==='inactive')return;
+    const token=Symbol();
+    approvalRechecks.current.set(id,token);
+    const current=()=>approvalContext.current.scope===scope&&approvalRechecks.current.get(id)===token;
+    try{
+      // RTC pushes from an earlier read can arrive on a new listener.
+      // Only a reply to this point read can confirm the original request.
+      const page=await post('/api/history/interactions',{id,readEpoch});
+      if(!current()||page.threadId!==state.threadId||page.readEpoch!==readEpoch||page.approval?.id!==id||
+         page.revision<activePages.current.interactions.version.revision)return;
+      approvalRechecks.current.delete(id);
+      setState(old=>{
+        const pending=old.pendingApprovals;
+        if(loadFirst&&pending&&old.threadId===page.threadId&&old.history?.readEpoch===page.readEpoch&&
+           pending.items.find(item=>approvalRechecks.current.get(item.id)!=='inactive')?.id===id){
+          return {...old,pendingApprovals:{...pending,first:page.approval}};
+        }
+        return {...old};
+      });
+    }catch(error){
+      if(!current())return;
+      if(!(error instanceof Error)||error.message!=='interaction_not_live'){
+        setPageNotice('暂时无法核对原请求。');
+        return;
+      }
+      // Keep the exact invalid ID out of subsequent snapshots in this scope.
+      approvalRechecks.current.set(id,'inactive');
+      setState(old=>({...old}));
+      setPageNotice('原请求已处理、失效或不可访问。');
+
+    }
+  }
+  function approvalSettled(item:WebInteraction,refused?:true){
+    const current=approvalContext.current;
+    if(current.scope!==approvalScope||!current.approvals?.items.some(approval=>approval.id===item.id))return;
+    if(refused)void recheckApproval(item.id);
+    setStateRefresh(n=>n+1);
+  }
   const sendInput=useCallback((input:ConversationInput,target?:UnconfirmedInput['target'],scope?:WebSendScope,isCurrent?:()=>boolean,resume?:{pauseId:string;onResumed:()=>void})=>{
     const notSent=(code:string)=>new Error(code,{cause:'before_transport'});
     if(!connected||!verifiedThread.current)return Promise.reject(notSent('service_not_ready'));
@@ -3439,13 +3581,16 @@ function HomerApp() {
   const messageCache=useRef(new Map<string,{source:WebState['messages'][number];key:string;value:ThreadMessageLike}>());
   for(const id of messageCache.current.keys())if(!alive.has(id))messageCache.current.delete(id);
   const receipt=connected&&state.upgrade.phase==='running'&&state.mainActivity?.source==='internal'&&state.mainActivity.stage!=='unknown'?state.mainActivity:undefined;
-  const messages:ThreadMessageLike[]=useMemo(()=>state.messages.map(message=>{
-    const notes=state.inactiveInteractions?.filter(i=>i.processId?i.processId===message.process?.id:i.messageId===message.id);
+  const messages:ThreadMessageLike[]=useMemo(()=>{
+    const decisions=new Set(state.messages.flatMap(row=>row.interaction?.kind==='authorization'?[row.interaction.id]:[]));
+    return state.messages.map(message=>{
+    const notes=state.inactiveInteractions?.filter(i=>!decisions.has(i.id)&&(i.processId?i.processId===message.process?.id:i.messageId===message.id));
     const preview=receipt?.finalText&&message.process?.id===receipt.processId&&message.status==='running'&&message.process.turnIds.at(-1)===receipt.turnId?receipt.finalText:undefined;
     const key=JSON.stringify([notes,preview]);
     const cached=messageCache.current.get(message.id);if(cached?.source===message&&cached.key===key)return cached.value;
     const value=runtimeConversationMessage(message,notes,claimPosition,preview);
-    messageCache.current.set(message.id,{source:message,key,value});return value;}),[state.messages,state.inactiveInteractions,claimPosition,receipt]);
+    messageCache.current.set(message.id,{source:message,key,value});return value;});
+  },[state.messages,state.inactiveInteractions,claimPosition,receipt]);
   const runtime = useExternalStoreRuntime({ messages, convertMessage: useCallback((message: ThreadMessageLike) => message,[]), isRunning: state.isRunning, isSendDisabled: !canAcceptInput(connected,state.upgrade),
     adapters:{attachments:attachmentOwner},
     onNew,
@@ -4053,6 +4198,32 @@ function HomerApp() {
     }
     return()=>controller.abort();
   },[desktopDraft,draftReady,connected,state.threadId,inlineEpoch,state.interactions]);
+  function renderInteraction(item:WebInteraction,docked=false){
+    return <InteractionCard key={state.threadId+':'+item.id+(item.kind==='question'?':'+draftReady:'')}
+      verified={(item.kind!=='question'||draftReady)&&connected&&state.upgrade.phase==='running'&&(docked||!activePages.current.interactions.checking)}
+      item={item} threadId={state.threadId} readEpoch={state.history?.readEpoch} messages={state.messages}
+      acceptedRequestIds={state.acceptedRequestIds??[]} onError={setError} onNotLive={interactionNotLive}
+      desktopDraft={desktopDraft} onOpenTask={canOpenTask?openTaskConversation:undefined}
+      onReveal={card=>{const reveal=()=>card.scrollIntoView({block:'nearest',behavior:'instant'});if(docked)reveal();else claimPosition()(reveal);}}
+      onShowPreview={window.homerBrowserPreview?id=>{const page=browser.pages.find(value=>value.id===id);if(page)showBrowser(page);else setPageNotice('原网页已关闭。');}:undefined}
+      structuredAnswers={!!state.features?.nativeQuestionAnswers}
+      onSource={docked?id=>locateMessage(id):undefined} onSettled={docked?approvalSettled:undefined} checkingApproval={docked&&approvalRechecks.current.has(item.id)} onRecheckApproval={docked?()=>void recheckApproval(item.id):undefined}/>;
+  }
+  const approvalIndex=currentApproval?approvals?.items.findIndex(item=>item.id===currentApproval.id)??-1:-1;
+  const approvalCount=approvals?.items.length??0;
+  const approvalContent=currentApproval?<div className="composer-approval"
+    onFocusCapture={()=>{approvalHadFocus.current=true;}}
+    onBlurCapture={event=>{if(event.relatedTarget&&!event.currentTarget.contains(event.relatedTarget))approvalHadFocus.current=false;}}>
+    {renderInteraction(currentApproval,true)}
+    {approvalCount>1&&approvals&&<div className="approval-switch">
+      <span role="status">待审批 {approvalIndex+1}/{approvalCount}</span>
+      <button type="button" disabled={!connected||approvalIndex<=0} onClick={()=>void locateInteraction(approvals.items[approvalIndex-1]!.id,true)}>上一张</button>
+      <button type="button" disabled={!connected||approvalIndex>=approvalCount-1} onClick={()=>void locateInteraction(approvals.items[approvalIndex+1]!.id,true)}>下一张</button>
+    </div>}
+  </div>:firstId&&<div className="composer-approval">
+    <button type="button" className="approval-receipt-check" disabled={!connected||state.upgrade.phase!=='running'}
+      onClick={()=>void recheckApproval(firstId,true)}>重新核对审批</button>
+  </div>;
   const queueDrafts=(()=>{try{return Object.keys(sessionStorage).filter(key=>key.startsWith('homer-queue-edit:')).flatMap(key=>{const draft=storage.read<Pick<ConversationInput,'text'|'quote'|'quotes'|'resourceReference'|'resourceReferences'|'attachments'>>(key);return draft?[{key,...draft}]:[];});}catch{return [];}})();
   const questionDrafts=(state.inactiveInteractions??[]).filter(item=>item.kind==='question').flatMap(item=>{
     const key='homer-interaction:'+state.threadId+':'+item.id,draft=interactionDraft(key),pending=storage.read<ConversationInput>(key+':pending');
@@ -4180,7 +4351,7 @@ function HomerApp() {
             {state.history?.moreInteractions&&<button type="button" disabled={activePages.current.interactions.checking} onClick={()=>loadMore('interactions')}>还有待答事项，查看下一页</button>}
             {queueDrafts.map(draft=><details className="queue-draft-recovery" key={draft.key}><summary>未提交的排队编辑草稿</summary><p style={{whiteSpace:'pre-wrap'}}>{draft.text}</p><MessageQuotes quotes={draftQuotes(draft)}/>{referencesOf(draft).map(reference=><ResourceReferenceBlock key={referenceKey(reference)} reference={reference}/>)} {!!draft.attachments?.length&&<p>已保留 {draft.attachments.length} 个原附件引用；如另发消息，请重新添加文件。</p>}<button type="button" onClick={()=>setEditDraft({text:[draft.text,...draftQuotes(draft).map(quote=>quote.text+(quote.annotation?'\n批注：'+quote.annotation:''))].filter(Boolean).join('\n\n'),id:crypto.randomUUID()})}>{referencesOf(draft).length?'复制正文到输入草稿':'复制文字与引用到输入草稿'}</button></details>)}
             {questionDrafts.map(draft=><details className="queue-draft-recovery" key={draft.id}><summary>已保留的答复内容</summary><p>{draft.expired?'原问题已失效':'当前未找到有效的原问题'}；内容不会自动发送，接收情况以原请求回执为准。</p><p style={{whiteSpace:'pre-wrap'}}>{draft.text}</p><button type="button" onClick={()=>setEditDraft({text:draft.text,id:crypto.randomUUID()})}>复制到普通消息草稿</button></details>)}
-            <div className="interaction-list">{state.interactions.map(item => <InteractionCard key={state.threadId+':'+item.id+(item.kind==='question'?':'+draftReady:'')} verified={(item.kind!=='question'||draftReady)&&connected&&!activePages.current.interactions.checking} item={item} threadId={state.threadId} readEpoch={state.history?.readEpoch} messages={state.messages} acceptedRequestIds={state.acceptedRequestIds??[]} onError={setError} onNotLive={interactionNotLive} desktopDraft={desktopDraft} onOpenTask={canOpenTask?openTaskConversation:undefined} onReveal={card=>claimPosition()(()=>card.scrollIntoView({block:'nearest',behavior:'instant'}))} onShowPreview={window.homerBrowserPreview?id=>{const page=browser.pages.find(value=>value.id===id);if(page)showBrowser(page);else setPageNotice('原网页已关闭。');}:undefined} structuredAnswers={!!state.features?.nativeQuestionAnswers} />)}{state.elicitationInteractions?.map(item=>item.elicitation&&
+            <div className="interaction-list">{state.interactions.filter(item=>!approvals||item.kind!=='authorization').map(item=>renderInteraction(item))}{state.elicitationInteractions?.map(item=>item.elicitation&&
               <div className="interaction-elicitation" key={state.threadId+':'+item.id}>
               {interactionTaskTitle(item,canOpenTask?openTaskConversation:undefined)}
               <McpElicitationCard id={item.id} form={item.elicitation} claimed={item.elicitationClaimed} verified={connected}
@@ -4206,7 +4377,7 @@ function HomerApp() {
             if(previous?.state==='accepted'&&result.state!=='accepted')return old;
             if(result.state!=='pending')for(const [id,receipt] of next)if(id!==result.input.requestId&&receipt.state===result.state&&receipt.input.taskReference?.taskId===result.input.taskReference?.taskId)next.delete(id);
             next.set(result.input.requestId,result);return next;
-           })} key={state.threadId} answerTarget={answerTarget?.historyThreadId===state.threadId?answerTarget:undefined} onAnswerTarget={item=>setAnswerTarget(item?{...item,historyThreadId:state.threadId}:undefined)} interactionsVerified={connected&&!activePages.current.interactions.checking} attachmentOwner={attachmentOwner} composerRuntime={runtime.thread.composer} bindAttachments={read=>{attachmentContext.current=read;}} state={state} connected={connected} onSend={sendInput} editDraft={editDraft} onQueueBusy={setComposerBusy} queueContent={<HomerMessageQueue processing={processing?{docked:indicator.docked,anchor:indicator.setQueueAnchor}:undefined} state={state} connected={connected} operations={queueOperations} editorBusy={composerBusy||(!state.features?.queueDispatch&&activePages.current.queue.checking)}/>}/>}
+           })} key={state.threadId} answerTarget={answerTarget?.historyThreadId===state.threadId?answerTarget:undefined} onAnswerTarget={item=>setAnswerTarget(item?{...item,historyThreadId:state.threadId}:undefined)} interactionsVerified={connected&&!activePages.current.interactions.checking} attachmentOwner={attachmentOwner} composerRuntime={runtime.thread.composer} bindAttachments={read=>{attachmentContext.current=read;}} state={state} connected={connected} onSend={sendInput} editDraft={editDraft} onQueueBusy={setComposerBusy} approvalContent={approvalContent} queueContent={<HomerMessageQueue processing={processing?{docked:indicator.docked,anchor:indicator.setQueueAnchor}:undefined} state={state} connected={connected} operations={queueOperations} editorBusy={composerBusy||(!state.features?.queueDispatch&&activePages.current.queue.checking)}/>}/>}
           <HomerSelectionToolbar key={'quote-'+state.threadId} viewport={viewport} />
         </ThreadPrimitive.Root></ComposerInputFocusContext.Provider>
       </main><div className="status-aside-slot" ref={setStatusContainer}/></div></div></Panel>{canvasOpen&&<><Separator className="preview-separator"/><Panel id="preview" className="preview-side-panel" minSize={narrowPreview?'0px':'181px'}><CanvasPanel narrow={narrowPreview} annotationDraft={annotationDraft} key={state.threadId} threadId={state.threadId} tabs={previewTabs.tabs} activeId={previewTabs.activeId} onOpenHome={openPreviewHome} homeActions={{
@@ -4227,7 +4398,7 @@ function HomerApp() {
         onTask={task=>setPreviewTabs(old=>({...old,tabs:old.tabs.map(item=>item.id===tab.id&&'kind'in item&&item.kind==='task'&&(item.task.revision!==task.revision||item.title!==taskName(task).text)?{...item,task,title:taskName(task).text}:item)}))}
         onOriginal={original} onOpenTask={canOpenTask?openTaskConversation:undefined} render={(page,view,locate,task,refresh,onScroll,onRows)=><TaskPreviewNavigationContext.Provider value={canOpenTask?openTaskConversation:undefined}><TaskReader key={task.id} page={page} view={view} locate={(id,quote)=>{invalidatePosition();locate(id,quote);}}
          original={(id,source,onUnavailable)=>locateMessage(id,undefined,{generation:previewScope.current.generation,source,onUnavailable})} task={task} state={state}
-         connected={connected} onSend={sendInput} submitScoped={(...args)=>scopedSend.current?scopedSend.current(...args):args[3](false)} taskUploads={uploads} desktopDraft={desktopDraft} draftReadFailed={draftReadFailed} scopeReceipts={scopeReceipts} refresh={refresh} onScroll={onScroll} onRows={onRows} openFile={openArtifact} openLink={openBrowserLink}/></TaskPreviewNavigationContext.Provider>}/>;
+         connected={connected} onApproval={id=>{if(narrowPreview)closeCanvas();void locateInteraction(id,true);}} onSend={sendInput} submitScoped={(...args)=>scopedSend.current?scopedSend.current(...args):args[3](false)} taskUploads={uploads} desktopDraft={desktopDraft} draftReadFailed={draftReadFailed} scopeReceipts={scopeReceipts} refresh={refresh} onScroll={onScroll} onRows={onRows} openFile={openArtifact} openLink={openBrowserLink}/></TaskPreviewNavigationContext.Provider>}/>;
       }} favoriteContent={<TaskPreviewNavigationContext.Provider value={canOpenTask?openTaskConversation:undefined}>
         <PreviewActionsContext.Provider value={{...previewActions,favoriteQuote:{
           append:quote=>previewComposer.current?.appendFavoriteQuote(quote)??false,
@@ -4246,7 +4417,7 @@ function HomerApp() {
         const composer=previewComposer.current;
         if(!composer)return '暂时无法输入，请稍后重试。';
         return composer.insertScheduleExample(example,narrowPreview?()=>{canvasTrigger.current=null;closeCanvas();}:undefined);
-      }} onReference={value=>{if(previewComposer.current?.selectSchedule(value)&&narrowPreview){canvasTrigger.current=null;closeCanvas();}}}/>:<p role="status" className="schedule-note">{connectionNotice?.text||"主对话暂不可用。"}</p>} notice={taskOpenFailure&&taskOpenFailure===activePreviewTab?.id?'暂时无法打开事项，请重试。':undefined} artifact={canvasArtifact} onSelectArtifact={selectArtifact} onCloseArtifact={closeArtifact} isCurrent={isCurrentPreview} onOpenLink={openDocumentLink} onSourceView={openBrowserSource} onNativeFile={page=>showBrowser(page,annotationFocus,false,activePreviewTab?.returnTo,activePreviewTab?.trigger)} annotationFocus={annotationFocus} onLocationApproval={id=>{if(narrowPreview)closeCanvas();void readActivePage('interactions',activePages.current.interactions.cursor,id).then(found=>{if(found===true)setInteractionFocus(id);else setPageNotice('原请求已处理或失效。');});}} onClose={closeCanvas} imageControl={imagePreviewControl} captureImageDraft={captureImageDraft} draftImageHandoff={(tab,returnTo)=>previewSaveHandoff(tab.draftCurrent,tab.focusDraft,returnTo)} returnFocusTo={()=>canvasTrigger.current??false} onReference={addPreviewReference} referencesEnabled={!!state.features?.previewReferenceCollections} pdfAnnotations={!!state.features?.pdfAnnotations}/></Panel></>}</Group>
+      }} onReference={value=>{if(previewComposer.current?.selectSchedule(value)&&narrowPreview){canvasTrigger.current=null;closeCanvas();}}}/>:<p role="status" className="schedule-note">{connectionNotice?.text||"主对话暂不可用。"}</p>} notice={taskOpenFailure&&taskOpenFailure===activePreviewTab?.id?'暂时无法打开事项，请重试。':undefined} artifact={canvasArtifact} onSelectArtifact={selectArtifact} onCloseArtifact={closeArtifact} isCurrent={isCurrentPreview} onOpenLink={openDocumentLink} onSourceView={openBrowserSource} onNativeFile={page=>showBrowser(page,annotationFocus,false,activePreviewTab?.returnTo,activePreviewTab?.trigger)} annotationFocus={annotationFocus} onLocationApproval={id=>{if(narrowPreview)closeCanvas();void locateInteraction(id);}} onClose={closeCanvas} imageControl={imagePreviewControl} captureImageDraft={captureImageDraft} draftImageHandoff={(tab,returnTo)=>previewSaveHandoff(tab.draftCurrent,tab.focusDraft,returnTo)} returnFocusTo={()=>canvasTrigger.current??false} onReference={addPreviewReference} referencesEnabled={!!state.features?.previewReferenceCollections} pdfAnnotations={!!state.features?.pdfAnnotations}/></Panel></>}</Group>
     </div>
     {connected&&state.history&&<ScheduleDetail threadId={state.threadId} readEpoch={state.history.readEpoch} refreshKey={hostStateFrame.current} scheduleId={scheduleSelection?.readEpoch===state.history.readEpoch?scheduleSelection?.id:undefined} onClose={()=>setScheduleSelection(undefined)} finalFocus={()=>scheduleTrigger.current?.isConnected?scheduleTrigger.current:document.querySelector<HTMLElement>('.canvas-tab[aria-selected=true], .header-actions button[aria-label="定时任务"]')}/>}
   </PreviewActionsContext.Provider></MessageLinkNavigation.Provider></AssistantRuntimeProvider></ArtifactsContext.Provider></ScheduleNavigationContext.Provider></QuoteNavigationContext.Provider></BrowserPreviewContext.Provider></FavoritesProvider>;

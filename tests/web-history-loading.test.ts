@@ -993,3 +993,59 @@ test('favorites redact an independently revoked continuation source',async()=>{
   assert.equal((await bridge.history!.state()).favoriteVisibilityRevision,1);
  }finally{f.close();}
 });
+
+test('approval order, legacy pages and exact point reads use the same eligible callbacks',async()=>{
+ const f=historyFixture(1);
+ try{
+  const threadId='synthetic-history',readEpoch='synthetic-epoch';
+  const history=bridgeFixture(f).history!;
+  const open=(n:number,runId='main-native:synthetic',owner=threadId)=>f.interactions.open({
+    runId,threadId:owner,turnId:'synthetic-turn',requestId:n,source:'native',kind:'authorization',
+    details:{historyThreadId:owner,approval:{title:'合成操作 '+n,scope:'仅本次'}},
+    authority:{sourceRequestId:'request-0',description:'Synthetic operation',nativeApprovals:true},
+  },()=>true);
+  const worker=open(0,'worker-review'),first=open(1);
+  const handoff=(id:string)=>f.interactions.escalate(id,'核对合成操作','需要本人决定');
+  const mainOnly=open(2,'worker-internal');
+  f.interactions.respond(mainOnly.id,{action:'deny',reason:'内部处理'});
+  assert.equal((await mainOnly.response).status,'denied');
+  handoff(first.id);
+  const later=Array.from({length:81},(_,i)=>open(i+3));
+  later.forEach(item=>handoff(item.id));
+  handoff(worker.id);
+  const foreign=open(85,'main-native:foreign','foreign-thread');
+  handoff(foreign.id);
+  const state=await history.state();
+  assert.deepEqual(state.pendingApprovals?.items.map(item=>item.id),[first.id,...later.map(item=>item.id),worker.id]);
+  assert.equal(state.pendingApprovals?.first?.sourceMessageId,'user-0');
+  assert.equal(state.pendingApprovals?.first?.id,first.id);
+  assert.equal(state.interactions.length,80);
+  assert.equal((await history.interactions(0,readEpoch,later.at(-1)!.id)).approval?.id,later.at(-1)!.id);
+  assert.equal((await history.interactions(0,readEpoch,worker.id)).approval?.id,worker.id);
+  await assert.rejects(history.interactions(0,readEpoch,foreign.id),/interaction_not_live/);
+  await assert.rejects(history.interactions(0,readEpoch,mainOnly.id),/interaction_not_live/);
+  await assert.rejects(history.interactions(0,'stale-epoch',first.id),/history_epoch_changed/);
+
+  const input={requestId:'synthetic-worker-decision',interactionId:worker.id,text:'拒绝本次操作'};
+  f.history.accept(threadId,input,{persist:()=>f.interactions.recordUserDecision(worker.id,
+    {action:'deny',reason:'合成决定'},input.requestId,input.text)});
+  assert.equal(f.interactions.inspect(worker.id).waitingFor,'main');
+  assert.equal((await history.state()).pendingApprovals?.items.some(item=>item.id===worker.id),false);
+  await assert.rejects(history.interactions(0,readEpoch,worker.id),/interaction_not_live/);
+  const receipt={threadId,readEpoch,requestIds:[input.requestId]};
+  assert.deepEqual((await history.receipts({...receipt,interactionId:worker.id})).acceptedRequestIds,[input.requestId]);
+  assert.deepEqual((await history.receipts({...receipt,interactionId:first.id})).acceptedRequestIds,[]);
+  const completed=async()=>(await history.state()).messages.find(message=>message.interaction?.id===worker.id)?.interaction;
+  assert.equal((await completed())?.sourceMessageId,'user-0');
+  f.history.record('duplicate-source',threadId,'同一请求的第二条合成消息','completed','request-0');
+  f.store.db.prepare("UPDATE conversation_messages SET role='user' WHERE id='duplicate-source'").run();
+  assert.equal((await completed())?.sourceMessageId,undefined);
+  f.history.revokeMessage(threadId,'duplicate-source');
+  assert.equal((await completed())?.sourceMessageId,'user-0');
+  f.interactions.expire(first.id);
+  assert.equal((await history.state()).pendingApprovals?.first?.id,later[0]!.id);
+  f.history.revokeMessage(threadId,'user-0');
+  assert.equal((await history.state()).pendingApprovals?.first?.sourceMessageId,undefined);
+  assert.equal((await completed())?.sourceMessageId,undefined);
+ }finally{f.close();}
+});

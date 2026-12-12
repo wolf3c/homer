@@ -453,7 +453,7 @@ function verifiedInteractionResponses(db:DatabaseSync,requests:readonly string[]
  if(!requests.length)return [];
  const rows=db.prepare(`SELECT w.id,w.kind,w.source,w.runId,w.userQuestion,w.responseUserText,u.text userText,u.quote userQuote,
   json_extract(w.details,'$.approval') approval,json_extract(w.details,'$.method') method,
-  json_extract(w.details,'$.params.questions') questions,w.decision,w.state,w.deliveredAt,
+  json_extract(w.details,'$.params.questions') questions,w.decision,w.state,w.deliveredAt,w.code,
   ${interactionTask} taskId,source.requestId sourceRequestId,c.requestId,c.replyId,u.id userId
   FROM worker_interactions w
   JOIN conversation_inputs c ON c.requestId=w.responseUserMessageId AND c.threadId=?
@@ -468,7 +468,7 @@ function verifiedInteractionResponses(db:DatabaseSync,requests:readonly string[]
       AND EXISTS(SELECT 1 FROM runs r WHERE r.id=w.runId AND r.threadId=w.threadId AND r.turnId=w.turnId AND r.version=w.taskVersion)))
   AND (w.source!='ask_main' OR w.kind!='question' OR ${explicitQuestionReceipt})
   AND (json_type(w.details,'$.historyThreadId') IS NULL OR json_extract(w.details,'$.historyThreadId')=c.threadId)`)
-  .all(threadId,...requests) as {id:string;kind:'authorization'|'question';source:string;runId:string;userQuestion:string|null;responseUserText:string;userText:string;userQuote:string|null;approval:string|null;method:string|null;questions:string|null;decision:string|null;state:string;deliveredAt:number|null;taskId:string|null;sourceRequestId:string|null;requestId:string;replyId:string;userId:string}[];
+  .all(threadId,...requests) as {id:string;kind:'authorization'|'question';source:string;runId:string;userQuestion:string|null;responseUserText:string;userText:string;userQuote:string|null;approval:string|null;method:string|null;questions:string|null;decision:string|null;state:string;deliveredAt:number|null;code:string|null;taskId:string|null;sourceRequestId:string|null;requestId:string;replyId:string;userId:string}[];
  const byRequest=new Map<string,typeof rows[number]|null>();
  for(const row of rows)byRequest.set(row.requestId,byRequest.has(row.requestId)?null:row);
  return [...byRequest.values()].filter((row):row is typeof rows[number]=>{
@@ -605,6 +605,14 @@ export function repairImplicitQuestionTaskRelations(db:DatabaseSync) {
  }finally{db.exec('DROP TABLE temp.question_membership_repair');}
 }
 
+function visibleApprovalSource(db:DatabaseSync,threadId:string,requestId?:string|null){
+ if(!requestId)return undefined;
+ const rows=db.prepare(`SELECT id FROM conversation_messages
+   WHERE threadId=? AND requestId=? AND role='user' AND audience='user'
+     AND revokedAt IS NULL AND status='completed' LIMIT 2`).all(threadId,requestId);
+ return rows.length===1?String(rows[0]!.id):undefined;
+}
+
 export function withInteractionResponses(db:DatabaseSync,messages:readonly DisplayMessage[],threadId:string):DisplayMessage[]{
  const requests=[...new Set(messages.flatMap(m=>m.threadId===threadId&&m.requestId?[m.requestId]:[]))];
  const cards=new Map<string,NonNullable<DisplayMessage['interaction']>>(),hidden=new Set<string>();
@@ -613,9 +621,15 @@ export function withInteractionResponses(db:DatabaseSync,messages:readonly Displ
   const approval:WebApproval|undefined=row.approval?JSON.parse(row.approval):undefined;
   const card:NonNullable<DisplayMessage['interaction']>={id:row.id,kind:row.kind,title:row.userQuestion??'',answers:row.userText.trim()?[{text:row.userText}]:[]};
   if(row.kind==='authorization'){
+   const sourceMessageId=row.sourceRequestId!==row.requestId?visibleApprovalSource(db,threadId,row.sourceRequestId):undefined;
+   if(sourceMessageId)card.sourceMessageId=sourceMessageId;
    card.title=text(approval?.title)?approval.title:'';
    const description=[approval?.context,approval?.explanation];
-   if(approval?.rememberLocation)description.push(row.deliveredAt!==null?'决定已交给原网页。':row.state==='expired'?'原请求已失效。':'已收到决定，等待原网页确认。');
+   if(row.deliveredAt!==null)description.push(approval?.rememberLocation?'决定已交给原网页。':'原回调已确认收到决定。');
+   else if(row.code==='interaction_send_unconfirmed'||row.code==='interaction_send_failed')description.push('决定的回传结果未确认。');
+   else if(row.state==='expired'||row.state==='cancelled'&&row.code!=='interaction_user_cancelled')description.push('原请求已失效。');
+   else if(row.state==='pending_user'&&!row.runId.startsWith('main-native:'))description.push('已接收决定，等待荷马回复原请求。');
+   else description.push('已接收决定，等待原回调确认。');
    // Commands and permission paths have no separate object field in old records.
    if(['item/commandExecution/requestApproval','item/permissions/requestApproval'].includes(row.method??''))description.push(approval?.details);
    const parts=[...new Set(description.filter(text))].filter(value=>value!==card.title&&value!==approval?.scope);
@@ -726,12 +740,48 @@ export function homerWebBridge(app: Homer,{draftUpload=true,reportTaskSource}:{d
     return {...result,artifacts,inactiveInteractions,inactiveMore,messages:withMessageSkills(messages,result.threadId,desktop)};
   };
   const queuePage=(after=0,tolerateMissing=false)=>{const page=pageReader().queuePage(after,tolerateMissing);return {...page,items:page.items.map(item=>({...item,user:{...item.user,...(item.user.attachments?{media:item.user.attachments.map(ref=>app.media.view(ref))}:{})}}))};};
-  const interactionPage=(after=0)=>{
+  type ApprovalRecord=ReturnType<Homer['interactions']['inspect']>;
+  const approvalSource=(item:ApprovalRecord,threadId:string)=>{
+    const db=app.store.db;
+    const sourceMessageId=visibleApprovalSource(db,threadId,item.authority.sourceRequestId);
+    const legacyWorkerPrefix='main-native:worker-native:';
+    const legacyWorker=item.runId.startsWith(legacyWorkerPrefix);
+    const main=!legacyWorker&&item.runId.startsWith('main-native:');
+    const tasks=main?(sourceMessageId?db.prepare(`SELECT t.id,t.title,t.historyState FROM conversation_message_tasks m
+      JOIN tasks t ON t.id=m.taskId WHERE m.messageId=? LIMIT 2`).all(sourceMessageId):[]):
+      db.prepare(`SELECT t.id,t.title,t.historyState FROM runs r JOIN tasks t ON t.id=r.taskId
+        WHERE r.id=? AND (?=1 OR r.epoch=? AND r.version=?) AND r.threadId=? AND r.turnId=?
+          AND r.status='running' AND r.stopRequestedAt IS NULL AND t.headVersion=r.version`)
+        .all(legacyWorker?item.runId.slice(legacyWorkerPrefix.length):item.runId,Number(legacyWorker),item.runEpoch??null,item.taskVersion??null,item.threadId,item.turnId);
+    const task=tasks.length===1&&tasks[0]?.historyState==='visible'?tasks[0]:undefined;
+    return {id:item.id,sourceMessageId,taskId:task?String(task.id):undefined,workTitle:task?String(task.title):main?'主对话':undefined};
+  };
+  const approvalView=(item:ApprovalRecord,source:ReturnType<typeof approvalSource>):WebInteraction=>({
+    ...source,runId:item.runId,kind:'authorization',question:item.userQuestion??'需要你确认',reason:item.escalationReason,
+    ...(item.details.approval?{approval:projectAuthorization(item.details)}:{}),
+    ...(item.details.method==='mcpServer/elicitation/request'&&(item.details.params as any)?._meta?.codex_approval_kind==='mcp_tool_call'?{canCancel:true as const}:{}),
+  });
+  const userApprovals=(threadId:string)=>app.interactions.userApprovals(threadId).map(item=>({item,source:approvalSource(item,threadId)}));
+  const interactionPage=(after=0,approvals=userApprovals(app.store.meta('mainThread')!))=>{
     if(!Number.isSafeInteger(after)||after<0)throw Error('history_cursor_invalid');
-    const rows=app.store.db.prepare("SELECT id,rowid position FROM worker_interactions WHERE state='pending_user' AND responseUserMessageId IS NULL AND json_extract(details,'$.standardElicitation') IS NULL AND rowid>? ORDER BY rowid LIMIT 81").all(after),selected=rows.slice(0,80);
+    const byId=new Map(approvals.map(({item,source})=>[item.id,source]));
+    const rows=app.store.db.prepare(`SELECT id,rowid position FROM worker_interactions
+      WHERE state='pending_user' AND responseUserMessageId IS NULL AND json_extract(details,'$.standardElicitation') IS NULL
+        AND (kind='question' OR id IN (SELECT value FROM json_each(?))) AND rowid>? ORDER BY rowid LIMIT 81`)
+      .all(JSON.stringify([...byId.keys()]),after),selected=rows.slice(0,80);
     const facts=new Map(selected.length?app.store.db.prepare(`SELECT i.id,t.id taskId,t.title,(SELECT id FROM conversation_messages c WHERE c.threadId=? AND c.requestId=json_extract(i.authority,'$.sourceRequestId') AND c.role='user' ORDER BY c.rowid DESC LIMIT 1) sourceMessageId
-      FROM worker_interactions i LEFT JOIN runs r ON r.id=CASE WHEN i.runId LIKE 'main-native:worker-native:%' THEN substr(i.runId,27) ELSE i.runId END LEFT JOIN tasks t ON t.id=r.taskId WHERE i.id IN (${selected.map(()=>'?').join(',')})`).all(app.store.meta('mainThread')!,...selected.map(row=>String(row.id))).map(row=>[String(row.id),row]):[]);
-    return {items:selected.map(({id})=>app.interactions.inspect(String(id))).map(item=>({id:item.id,runId:item.runId,kind:item.kind,...(facts.get(item.id)?.taskId?{taskId:String(facts.get(item.id)!.taskId)}:{}),workTitle:String(facts.get(item.id)?.title??(item.runId.startsWith('main-native:worker-native:')?'后台原生请求':item.runId.startsWith('main-native:')?'主对话':'后台工作')),sourceRequestId:item.authority.sourceRequestId,...(facts.get(item.id)?.sourceMessageId?{sourceMessageId:String(facts.get(item.id)!.sourceMessageId)}:{}),...(item.source==='ask_main'&&item.kind==='question'?{mainQuestion:true as const,...(item.details.userOptions?{options:businessOptions(item.details.userOptions)}:{})}:{}),question:item.userQuestion??'请补充完成这项工作所需的信息。',reason:item.escalationReason,...(item.kind==='authorization'&&item.details.approval?{approval:projectAuthorization(item.details)}:{}),...(item.details.method==='mcpServer/elicitation/request'&&(item.details.params as any)?._meta?.codex_approval_kind==='mcp_tool_call'?{canCancel:true as const}:{}),questions:item.runId.startsWith('main-native:')?projectQuestions(item.kind,item.details):undefined})),after:rows.length>80?Number(selected.at(-1)!.position):null};
+      FROM worker_interactions i LEFT JOIN runs r ON r.id=CASE WHEN i.runId LIKE 'main-native:worker-native:%' THEN substr(i.runId,27) ELSE i.runId END LEFT JOIN tasks t ON t.id=r.taskId WHERE i.kind='question' AND i.id IN (${selected.map(()=>'?').join(',')})`).all(app.store.meta('mainThread')!,...selected.map(row=>String(row.id))).map(row=>[String(row.id),row]):[]);
+    return {items:selected.map(({id})=>app.interactions.inspect(String(id))).map(item=>{
+      const source=byId.get(item.id);
+      if(source)return approvalView(item,source);
+      const fact=facts.get(item.id);
+      return {id:item.id,runId:item.runId,kind:item.kind,...(fact?.taskId?{taskId:String(fact.taskId)}:{}),
+        workTitle:String(fact?.title??(item.runId.startsWith('main-native:worker-native:')?'后台原生请求':item.runId.startsWith('main-native:')?'主对话':'后台工作')),
+        sourceRequestId:item.authority.sourceRequestId,...(fact?.sourceMessageId?{sourceMessageId:String(fact.sourceMessageId)}:{}),
+        ...(item.source==='ask_main'&&item.kind==='question'?{mainQuestion:true as const,...(item.details.userOptions?{options:businessOptions(item.details.userOptions)}:{})}:{}),
+        question:item.userQuestion??'请补充完成这项工作所需的信息。',reason:item.escalationReason,
+        questions:item.runId.startsWith('main-native:')?projectQuestions(item.kind,item.details):undefined};
+    }),after:rows.length>80?Number(selected.at(-1)!.position):null};
   };
   return {
     favorites:{
@@ -819,27 +869,39 @@ export function homerWebBridge(app: Homer,{draftUpload=true,reportTaskSource}:{d
       interactions:async(after,readEpoch,id)=>{
         if(readEpoch!==undefined)epoch(readEpoch);
         const threadId=app.store.meta('mainThread')!;
+        const approvals=userApprovals(threadId);
+        const target=approvals.find(({item})=>item.id===id);
+        const approval=target?approvalView(target.item,target.source):undefined;
         let cursor:number|undefined;
         if(id!==undefined){
-          const row=app.store.db.prepare(`SELECT w.rowid AS position FROM worker_interactions w
-            WHERE w.id=? AND coalesce(json_extract(w.details,'$.historyThreadId'),?)=?
+          const row=target?app.store.db.prepare('SELECT rowid AS position FROM worker_interactions WHERE id=?').get(id):
+            app.store.db.prepare(`SELECT w.rowid AS position FROM worker_interactions w
+            WHERE w.id=? AND w.kind='question' AND coalesce(json_extract(w.details,'$.historyThreadId'),?)=?
               AND (json_extract(w.details,'$.historyThreadId')=?
-                OR EXISTS(SELECT 1 FROM runs r WHERE r.id=w.runId AND r.threadId=w.threadId AND r.turnId=w.turnId))`).get(id,threadId,threadId,threadId);
-          if(!row||!app.interactions.actionable(id))throw Error('interaction_not_live');
-          const current=interactionPage(after);
-          if(current.items.some(item=>item.id===id))return {...current,threadId,readEpoch:app.webReadEpoch,revision:pageReader().revision};
+                OR EXISTS(SELECT 1 FROM runs r WHERE r.id=w.runId AND r.threadId=w.threadId AND r.turnId=w.turnId))`)
+            .get(id,threadId,threadId,threadId);
+          if(!row||!target&&!app.interactions.actionable(id))throw Error('interaction_not_live');
+          const current=interactionPage(after,approvals);
+          if(current.items.some(item=>item.id===id))return {...current,approval,threadId,readEpoch:app.webReadEpoch,revision:pageReader().revision};
           cursor=Number(row.position)-1;
         }
-        return {...interactionPage(cursor??after),cursor,threadId,readEpoch:app.webReadEpoch,revision:pageReader().revision};
+        return {...interactionPage(cursor??after,approvals),approval,cursor,threadId,readEpoch:app.webReadEpoch,revision:pageReader().revision};
       },
-      receipts:async({requestIds,operations,archives,threadId,readEpoch})=>{
+      receipts:async({requestIds,operations,archives,threadId,readEpoch,interactionId})=>{
         if(!Array.isArray(requestIds)||requestIds.length>80||requestIds.some(id=>typeof id!=='string'||! /^[\w:-]{1,100}$/.test(id)))throw Error('receipt_ids_invalid');
         if(readEpoch!==undefined)epoch(readEpoch);
         if(threadId!==undefined&&threadId!==app.store.meta('mainThread'))throw Error('queue_thread_conflict');
         if(operations!==undefined&&(!Array.isArray(operations)||operations.length>80||operations.some(op=>!op||((typeof op.requestId!=='string'||!/^[\w:-]{1,100}$/.test(op.requestId))&&(typeof op.messageId!=='string'||!/^[\w:-]{1,100}$/.test(op.messageId)))||(op.requestId!==undefined&&op.messageId!==undefined)||typeof op.operationId!=='string'||!/^[\w:.-]{1,150}$/.test(op.operationId))))throw Error('queue_operation_invalid');
         if(archives!==undefined&&(!threadId||!readEpoch||!Array.isArray(archives)||archives.length>80||archives.some(item=>!item||typeof item.taskId!=='string'||!/^[\w:-]{1,100}$/.test(item.taskId)||typeof item.operationId!=='string'||!/^[\w:.-]{1,150}$/.test(item.operationId)||!Number.isSafeInteger(item.expectedRevision)||item.expectedRevision<0||Object.keys(item).some(key=>!['taskId','operationId','expectedRevision'].includes(key)))))throw Error('task_archive_invalid');
         const archiveStatuses=archives?.map(item=>app.archiveRequestStatusFromWeb({...item,threadId:threadId!,readEpoch:readEpoch!}));
-        const thread=app.store.meta('mainThread')!,acceptedRequestIds=requestIds.filter(id=>!!app.store.db.prepare('SELECT 1 FROM conversation_inputs WHERE threadId=? AND requestId=?').get(thread,id));
+        if(interactionId!==undefined&&(!threadId||!readEpoch||typeof interactionId!=='string'||!/^[-\w]{1,100}$/.test(interactionId)))throw Error('receipt_ids_invalid');
+        const thread=app.store.meta('mainThread')!;
+        const acceptedRequestIds=interactionId===undefined
+          ?requestIds.filter(id=>!!app.store.db.prepare('SELECT 1 FROM conversation_inputs WHERE threadId=? AND requestId=?').get(thread,id))
+          :requestIds.filter(id=>!!app.store.db.prepare(`SELECT 1 FROM worker_interactions w
+              JOIN conversation_inputs c ON c.requestId=w.responseUserMessageId
+              WHERE w.id=? AND w.kind='authorization' AND w.responseUserMessageId=? AND c.threadId=?
+                AND coalesce(json_extract(w.details,'$.historyThreadId'),w.threadId)=c.threadId`).get(interactionId,id,thread));
         const states=new Map(app.inputs.byRequestIds(acceptedRequestIds).map(item=>[item.input.requestId,item]));
         return {acceptedRequestIds,...(archiveStatuses?{archives:archiveStatuses}:{}),statuses:requestIds.map(requestId=>{const item=states.get(requestId);return {requestId,state:item?.state??(acceptedRequestIds.includes(requestId)?'accepted':'unconfirmed'),...(item?{revision:item.revision,inputRevision:item.inputRevision,editable:item.editable===true}:{})};}),...(operations?{operations:operations.map(op=>{
           const scopeId=op.messageId??op.requestId,belongs=op.messageId?app.inputs.messageBelongs(op.messageId):app.store.db.prepare('SELECT 1 FROM conversation_inputs WHERE threadId=? AND requestId=?').get(thread,op.requestId!),result=belongs?app.inputs.operationReceipt(scopeId!,op.operationId):undefined;
@@ -851,7 +913,10 @@ export function homerWebBridge(app: Homer,{draftUpload=true,reportTaskSource}:{d
         const recent=page({},desktop),threadId=recent.threadId,queue=queuePage(0,true);
         const {legacy:queueDispatch,business}=app.inputs.dispatchSummaries();
         const {messages:_messages,queue:_queue,artifacts,inactiveInteractions,...pageInfo}=recent;
-        const pending=interactionPage(),interactions=pending.items;
+        const approvals=userApprovals(threadId);
+        const pending=interactionPage(0,approvals),interactions=pending.items;
+        const firstApproval=approvals[0];
+        const pendingApprovals={items:approvals.map(({source})=>source),first:firstApproval?approvalView(firstApproval.item,firstApproval.source):undefined};
         const elicitationInteractions:WebInteraction[]=app.store.db.prepare(`SELECT w.id,w.runId,t.id taskId,t.title FROM worker_interactions w
           LEFT JOIN runs r ON r.id=w.runId LEFT JOIN tasks t ON t.id=r.taskId
           WHERE w.state='pending_user' AND json_extract(w.details,'$.standardElicitation')=1
@@ -878,7 +943,7 @@ export function homerWebBridge(app: Homer,{draftUpload=true,reportTaskSource}:{d
           const receipt=recent.messages.find(message=>message.process?.id===activity.processId)?.process;
           if(receipt)activity.finalText=app.liveReceiptText(receipt);
         }
-        return {...current,threadId,messages:recent.messages,queue:queue.items,artifacts,inactiveInteractions,work:[],interactions,elicitationInteractions,elicitationReceipt,conversationView:CONVERSATION_VIEW,acceptedRequestIds:[],processNodes:[],taskOverviewRevision:pageReader().taskOverviewRevision,taskTitleRevision:pageReader().taskTitleRevision,taskHistoryRevisions:pageReader().taskRevisions(),
+        return {...current,threadId,messages:recent.messages,queue:queue.items,artifacts,inactiveInteractions,work:[],interactions,pendingApprovals,elicitationInteractions,elicitationReceipt,conversationView:CONVERSATION_VIEW,acceptedRequestIds:[],processNodes:[],taskOverviewRevision:pageReader().taskOverviewRevision,taskTitleRevision:pageReader().taskTitleRevision,taskHistoryRevisions:pageReader().taskRevisions(),
         composerSkillContext:createHash('sha256').update(app.store.meta('mainWorkingDirectory')??'').digest('hex'),
         favoriteVisibilityRevision:pageReader().favoriteVisibilityRevision,queueDispatch,businessQueue:{...business,owner:createHash('sha256').update(app.store.meta('mainAgentId')??threadId).digest('hex')},runningTaskIds:app.runningTaskIds?.(),features:{historyMessageLink:1,composerSkills:1,messageFavorites:1,pairedFile:1,pairedHtml:1,pairedOffice:1,pdfAnnotations:1,pairedTransfer:1,draftUpload,taskOverview:true,taskRecentOrder:1,taskConversation:1,taskArchive:2,taskReference:1,scheduleReference:1,workerEventCards:1,queueDispatch:1,queueSources:1,nativeQuestionAnswers:1,previewReferences:1,previewReferenceCollections:2},upgrade:{phase:'running'},
         history:{protocol:3,readEpoch:app.webReadEpoch,page:pageInfo,moreQueue:queue.after,moreInteractions:pending.after}};

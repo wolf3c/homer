@@ -425,6 +425,7 @@ export class MainNativeApprovals {
         if (input.attachments?.length || input.quote || input.quotes)
             throw Error('native_approval_explicit_decision_required');
         const item = this.interactions.inspect(id);
+        if (item.details.standardElicitation) throw Error('interaction_response_kind');
         let decision: InteractionDecision;
         if (item.kind === 'authorization') decision=approvalDecision(item,input);
         else {
@@ -445,15 +446,20 @@ export class MainNativeApprovals {
         this.userDecisions.add(id);
         try {
             const historyThreadId=typeof item.details.historyThreadId==='string'?item.details.historyThreadId:item.threadId;
-            const receipt = this.history.accept(historyThreadId, input, { source: acceptance?.source ?? 'native_approval', validateFresh: () => this.interactions.validateResponse(id, decision, context), persist: acceptance?.persist });
-            // Commit the actual user receipt before releasing a live native callback.
-            // A host crash never recreates the callback or replays an old permission.
-            if (item.responseUserMessageId !== input.requestId) {
-                this.interactions.respond(id, decision, context);
-                const videoReceipt=item.details.method===VIDEO_APPROVAL_METHOD&&decision.action==='approve'?(item.details.operation as {receipt:string}).receipt:undefined;
-                const audioReceipt=item.details.method===AUDIO_APPROVAL_METHOD&&decision.action==='approve'?(item.details.operation as {receipt:string}).receipt:undefined;
-                this.history.finish(receipt.replyId, audioReceipt?`已批准本次音频生成。核对编号 ${audioReceipt}`:videoReceipt?`已批准本次视频生成。取回编号 ${videoReceipt}`:item.kind === 'authorization' ? (decision.action === 'approve' ? '已批准本次操作，等待执行结果。' : decision.action === 'cancel' ? '已记录取消，等待原生处理。' : '已拒绝本次操作。') : '已提交本轮补充。', 'completed');
-            }
+            const receipt = this.history.accept(historyThreadId, input, {
+                source: acceptance?.source ?? 'native_approval',
+                persist: receipt => {
+                    if (receipt.fresh) {
+                        this.interactions.recordUserDecision(id, decision, input.requestId, input.text);
+                        const videoReceipt=item.details.method===VIDEO_APPROVAL_METHOD&&decision.action==='approve'?(item.details.operation as {receipt:string}).receipt:undefined;
+                        const audioReceipt=item.details.method===AUDIO_APPROVAL_METHOD&&decision.action==='approve'?(item.details.operation as {receipt:string}).receipt:undefined;
+                        this.history.finish(receipt.replyId, audioReceipt?`已批准本次音频生成。核对编号 ${audioReceipt}`:videoReceipt?`已批准本次视频生成。取回编号 ${videoReceipt}`:item.kind === 'authorization' ? (decision.action === 'approve' ? '已批准本次操作，等待执行结果。' : decision.action === 'cancel' ? '已记录取消，等待原生处理。' : '已拒绝本次操作。') : '已提交本轮补充。', 'completed');
+                    }
+                    acceptance?.persist?.(receipt);
+                },
+            });
+            // A retry may return the durable receipt, but never releases a callback.
+            if (receipt.fresh) this.interactions.respond(id, decision, context);
             return receipt;
         }
         finally {

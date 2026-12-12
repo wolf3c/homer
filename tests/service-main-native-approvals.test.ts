@@ -42,9 +42,18 @@ test('main native permission stays on the original turn and accepts user decisio
         await until(() => app.interactions.list().some(i => i.state === 'pending_user'));
         const state = await bridge.history!.state();
         const pending = state.interactions[0]!;
+        assert.deepEqual(state.pendingApprovals?.items.map(item=>item.id),[pending.id]);
+        assert.equal(state.pendingApprovals?.first?.id,pending.id);
         assert.equal(pending.kind, 'authorization');
         assert.match(pending.question, /synthetic project operation/);
         assert.equal(app.store.runs().length, 0);
+        Object.assign(app,{mainBroken:true});
+        try {
+            await assert.rejects(bridge.respond(pending.id,{requestId:'engine-refused',text:'拒绝本次操作'}),/main_engine_unavailable/);
+            assert.equal(app.interactions.inspect(pending.id).responseUserMessageId,null);
+        } finally {
+            Object.assign(app,{mainBroken:false});
+        }
         const receipt = await bridge.respond(pending.id, { requestId: 'actual-user-decision', text: '拒绝本次操作' }) as {
             fresh: boolean;
         };
@@ -55,7 +64,13 @@ test('main native permission stays on the original turn and accepts user decisio
         assert.equal(app.store.meta('mainThread'), 'synthetic-main-thread');
         assert.equal(app.interactions.inspect(pending.id).decision?.action, 'deny');
         assert.equal(app.inputs.list().length, 1);
-        assert.equal((await bridge.history!.state()).interactions.length, 0);
+        const completed=await bridge.history!.state();
+        assert.equal(completed.interactions.length,0);
+        assert.deepEqual(completed.pendingApprovals?.items,[]);
+        assert.equal(completed.messages.filter(message=>message.interaction?.id===pending.id).length,1);
+        assert.equal(completed.messages.find(message=>message.interaction?.id===pending.id)?.interaction?.answers[0]?.text,'你已拒绝本次操作');
+        const query={threadId:state.threadId,readEpoch:app.webReadEpoch,interactionId:pending.id,requestIds:['original-user','actual-user-decision']};
+        assert.deepEqual((await bridge.history!.receipts(query)).acceptedRequestIds,['actual-user-decision']);
         assert.equal(app.upgradeStatus().safe, true);
         peer!.nativeBusy = true;
         assert.equal(app.upgradeStatus().safe, false);
@@ -83,8 +98,12 @@ test('preview location uses the existing approval receipt and expires without ap
         await wait(() => deliveries.some(item => item.action === 'location-card'));
         const card = (await bridge.history!.state()).interactions[0]!;
         assert.equal(card.approval?.rememberLocation, true);
+        f.app.store.db.exec("CREATE TABLE mobile_devices(id TEXT PRIMARY KEY, enabled INTEGER NOT NULL); INSERT INTO mobile_devices VALUES('synthetic-paired',1),('synthetic-revoked',0)");
+        const signal=new AbortController().signal;
+        await assert.rejects(bridge.respond(card.id, {requestId:'synthetic-revoked-decision',text:'拒绝本次操作'},
+            {deviceId:'synthetic-revoked',signal}),/mobile_device_denied/);
         const [remember, competing] = await Promise.allSettled([
-            bridge.respond(card.id, { requestId: 'synthetic-remember', text: '记住此站点' }),
+            bridge.respond(card.id, { requestId: 'synthetic-remember', text: '记住此站点' }, {deviceId:'synthetic-paired',signal}),
             bridge.respond(card.id, { requestId: 'synthetic-competing', text: '拒绝本次操作' }),
         ]);
         assert.equal(remember.status, 'fulfilled');

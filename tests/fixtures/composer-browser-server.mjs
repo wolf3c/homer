@@ -2,7 +2,7 @@
 import http from 'node:http';
 import {readFile} from 'node:fs/promises';
 import path from 'node:path';
-export async function composerFixture({webDir,beforeDir,branding,resource,interaction,historyPage,historyBefore,favorites}) {
+export async function composerFixture({webDir,beforeDir,branding,resource,interaction,historyPage,historyBefore,historyInteractions,favorites}) {
  const streams=new Set(),received={messages:[],uploads:[],discards:[],denied:[],receipts:[]};
  let state,mode={},held=[],revision=0;
  const task={id:"synthetic-task",headVersion:1,revision:1,goal:"核对合成材料",notes:"",state:"open",historyState:"visible",workers:[],sourceRequestId:null};
@@ -16,7 +16,7 @@ export async function composerFixture({webDir,beforeDir,branding,resource,intera
   const url=new URL(req.url,'http://127.0.0.1');
   const json=(data,status=200)=>{res.writeHead(status,{'Content-Type':'application/json'});res.end(JSON.stringify(data));};
   if(req.method==='GET'&&url.pathname.startsWith('/api/media/')&&resource)return resource(req,res,url);
-  if(url.pathname==='/api/history/events'){if(mode.offline)return json({error:'synthetic_offline'},503);res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache'});streams.add(res);res.write('event: state\ndata: '+JSON.stringify(snapshot())+'\n\n');req.on('close',()=>streams.delete(res));return;}
+  if(url.pathname==='/api/history/events'){if(mode.offline)return json({error:'synthetic_offline'},503);res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache'});streams.add(res);if(!mode.holdSnapshot)res.write('event: state\ndata: '+JSON.stringify(snapshot())+'\n\n');req.on('close',()=>streams.delete(res));return;}
   if(url.pathname==='/api/tasks'&&req.method==='GET')return json({tasks:[task]});
   if(url.pathname==='/api/tasks/'+task.id+'/summary'&&req.method==='GET')return json({taskId:task.id,overview:task,runs:[]});
   if(url.pathname==='/api/tasks/'+task.id&&req.method==='GET')return json({taskId:task.id,requirements:[{taskId:task.id,version:task.headVersion,goal:task.goal,sourceRequestId:null}],runs:[],artifacts:[]});
@@ -33,6 +33,7 @@ export async function composerFixture({webDir,beforeDir,branding,resource,intera
    if(favorites&&url.pathname.startsWith('/api/favorites/'))return favorites({action:url.pathname.slice('/api/favorites/'.length),body,json});
    if(/^\/api\/interactions\/[^/]+$/.test(url.pathname)&&interaction)return interaction({url,body,res,json});
    if(url.pathname==='/api/history/page'&&historyPage)return historyPage({body,res,json,revision});
+   if(url.pathname==='/api/history/interactions'&&historyInteractions)return historyInteractions({body,res,json,revision,state,currentRevision:()=>revision});
    if(url.pathname==='/api/history/receipts'){received.receipts.push(body);return json({statuses:body.requestIds.map(requestId=>({requestId,state:state.acceptedRequestIds.includes(requestId)?'accepted':'unconfirmed'})),acceptedRequestIds:state.acceptedRequestIds});}
    if(url.pathname==='/api/messages'){
     received.messages.push(body);
