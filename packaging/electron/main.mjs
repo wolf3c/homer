@@ -348,15 +348,17 @@ function deliverCapture(target,result){
  }
  target.senderFrame.send('homer:capture:result',target.scope,result);
 }
+const venturaCapture=()=>process.platform==='darwin'&&process.getSystemVersion().split('.')[0]==='13';
+const useCaptureSources=()=>process.platform==='win32'||venturaCapture();
 function prepareCapturePanel(target){
- const cursor=screen.getCursorScreenPoint(),display=screen.getDisplayNearestPoint(cursor),windows=process.platform==='win32';
+ const cursor=screen.getCursorScreenPoint(),display=screen.getDisplayNearestPoint(cursor),sourcePicker=useCaptureSources();
  const panel=new BrowserWindow({...display.bounds,show:false,frame:false,alwaysOnTop:true,
-  ...(windows?{skipTaskbar:true}:{type:'panel',enableLargerThanScreen:true,acceptFirstMouse:true,hiddenInMissionControl:true}),
+  ...(process.platform==='win32'?{skipTaskbar:true}:{type:'panel',enableLargerThanScreen:true,acceptFirstMouse:true,hiddenInMissionControl:true}),
   fullscreenable:false,resizable:false,transparent:true,hasShadow:false,
   webPreferences:{preload:fileURLToPath(new URL('./capture-panel-preload.cjs',import.meta.url)),sandbox:true,contextIsolation:true,nodeIntegration:false,webviewTag:false,
-   partition:'homer-capture-panel',...(windows?{backgroundThrottling:false}:{})}});
+   partition:'homer-capture-panel',...(sourcePicker?{backgroundThrottling:false,additionalArguments:['--homer-capture-sources']}:{})}});
  const ready=Promise.withResolvers();
- const owner={panel,target,ready,...(windows?{display,cursor}:{})};
+ const owner={panel,target,ready,...(sourcePicker?{display,cursor}:{})};
  capturePanel=owner;
  const contents=panel.webContents,{session}=contents;
  contents.setWindowOpenHandler(()=>({action:'deny'}));
@@ -366,7 +368,7 @@ function prepareCapturePanel(target){
   session.setPermissionRequestHandler((_contents,_permission,respond)=>respond(false));
   session.setPermissionCheckHandler(()=>false);
  };
- if(windows){
+ if(sourcePicker){
   const displayPermission=(sender,permission,details)=>sender===contents&&permission==='display-capture'&&details?.isMainFrame===true
    &&!!owner.choice?.source&&!panel.isDestroyed()&&capturePanelFrame(owner,contents.mainFrame);
   session.setPermissionRequestHandler((sender,permission,respond,details)=>respond(displayPermission(sender,permission,details)));
@@ -392,7 +394,7 @@ function prepareCapturePanel(target){
   owner.handoff?.settle(false);
   if(capturePanel===owner){
    capturePanel=undefined;
-   if(windows){
+   if(sourcePicker){
     session.setDisplayMediaRequestHandler((_request,respond)=>respond(null));
     denyPermissions();
    }
@@ -449,7 +451,8 @@ function captureDisplayAvailable(display){
 function captureDesktop(select=false){
  const target=captureSubscriber;
  if(!target||captureAbort||capturePanel||!currentCapture(target))return;
- if(process.platform==='win32'){
+ if(useCaptureSources()){
+  if(venturaCapture()&&systemPreferences.getMediaAccessStatus('screen')!=='granted'){openSettings('permissions');return;}
   if(target.panel)try{prepareCapturePanel(target);}catch{
    capturePanel?.panel.destroy();
    deliverCapture(target,{kind:'unavailable'});
@@ -502,11 +505,11 @@ function captureAccelerator(value){
  return {shortcut};
 }
 function registerDesktopCapture(profile){
- const windows=process.platform==='win32';
+ const windows=process.platform==='win32',sourcePicker=useCaptureSources();
  if(!windows&&process.platform!=='darwin')return;
  ipcMain.handle('homer:capture-panel:read',async(event,...args)=>{
   const owner=capturePanelCaller(event,args.length,0);
-  if(windows){
+  if(sourcePicker){
    const sources=await captureSources('window').catch(error=>{fallbackCapturePanel(owner);throw error;});
    if(capturePanelCaller(event,args.length,0)!==owner||owner.windowIds)throw Error('capture_panel_forbidden');
    const panelId=owner.panel.getMediaSourceId();
@@ -530,7 +533,7 @@ function registerDesktopCapture(profile){
   panel.hide();
   panel.close();
  });
- if(windows){
+ if(sourcePicker){
   ipcMain.handle('homer:capture-panel:choose-source',async(event,...args)=>{
    const owner=capturePanelCaller(event,args.length,1),[id]=args;
    const unavailable='所选截图来源已不可用，请重试。';

@@ -144,6 +144,7 @@ jobs:
           echo "HOMER_KEYCHAIN_PASSWORD=$password" >> "$GITHUB_ENV"
           printf '%s' "$CERTIFICATE_BASE64" | base64 --decode > "$RUNNER_TEMP/homer-signing.p12"
           security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -l -u -t 3600 "$keychain"
           security unlock-keychain -p "$password" "$keychain"
           security import "$RUNNER_TEMP/homer-signing.p12" -k "$keychain" -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
           rm -f "$RUNNER_TEMP/homer-signing.p12"
@@ -153,12 +154,14 @@ jobs:
           printf '%s' "$APPLE_PRIVATE_KEY_BASE64" | base64 --decode > "$RUNNER_TEMP/homer-notary.p8"
           xcrun notarytool store-credentials homer-ci --key "$RUNNER_TEMP/homer-notary.p8" --key-id "$APPLE_KEY_ID" --issuer "$APPLE_ISSUER_ID"
           rm -f "$RUNNER_TEMP/homer-notary.p8"
-      - name: Prepare Apple Silicon RTC build tools
-        if: inputs.kind == 'desktop' && matrix.platform == 'darwin' && matrix.arch == 'arm64'
+      - name: Prepare Mac RTC build tools
+        if: inputs.kind == 'desktop' && matrix.platform == 'darwin'
         env:
+          HOMER_BUILD_ARCH: ${{ matrix.arch }}
           HOMEBREW_NO_AUTO_UPDATE: '1'
         run: |
           command -v cmake >/dev/null || brew install cmake
+          if [[ "$HOMER_BUILD_ARCH" == x64 ]]; then exit 0; fi
           openssl_root=$(brew --prefix openssl@3)
           if [[ ! -f "$openssl_root/lib/libssl.a" || ! -f "$openssl_root/lib/libcrypto.a" ]]; then
             brew install openssl@3

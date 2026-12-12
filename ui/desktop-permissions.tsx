@@ -624,8 +624,8 @@ export function DesktopAccount({onboarding=false}:{onboarding?:boolean}={}){
      <div className="desktop-permission-actions">
       {native?.pending?<><Button disabled={busy||!native.canReopen} onClick={()=>void run('nativeReopen')}>重新打开 Codex 登录页面</Button><Button disabled={busy} onClick={()=>void run('nativeCancel')}>取消 Codex 登录</Button></>:native?.account==='none'&&<Button className="primary-button" disabled={busy} onClick={()=>void run('nativeConnect')}>通过 Codex 登录</Button>}
       {state&&(nativeLabel==='状态未确认'||native?.phase==='unconfirmed'||native?.phase==='cancel_unconfirmed')&&<Button disabled={busy} onClick={()=>void run('state')}>重新检查 Codex 登录</Button>}
-      {onboarding&&!different&&native?.connected&&!state?.nativeError&&<Button className="primary-button" disabled={busy} onClick={()=>void run('restart')}>重启并应用</Button>}
      </div>
+     {onboarding&&!different&&native?.connected&&!state?.nativeError&&<p role="status">正在加载主会话…</p>}
      {!onboarding&&<DesktopModelSettings connected={!!native?.connected&&!state?.nativeError} unconfirmed={!native||!!state?.nativeError||native.account==='unknown'} busy={busy} different={different} apply={roles=>run('applyCodex',roles)}/>}
     </>:<>
      {websiteStatus&&<p role="status">{websiteStatus}</p>}

@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {createServer} from 'node:http';
+import {createRequire} from 'node:module';
+import os from 'node:os';
 import {join,resolve} from 'node:path';
 import {runReleaseDraft} from '../scripts/github-release-draft.mjs';
 import {sparkleAppcast} from '../scripts/build-macos-update.mjs';
@@ -151,6 +153,15 @@ test('three targets upload unchanged packages and native feeds, then verify all 
   }}]);
   assert.equal(feed.version,context.version);
   assert.equal(feed.minimumSystemVersion,arch==='x64'?'22.0.0':'27.0.0');
+  if(arch==='x64'){
+   const {AppUpdater}=createRequire(import.meta.url)('electron-updater/out/AppUpdater.js');
+   const target=t.mock.method(os,'release',()=> '21.6.0');
+   const updater={_logger:{info(){},warn(){}}};
+   assert.equal(AppUpdater.prototype.checkIfUpdateSupported.call(updater,feed),false);
+   target.mock.mockImplementation(()=> '22.0.0');
+   assert.equal(AppUpdater.prototype.checkIfUpdateSupported.call(updater,feed),true);
+   target.mock.restore();
+  }
   assert.deepEqual(feed.files,[{url:`https://github.com/wolf3c/homer/releases/download/v1.2.3/Homer-mac-${arch}.zip`,size:zip.length,sha512:createHash('sha512').update(zip).digest('base64')}]);
  }
  const windowsFeed=yaml.load(f.files.get('latest.yml').toString()),windowsBody=f.files.get('Homer-windows-x64.exe');
