@@ -431,12 +431,14 @@ test('a Worker return can edit and dispatch a different task without a user requ
   assert.equal(archived.state,'archived');
   worker.finish!({status:'completed',text:result});
   await f.app.idle();
-  const [published]=f.app.listCommittedMessages({taskId}).items;
-  assert.equal(published?.text,'Report');
-  assert.equal(f.app.history.message(published!.messageId)?.text,result);
-  assert.equal(published?.attachments?.length,1);
-  const ref=published!.attachments![0]!;
-  assert.equal(f.app.media.readAttachment(ref).bytes.toString(),'Synthetic report contents');
+  const published=f.app.history.list(actor.threadId).find(message=>
+    message.role==='assistant'&&message.audience==='user'&&message.taskId===taskId);
+  assert.ok(published);
+  assert.equal(published.text,result);
+  assert.equal(published.taskVersion,target.version);
+  assert.equal(f.app.readMessageFile({threadId:actor.threadId,messageId:published.id,destination:path}).bytes.toString(),
+    'Synthetic report contents');
+  assert.deepEqual(f.app.listCommittedMessages({taskId}).items,[]);
 
  }finally{await f.close();}
 });
