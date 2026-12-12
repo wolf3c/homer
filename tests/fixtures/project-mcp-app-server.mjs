@@ -12,7 +12,7 @@ createInterface({input:process.stdin}).on('line',line=>{
  const m=JSON.parse(line);if(m.id===undefined)return;calls.push({method:m.method,params:m.params});let result={};
  const state=JSON.parse(readFileSync(join(m.method==='config/read'?m.params.cwd:process.cwd(),'fixture-state.json'),'utf8'));
  if(m.method==='thread/resume'&&state.holdResume)gates.add(m.method);
- if(m.method==='initialize')result={userAgent:'codex/0.177.0',codexHome:process.env.CODEX_HOME};
+ if(m.method==='initialize')result={userAgent:'codex/0.177.3',codexHome:process.env.CODEX_HOME};
  if(m.method==='config/read'){
   result=structuredClone(state.config);
   result.config.features={memories:true};result.config.memories={dedicated_tools:true};

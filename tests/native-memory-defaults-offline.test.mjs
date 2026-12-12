@@ -12,7 +12,7 @@ import {CodexEngine} from '../src/engine.ts';
 
 const binary=process.env.HOMER_OFFLINE_CODEX_BIN;
 test('fixed native engine uses its default membership memory models and preserves memory modes and notes',{
- skip:binary?false:'Set HOMER_OFFLINE_CODEX_BIN to the pinned 0.177.0 binary; never uses a real account or model.',
+ skip:binary?false:'Set HOMER_OFFLINE_CODEX_BIN to the pinned 0.177.3 binary; never uses a real account or model.',
  timeout:120000,
 },async(t)=>{
  const parent=resolve('.codex/scratch/main-memory-extraction-20261030');mkdirSync(parent,{recursive:true});
@@ -24,7 +24,7 @@ test('fixed native engine uses its default membership memory models and preserve
  writeFileSync(join(mac,'homer-image-decoder'),'synthetic helper; never executed');
  writeFileSync(join(mac,'homer-window-capture'),'synthetic capture helper; never executed');
  const hash=path=>createHash('sha256').update(readFileSync(path)).digest('hex');
- const manifest=JSON.stringify({format:2,node:'22.22.0',codex:'0.177.0',codeFiles:['Contents/MacOS/homer-image-decoder','Contents/MacOS/homer-window-capture','Contents/MacOS/node'].map(path=>({path,sha256:hash(join(bundleRoot,path))}))});
+ const manifest=JSON.stringify({format:2,node:'22.22.0',codex:'0.177.3',codeFiles:['Contents/MacOS/homer-image-decoder','Contents/MacOS/homer-window-capture','Contents/MacOS/node'].map(path=>({path,sha256:hash(join(bundleRoot,path))}))});
  writeFileSync(join(resources,'desktop-manifest.json'),manifest);
  const configPath=join(home,'config.toml'),notes=join(home,'memories/extensions/ad_hoc/notes');mkdirSync(notes,{recursive:true});
  writeFileSync(configPath,'[memories]\nuse_memories = true\n');

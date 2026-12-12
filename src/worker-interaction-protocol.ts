@@ -1,4 +1,4 @@
-// Wire contract from codex-cli 0.177.0 app-server generate-ts --experimental.
+// Wire contract from codex-cli 0.177.3 app-server generate-ts --experimental.
 import { elicitationContent, standardElicitation, type McpElicitation } from './mcp-elicitation.js';
 
 // Deliberately excludes session grants and policy amendments. Recheck on engine upgrades.

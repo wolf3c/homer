@@ -5,7 +5,7 @@ const modelProvider=JSON.parse(process.argv.find(value=>value.startsWith('model_
 let count = 0;
 let model;
 let toolResponses = 0;
-const reportedVersion=process.argv.find(value=>value.startsWith('model="reported-version:'))?.slice('model="reported-version:'.length,-1)??'0.177.0';
+const reportedVersion=process.argv.find(value=>value.startsWith('model="reported-version:'))?.slice('model="reported-version:'.length,-1)??'0.177.3';
 const send = (x) => process.stdout.write(JSON.stringify(x) + "\n");
 const event = (method, params) => send({ method, params });
 const item = (id, text) =>

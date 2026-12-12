@@ -293,6 +293,45 @@ test('Homer and Worker execute directory defaults and preserve explicit override
  }
 });
 
+test('ChatGPT excludes persistent from selection while retaining valid Astra preferences',async()=>{
+ const {c,app,internals,close}=chatgptHost();
+ const savedMain={model:'gpt-6.3-astra',effort:'persistent',serviceTier:null};
+ const savedWorker={model:'gpt-6.3-astra',effort:'high',serviceTier:null};
+ c.chatgpt={main:savedMain,worker:savedWorker};
+ let worker:CodexEngine|undefined;
+ try{
+  await app.manageNativeAccount({action:'account_state'});
+  await internals.nativeControl.request('fixture/model-catalog',{mode:'persistent-only'});
+  const empty=await app.chatgptModels();
+  assert.deepEqual(empty.models,[]);
+  assert.deepEqual(empty.unavailable,['main','worker']);
+  await internals.nativeControl.request('fixture/model-catalog',{mode:'astra'});
+  const settings=await app.chatgptModels();
+  assert.deepEqual(settings.models?.[0]?.supportedReasoningEfforts,[{reasoningEffort:'low'},{reasoningEffort:'high'}]);
+  assert.equal(settings.models?.[0]?.defaultReasoningEffort,'low');
+  assert.deepEqual(settings.unavailable,['main']);
+  assert.deepEqual(settings.current,{main:savedMain,worker:savedWorker});
+  await assert.rejects(()=>app.applyChatGPTModels({revision:settings.revision,changes:{worker:savedMain}},()=>assert.fail('unsupported write')),/chatgpt_model_selection_unavailable/);
+
+  const nextMain={...savedMain,effort:'low'};
+  await app.applyChatGPTModels({revision:settings.revision,changes:{main:nextMain}},overrides=>assert.deepEqual(overrides,{main:nextMain,worker:savedWorker}));
+  await app.start({keepManagementOnFailure:true});
+  worker=internals.engine({cwd:c.workspace,readRoots:[c.workspace],instructions:'Synthetic only',tools:[],role:'worker'},async()=>({}));
+  await worker.start();
+  for(const [engine,expected] of [[internals.main,nextMain],[worker,savedWorker]] as const){
+   const reply=JSON.parse((await engine.turn('Synthetic selection only')).text);
+   assert.equal(reply.model,expected.model);
+   assert.equal(reply.effort,expected.effort);
+   assert.equal(reply.turnServiceTier,expected.serviceTier);
+  }
+  const nextWorker={...savedWorker,effort:'low'};
+  await app.applyChatGPTModels({revision:settings.revision,changes:{worker:nextWorker}},overrides=>assert.deepEqual(overrides,{main:nextMain,worker:nextWorker}));
+  const updated=JSON.parse((await worker.turn('Synthetic updated Worker selection')).text);
+  assert.equal(updated.model,nextWorker.model);
+  assert.equal(updated.effort,nextWorker.effort);
+ }finally{await worker?.close();await close();}
+});
+
 test('quota shares the native control child and reports native account invalidation',async()=>{
  const c=config(tmpdir()),changes:string[]=[];
  let app:Homer|undefined;

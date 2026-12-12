@@ -132,7 +132,7 @@ test('packaged desktop upgrades the previous engine binding and retains the same
  const root=profile({loggedIn:true});let run=launch(root);
  const gatewayPath=join(root,'runtime/gateway/transport.sqlite');
  const config={runtime:join(root,'runtime'),workspace:join(root,'workspace'),codexHome:join(root,'codex'),requiresOpenaiAuth:true};
- const current=desktopBoundary(config,'0.177.0'),previous=desktopBoundary(config,'0.171.0-alpha.7');
+ const current=desktopBoundary(config,'0.177.3'),previous=desktopBoundary(config,'0.171.0-alpha.7');
  try{
   const {threadId}=await stateWhen(await run.url(),s=>s.upgrade.phase==='running');
   await run.stop();
@@ -291,7 +291,7 @@ test('review refusal preserves an unowned active Worker and releases the desktop
 function adoptGateway(f){
  const db=new DatabaseSync(f.gatewayPath),before=db.prepare('SELECT * FROM transport_requests ORDER BY seq').all(),meta=db.prepare("SELECT * FROM transport_meta WHERE key<>'binding' ORDER BY key").all();
  try{
-  const target=desktopBoundary({...f.paths,requiresOpenaiAuth:true},'0.177.0');
+  const target=desktopBoundary({...f.paths,requiresOpenaiAuth:true},'0.177.3');
   assert.equal(db.prepare("UPDATE transport_meta SET value=? WHERE key='binding' AND value=?").run(target,f.oldBinding).changes,1);
   assert.deepEqual(db.prepare('SELECT * FROM transport_requests ORDER BY seq').all(),before);
   assert.deepEqual(db.prepare("SELECT * FROM transport_meta WHERE key<>'binding' ORDER BY key").all(),meta);
@@ -326,7 +326,7 @@ for(const previousEngine of [false,true])test(previousEngine?
   try{
    assert.equal(gateway.prepare("SELECT count(*) n FROM transport_requests WHERE state='rejected'").get().n,1);
    assert.equal(gateway.prepare("SELECT value FROM transport_meta WHERE key='binding'").get()?.value,
-    desktopBoundary({...f.paths,requiresOpenaiAuth:true},'0.177.0'));
+    desktopBoundary({...f.paths,requiresOpenaiAuth:true},'0.177.3'));
   }finally{gateway.close();}
  }finally{if(run.child.exitCode===null)run.child.stdin.end('{"kind":"quit"}\n');}
 });

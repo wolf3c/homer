@@ -8,7 +8,7 @@ let count = 0, current, timer;
 const threadId = "web-synthetic-thread";
 createInterface({ input: process.stdin }).on("line", line => {
   const m = JSON.parse(line);
-  if (m.method === "initialize") send({ id: m.id, result: { userAgent: "fixture/0.177.0", codexHome: process.env.CODEX_HOME } });
+  if (m.method === "initialize") send({ id: m.id, result: { userAgent: "fixture/0.177.3", codexHome: process.env.CODEX_HOME } });
   if (m.method === 'model/list') send({id:m.id,result:{data:[]}}); // Synthetic peer reports no tier catalog; dedicated Fast tests cover advertised priority.
   if (m.method === "config/read") send({ id: m.id, result: { layers: [], config: { features: { memories: true }, memories: { dedicated_tools: true }, mcp_servers: {} } } });
   if(m.method==='thread/read')send({id:m.id,result:{thread:{id:m.params.threadId,modelProvider,...(m.params.includeTurns?{turns:[]}: {})}}});

@@ -39,8 +39,8 @@ engine['receive']=async line=>{
 const safety=setTimeout(()=>void engine.close(),20000); // Validation-only cap on this isolated probe.
 let stopped=false;
 try {
- assert.equal(codexVersion(bin),'codex-cli 0.177.0');
- await engine.start();assert.equal(engine.version,'0.177.0');
+ assert.equal(codexVersion(bin),'codex-cli 0.177.3');
+ await engine.start();assert.equal(engine.version,'0.177.3');
  const account=await engine.request('account/read',{refreshToken:false});assert.equal(account.account,null);
  assert.equal((await engine.turn('Synthetic transport setup.')).status,'completed');
  timeline.length=0;

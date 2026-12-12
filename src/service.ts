@@ -4621,7 +4621,7 @@ export class Homer {
       const terminals=await Promise.race([
         (async()=>{
           const {thread}=await this.nativeRpc('thread/read',{threadId:binding.nativeId,includeTurns:false});
-          if(expired||this.nativeControl?.version!=='0.177.0'||thread?.id!==binding.nativeId||
+          if(expired||this.nativeControl?.version!=='0.177.3'||thread?.id!==binding.nativeId||
             thread.modelProvider!==binding.provider||typeof thread.path!=='string'||thread.status?.type!=='notLoaded')return [];
           return readWorkerTerminals(capabilityHome(this.config),thread.path,binding.nativeId,pending);
         })(),

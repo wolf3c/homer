@@ -55,7 +55,7 @@ async function receive(m) {
   }
   if (m.method === "thread/memoryMode/set") send({id:m.id,result:{}});
   if (m.method === "thread/inject_items") send({id:m.id,result:{}});
-  if (m.method === "initialize") send({ id: m.id, result: { userAgent: "synthetic/0.177.0", codexHome:home } });
+  if (m.method === "initialize") send({ id: m.id, result: { userAgent: "synthetic/0.177.3", codexHome:home } });
   if (m.method === "config/mcpServer/reload") send({id:m.id,result:{}});
   if (m.method === "environment/info") send({id:m.id,result:{shell:"/bin/zsh"}});
   if (["thread/backgroundTerminals/list","skills/list"].includes(m.method)) send({id:m.id,result:{data:[]}});

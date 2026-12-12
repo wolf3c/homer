@@ -24,5 +24,5 @@ try{
  }
  await engine.request('plugin/uninstall',{pluginId:detail.plugin.summary.id});
  assert.equal((await read()).plugin.summary.installed,false);
- console.log(JSON.stringify({fixed:'0.177.0',isolatedHome:true,nativeReadInstallDiscoverToggleUninstall:true}));
+ console.log(JSON.stringify({fixed:'0.177.3',isolatedHome:true,nativeReadInstallDiscoverToggleUninstall:true}));
 }finally{if(await engine.close())rmSync(dir,{recursive:true,force:true});}

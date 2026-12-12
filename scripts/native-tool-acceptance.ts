@@ -165,7 +165,7 @@ try {
     ].join('\n')+'\n');
     engine = make('main');
     await engine.start();
-    assert.equal(engine.version, '0.177.0');
+    assert.equal(engine.version, '0.177.3');
     const effective = await engine.request('config/read', { includeLayers: true, cwd: workspace });
     assert.equal(effective.config.features.shell_tool, true);
     assert.equal(effective.config.features.view_image, true);

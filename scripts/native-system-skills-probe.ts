@@ -8,7 +8,7 @@ import {join,resolve,dirname} from 'node:path';
 import {createHash} from 'node:crypto';
 import {CodexEngine} from '../src/engine.js';
 
-assert.ok(process.argv[2], 'pass the fixed 0.177.0 executable explicitly');
+assert.ok(process.argv[2], 'pass the fixed 0.177.3 executable explicitly');
 const bin=resolve(process.argv[2]!);
 const root=resolve('.codex/scratch/native-system-skills-implementation');
 mkdirSync(root,{recursive:true});
@@ -80,7 +80,7 @@ try{
   };
   const proof:any={};receipt.roles[role]=proof;
   engine=make();const thread=await engine.start();
-  assert.equal(engine.version,'0.177.0');receipt.version=engine.version;
+  assert.equal(engine.version,'0.177.3');receipt.version=engine.version;
   let listed=await catalog();
   const system=listed.skills.filter(s=>s.path.startsWith(join(home,'skills/.system')+'/'));
   assert.ok(system.length>0);assert.ok(system.every(s=>s.enabled));

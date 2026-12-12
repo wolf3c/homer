@@ -24,7 +24,7 @@ function desktopIdentity(t,root){
  const entry=path=>({path,sha256:hash(readFileSync(join(bundleRoot,path)))});
  const codeFiles=(windows?['Homer.exe']:[decoder,'Contents/MacOS/homer-window-capture',node]).map(entry);
  const files=windows?[node,decoder].map(path=>({...entry(path),path:path.slice('resources/'.length)})):undefined;
- const manifest=JSON.stringify({format:2,node:'22.22.0',codex:'0.177.0',codeFiles,files});
+ const manifest=JSON.stringify({format:2,node:'22.22.0',codex:'0.177.3',codeFiles,files});
  writeFileSync(join(resources,'desktop-manifest.json'),manifest);
  process.execPath=join(bundleRoot,node);
  t.after(()=>{process.execPath=executable;rmSync(root,{recursive:true,force:true});});

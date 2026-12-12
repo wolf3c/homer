@@ -19,7 +19,7 @@ try{
  if(realpathSync(process.execPath)!==(windows?join(resources,'node.exe'):join(bundle,'Contents/MacOS/node'))||process.version!=='v22.22.0'||!['arm64','x64'].includes(process.arch))throw Error('desktop_runtime_incompatible');
  const manifestBytes=readFileSync(join(resources,'desktop-manifest.json')),manifest=JSON.parse(manifestBytes);
  const preparation=manifest.preparation&&!(manifest.localWorkingTree===true&&manifest.publishable===false);
- if(manifest.format!==2||manifest.node!=='22.22.0'||manifest.codex!=='0.177.0'||manifest.arch!==undefined&&manifest.arch!==process.arch)throw Error('desktop_runtime_incompatible');
+ if(manifest.format!==2||manifest.node!=='22.22.0'||manifest.codex!=='0.177.3'||manifest.arch!==undefined&&manifest.arch!==process.arch)throw Error('desktop_runtime_incompatible');
  const observed=[];
  function inventory(directory,prefix=''){
    for(const name of readdirSync(directory).sort()){
@@ -120,17 +120,16 @@ try{
  }
  if(paths.adoption&&!thread)throw Error('desktop_adoption_original_thread_required');
  const boundary=desktopBoundary(config,manifest.codex);
- const previousBinding=desktopBoundary(config,'0.171.0-alpha.7');
+ let previousBinding;
  const transport=join(paths.runtime,'gateway/transport.sqlite');
  if(existsSync(transport)){
    const db=new DatabaseSync(transport,{readOnly:true});
    try{
      if(db.prepare('PRAGMA user_version').get().user_version!==1)throw Error('desktop_schema_incompatible');
      if(db.prepare("SELECT 1 FROM transport_requests WHERE state='pending' LIMIT 1").get())throw Error('desktop_transport_review_required');
-     if(paths.adoption){
-       const prior=db.prepare("SELECT value FROM transport_meta WHERE key='binding'").get()?.value;
-       if(prior!==boundary&&prior!==previousBinding)throw Error('desktop_adoption_gateway_review_required');
-     }
+     const prior=db.prepare("SELECT value FROM transport_meta WHERE key='binding'").get()?.value;
+     if(['0.171.0-alpha.7','0.177.0'].some(version=>prior===desktopBoundary(config,version)))previousBinding=prior;
+     if(paths.adoption&&prior!==boundary&&!previousBinding)throw Error('desktop_adoption_gateway_review_required');
    }finally{db.close();}
  }
  releaseOwner=acquireDesktopOwner(paths.codexHome,processIdentity,paths.runtime);

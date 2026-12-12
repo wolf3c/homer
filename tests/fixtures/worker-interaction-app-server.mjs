@@ -9,7 +9,7 @@ const trusted = trustedArgument ? JSON.parse(trustedArgument.slice(trustedArgume
 const names = trusted?.enabled_tools ?? [];
 createInterface({ input: process.stdin }).on("line", line => {
   const m = JSON.parse(line);
-  if (m.method === "initialize") send({ id: m.id, result: { userAgent: "fixture/0.177.0", codexHome: process.env.CODEX_HOME } });
+  if (m.method === "initialize") send({ id: m.id, result: { userAgent: "fixture/0.177.3", codexHome: process.env.CODEX_HOME } });
   if (m.method === 'model/list') send({id:m.id,result:{data:[]}}); // Synthetic peer reports no tier catalog; dedicated Fast tests cover advertised priority.
   if (m.method === "config/read") send({ id: m.id, result: { layers: [], config: { features: { memories: true }, memories: { dedicated_tools: true }, mcp_servers: trusted ? { homer_interactions: trusted } : {} } } });
   if (m.method === "mcpServerStatus/list") send({ id: m.id, result: { data: [{ name: "homer_interactions", tools: Object.fromEntries(names.map(name => [name, {}])) }] } });

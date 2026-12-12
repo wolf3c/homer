@@ -193,8 +193,15 @@ export class NativeAccount{
      if(!model||model.hidden!==false||typeof model.model!=='string'||! /^[\x21-\x7e]{1,200}$/.test(model.model)||!validReasoningEffort(model.defaultReasoningEffort)||!Array.isArray(model.supportedReasoningEfforts)||
         !model.supportedReasoningEfforts.every((option:any)=>validReasoningEffort(option?.reasoningEffort))||model.serviceTiers!==undefined&&(!Array.isArray(model.serviceTiers)||!model.serviceTiers.every((tier:any)=>validReasoningEffort(tier?.id)&&typeof tier.name==='string')))throw Error('invalid_model');
      if(ids.has(model.model))continue;ids.add(model.model);
-     models.push({model:model.model,...(model.isDefault===true?{isDefault:true}:{}),displayName:typeof model.displayName==='string'&&model.displayName?model.displayName:model.model,defaultReasoningEffort:model.defaultReasoningEffort,
-      supportedReasoningEfforts:model.supportedReasoningEfforts.map((option:any)=>({reasoningEffort:option.reasoningEffort})),
+     // Persistent needs dedicated lifecycle support before it can be selected in Homer.
+     const supportedReasoningEfforts=model.supportedReasoningEfforts
+      .filter((option:any)=>option.reasoningEffort!=='persistent')
+      .map((option:any)=>({reasoningEffort:option.reasoningEffort}));
+     const defaultReasoningEffort=model.defaultReasoningEffort==='persistent'
+      ?supportedReasoningEfforts[0]?.reasoningEffort:model.defaultReasoningEffort;
+     if(!defaultReasoningEffort||model.supportedReasoningEfforts.length&&!supportedReasoningEfforts.length)continue;
+     models.push({model:model.model,...(model.isDefault===true?{isDefault:true}:{}),displayName:typeof model.displayName==='string'&&model.displayName?model.displayName:model.model,defaultReasoningEffort,
+      supportedReasoningEfforts,
       serviceTiers:(model.serviceTiers??[]).filter((tier:any)=>fast&&['priority','fast'].includes(tier.id)||ultra&&tier.id==='ultrafast').map((tier:any)=>({id:tier.id,name:tier.name}))});
     }
     if(page.nextCursor!=null&&(typeof page.nextCursor!=='string'||!page.nextCursor||cursors.has(page.nextCursor)))throw Error('invalid_model_cursor');

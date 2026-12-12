@@ -111,7 +111,7 @@ for(const acrossSources of [false,true])test('pinned Codex drives a simulated ch
     }catch(error){providerFailure??=error;res.writeHead(500).end();}
   });
   try{
-    assert.equal(execFileSync(codexBin,['--version'],{env,encoding:'utf8',timeout:10_000}).trim(),'codex-cli 0.177.0');
+    assert.equal(execFileSync(codexBin,['--version'],{env,encoding:'utf8',timeout:10_000}).trim(),'codex-cli 0.177.3');
     await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
     const address=server.address();assert.ok(address&&typeof address!=='string');
     const config={...session.config,baseUrl:'http://127.0.0.1:'+address.port+'/v1',keyEnv,

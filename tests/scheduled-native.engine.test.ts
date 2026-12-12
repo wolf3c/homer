@@ -88,8 +88,8 @@ test('pinned Main and Worker discover scheduled tools on old threads and authent
     }catch(error){failure??=error;res.writeHead(500).end();}
   });
   try{
-    assert.ok(existsSync(session.config.codexBin),'Project fixed Codex 0.177.0 executable is unavailable: '+session.config.codexBin);
-    assert.equal(execFileSync(session.config.codexBin,['--version'],{env:{PATH:process.env.PATH,HOME:session.home,CODEX_HOME:session.config.codexHome},encoding:'utf8',timeout:10_000}).trim(),'codex-cli 0.177.0');
+    assert.ok(existsSync(session.config.codexBin),'Project fixed Codex 0.177.3 executable is unavailable: '+session.config.codexBin);
+    assert.equal(execFileSync(session.config.codexBin,['--version'],{env:{PATH:process.env.PATH,HOME:session.home,CODEX_HOME:session.config.codexHome},encoding:'utf8',timeout:10_000}).trim(),'codex-cli 0.177.3');
     await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
     const address=server.address();assert.ok(address&&typeof address!=='string');
     const config={...session.config,baseUrl:'http://127.0.0.1:'+address.port+'/v1',keyEnv:undefined,model:'gpt-6.1-terra',stopGraceMs:1000};

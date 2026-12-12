@@ -23,7 +23,7 @@ async function holdAcknowledgement(){
 async function receive(message){
  if(message.id===undefined||!message.method)return;const params=message.params??{};record(message.method,params);let result={};
  try{
-  if(message.method==='initialize')result={userAgent:'synthetic/0.177.0',codexHome:home};
+  if(message.method==='initialize')result={userAgent:'synthetic/0.177.3',codexHome:home};
   if(message.method==='account/read'){const account=state().account;if(account==='error')throw Error('synthetic_account_unavailable');result=account??{};}
   if(message.method==='configRequirements/read')result={requirements:null};
   if(message.method==='environment/info')result={shell:'/bin/sh'};

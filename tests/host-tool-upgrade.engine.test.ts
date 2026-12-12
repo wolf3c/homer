@@ -170,7 +170,7 @@ for(const profile of ['Code Mode','bundled GPT','DeepSeek','direct-only control'
       return answer(seq);
     });
     try{
-      assert.equal(execFileSync(f.config.codexBin,['--version'],{env:{HOME:f.session.home,CODEX_HOME:f.config.codexHome},encoding:'utf8'}).trim(),'codex-cli 0.177.0');
+      assert.equal(execFileSync(f.config.codexBin,['--version'],{env:{HOME:f.session.home,CODEX_HOME:f.config.codexHome},encoding:'utf8'}).trim(),'codex-cli 0.177.3');
       const fixture=join(f.session.directory,'fixture.mjs'),toolsFile=join(f.session.directory,'tools.json');
       writeFileSync(fixture,`import {createInterface} from 'node:readline';import {readFileSync} from 'node:fs';
 const tools=JSON.parse(readFileSync(process.argv[2],'utf8'));let receipt;
@@ -446,7 +446,7 @@ test(`fixed engine Worker long approval: ${size} UTF-16, ${mode}`,{timeout:30000
     }
     return answer(seq);
   });
-  assert.equal(execFileSync(f.config.codexBin,['--version'],{env:{HOME:f.session.home,CODEX_HOME:f.config.codexHome},encoding:'utf8'}).trim(),'codex-cli 0.177.0');
+  assert.equal(execFileSync(f.config.codexBin,['--version'],{env:{HOME:f.session.home,CODEX_HOME:f.config.codexHome},encoding:'utf8'}).trim(),'codex-cli 0.177.3');
   writeFileSync(join(f.config.codexHome,'config.toml'),'approval_policy = "on-request"\napprovals_reviewer = "user"\n'+
     '[features]\napps = false\nplugins = false\nskip_host_skill_discovery = true\n[memories]\ngenerate_memories = false\nuse_memories = false\n');
   let delivered=0;

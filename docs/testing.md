@@ -1729,3 +1729,7 @@ HOMER_TEST_CODEX_BIN=/absolute/path/to/codex node --import tsx --test tests/nati
 用项目 Node 22 与锁定的 Electron，在桌面会话运行。将 `HOMER_TRACE_PROCESSOR` 指向已有的本地 Perfetto Trace Processor 可执行文件，然后运行 `node scripts/test.mjs --performance-electron`。专项只使用隔离 profile 与合成窗口，离线核对 Browser、主 renderer 和独立 Preview renderer 的事件、文件大小、权限、丢包和负载开销。覆盖手动结束、启动回执缺失且 renderer 退出后的自动到期、录制状态未确认时的正常退出、不可用的录制目录，以及 macOS 强退缺失录制。完成后回收夹具和合成文件。
 
 生命周期、Node 采样短窗及原生菜单的定向检查用 `node --import tsx --experimental-vm-modules --test tests/desktop-performance-trace.test.mjs tests/node-diagnostic-window.test.ts`，另以 `--test-name-pattern='native diagnostics menu'` 运行 `tests/electron-shell.test.mjs`。正式安装和系统级采样另行验收。
+
+## Codex 0.177.3 升级定向验证
+
+用项目规定的 Node 22.22.0，以独立 HOME、CODEX_HOME、runtime 和数据库分别运行 B（0.177.0）与 C（0.177.3）。模型过滤和保存使用 `native-account-service.test.ts`，网关精确旧绑定使用 `desktop-update-runtime.test.mjs` 和 `dev-ingress.test.mjs`。原生回环通过 `HOMER_TEST_CODEX_BIN` 明确选择各候选二进制。 `worker-message.engine.test.ts` 验证真实宿主把压缩期间的续派在压缩后首条模型请求中交付一次，并核对原生终态和宿主持久回执；`native-main-async-compaction.engine.test.mjs` 验证 Main 后台压缩及连接。各用例已登记在原专项清单。审批、故障与成品状态见[升级记录](superpowers/plans/2026-12-12-codex-0.177.3-upgrade.md#隔离候选验证)。

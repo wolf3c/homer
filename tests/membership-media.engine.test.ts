@@ -42,7 +42,7 @@ const responseSchema=(schema:Record<string,unknown>)=>JSON.parse(JSON.stringify(
 for(const direct of [false,true])test('pinned media round trip in '+(direct?'DeepSeek function calls':'GPT Code Mode'),{timeout:90000},async t=>{
   const binary=process.env.HOMER_TEST_CODEX_BIN;
   assert.ok(binary&&isAbsolute(binary),'HOMER_TEST_CODEX_BIN must select the fixed binary');
-  assert.equal(codexVersion(binary),'codex-cli 0.177.0');
+  assert.equal(codexVersion(binary),'codex-cli 0.177.3');
   const root=mkdtempSync('/private/tmp/homer-native-media-');
   const workspace=join(root,'workspace'),codexHome=join(root,'codex'),runtime=join(root,'runtime');
   for(const dir of [workspace,codexHome,runtime,join(root,'home'),join(root,'tmp')])mkdirSync(dir,{mode:0o700});

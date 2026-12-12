@@ -69,7 +69,7 @@ async function fixture(t:TestContext,goals=false){
   assert.ok(stopped,'native owners must exit before removing their fixture');rmSync(root,{recursive:true,force:true});
  });
  const env={PATH:process.env.PATH,HOME:host,CODEX_HOME:home,TMPDIR:join(root,'tmp'),HTTP_PROXY:origin,HTTPS_PROXY:origin,ALL_PROXY:origin,NO_PROXY:'127.0.0.1,localhost',...(process.platform==='win32'?{USERPROFILE:host,TEMP:join(root,'tmp'),TMP:join(root,'tmp'),SystemRoot:process.env.SystemRoot}:{})};
- assert.equal(execFileSync(binary,['--version'],{env,encoding:'utf8',timeout:10000}).trim(),'codex-cli 0.177.0');
+ assert.equal(execFileSync(binary,['--version'],{env,encoding:'utf8',timeout:10000}).trim(),'codex-cli 0.177.3');
  const check=()=>{if(failure)throw failure;assert.equal(blocked,0,'fixture must not attempt an external connection');};
  const open=async(role:'main'|'worker',provider:Provider,threadId?:string,controlOnly=false)=>{
   stage='candidate_start';

@@ -383,7 +383,7 @@ export class CodexEngine extends EventEmitter implements EngineLike {
       try{
         if(this.child!==child||this.closing||this.exited)return;
         const event=JSON.parse(line),fields=event.fields;
-        if(event.target!=='codex_otel.trace_safe'||!fields||fields['app.version']!=='0.177.0'||!this.threadId||fields['conversation.id']!==(this.nativeThreadId??this.threadId))return;
+        if(event.target!=='codex_otel.trace_safe'||!fields||fields['app.version']!=='0.177.3'||!this.threadId||fields['conversation.id']!==(this.nativeThreadId??this.threadId))return;
         let transport:'http'|'websocket'|undefined;
         if(fields['event.name']==='codex.websocket_request'&&fields.success==='true'&&!fields['error.message'])transport='websocket';
         // Main uses the pinned engine's foreground stream_request span to exclude
@@ -769,7 +769,7 @@ export class CodexEngine extends EventEmitter implements EngineLike {
     }
     this.version = initialized.userAgent?.match(/\/([^\s]+)/)?.[1];
     this.notify("initialized", {});
-    if(this.version!=="0.177.0"||resolve(initialized.codexHome??"/")!==resolve(this.config.codexHome))throw Error("capability_native_version_or_home_mismatch");
+    if(this.version!=="0.177.3"||resolve(initialized.codexHome??"/")!==resolve(this.config.codexHome))throw Error("capability_native_version_or_home_mismatch");
     const effective = await this.request("config/read", {
       includeLayers: true,
       cwd: this.options.cwd,

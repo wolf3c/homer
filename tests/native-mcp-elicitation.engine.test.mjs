@@ -13,7 +13,7 @@ import {elicitationPeer} from './fixtures/mcp-elicitation-peer.mjs';
 test('fixed Main and Worker roles round trip standard MCP form and URL from an actual turn',{timeout:30000},async()=>{
  const binary=process.env.HOMER_TEST_CODEX_BIN;
  assert.ok(binary,'HOMER_TEST_CODEX_BIN must select the fixed binary');
- assert.equal(codexVersion(binary),'codex-cli 0.177.0');
+ assert.equal(codexVersion(binary),'codex-cli 0.177.3');
  const root=mkdtempSync(join(tmpdir(),'homer-native-mcp-'));
  const localEnv={HTTP_PROXY:'http://127.0.0.1:1',HTTPS_PROXY:'http://127.0.0.1:1',ALL_PROXY:'http://127.0.0.1:1',
   http_proxy:'http://127.0.0.1:1',https_proxy:'http://127.0.0.1:1',all_proxy:'http://127.0.0.1:1',

@@ -31,10 +31,10 @@ function peer(role?:'main'|'worker',patch:Partial<Config>={}) {
 
 function transportPeer(role:'main'|'worker'='worker'){
  const p=peer(role,{desktopModelSource:'codex',pauseOldDesktopWork:true,desktopResources:{bundleRoot:'synthetic',manifestSha256:'0'.repeat(64)}}),child=Object.assign(new EventEmitter(),{stderr:new PassThrough()});
- p.engine.version='0.177.0';p.engine['child']=child as any;
+ p.engine.version='0.177.3';p.engine['child']=child as any;
  assert.equal(typeof (p.engine as any).observeTransport,'function','native transport observation must exist');
  (p.engine as any).observeTransport(child);
- const record=(name:string,fields:Record<string,unknown>={},patch:Record<string,unknown>={})=>JSON.stringify({target:'codex_otel.trace_safe',fields:{'app.version':'0.177.0','conversation.id':'thread','event.name':name,...fields},...patch})+'\n';
+ const record=(name:string,fields:Record<string,unknown>={},patch:Record<string,unknown>={})=>JSON.stringify({target:'codex_otel.trace_safe',fields:{'app.version':'0.177.3','conversation.id':'thread','event.name':name,...fields},...patch})+'\n';
  return {...p,child,record,async close(){child.stderr.destroy();p.engine['child']=undefined;await p.engine.close();}};
 }
 

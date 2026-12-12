@@ -11,7 +11,7 @@ import {CodexEngine,codexVersion} from '../src/engine.ts';
 
 const binary=process.env.HOMER_TEST_CODEX_BIN;
 for(const model of ['synthetic-member','gpt-6.1-terra'])for(const role of ['main','worker'])for(const mode of ['websocket','legacy-http','426','401','429','503','event-429','disconnect','message-limit','tool-disconnect'])test(`fixed membership ${model} ${role} preserves native semantics via ${mode}`,{skip:!binary,timeout:60000},async t=>{
- assert.equal(codexVersion(binary),'codex-cli 0.177.0');
+ assert.equal(codexVersion(binary),'codex-cli 0.177.3');
  const parent=resolve('.codex/scratch/membership-websocket');mkdirSync(parent,{recursive:true});
  const root=mkdtempSync(join(parent,'case-'));
  for(const name of ['runtime','workspace','codex','tmp'])mkdirSync(join(root,name),{mode:0o700});

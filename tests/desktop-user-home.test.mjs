@@ -16,7 +16,7 @@ async function launch({platform='darwin',testProfile=false,home,userProfile}={})
  const expectedHome=testProfile?join(profile,'host-home'):windows?'C:\\Synthetic User':'/synthetic/Real User';
  const empty=Buffer.alloc(0),sha=bytes=>createHash('sha256').update(bytes).digest('hex');
  const files=windows?['Homer.exe']:['Contents/MacOS/homer-image-decoder','Contents/MacOS/homer-window-capture','Contents/MacOS/node'];
- const manifest={format:2,node:'22.22.0',codex:'0.177.0',arch:'arm64',files:[],codeFiles:files.map(path=>({path,sha256:sha(empty)}))};
+ const manifest={format:2,node:'22.22.0',codex:'0.177.3',arch:'arm64',files:[],codeFiles:files.map(path=>({path,sha256:sha(empty)}))};
  const events=[];let reached=false;
  const proc={argv:['node','desktop-runtime','--profile',profile,...(testProfile?['--test-profile']:[])],version:'v22.22.0',arch:'arm64',platform,
   execPath:windows?join(resources,'node.exe'):join(bundle,'Contents/MacOS/node'),cwd:()=>profile,

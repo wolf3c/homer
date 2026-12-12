@@ -20,7 +20,7 @@ export function materializeModelCatalog(runtime:string,catalog:unknown){
  const directory=join(runtime,'model-catalogs');
  mkdirSync(directory,{mode:0o700,recursive:true});
  if(lstatSync(directory).isSymbolicLink()||!lstatSync(directory).isDirectory()||(lstatSync(directory).mode&0o077)!==0)throw Error('invalid_model_catalog_directory');
- const content=JSON.stringify(catalog)+'\n',path=join(directory,'codex-0.177.0-'+createHash('sha256').update(content).digest('hex')+'.json');
+ const content=JSON.stringify(catalog)+'\n',path=join(directory,'codex-0.177.3-'+createHash('sha256').update(content).digest('hex')+'.json');
  const read=()=>{const fd=openSync(path,constants.O_RDONLY|constants.O_NOFOLLOW);try{const stat=fstatSync(fd);if(!stat.isFile()||stat.nlink!==1||stat.size>65536||(stat.mode&0o077)!==0)throw Error('invalid_model_catalog_file');return readFileSync(fd,'utf8');}finally{closeSync(fd);}};
  try{if(read()===content)return path;}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw Error('invalid_model_catalog_file');}
  const temporary=join(directory,'.catalog-'+randomUUID());

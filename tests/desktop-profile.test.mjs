@@ -116,7 +116,7 @@ test('an engine upgrade retains the recognized profile, account and history with
  const root=make(),paths=prepareDesktopProfile(root,version,{initialize:true});t.after(()=>rmSync(root,{recursive:true,force:true}));
  const marker=readFileSync(join(root,'desktop-profile.json'));writeFileSync(join(paths.runtime,'history'),'keep');
  writeFileSync(join(paths.codexHome,'auth.json'),'synthetic-existing-account',{mode:0o600});
- for(const codex of ['0.177.0','0.172.0'])assert.deepEqual(prepareDesktopProfile(root,{...version,codex}),paths);
+ for(const codex of ['0.177.3','0.177.0','0.172.0'])assert.deepEqual(prepareDesktopProfile(root,{...version,codex}),paths);
  assert.throws(()=>prepareDesktopProfile(root,version,{test:true}),/desktop_profile_mode_mismatch/);
  assert.deepEqual(readFileSync(join(root,'desktop-profile.json')),marker);
  assert.equal(readFileSync(join(paths.runtime,'history'),'utf8'),'keep');

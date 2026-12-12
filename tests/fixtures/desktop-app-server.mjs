@@ -5,7 +5,7 @@ import {createInterface} from 'node:readline';
 import {existsSync,readFileSync,appendFileSync,writeFileSync,mkdirSync,readdirSync} from 'node:fs';
 import {join,dirname,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
-if(process.argv.includes('--version')){console.log('codex-cli 0.177.0');process.exit(0);}
+if(process.argv.includes('--version')){console.log('codex-cli 0.177.3');process.exit(0);}
 const home=process.env.CODEX_HOME;
 if(!home||!existsSync(join(dirname(home),'.homer-desktop-test-profile')))process.exit(80);
 mkdirSync(home,{recursive:true});
@@ -42,7 +42,7 @@ async function receive(m){
   if(!m.method)return;
   trace(m.method);if(m.id===undefined)return;
   const reply=result=>send({id:m.id,result});
-  if(m.method==='initialize')return reply({userAgent:'desktop-synthetic/0.177.0',codexHome:home});
+  if(m.method==='initialize')return reply({userAgent:'desktop-synthetic/0.177.3',codexHome:home});
   if(m.method==='config/read')return reply({config:{...Object.fromEntries(['model','model_catalog_json','model_context_window','model_auto_compact_token_limit','model_auto_compact_token_limit_scope','web_search','project_root_markers'].map(name=>[name,settings[name]])),features:{memories:true},memories:{dedicated_tools:true,generate_memories:settings['memories.generate_memories'],extract_model:settings['memories.extract_model'],consolidation_model:settings['memories.consolidation_model']},mcp_servers:mcp?{homer_interactions:mcp}:{}},layers:[{name:{type:'sessionFlags'},config:{mcp_servers:mcp?{homer_interactions:mcp}:{}}},{name:{type:'user',file:join(home,'config.toml')},version:'synthetic-config-1',config:{}}]});
   if(m.method==='account/read'){
     if(state().offline)return send({id:m.id,error:{code:-32000,message:'synthetic offline'}});
