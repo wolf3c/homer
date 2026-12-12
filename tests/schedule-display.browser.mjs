@@ -6,7 +6,17 @@ import {composerFixture} from './fixtures/composer-browser-server.mjs';
 import {openBrowser} from './helpers/image-zoom-browser.mjs';
 const dest=resolve(process.env.HOMER_BROWSER_EVIDENCE),webDir=resolve(process.env.HOMER_COMPONENT_BUILD);mkdirSync(dest,{recursive:true});
 const artifact={id:'synthetic-file',title:'原文件.md',messageId:'synthetic-reply',assetId:'asset-00000000-0000-4000-8000-000000000001',revision:1,sha256:'a'.repeat(64)};
-const fixture=await composerFixture({webDir,beforeDir:webDir,branding:resolve('assets/branding/odysseus-20261030/homer-odysseus-256.png'),resource:(_req,res)=>{res.writeHead(200,{'Content-Type':'text/markdown','X-Homer-Artifact-Hash':artifact.sha256});res.end('# 原文件\n\n原文件内容保持可预览。');}});
+let historyCursor,historyPages;
+const pageRequests=[];
+const fixture=await composerFixture({webDir,beforeDir:webDir,branding:resolve('assets/branding/odysseus-20261030/homer-odysseus-256.png'),historyBefore:()=>historyCursor,historyPage:({body,json,revision})=>{
+ const {before,around}=body.request;
+ const key=before??around;
+ pageRequests.push(key);
+ const page=historyPages?.[key];
+ if(!page)return json({error:'history_message_not_found'},404);
+ return json({protocol:3,threadId:'composer-review',revision,before:null,after:null,artifacts:[],
+  units:page.messages.map(message=>message.id),...page});
+},resource:(_req,res)=>{res.writeHead(200,{'Content-Type':'text/markdown','X-Homer-Artifact-Hash':artifact.sha256});res.end('# 原文件\n\n原文件内容保持可预览。');}});
 const start=new Date('2026-11-18T00:00:00Z');
 const base={revision:1,trigger:{cron:'0 10 * * *',timeZone:'Asia/Shanghai'},enabled:true,nextFireAt:Date.parse('2026-11-18T02:00:00Z'),status:'已启用',timeLabel:'下次投递',timeText:'2026年11月18日 10:00',cadence:'每天 10:00 · Asia/Shanghai',note:''};
 const rows=[{...base,scheduleId:'schedule-00000000-0000-4000-8000-000000000001',title:'整理 AI 行业简报'},{...base,scheduleId:'schedule-00000000-0000-4000-8000-000000000002',title:'核对项目进展',trigger:{at:'2026-11-19T07:00:00Z'},nextFireAt:Date.parse('2026-11-19T07:00:00Z'),cadence:'仅一次 · Asia/Shanghai',timeText:'2026年11月19日 15:00'},{...base,scheduleId:'schedule-00000000-0000-4000-8000-000000000003',title:'已取消的合成安排',enabled:false,nextFireAt:null,status:'已取消后续投递',timeLabel:'后续投递',timeText:'不再投递'}];
@@ -14,11 +24,17 @@ const ruleNote='时间规则异常，请在对话中让荷马核对。';
 const overdueNote='原定时间已到，尚未确认入箱，原因未确认。';
 const extraRows=Array.from({length:99},(_,i)=>({...base,scheduleId:'schedule-00000000-0000-4000-8000-'+String(i+10).padStart(12,'0'),title:'合成分页任务 '+i,nextFireAt:null,status:'规则异常',timeText:'无法计算',note:ruleNote}));
 const text='每天汇总三条 AI 行业进展，说明来源和对项目的影响。\n\n'+('这段较长的合成任务内容用于核对详情滚动，不会创建真实日程。\n').repeat(160)+'完整任务内容尾部';
+async function escapeDetail(page){
+ const close=page.locator('.homer-schedule-detail').getByRole('button',{name:'关闭',exact:true});
+ await close.focus();
+ await page.keyboard.press('Escape');
+}
 const checks=[],errors=[];let chrome,failure,exit;
 try{
  chrome=await openBrowser(dest,{mockKeychain:true});
  for(const width of [1440,390,320]){
   const context=await chrome.browser.newContext({viewport:{width,height:960},timezoneId:'UTC',hasTouch:width===390,serviceWorkers:'block'}),page=await context.newPage();page.on('pageerror',error=>errors.push(String(error)));
+  page.setDefaultTimeout(12000);
   await context.route(url=>['http:','https:'].includes(url.protocol)&&url.origin!==fixture.url,route=>route.abort());
   await page.clock.install({time:start});
   let reads=0,listReads=0,detailReads=0,deny=false,paged=false,longList=false,staleCursor=false,empty=false,currentRows=structuredClone(rows),detailText=text,holdDetail,onHeldDetail,holdList,onHeldList;
@@ -54,7 +70,7 @@ try{
   await receipt.click();
   await page.getByRole('dialog').getByRole('heading',{name:'整理 AI 行业简报',exact:true}).waitFor();
   await page.screenshot({path:join(dest,'schedule-receipt-detail-'+width+'.png')});
-  await page.keyboard.press('Escape');
+  await escapeDetail(page);
   await page.getByRole('dialog').waitFor({state:'hidden'});
   assert.ok(await receipt.evaluate(button=>document.activeElement===button));
   await page.screenshot({path:join(dest,'schedule-receipt-'+width+'.png')});
@@ -100,11 +116,11 @@ try{
   await page.keyboard.press('Tab');await page.waitForFunction(()=>document.querySelector('.homer-schedule-detail')?.contains(document.activeElement));await page.keyboard.press('Shift+Tab');await page.waitForFunction(()=>document.querySelector('.homer-schedule-detail')?.contains(document.activeElement));
   await page.screenshot({animations:'disabled',path:join(dest,'detail-'+width+'.png')});
   await dialog.locator('[data-slot=spec-sheet]').evaluate(node=>{node.scrollTop=node.scrollHeight;});assert.ok(await dialog.getByRole('button',{name:'关闭',exact:true}).isVisible());await page.screenshot({animations:'disabled',path:join(dest,'detail-bottom-'+width+'.png')});
-  await page.keyboard.press('Escape');await dialog.waitFor({state:'hidden'});assert.equal(await detailButton.evaluate(node=>node===document.activeElement),true);assert.equal(await page.locator('#canvas-panel').count(),1);
+  await escapeDetail(page);await dialog.waitFor({state:'hidden'});assert.equal(await detailButton.evaluate(node=>node===document.activeElement),true);assert.equal(await page.locator('#canvas-panel').count(),1);
   await page.getByRole('button',{name:'查看定时任务详情：已取消的合成安排',exact:true}).click();
   await dialog.getByText('已取消后续投递',{exact:true}).waitFor();
   assert.equal(await dialog.getByText('说明',{exact:true}).count(),0);
-  await page.keyboard.press('Escape');await dialog.waitFor({state:'hidden'});
+  await escapeDetail(page);await dialog.waitFor({state:'hidden'});
   const before=detailReads;await page.getByRole('button',{name:'在对话中说：整理 AI 行业简报',exact:true}).click();
   await page.getByRole('button',{name:'移除定时任务引用',exact:true}).waitFor();assert.equal(detailReads,before);assert.equal(fixture.received.messages.length,0);assert.equal(await editor.innerText(),'把这个改到每天上午十点。');
   if(width<=800){await page.locator('#canvas-panel').waitFor({state:'hidden'});assert.equal(await editor.evaluate(node=>node.contains(document.activeElement)),true);}
@@ -126,11 +142,16 @@ try{
   await sentCard.click();
   assert.equal((await readSent).postDataJSON().scheduleId,rows[0].scheduleId);
   await dialog.locator('[data-slot=spec-sheet]').waitFor();
-  await page.keyboard.press('Escape');await dialog.waitFor({state:'hidden'});
+  await escapeDetail(page);await dialog.waitFor({state:'hidden'});
   assert.equal(await sentCard.evaluate(node=>node===document.activeElement),true);
   await page.evaluate(()=>Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText(value){window.__copied=value;return Promise.resolve();}}}));
   const copy=sent.getByRole('button',{name:'复制'});
-  await sent.hover();await copy.click();
+  await sent.hover();
+  if(await copy.count())await copy.click();
+  else {
+   await sent.getByRole('button',{name:'更多',exact:true}).click();
+   await page.getByRole('menuitem',{name:'复制消息',exact:true}).click();
+  }
   assert.equal(await page.evaluate(()=>window.__copied),submitted.text);
 
   const longTitle='汇总每周发布候选、桌面和移动端验证进度，核对兼容性、签名和官网下载入口'.repeat(2);
@@ -171,7 +192,7 @@ try{
   assert.equal(detailReads,beforeRefresh+1,'refresh events share the pending detail read');
   holdDetail=undefined;releaseRefresh();await dialog.getByText(detailText,{exact:true}).waitFor();
   assert.equal(detailReads,beforeRefresh+2,'pending refresh runs once after the old detail settles');
-  await page.keyboard.press('Escape');await dialog.waitFor({state:'hidden'});
+  await escapeDetail(page);await dialog.waitFor({state:'hidden'});
   const secondPageButton=page.getByRole('button',{name:'查看定时任务详情：已更新的第二页任务',exact:true});
   await secondPageButton.waitFor();
   assert.equal(await page.locator('.homer-schedule-card').count(),22);
@@ -189,12 +210,12 @@ try{
   await page.locator('.homer-schedule-card').getByText(overdueNote,{exact:true}).waitFor();
   await page.getByRole('button',{name:'查看定时任务详情：已刷新：整理 AI 行业简报',exact:true}).click();
   await dialog.getByText(overdueNote,{exact:true}).waitFor();
-  await page.keyboard.press('Escape');await dialog.waitFor({state:'hidden'});
+  await escapeDetail(page);await dialog.waitFor({state:'hidden'});
   await page.locator('.homer-schedule-card').getByText(ruleNote,{exact:true}).first().waitFor();
   await page.getByRole('button',{name:'查看定时任务详情：合成分页任务 0',exact:true}).click();
   await dialog.getByText(ruleNote,{exact:true}).waitFor();
   await page.screenshot({animations:'disabled',path:join(dest,'rule-detail-'+width+'.png')});
-  await page.keyboard.press('Escape');await dialog.waitFor({state:'hidden'});
+  await escapeDetail(page);await dialog.waitFor({state:'hidden'});
   assert.equal(await page.locator('relative-time').count(),1);
   assert.match(await firstRelative.evaluate(el=>el.shadowRoot.textContent),/3\s*小时后/);
   assert.equal(await page.locator('.homer-schedule-card').count(),22);
@@ -259,7 +280,9 @@ try{
   assert.equal(await dialog.count(),0,'a late detail cannot restore the dialog after reconnect');
   await page.getByRole('button',{name:'查看定时任务详情：已取消的合成安排',exact:true}).waitFor();
   deny=true;fixture.update({isRunning:false});await page.getByText('定时任务未能读取，当前内容尚未确认。',{exact:false}).waitFor();assert.equal(await page.getByText('还没有定时任务',{exact:true}).count(),0);
-  await page.getByRole('button',{name:'查看定时任务详情：已刷新：整理 AI 行业简报',exact:true}).click();await page.getByText('该定时任务暂不可用或未能读取。',{exact:true}).waitFor();assert.equal(await page.locator('.homer-schedule-detail [data-slot=spec-sheet]').count(),0);await page.keyboard.press('Escape');
+  await page.getByRole('button',{name:'查看定时任务详情：已刷新：整理 AI 行业简报',exact:true}).click();await page.getByText('该定时任务暂不可用或未能读取。',{exact:true}).waitFor();assert.equal(await page.locator('.homer-schedule-detail [data-slot=spec-sheet]').count(),0);
+  await dialog.getByRole('button',{name:'关闭',exact:true}).click();
+  await dialog.waitFor({state:'hidden'});
   const listRetry=page.getByRole('button',{name:'重试',exact:true});
   await listRetry.waitFor();
   deny=false;
@@ -295,12 +318,13 @@ try{
   }]});
   await page.reload();
   const mixed=page.locator('#message-mixed-historical-cards');
-  await mixed.locator('.web-annotation-reference').waitFor();
+  await mixed.locator('.web-annotation-card').waitFor();
   assert.equal(await mixed.locator('[data-slot=reference-card]').count(),4);
   assert.equal(await mixed.locator('figure.message-attachment').getAttribute('data-slot'),'reference-card');
-  assert.equal(await mixed.locator('a[data-slot=reference-card]').count(),2);
-  assert.equal(await mixed.locator('.web-annotation-comment').textContent(),comment);
-  assert.equal(await mixed.locator('.web-annotation-reference').locator('a,button,summary,[tabindex]').count(),0);
+  assert.equal(await mixed.getByRole('link',{name:'查看引用 1 的原消息'}).count(),1);
+  assert.equal(await mixed.locator('[data-task-reference=synthetic-task]').count(),1);
+  assert.equal(await mixed.locator('.web-annotation-card .web-annotation-comment').textContent(),comment);
+  assert.equal(await mixed.locator('.web-annotation-card').locator('a,button,summary,[tabindex]').count(),0);
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   await page.screenshot({animations:'disabled',path:join(dest,'mixed-reference-cards-'+width+'.png')});
   const scheduledAt=Date.parse('2026-11-17T23:59:00Z'),createdAt=Date.parse('2026-11-18T00:03:00Z');
@@ -334,64 +358,210 @@ try{
   await title.focus();
   await page.keyboard.press('Enter');
   await dialog.locator('[data-slot=spec-sheet]').waitFor();
-  await page.keyboard.press('Escape');
+  await escapeDetail(page);
   await dialog.waitFor({state:'hidden'});
   assert.equal(await title.evaluate(node=>node===document.activeElement),true);
   await page.screenshot({animations:'disabled',path:join(dest,'scheduled-reply-'+width+'.png')});
   const activeProcess={...scheduled.process,threadId:'composer-review',messageId:scheduled.id,
    turnIds:['scheduled-turn'],state:'working',status:'running'};
   const activity={processId:activeProcess.id,source:'internal',stage:'native',turnId:'scheduled-turn'};
-  const active={...scheduled,text:'',status:'running',process:activeProcess,scheduledSource:{...scheduled.scheduledSource,title:rows[0].title}};
+  const active={...scheduled,audience:'internal',text:'',status:'running',process:activeProcess,
+   sourceLabel:'定时任务',scheduledSource:{...scheduled.scheduledSource,title:rows[0].title}};
+  const settled={...active,status:'completed',process:{...activeProcess,state:'worked',status:'completed'}};
+  const hidden=(id,createdAt)=>({...settled,id,createdAt,process:{...settled.process,id,messageId:id}});
   const preceding=message('preceding','assistant','上一条回复',createdAt);
   const running={processNodes:[activeProcess],mainActivity:activity};
-  fixture.reset({messages:[preceding,active],...running});
+  const features={taskConversation:1};
+  const task={taskId:'synthetic-task',title:'已有合成事项'};
+  fixture.reset({features,messages:[preceding,active],...running});
   await page.reload();
   const activeTitle=reply.getByRole('button',{name:rows[0].title,exact:true});
-  await activeTitle.waitFor();
   await page.locator('.processing-inline').waitFor();
-  assert.deepEqual(await activeTitle.evaluate(button=>{
-   const message=button.closest('.assistant-message');
-   const previous=document.querySelector('#message-preceding').closest('[data-index]').getBoundingClientRect();
-   const title=button.getBoundingClientRect(),slot=document.querySelector('.processing-inline').getBoundingClientRect();
-   return [Math.round(title.top-previous.bottom),Math.round(slot.top-title.bottom),getComputedStyle(message).marginTop];
-  }),width===390?[22,4,'0px']:[20,4,'20px']);
-  if(width===390){
-   const point=await activeTitle.evaluate(button=>{
-    const {left,top,bottom}=button.getBoundingClientRect(),hit={x:left+4,y:top-21};
-    const row=button.closest('[data-index]').getBoundingClientRect();
-    return hit.y>=row.top&&bottom+3<row.bottom&&
-     button.contains(document.elementFromPoint(hit.x,hit.y))&&
-     button.contains(document.elementFromPoint(hit.x,bottom+3))?hit:null;
-   });
-   assert.ok(point,'the upper touch edge must hit its own title');
-   await page.touchscreen.tap(point.x,point.y);
-   await dialog.locator('[data-slot=spec-sheet]').waitFor();
-   await dialog.getByRole('button',{name:'关闭',exact:true}).click();
-   await dialog.waitFor({state:'hidden'});
-   assert.equal(await activeTitle.evaluate(node=>node===document.activeElement),true);
-  }
+  assert.equal(await reply.count(),0,'a scheduled turn with no reply has no virtual row');
+  assert.equal(await page.locator('.messages [data-index]').count(),1);
+  assert.equal(await page.locator('.processing-inline').evaluate(marker=>
+   marker.getBoundingClientRect().top>=document.querySelector('#message-preceding .assistant-message-bubble').getBoundingClientRect().bottom),true);
   await page.screenshot({animations:'disabled',path:join(dest,'scheduled-processing-'+width+'.png')});
-  fixture.reset({messages:[active],...running});
-  await page.reload();
+
+  fixture.update({messages:[preceding,{...active,associatedTasks:[task]}],mainActivity:{...activity,finalText:'简报已整理。'}});
+  const body=reply.locator('.assistant-message-bubble');
+  await body.getByText('简报已整理。',{exact:true}).waitFor();
   await activeTitle.waitFor();
-  await page.locator('.processing-inline').waitFor();
-  assert.equal(await reply.evaluate(node=>getComputedStyle(node).marginTop),'0px');
+  const existingTask=reply.getByRole('button',{name:task.title,exact:true});
+  await existingTask.waitFor();
+  assert.deepEqual(await reply.locator('.message-schedule-title,.message-task-title,.assistant-message-bubble').evaluateAll(nodes=>nodes.map(node=>node.className)),
+   ['message-schedule-title','message-task-title','assistant-message-bubble']);
   const originalTitle=await activeTitle.elementHandle();
-  fixture.update({mainActivity:{...activity,finalText:'简报已整理。'}});
-  await reply.locator('.assistant-message-bubble').getByText('简报已整理。',{exact:true}).waitFor();
-  await page.waitForFunction(button=>{
-   const bubble=button.closest('.assistant-message').querySelector('.assistant-message-bubble');
-   return bubble&&button===document.querySelector('#message-scheduled-answer .schedule-source')
-     &&Math.abs(button.closest('.message-schedule-title').getBoundingClientRect().width-bubble.getBoundingClientRect().width)<1;
-  },originalTitle);
-  await page.screenshot({animations:'disabled',path:join(dest,'scheduled-processing-to-reply-'+width+'.png')});
-  for(const [status,label] of [['interrupted','这条回复已停止'],['failed','这条回复未完成']]){
-   fixture.update({messages:[{...active,status,process:{...activeProcess,state:'worked',status}}],
-    mainActivity:null});
-   await reply.getByText(label,{exact:true}).waitFor();
-   await page.locator('.processing-inline').waitFor({state:'detached'});
+  fixture.update({mainActivity:{...activity,finalText:'简报已整理。核对完毕。'}});
+  await body.getByText('简报已整理。核对完毕。',{exact:true}).waitFor();
+  assert.equal(await originalTitle.evaluate(node=>node===document.querySelector('#message-scheduled-answer .schedule-source')),true);
+  await activeTitle.click();
+  await dialog.locator('[data-slot=spec-sheet]').waitFor();
+  await escapeDetail(page);
+  await dialog.waitFor({state:'hidden'});
+  assert.equal(await activeTitle.evaluate(node=>node===document.activeElement),true);
+  const taskRequest=page.waitForRequest(req=>new URL(req.url()).pathname==='/api/tasks/'+task.taskId+'/summary');
+  await existingTask.click();
+  await taskRequest;
+  await page.locator('#canvas-panel').waitFor();
+  await page.getByRole('button',{name:'收起预览',exact:true}).click();
+
+  fixture.update({mainActivity:activity});
+  await reply.waitFor({state:'detached'});
+  await page.locator('.processing-inline').waitFor();
+  const wrongTurnFrame={...preceding,text:'已收到错轮流式快照'};
+  fixture.update({messages:[wrongTurnFrame,active],mainActivity:{...activity,turnId:'other-turn',finalText:'错轮预览'}});
+  await page.locator('#message-preceding').getByText(wrongTurnFrame.text,{exact:true}).waitFor();
+  assert.equal(await reply.count(),0);
+  assert.equal(await page.getByText('错轮预览',{exact:true}).count(),0);
+  fixture.update({messages:[preceding,settled],mainActivity:null});
+  await page.locator('.processing-inline').waitFor({state:'detached'});
+  assert.equal(await reply.count(),0);
+
+  fixture.update({messages:[{...scheduled,associatedTasks:[task],scheduledSource:{title:'旧定时快照'}}]});
+  await reply.locator('.message-schedule-title span.schedule-source').getByText('旧定时快照',{exact:true}).waitFor();
+  await existingTask.waitFor();
+  await page.screenshot({animations:'disabled',path:join(dest,'scheduled-dual-source-'+width+'.png')});
+  fixture.update({messages:[{...scheduled,associatedTasks:[task],scheduledSource:undefined,sourceLabel:'定时任务'}]});
+  await reply.locator('.message-schedule-title').waitFor({state:'detached'});
+  assert.equal(await reply.locator('.message-source-label').count(),0);
+  await body.getByText('已整理',{exact:true}).waitFor();
+  await existingTask.waitFor();
+
+  const failure={...settled,text:'本次定时投递无法核验。',status:'failed',process:{...settled.process,status:'failed'}};
+  fixture.update({messages:[failure]});
+  await body.getByText(failure.text,{exact:true}).waitFor();
+  await reply.getByText('这条回复未完成',{exact:true}).waitFor();
+  assert.equal(await reply.locator('.message-schedule-title').count(),0);
+  const stopped={...hidden('scheduled-stopped',createdAt),status:'interrupted'};
+  const uncertain={...hidden('scheduled-uncertain',createdAt),status:'interrupted'};
+  stopped.process.status='interrupted';
+  uncertain.process.status='unknown';
+  const startFailed=hidden('scheduled-start-failed',createdAt);
+  startFailed.process.items=[{kind:'workerEvent',id:'start-failed',event:{eventKind:'start_failed',title:'派工启动失败',body:'合成错误'}}];
+  const created={...hidden('scheduled-created',createdAt),createdTasks:[{taskId:'created',title:'定时新建事项回执'}]};
+  const waiting={...hidden('scheduled-waiting',createdAt),receipts:[{key:'waiting',kind:'waiting',status:'等待',title:'定时等待回执',condition:'合成结果'}]};
+  const file=hidden('scheduled-file',createdAt);
+  const expired=hidden('scheduled-expired',createdAt);
+  fixture.update({messages:[failure,stopped,uncertain,startFailed,created,waiting,file,expired],artifacts:[{...artifact,messageId:file.id}],inactiveInteractions:[
+   {id:'inactive-schedule',state:'expired',kind:'question',processId:expired.process.id,sourceRequestId:'expired-request'},
+  ],interactions:[
+   {id:'schedule-approval',kind:'authorization',runId:'main-native:approval',question:'定时审批',approval:{title:'定时审批',scope:'合成审批'}},
+   {id:'schedule-question',kind:'question',runId:'synthetic-run',question:'定时提问',sourceRequestId:'active-question'},
+  ]});
+  await page.getByText('这条回复已停止',{exact:true}).waitFor();
+  await page.getByText('这条回复结束状态待核实，未自动重跑',{exact:true}).waitFor();
+  await page.getByText('派工启动失败 · 合成错误',{exact:true}).waitFor();
+  await page.getByText('定时新建事项回执',{exact:true}).waitFor();
+  await page.getByText(/定时等待回执/).waitFor();
+  await page.locator('#message-'+file.id).getByRole('button',{name:'预览 '+artifact.title}).waitFor();
+  await page.getByText(/原提问回调已失效/).waitFor();
+  await page.getByText('定时审批',{exact:true}).waitFor();
+  await page.getByText('定时提问',{exact:true}).waitFor();
+  assert.equal(await page.locator('.messages .message-schedule-title').count(),0);
+
+  const older={...scheduled,id:'older-scheduled',text:'分页中的正式回复',createdAt:createdAt-3000};
+  const link=message('history-link','assistant','[定位历史回复](#message-'+older.id+')',createdAt+1000);
+  historyCursor='hidden-middle';
+  historyPages={
+   'hidden-middle':{messages:[hidden('hidden-middle-first',createdAt-2000),hidden('hidden-middle-last',createdAt-1000)],before:'visible-older',after:'hidden-recent'},
+   'visible-older':{messages:[older],after:'hidden-middle'},
+   [older.id]:{messages:[older,link]},
+  };
+  pageRequests.length=0;
+  fixture.reset({messages:[hidden('hidden-recent',createdAt)]});
+  await page.reload();
+  const olderReply=page.locator('#message-'+older.id);
+  await olderReply.getByText(older.text,{exact:true}).waitFor();
+  assert.deepEqual([...new Set(pageRequests.filter(key=>key==='hidden-middle'||key==='visible-older'))],['hidden-middle','visible-older']);
+  assert.deepEqual(await page.locator('.messages [data-conversation-message]').evaluateAll(nodes=>nodes.map(node=>node.dataset.conversationMessage)),[older.id]);
+
+  historyCursor=undefined;
+  fixture.reset({messages:[hidden('hidden-recent',createdAt),link]});
+  await page.reload();
+  await page.getByRole('link',{name:'定位历史回复',exact:true}).click();
+  await olderReply.getByText(older.text,{exact:true}).waitFor();
+  await page.waitForFunction(id=>document.activeElement?.id==='message-'+id,older.id);
+  assert.ok(pageRequests.includes(older.id));
+  assert.equal(await page.locator('#message-hidden-recent').count(),0);
+  historyPages=undefined;
+
+  const neighbors=Array.from({length:20},(_,index)=>
+   message('neighbor-'+index,'assistant',('旁边的合成回复 '+index+'\n\n').repeat(5),createdAt+1000+index));
+  fixture.reset({messages:[preceding,active,...neighbors],...running,mainActivity:{...activity,finalText:'正在阅读的定时回复。'}});
+  await page.reload();
+  const viewport=page.locator('.thread-viewport'),nextReply=page.locator('#message-neighbor-0');
+  await page.waitForFunction(()=>document.querySelector('.thread-viewport')?.scrollTop>300);
+  await viewport.evaluate(view=>{
+   view.dispatchEvent(new WheelEvent('wheel',{bubbles:true}));
+   view.scrollTop=0;
+  });
+  await reply.getByText('正在阅读的定时回复。',{exact:true}).waitFor();
+  await viewport.evaluate(async view=>{
+   const root=document.getElementById('message-scheduled-answer');
+   view.dispatchEvent(new WheelEvent('wheel',{bubbles:true}));
+   const scrolled=new Promise(resolve=>view.addEventListener('scroll',resolve,{once:true}));
+   view.scrollTop+=root.getBoundingClientRect().top-view.getBoundingClientRect().top+5;
+   await scrolled;
+  });
+  await page.waitForFunction(()=>{
+   const top=document.querySelector('.thread-viewport').getBoundingClientRect().top;
+   const first=[...document.querySelectorAll('.messages [data-conversation-message]')].find(el=>el.getBoundingClientRect().bottom>top);
+   return first?.id==='message-scheduled-answer'&&first.getBoundingClientRect().top<top;
+  });
+  const nextOffset=await nextReply.evaluate(node=>node.getBoundingClientRect().top-node.closest('.thread-viewport').getBoundingClientRect().top);
+  fixture.update({mainActivity:activity});
+  await reply.waitFor({state:'detached'});
+  await page.waitForFunction(expected=>{
+   const next=document.getElementById('message-neighbor-0'),view=document.querySelector('.thread-viewport');
+   return next&&Math.abs(next.getBoundingClientRect().top-view.getBoundingClientRect().top-expected)<=2;
+  },nextOffset);
+  if(width===1440){
+   await page.close();
+   const tailPage=await context.newPage();
+   tailPage.setDefaultTimeout(12000);
+   tailPage.on('pageerror',error=>errors.push(String(error)));
+   const tailReply=tailPage.locator('#message-scheduled-answer');
+   const tailViewport=tailPage.locator('.thread-viewport');
+   const prior=message('prior-report','assistant','Prior report.\n\n'.repeat(16),createdAt-1000);
+   const trailing=message('trailing-report','assistant','后续报告。',createdAt+1000);
+   const earlier=message('earlier-report','assistant','更早的报告。',createdAt-2000);
+   historyCursor='before-withdrawal';
+   historyPages={'before-withdrawal':{messages:[earlier],after:'recent'}};
+   pageRequests.length=0;
+   fixture.reset({messages:[prior,active,trailing],...running,mainActivity:{...activity,finalText:'Live preview.\n\n'.repeat(40)}});
+   await tailPage.goto(fixture.url);
+   await tailReply.getByText('Live preview.',{exact:true}).first().waitFor();
+   await tailPage.waitForFunction(()=>{
+    const view=document.querySelector('.thread-viewport');
+    const trailing=document.getElementById('message-trailing-report');
+    return view.scrollTop>300&&Math.abs(view.scrollHeight-view.clientHeight-view.scrollTop)<2&&
+     trailing&&trailing.getBoundingClientRect().bottom<=view.getBoundingClientRect().bottom+1;
+   });
+   // Repeat the pre-withdrawal reader gesture while virtual rows settle.
+   for(let attempt=0;attempt<5;attempt++){
+    await tailViewport.evaluate(view=>{
+     view.dispatchEvent(new WheelEvent('wheel',{bubbles:true}));
+     view.scrollTop=view.scrollHeight-view.clientHeight-5;
+    });
+    await new Promise(resolve=>setTimeout(resolve,160));
+   }
+   assert.deepEqual(await tailViewport.evaluate(view=>{
+    const box=view.getBoundingClientRect();
+    return [...view.querySelectorAll('[data-conversation-message]')].filter(row=>{
+     const rect=row.getBoundingClientRect();
+     return rect.bottom>box.top&&rect.top<box.bottom;
+    }).map(row=>row.id);
+   }),['message-scheduled-answer','message-trailing-report']);
+   assert.equal(pageRequests.includes('before-withdrawal'),false);
+   fixture.update({messages:[prior,settled,trailing],mainActivity:null});
+   await tailReply.waitFor({state:'detached'});
+   await tailPage.locator('#message-'+earlier.id).waitFor();
+   assert.equal(pageRequests.filter(key=>key==='before-withdrawal').length,1);
+   historyCursor=undefined;
+   historyPages=undefined;
   }
-  checks.push({width,reads,detailReads,relativeTime:true,loadedPagesPreserved:true,dueRefresh:true,foregroundRecovery:true,staleCursorRejected:width===1440,fileTabsPreserved:true,detailKeyboardFocus:true,longText:true,chipDraftRestored:true,exactIdSentOnce:true,stateRefresh:true,pagedDetailRefresh:true,disconnectClears:true,failureNotEmpty:true,exampleInComposer:true,existingDraftPreserved:true});await context.close();
+  checks.push({width,reads,detailReads,relativeTime:true,loadedPagesPreserved:true,dueRefresh:true,foregroundRecovery:true,staleCursorRejected:width===1440,fileTabsPreserved:true,detailKeyboardFocus:true,longText:true,chipDraftRestored:true,exactIdSentOnce:true,stateRefresh:true,pagedDetailRefresh:true,disconnectClears:true,failureNotEmpty:true,exampleInComposer:true,existingDraftPreserved:true,emptyScheduleRowHidden:true,processingDoesNotOverlap:true,dualSource:true,internalFailurePreserved:true,hiddenPageTraversal:true,historyPositioning:true,withdrawalAnchorPreserved:true,...(width===1440?{withdrawalAutomaticallyPaged:true}:{})});await context.close();
  }
  assert.deepEqual(errors,[]);
 }catch(error){failure=error;}finally{if(chrome)exit=await chrome.finish();await fixture.close();writeFileSync(join(dest,'browser-result.json'),JSON.stringify({checks,errors,exit,failure:failure?String(failure):null},null,2));}

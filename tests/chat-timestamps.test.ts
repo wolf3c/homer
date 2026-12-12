@@ -271,15 +271,11 @@ test('an interrupted historical reply shows uncertainty and makes no retry claim
   assert.doesNotMatch(html,/已经完成任务|本次主 Agent 正在处理/);
 });
 
-test('scheduled processing stays one labeled internal record without user bubbles, task title or date segment', () => {
+test('an empty scheduled process adds no title or date segment', () => {
   const process = { id:'scheduled-process', sourceKind:'scheduled', sourceMessageIds:['scheduled-delivery'], turnIds:['scheduled-turn'], state:'working', status:'running', items:[] };
-  const source = [m('original-user','2025-01-01T10:00:00Z'),m('scheduled-process','2030-01-01T10:00:00Z',{role:'assistant',text:'',sourceLabel:'定时消息',process}),m('public-delivery','2025-01-02T10:00:00Z',{role:'assistant',text:'公开交付'})];
-  const times = conversationTimestamps(source,{now:at('2025-01-02T11:00:00Z'),timeZone:'UTC'});
-  assert.deepEqual([...times.keys()],['original-user','public-delivery']);
-  const html = renderConversation(source);
-  assert.equal((html.match(/class="user-message-bubble"/g)??[]).length,1);assert.equal((html.match(/class="message-schedule-title"/g)??[]).length,1);
-  assert.equal((html.match(/data-conversation-message="scheduled-process"/g)??[]).length,1);assert.equal((html.match(/class="message-day-separator"/g)??[]).length,2);
-  assert.doesNotMatch(html,/事项标题待确认|当前事项|2030年/);
+  const source = [m('scheduled-process','2030-01-01T10:00:00Z',{role:'assistant',text:'',sourceLabel:'定时任务',scheduledSource:{title:'已核实计划'},process})];
+  assert.equal(conversationTimestamps(source,{now:at('2025-01-02T11:00:00Z'),timeZone:'UTC'}).size,0);
+  assert.doesNotMatch(renderConversation(source),/message-schedule-title|message-source-label|message-day-separator/);
 });
 
 test('each reply displays its verified task names directly above its own bubble', () => {

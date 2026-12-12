@@ -525,8 +525,8 @@ function AssistantMessage() {
   if(!original||!isVisibleConversationMessage(original))return null;
   const process=original?.process;
   const scheduled=process?.sourceKind==='scheduled';
-  const scheduledSource=original?.scheduledSource;
-  const scheduleTitle=scheduledSource?.title??'定时任务';
+  const scheduledSource=scheduled&&parts.hasBody&&(metadata.liveAnswer||original.audience==='user')
+    ?original.scheduledSource:undefined;
   const scheduleId=scheduledSource?.scheduleId;
   const internal=process?.sourceKind==='worker';
   const archive=original.archiveSource;
@@ -572,15 +572,15 @@ function AssistantMessage() {
         : <span className="message-created-task-open" title={title}>{contents}</span>}</div>;
     })}
   </div>;
-  const bubble=hasBubble&&<MessageBubble side="assistant" messageId={String(metadata.messageId)} fitTitle={scheduled||!!taskTitle||!!receiptRows}>
+  const bubble=hasBubble&&<MessageBubble side="assistant" messageId={String(metadata.messageId)} fitTitle={!!scheduledSource||!!taskTitle||!!receiptRows}>
     {hasBody&&<div data-aui-quote-selectable>{parts.renderAnswers(Markdown)}</div>}
     {!!original?.source&&<details><summary>查看原请求</summary><MessageQuotes quotes={draftQuotes(original.source)}/><MediaAttachments messageId={original.source.id} media={original.source.media??[]} references={referencesOf(original.source)}/><p style={{whiteSpace:'pre-wrap'}}>{original.source.text}</p></details>}
     <ArtifactFiles files={messageFiles}/>
   </MessageBubble>;
   return <><MessageDaySeparator messageId={String(metadata.messageId)}/><MessagePrimitive.Root id={prefix+String(metadata.messageId)} data-conversation-message={String(metadata.messageId)} data-message-source={original?.finalAnswers?.some(part=>part.turnId&&part.itemId)?'model':'host'} data-aui-quote-selectable="false" tabIndex={-1} className="message assistant-message" aria-label="荷马的回复">
-    {scheduled?<p className="message-schedule-title">{scheduleId&&openSchedule
-      ?<button type="button" className="schedule-source" title={scheduleTitle} aria-haspopup="dialog" onClick={event=>openSchedule(scheduleId,event.currentTarget)}><Clock3 size={15} aria-hidden/><span>{scheduleTitle}</span></button>
-      :<span className="schedule-source" title={scheduleTitle}><Clock3 size={15} aria-hidden/><span>{scheduleTitle}</span></span>}</p>:!!metadata.sourceLabel&&!internal&&<p className="message-source-label">{metadata.sourceMessageId?<a href={'#message-'+String(metadata.sourceMessageId)}>{String(metadata.sourceLabel)}</a>:String(metadata.sourceLabel)}</p>}
+    {scheduledSource?<p className="message-schedule-title">{scheduleId&&openSchedule
+      ?<button type="button" className="schedule-source" title={scheduledSource.title} aria-haspopup="dialog" onClick={event=>openSchedule(scheduleId,event.currentTarget)}><Clock3 size={15} aria-hidden/><span>{scheduledSource.title}</span></button>
+      :<span className="schedule-source" title={scheduledSource.title}><Clock3 size={15} aria-hidden/><span>{scheduledSource.title}</span></span>}</p>:!scheduled&&!!metadata.sourceLabel&&!internal&&<p className="message-source-label">{metadata.sourceMessageId?<a href={'#message-'+String(metadata.sourceMessageId)}>{String(metadata.sourceLabel)}</a>:String(metadata.sourceLabel)}</p>}
     {internal&&taskTitle}
     {archive&&<div className="message-task-title">{openTask?<button type="button" className="message-task-open" data-message-task={archive.taskId} onClick={event=>openTask(archive.taskId,event.currentTarget)}><ListTodoIcon size={15} aria-hidden/><span>归档〈{archive.title}〉</span></button>:<span>归档〈{archive.title}〉</span>}</div>}
     <ProcessMessageContent node={process} showWorkerMessages={hasBubble}>
@@ -2564,7 +2564,7 @@ function runtimeConversationMessage(message:WebState['messages'][number],notes?:
  const projected=projectProcessMessage(preview?{...message,text:preview}:message);
  return {
     id: message.id, role: message.role, content: projected.content, createdAt: new Date(message.createdAt),
-    metadata: { custom: { original:message,claimPosition,activityPresentation:projected.presentation,inactiveInteractions:notes,sourceLabel:message.sourceLabel,sourceMessageId:message.sourceMessageId,quote: message.quote, quotes: message.quotes,resourceReference:message.resourceReference,resourceReferences:message.resourceReferences,media:message.media,messageId:message.id,inputState:message.inputState,queued:!isVisibleConversationMessage(message) } },
+    metadata: { custom: { original:message,claimPosition,activityPresentation:projected.presentation,liveAnswer:!!preview,inactiveInteractions:notes,sourceLabel:message.sourceLabel,sourceMessageId:message.sourceMessageId,quote: message.quote, quotes: message.quotes,resourceReference:message.resourceReference,resourceReferences:message.resourceReferences,media:message.media,messageId:message.id,inputState:message.inputState,queued:!isVisibleConversationMessage(message) } },
     ...(message.role === "assistant" ? { status: message.status === "running" ? { type: "running" as const } : message.status === "completed" ? { type: "complete" as const, reason: "stop" as const } : { type: "incomplete" as const, reason: message.process?.status === "unknown" ? "other" as const : message.status === "interrupted" ? "cancelled" as const : "error" as const } } : {}),
  };}
 
@@ -3469,8 +3469,14 @@ function HomerApp() {
       if(!alive.has(row.id)||message?.id!==row.id||!isVisibleConversationMessage(message))return [];
       const presentation=metadata.activityPresentation as ActivityPresentation|undefined;
       const current=replyPosition(message,row.content.some(part=>isAnswerPart(part,presentation)));
+      const notes=metadata.inactiveInteractions as WebState['inactiveInteractions'];
+      const hasFiles=messagesWithFiles.has(row.id);
+      if(message.process?.sourceKind==='scheduled'&&['running','completed'].includes(message.status)&&
+         !hasAssistantBubble(message,current.hasBody,hasFiles)&&!message.archiveSource&&
+         !message.createdTasks?.length&&!message.receipts?.length&&!message.interaction&&!notes?.length&&
+         !message.process.items.some(processStartFailure)&&!hasRuntimeMessageActions(message)&&!visibleMessageSources(message.sources).length)return [];
       const continuesTask=continuesReplyTask(previous,current,entryVisible,canOpenTask);
-      if(!emptyWorkerProcess(current,metadata.inactiveInteractions as WebState['inactiveInteractions'],messagesWithFiles.has(row.id))){
+      if(!emptyWorkerProcess(current,notes,hasFiles)){
         if(!continuesTask)entryVisible=canOpenTask&&!!current.task;
         previous=current;
       }
@@ -3502,8 +3508,19 @@ function HomerApp() {
     return message?[message]:[];
   });
   useLayoutEffect(()=>{
-    const pending=reader.current.pending,view=viewport.current;
-    if(!view||view.clientHeight<=0||!pending)return;
+    const view=viewport.current;
+    if(!view||view.clientHeight<=0)return;
+    const saved=anchor.current,next=saved?.next;
+    const position=reader.current.pending;
+    // The preview can disappear with its row. Use the next visible row's saved offset.
+    if(saved&&next&&saved.version===userScroll.current&&alive.has(saved.id)&&
+       (!position||position.kind==='preserve'&&position.id===saved.id)&&
+       !rows.some(row=>row.id===saved.id)&&rows.some(row=>row.id===next.id)){
+      anchor.current={...next,version:saved.version};
+      reader.current.pending={kind:'preserve',scope:positionScope(),navigation:navigation.current,user:saved.version,id:next.id};
+    }
+    const pending=reader.current.pending;
+    if(!pending)return;
     const origin=pending.origin;
     if(pending.scope!==positionScope()||pending.navigation!==navigation.current||pending.user!==userScroll.current||origin&&!currentOrigin(origin)){reader.current.pending=undefined;return;}
     if(pending.kind==='selection')return;
@@ -3530,17 +3547,18 @@ function HomerApp() {
     const center=(view.clientHeight-height)/2;
     const offset=pending.kind==='preserve'?anchor.current?.top??0:origin?Math.max(20,center):center;
     const raw=latest?view.scrollHeight-view.clientHeight:element?view.scrollTop+element.getBoundingClientRect().top-view.getBoundingClientRect().top-offset:view.scrollTop;
-    const desired=pending.kind==='preserve'?raw:Math.min(Math.max(0,raw),Math.max(0,view.scrollHeight-view.clientHeight));
+    // Content can shrink past the saved offset. Confirm the reachable position.
+    const desired=Math.min(Math.max(0,raw),Math.max(0,view.scrollHeight-view.clientHeight));
     if(!pending.positioned){
       pending.positioned=true;reader.current.gesture=false;
       if(element&&!latest)anchor.current={id:rows[index].id,top:offset,version:userScroll.current};
       if(latest&&index>=0)virtualizer.scrollToIndex(index,{align:'end'});
-      else virtualizer.scrollToOffset(Math.max(0,desired));
+      else virtualizer.scrollToOffset(desired);
       wake();return;
     }
     // The command's native readback and newly mounted rows can arrive after
     // this commit. Keep the same transaction through measurement/calibration.
-    if(Math.abs(view.scrollTop-Math.max(0,desired))>=1){virtualizer.scrollToOffset(Math.max(0,desired));if(pending.kind!=='preserve'||desired<=view.scrollHeight-view.clientHeight+1)wake();return;}
+    if(Math.abs(view.scrollTop-desired)>=1){virtualizer.scrollToOffset(desired);wake();return;}
     if(Math.abs((virtualizer.scrollOffset??view.scrollTop)-view.scrollTop)>=1){wake();return;}
     virtualizer.cancelScroll();
     if(origin&&height&&narrowPreview&&canvasOpen){
@@ -3586,6 +3604,7 @@ function HomerApp() {
         }));
       }
     }
+    else if(pending.kind==='preserve')captureAnchor();
     else measureReader();
   });
   useEffect(()=>{beforeAttempt.current='';},[connected]);
@@ -4061,6 +4080,9 @@ function HomerApp() {
   const accountRequired=!mobileView&&!!window.homerDesktopAccount&&!connected&&state.upgrade.phase==='management'&&state.upgrade.code==='desktop_account_required';
   const processing=showMainProcessing(state,connected);
   const processingInline=processing&&!history.current.archived;
+  const tailMessage=state.messages.at(-1);
+  const hiddenScheduleTail=tailMessage?.process?.sourceKind==='scheduled'&&tailMessage.status==='running'&&
+    rows.at(-1)?.id!==tailMessage.id;
   const indicator=useMainProcessingIndicator(processing,processingInline,viewport,messageList);
   const featureTour = mobileView ? undefined : window.homerDesktopFeatureTour;
   const currentConnectionNotice=connected||accountRequired?null:
@@ -4149,7 +4171,7 @@ function HomerApp() {
               </Fragment>)}
               <div aria-hidden="true" style={{height:Math.max(0,virtualizer.getTotalSize()-((virtualRows.at(-1)?.end??listTop)-listTop))}}/>
             </FavoriteMessageScope></MessageTimestamps></TaskPreviewNavigationContext.Provider>
-              {processingInline&&<div className="processing-inline" ref={indicator.marker} aria-hidden="true"><span>AI 正在处理</span></div>}
+              {processingInline&&<div className="processing-inline" style={hiddenScheduleTail?{marginTop:0}:undefined} ref={indicator.marker} aria-hidden="true"><span>AI 正在处理</span></div>}
             </div>
             {(['queue','interactions'] as const).map(kind=>(kind!=='queue'||!state.features?.queueDispatch)&&activePages.current[kind].checking&&<p key={kind} role="status">{kind==='queue'?'待发送页':'待答页'}正在核对；编辑草稿保留，提交暂不可用。<button type="button" disabled={!activePages.current[kind].needsRead} onClick={()=>void readActivePage(kind)}>重新核对</button></p>)}
             {!state.features?.queueDispatch&&activePages.current.queue.cursor>0&&<button type="button" disabled={activePages.current.queue.checking} onClick={()=>void readActivePage('queue',0)}>返回待发送首页</button>}
