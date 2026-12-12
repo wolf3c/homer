@@ -849,7 +849,12 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
     if(!returnToInput&&trigger?.isConnected)trigger.focus({preventScroll:true});
     else if(!mobileView)focusInput();
   }
-  function appendQuote(quote:MessageQuote){if(!canQuoteMessage())return;const next=[...quotesRef.current,{...quote,annotation:''}];try{checkQuotes(next);replaceQuotes(next);}catch(error){setDraftNotice((error as Error).message);}}
+  function appendQuote(quote:MessageQuote){
+    if(!canQuoteMessage())return false;
+    const next=[...quotesRef.current,{...quote,annotation:''}];
+    try{checkQuotes(next);replaceQuotes(next);return true;}
+    catch(error){setDraftNotice((error as Error).message);return false;}
+  }
   function openQuote(snapshot:SourceQuoteSelection,trigger?:HTMLElement){
     if(!canQuoteMessage())return false;
     const editor:QuoteEditor={draftId:crypto.randomUUID(),quote:snapshot.quote,annotation:'',existing:false,range:snapshot.range,backward:snapshot.backward,trigger,requestId:draftRequest.current,ready:false,error:''};
@@ -2142,7 +2147,10 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
     return ()=>current()
       &&!quoteEditorRef.current&&!screenshotRef.current&&!answerRef.current
       &&!!composerBody.current?.querySelector('.composer-input [contenteditable="true"], .composer-input[contenteditable="true"]');
-  },canQuote:canQuoteMessage,appendQuote,openQuote,quoteNotice:setQuoteNotice});return()=>bindPreview(null);});
+  },canQuote:canQuoteMessage,appendQuote,appendFavoriteQuote:quote=>{
+    if(blocked||screenshotRef.current||!skillEditor.current?.isEditable())return false;
+    return appendQuote(quote);
+  },openQuote,quoteNotice:setQuoteNotice});return()=>bindPreview(null);});
   const [quoteNotice,setQuoteNotice]=useState('');
   const intentReference=answerEditing?undefined:resourceReference;
   const accountRequired=!mobileView&&!!window.homerDesktopAccount&&state.upgrade.phase==='management'&&state.upgrade.code==='desktop_account_required';
@@ -4067,7 +4075,13 @@ function HomerApp() {
   useEffect(()=>{if(pairedFile&&state.features?.pairedTransfer===1)probePairedBridge();},[pairedFile,state.features?.pairedTransfer]);
   const pairedOfficeReadEpoch=pairedFile&&state.features?.pairedOffice===1?state.history?.readEpoch:undefined;
   const pairedTransfer=pairedFile&&nativeFileBridge&&state.features?.pairedTransfer===1;
-  return <FavoritesProvider value={favorites}><BrowserPreviewContext.Provider value={{pairedFile,pairedTransfer,pairedOfficeReadEpoch,pairedHtmlAvailable:pairedFile&&nativeFileBridge&&state.features?.pairedHtml===1,pairedHtmlReadEpoch:pairedFile&&state.features?.pairedHtml===1?state.history?.readEpoch:undefined,openLink:openBrowserLink,openReference:openBrowserReference,openHtmlAttachment,openImageAttachment,openDraftImage:openImageTab,openLinkedImage,openInlineImage}}><QuoteNavigationContext.Provider value={quote=>locateMessage(quote.messageId,quote.whole===true&&!quote.annotation?.trim()?undefined:quote)}><ScheduleNavigationContext.Provider value={connected?openScheduleDetail:undefined}><ArtifactsContext.Provider value={{files:artifacts,selectedId:canvasOpen?canvasArtifact?.id:undefined,open:openArtifact}}><AssistantRuntimeProvider runtime={runtime}><MessageLinkNavigation.Provider value={state.features?.historyMessageLink?id=>void locateMessage(id,undefined,undefined,true):undefined}><PreviewActionsContext.Provider value={{canQuote:()=>previewComposer.current?.canQuote()??false,openQuote:(snapshot,trigger)=>previewComposer.current?.openQuote(snapshot,trigger)??false,quoteNotice:message=>previewComposer.current?.quoteNotice(message),appendQuote:quote=>previewComposer.current?.appendQuote(quote)}}>
+  const previewActions:import('react').ContextType<typeof PreviewActionsContext>={
+    canQuote:()=>previewComposer.current?.canQuote()??false,
+    openQuote:(snapshot,trigger)=>previewComposer.current?.openQuote(snapshot,trigger)??false,
+    quoteNotice:message=>previewComposer.current?.quoteNotice(message),
+    appendQuote:quote=>previewComposer.current?.appendQuote(quote),
+  };
+  return <FavoritesProvider value={favorites}><BrowserPreviewContext.Provider value={{pairedFile,pairedTransfer,pairedOfficeReadEpoch,pairedHtmlAvailable:pairedFile&&nativeFileBridge&&state.features?.pairedHtml===1,pairedHtmlReadEpoch:pairedFile&&state.features?.pairedHtml===1?state.history?.readEpoch:undefined,openLink:openBrowserLink,openReference:openBrowserReference,openHtmlAttachment,openImageAttachment,openDraftImage:openImageTab,openLinkedImage,openInlineImage}}><QuoteNavigationContext.Provider value={quote=>locateMessage(quote.messageId,quote.whole===true&&!quote.annotation?.trim()?undefined:quote)}><ScheduleNavigationContext.Provider value={connected?openScheduleDetail:undefined}><ArtifactsContext.Provider value={{files:artifacts,selectedId:canvasOpen?canvasArtifact?.id:undefined,open:openArtifact}}><AssistantRuntimeProvider runtime={runtime}><MessageLinkNavigation.Provider value={state.features?.historyMessageLink?id=>void locateMessage(id,undefined,undefined,true):undefined}><PreviewActionsContext.Provider value={previewActions}>
     <div className={canvasOpen?"app-shell canvas-open":"app-shell"} data-preview-settings-open={settingsOpen||undefined} data-android-chat={mobileView&&/\bAndroid\b/.test(navigator.userAgent)||undefined} data-native-titlebar={nativeTitlebar||undefined} data-narrow-preview={narrowPreview||undefined}>
       {featureTour && <DesktopFeatureTour bridge={featureTour}
         ready={accountRequired || (connected && !!state.threadId && state.upgrade.phase === 'running')}
@@ -4191,8 +4205,19 @@ function HomerApp() {
          original={(id,source,onUnavailable)=>locateMessage(id,undefined,{generation:previewScope.current.generation,source,onUnavailable})} task={task} state={state}
          connected={connected} onSend={sendInput} submitScoped={(...args)=>scopedSend.current?scopedSend.current(...args):args[3](false)} taskUploads={uploads} desktopDraft={desktopDraft} draftReadFailed={draftReadFailed} scopeReceipts={scopeReceipts} refresh={refresh} onScroll={onScroll} onRows={onRows} openFile={openArtifact} openLink={openBrowserLink}/></TaskPreviewNavigationContext.Provider>}/>;
       }} favoriteContent={<TaskPreviewNavigationContext.Provider value={canOpenTask?openTaskConversation:undefined}>
-        <FavoriteReader openFile={openArtifact} openLink={openBrowserLink} original={(id,source,onUnavailable,quote)=>
-          locateMessage(id,quote?.whole===true?undefined:quote,{generation:previewScope.current.generation,source,onUnavailable,favorite:quote?undefined:true})}/>
+        <PreviewActionsContext.Provider value={{...previewActions,favoriteQuote:{
+          append:quote=>previewComposer.current?.appendFavoriteQuote(quote)??false,
+          focus:()=>{
+            if(narrowPreview){
+              canvasTrigger.current=null;
+              flushSync(closeCanvas);
+            }
+            focusEditor.current?.();
+          },
+        }}}>
+          <FavoriteReader openFile={openArtifact} openLink={openBrowserLink} original={(id,source,onUnavailable,quote)=>
+            locateMessage(id,quote?.whole===true?undefined:quote,{generation:previewScope.current.generation,source,onUnavailable,favorite:quote?undefined:true})}/>
+        </PreviewActionsContext.Provider>
       </TaskPreviewNavigationContext.Provider>} scheduleContent={connected&&state.history?<ScheduledMessages key={state.history.readEpoch} threadId={state.threadId} readEpoch={state.history.readEpoch} refreshKey={hostStateFrame.current} onDetails={openScheduleDetail} onExample={example=>{
         const composer=previewComposer.current;
         if(!composer)return '暂时无法输入，请稍后重试。';

@@ -84,7 +84,7 @@ type MessageDetailsProps={
   children?:ReactNode;
   afterBubble?:ReactNode;
 };
-type QuoteAction={run:()=>string|undefined;disabled:boolean;focus:()=>void};
+type QuoteAction={run:()=>{notice:string;focus?:'composer'|'menu-close'}|undefined;disabled:boolean;focus:()=>void};
 
 export function MessageDetails(props:MessageDetailsProps){
   return props.runtime?<RuntimeMessageDetails {...props}/>:<MessageActionDetails {...props}/>;
@@ -197,10 +197,11 @@ function MessageActionDetails({message,children,afterBubble,quote,origin}:Messag
   };
   const quoteAction=quote&&{label:'引用',icon:<MessageCirclePlus aria-hidden/>,disabled:quote.disabled,run:()=>{
     const result=quote.run();
-    if(result!==undefined){
-      movedFocus.current=!!menu;
-      if(menu)restoreQuoteFocus.current=quote.focus;
-      setNotice(result);
+    if(result){
+      movedFocus.current=!!menu&&!!result.focus;
+      if(movedFocus.current)restoreQuoteFocus.current=quote.focus;
+      setNotice(result.notice);
+      if(result.focus==='composer')quote.focus();
     }
   }};
   const copyAction=hasBody?{label:'复制',icon:<Copy aria-hidden/>,disabled:busy,run:()=>void copy('direct')}:undefined;
@@ -333,17 +334,22 @@ function MessageSources({sources}:{sources:NonNullable<ConversationMessage['sour
 }
 function RuntimeMessageDetails(props:MessageDetailsProps){
   const {message}=props;
-  const {canQuote,appendQuote}=useContext(PreviewActionsContext);
+  const {canQuote,appendQuote,favoriteQuote}=useContext(PreviewActionsContext);
   const openOrigin=useContext(TaskMessageOriginContext);
-  const disabled=useAuiState(s=>s.thread.isDisabled),focusInput=useComposerInputFocus();
+  const disabled=useAuiState(s=>s.thread.isDisabled),localFocus=useComposerInputFocus();
+  const focusInput=favoriteQuote?.focus??localFocus;
   function quote(){
     if(disabled)return;
     const parts=message.finalAnswers,selected=parts?sourceQuote(parts):{text:previewQuoteText(message.text)},text=selected.text.trim();
-    if(!text)return '本条消息没有可引用的正文。';
+    if(!text)return {notice:'本条消息没有可引用的正文。',focus:favoriteQuote?undefined:'menu-close' as const};
     if(!canQuote())return;
-    appendQuote({messageId:message.id,text,whole:true,...('itemIds' in selected&&selected.itemIds.length&&parts?.every(part=>part.turnId&&part.itemId)?{itemIds:selected.itemIds}:{})});
-    window.getSelection()?.removeAllRanges();focusInput();
-    return parts&&'itemIds' in selected&&parts.length>selected.itemIds.length?'正文较长，已引用可核验的前段。':'';
+    const value={messageId:message.id,text,whole:true as const,...('itemIds' in selected&&selected.itemIds.length&&parts?.every(part=>part.turnId&&part.itemId)?{itemIds:selected.itemIds}:{})};
+    if(favoriteQuote){
+      if(!favoriteQuote.append(value))return;
+    }else appendQuote(value);
+    window.getSelection()?.removeAllRanges();
+    const notice=parts&&'itemIds' in selected&&parts.length>selected.itemIds.length?'正文较长，已引用可核验的前段。':'';
+    return {notice,focus:'composer' as const};
   }
   return <MessageActionDetails {...props} quote={hasMessageBody(message)?{run:quote,disabled,focus:focusInput}:undefined}
     origin={openOrigin?{run:()=>openOrigin.open(message.id),busy:openOrigin.pendingId===message.id}:undefined}/>;

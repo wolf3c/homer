@@ -1684,12 +1684,15 @@ node node_modules/vite/bin/vite.js build ui --config ui/vite.config.ts --configL
 HOMER_COMPONENT_BUILD="$message_run/web" HOMER_BROWSER_EVIDENCE="$message_run/evidence" node tests/message-actions.browser.mjs
 HOMER_COMPONENT_BUILD="$message_run/web" HOMER_BROWSER_EVIDENCE="$message_run/height-actions" node tests/message-height-actions.browser.mjs
 HOMER_COMPONENT_BUILD="$message_run/web" HOMER_BROWSER_EVIDENCE="$message_run/favorite-scroll" node tests/favorite-scroll.browser.mjs
+HOMER_COMPONENT_BUILD="$message_run/web" HOMER_BROWSER_EVIDENCE="$message_run/favorite-quote-focus" node tests/favorite-quote-focus.browser.mjs
 node --import tsx --test tests/chat-timestamps.test.ts
 ```
 
 收藏滚动专项使用 83 条合成收藏，核对 1440、390 和 320 CSS px 下默认置底、收起重开、切回收藏和两次向前补页。延迟图片用例检查默认贴底、补页锚点以及手动上滚后的阅读位置。专项输出滚动位置、截图与 Chrome 退出回执。
 
 覆盖 1440px 桌面、320px 窄屏和 390px 触屏模拟。核对气泡行高、按钮尺寸、气泡高度变化、用户和荷马气泡的滚动停靠、悬停到按钮、键盘操作及时间展示。消息操作栏专项还覆盖主对话短气泡的镜像横排、长气泡竖排、事项对话栏宽变化时的收起与焦点、320px 触控模拟、增高时菜单保持打开、短气泡键盘引用和触屏点击更多。复制写入由夹具接收。专项须同时通过断言及 Chrome 正常退出检查。
+
+收藏引用专项核对宽窗分栏保持阅读位置、窄窗收起与重开、鼠标和纯键盘引用、已有草稿续写、重复引用和失败返焦。夹具使用合成收藏及独立 Chrome 配置。
 
 ## 悬浮引用选区与滚动
 
