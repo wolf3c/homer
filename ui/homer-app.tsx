@@ -581,7 +581,7 @@ function AssistantMessage() {
       :<span className="schedule-source" title={scheduleTitle}><Clock3 size={15} aria-hidden/><span>{scheduleTitle}</span></span>}</p>:!!metadata.sourceLabel&&!internal&&<p className="message-source-label">{metadata.sourceMessageId?<a href={'#message-'+String(metadata.sourceMessageId)}>{String(metadata.sourceLabel)}</a>:String(metadata.sourceLabel)}</p>}
     {internal&&taskTitle}
     {archive&&<div className="message-task-title">{openTask?<button type="button" className="message-task-open" data-message-task={archive.taskId} onClick={event=>openTask(archive.taskId,event.currentTarget)}><ListTodoIcon size={15} aria-hidden/><span>归档〈{archive.title}〉</span></button>:<span>归档〈{archive.title}〉</span>}</div>}
-    <ProcessMessageContent node={process}>
+    <ProcessMessageContent node={process} showWorkerMessages={hasBubble}>
     {hasBubble&&!internal&&taskTitle}
     {(hasBubble||receiptRows)&&<MessageDetails runtime message={original} afterBubble={receiptRows}>{bubble}</MessageDetails>}
     {!!original&&!process&&status?.type === "running" && !content.some(part => part.type === "text" && part.text) && <p className="thinking" role="status">处理阶段待确认</p>}

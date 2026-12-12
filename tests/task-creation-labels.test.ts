@@ -21,3 +21,50 @@ for(const event of [false,true])test('interrupted creation stays unknown after r
   let release!:(v:unknown)=>void;const pending=f.work(()=>new Promise(resolve=>{release=resolve;}));f.processes.reconcileUnknown('thread:main');assert.equal((f.items()[0] as any).label,'创建结果待核对');assert.equal((f.items()[0] as any).status,'blocked');release({taskId:'synthetic',operationKey:'synthetic'});await pending;assert.equal((f.items()[0] as any).label,'创建结果待核对');assert.equal((f.items()[0] as any).status,'blocked');
  }finally{f.close();}
 });
+
+for(const event of [false,true])test('Worker message progresses by its receipt and keeps the same identity, event='+event,async()=>{
+ const f=setup(event);
+ const message=(work:()=>Promise<unknown>,args?:unknown)=>f.app.mainActivity('worker_message',work,args);
+ const waiting={waitingId:'waiting',operationKey:'op-prior'};
+ const cases=[
+  [{route:'steer',state:'received'},undefined,'已补充到 Worker 当前轮','completed'],
+  [{route:'followup',state:'queued'},undefined,'已排入 Worker 下一轮','completed'],
+  [{route:'blocked',state:'blocked',reason:'operation_uncertain'},waiting,'协作消息未发送，当前受阻','blocked'],
+  [{route:'steer',state:'failed'},undefined,'协作消息发送失败','failed'],
+  [{route:'steer',state:'uncertain'},undefined,'协作消息送达待核实','blocked'],
+  [{route:'steer',state:'cancelled'},undefined,'协作消息送达待核实','blocked'],
+  [{...waiting,state:'queued'},waiting,'已排入 Worker 下一轮','completed'],
+  [{...waiting,route:'followup',state:'sent'},waiting,'已送达 Worker 续办轮','completed'],
+  [{...waiting,state:'sent'},waiting,'已送达 Worker 续办轮','completed'],
+  [{...waiting,state:'not_sent'},waiting,'协作消息未发送','failed'],
+  [{operationKey:waiting.operationKey,state:'uncertain'},waiting,'协作消息送达待核实','blocked'],
+  [{...waiting,state:'sent'},undefined,'协作消息送达待核实','blocked'],
+ ] as const;
+ try{
+  for(const [receipt,args,label,status] of cases){
+   let release!:(value:unknown)=>void;
+   const pending=message(()=>new Promise(resolve=>{release=resolve;}),args);
+   const started=f.items().at(-1)!;
+   assert.equal(started.kind,'tool');
+   assert.equal(started.label,'正在发送协作消息');
+   release(receipt);assert.equal(await pending,receipt);
+   const ended=f.items().at(-1)!;
+   assert.equal(ended.kind,'tool');
+   assert.deepEqual([ended.id,ended.label,ended.status],[started.id,label,status]);
+  }
+  await assert.rejects(()=>message(async()=>{throw Error('lost receipt');}));
+  assert.equal((f.items().at(-1) as any).label,'协作消息送达待核实');
+  const known=f.items()[0]!;
+  let late!:(value:unknown)=>void;
+  const pending=message(()=>new Promise(resolve=>{late=resolve;}));
+  f.processes.reconcileUnknown('thread:main');
+  assert.equal((f.items().at(-1) as any).label,'协作消息送达待核实');
+  late({route:'steer',state:'received'});await pending;
+  assert.equal((f.items().at(-1) as any).label,'协作消息送达待核实');
+  f.processes.reconcileUnknown('thread:main',true);
+  const compact=new MainProcessHistory(f.store.db).headers(['node'])[0]!.items;
+  assert.equal(compact.length,f.items().length);
+  assert.deepEqual(compact.map(item=>[item.id,item.label]),f.items().map(item=>[item.id,item.label]));
+  assert.equal(compact[0]?.id,known.id);
+ }finally{f.close();}
+});

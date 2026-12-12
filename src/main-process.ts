@@ -1,7 +1,7 @@
 import {WorkerCardEvents,type WorkerCardInput,type WorkerCardSnapshot} from './worker-card-events.js';
 import type { DatabaseSync } from 'node:sqlite';
 import {publicActivityName,type PublicActivity} from './activity-facts.js';
-import { PROGRESS_LABELS } from './main-progress.js';
+import { PROGRESS_LABELS, unsettledProgressLabel } from './main-progress.js';
 import type {ToolContent} from './tool-content.js';
 
 export const PROCESS_HEADER_BATCH_LIMIT=80;
@@ -109,7 +109,9 @@ export class MainProcessHistory {
   }
   headers(ids:readonly string[],details=false):ProcessNode[]{
     if(!ids.length)return [];if(ids.length>PROCESS_HEADER_BATCH_LIMIT)throw Error('process_ids_limit');
-    const selection=details?'value':`CASE WHEN json_extract(value,'$.state')='working' THEN value ELSE json_set(json_remove(value,'$.completedItemIds','$.itemPhases','$.finalCandidate','$.turnClocks','$.itemClocks','$.uncertainTurnIds'),'$.items',json(coalesce((SELECT json_group_array(json(CASE WHEN json_extract(item.value,'$.kind')='tool' THEN json_object('id',json_extract(item.value,'$.id'),'seq',json_extract(item.value,'$.seq'),'revision',json_extract(item.value,'$.revision'),'kind','tool','label',json_extract(item.value,'$.label'),'status',json_extract(item.value,'$.status'),'activity',json_extract(item.value,'$.activity')) ELSE item.value END)) FROM json_each(meta.value,'$.items') item WHERE json_extract(item.value,'$.kind') IN ('worker','workerEvent') OR (json_extract(item.value,'$.kind')='tool' AND json_extract(item.value,'$.activity.action') IN ('update_task','stop_task','continue_task','create_task')) OR (json_extract(meta.value,'$.sourceKind')='user' AND json_extract(item.value,'$.kind')='commentary' AND json_extract(item.value,'$.phase')='final_answer')),'[]')),'$.details','unloaded') END`;
+    const selection=details?'value':`CASE WHEN json_extract(value,'$.state')='working' THEN value ELSE json_set(json_remove(value,'$.completedItemIds','$.itemPhases','$.finalCandidate','$.turnClocks','$.itemClocks','$.uncertainTurnIds'),'$.items',json(coalesce((SELECT json_group_array(json(CASE WHEN json_extract(item.value,'$.kind')='tool' THEN json_object('id',json_extract(item.value,'$.id'),'seq',json_extract(item.value,'$.seq'),'revision',json_extract(item.value,'$.revision'),'kind','tool','label',json_extract(item.value,'$.label'),'status',json_extract(item.value,'$.status'),'activity',json_extract(item.value,'$.activity')) ELSE item.value END)) FROM json_each(meta.value,'$.items') item WHERE json_extract(item.value,'$.kind') IN ('worker','workerEvent') OR (json_extract(item.value,'$.kind')='tool' AND (
+      json_extract(item.value,'$.activity.action') IN ('update_task','stop_task','continue_task','create_task')
+      OR (json_extract(item.value,'$.category')='host' AND json_extract(item.value,'$.toolName')='worker_message'))) OR (json_extract(meta.value,'$.sourceKind')='user' AND json_extract(item.value,'$.kind')='commentary' AND json_extract(item.value,'$.phase')='final_answer')),'[]')),'$.details','unloaded') END`;
     return this.hydrate(this.db.prepare(`SELECT ${selection} value FROM meta WHERE key IN (${ids.map(()=>'?').join(',')})`).all(...ids.map(id=>prefix+id)).map(row=>{
       const {finalCandidate:_candidate,completedItemIds:_ids,itemPhases:_phases,uncertainTurnIds:_uncertain,turnClocks:_clocks,itemClocks:_itemClocks,...node}=JSON.parse(String(row.value)) as Stored;return node;
     }));
@@ -256,7 +258,10 @@ export class MainProcessHistory {
     if (!endEventId) {
       node.status = 'unknown';
       if(node.startedAtMs!==undefined){node.timingState='unknown';delete node.endedAtMs;delete node.durationMs;}
-      for(const item of node.items)if(item.kind==='tool'&&item.status==='running'&&item.label==='创建任务'){item.label='创建结果待核对';item.status='blocked';item.revision++;}
+      for(const item of node.items)if(item.kind==='tool'&&item.status==='running'){
+        const label=unsettledProgressLabel(item.label);
+        if(label!==item.label){item.label=label;item.status='blocked';item.revision++;}
+      }
       node.revision++; this.save(node); return;
     }
     node.state = 'worked'; node.status = status; node.endEventId = endEventId;
@@ -264,7 +269,7 @@ export class MainProcessHistory {
       node.items.push({id:id+':generated-images',seq:node.items.length+1,revision:1,kind:'commentary',phase:'final_answer',text:localImageAnswer,completed:true});
     if(node.sourceKind!=='user'&&publicText?.trim())node.final={id:node.messageId,text:publicText};
     if(node.startedAtMs!==undefined&&node.timingState!=='terminal')node.timingState='unknown';
-    for (const item of node.items) if (item.kind === 'tool' && item.status === 'running') { if(item.label==='创建任务')item.label='创建结果待核对'; item.status = item.category&&item.category!=='host'?'unknown':'blocked'; item.revision++; }
+    for (const item of node.items) if (item.kind === 'tool' && item.status === 'running') { item.label=unsettledProgressLabel(item.label); item.status = item.category&&item.category!=='host'?'unknown':'blocked'; item.revision++; }
     if(node.finalCandidate&&status!=='unknown') node.final = node.finalCandidate;
     delete node.finalCandidate; node.revision++; this.save(node);
   }

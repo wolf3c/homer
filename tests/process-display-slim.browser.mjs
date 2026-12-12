@@ -22,16 +22,18 @@ const worker={id:'worker',taskId:'task',title:'合成 Worker',pendingUser:0,pend
 const task={id:'task',title:'合成精简事项',goal:'保留原文与审批',notes:'',headVersion:1,revision:1,state:'open',controlState:'normal',historyState:'visible',workers:[worker]};
 const noWorkers={...task,id:'no-workers',title:'没有 Worker 的长事项标题，验证省略时引用按钮仍保持独立位置和完整名称',workers:[]};
 const deepTask={...task,id:'deep',title:'未加载的已归档事项',historyState:'archived',creationOrder:24,workers:[]};
-const processNode={id:'process',messageId:'reply',threadId:'composer-review',seq:1,revision:1,sourceKind:'user',sourceMessageIds:[],turnIds:['turn'],state:'working',status:'running',items:[...['running','completed','failed','declined','interrupted','unknown','blocked'].map((status,i)=>({id:'tool-'+i,kind:'tool',seq:i+1,revision:1,status,label:'PRIVATE_TOOL',content:{input:{state:'recorded',value:'PRIVATE_INPUT'},output:{state:'recorded',value:'PRIVATE_OUTPUT'}}})),{id:'progress',kind:'commentary',seq:8,revision:1,phase:'commentary',text:'PRIVATE_PROGRESS'},{id:'event',kind:'workerEvent',seq:10,revision:1,eventKey:'receipt',event:{eventKind:'reply_received',title:'合成精简事项',bodySource:'reply',body:'Worker 原始反馈预览'}}]};
+const delivery=(label,status,revision=1)=>({id:'worker-message-progress',kind:'tool',category:'host',toolName:'worker_message',seq:11,revision,status,label});
+const processNode={id:'process',messageId:'reply',threadId:'composer-review',seq:1,revision:1,sourceKind:'user',sourceMessageIds:[],turnIds:['turn'],state:'working',status:'running',items:[...['running','completed','failed','declined','interrupted','unknown','blocked'].map((status,i)=>({id:'tool-'+i,kind:'tool',seq:i+1,revision:1,status,label:'PRIVATE_TOOL',content:{input:{state:'recorded',value:'PRIVATE_INPUT'},output:{state:'recorded',value:'PRIVATE_OUTPUT'}}})),{id:'progress',kind:'commentary',seq:8,revision:1,phase:'commentary',text:'PRIVATE_PROGRESS'},{id:'event',kind:'workerEvent',seq:10,revision:1,eventKey:'receipt',event:{eventKind:'reply_received',title:'合成精简事项',bodySource:'reply',body:'Worker 原始反馈预览'}},delivery('正在发送协作消息','running')]};
 const finalAnswer={id:'final',revision:1,turnId:'turn',itemId:'final',text:'正式正文与事项标题保持。',completed:true};
 const message={id:'reply',threadId:'composer-review',role:'assistant',text:'',finalAnswers:[finalAnswer],status:'running',createdAt:1700000000000,process:processNode,associatedTasks:[{taskId:'task',title:'合成精简事项'}]};
 const silent={...message,id:'silent',finalAnswers:undefined,createdAt:1699900000000,taskSources:[],process:{...processNode,id:'silent',messageId:'silent',items:[
  {id:'delegation',kind:'workerEvent',seq:1,revision:1,eventKey:'delegate',event:{eventKind:'delegated',title:'隐藏的交办标题',bodySource:'description',body:'隐藏的交办原文'}},
  {id:'legacy',kind:'worker',seq:2,revision:1,label:'旧后台工作记录'},
+ delivery('协作消息送达待核实','blocked'),
 ]}};
 const older={...silent,id:'older',status:'completed',createdAt:1699800000000,process:{...silent.process,id:'older',messageId:'older',state:'worked',status:'completed'}};
 const silentDiagnostics=['legacy-diagnostic-one','legacy-diagnostic-two'].map(id=>({...older,id,audience:'internal',taskSourceUnresolved:true,
- process:{...older.process,id,messageId:id,sourceKind:'worker',endEventId:'turn:turn:terminal:completed',items:[]}}));
+ process:{...older.process,id,messageId:id,sourceKind:'worker',endEventId:'turn:turn:terminal:completed',items:[delivery('已排入 Worker 下一轮','completed')]}}));
 const failed={...message,id:'failed',finalAnswers:undefined,status:'completed',taskSources:[],taskSourceUnresolved:true,process:{...processNode,id:'failed',messageId:'failed',state:'worked',status:'completed',items:[
  {id:'failure',kind:'workerEvent',seq:1,revision:1,eventKey:'failure',event:{eventKind:'start_failed',title:'核对合成附件',bodySource:'error',body:'认证失败，请检查模型连接。'}},
 ]}};
@@ -44,6 +46,7 @@ try{
   const failedResponses=[];
   page.on('response',r=>{if(r.status()>=400)failedResponses.push(r.status()+' '+new URL(r.url()).pathname);});
   await page.route('**/api/tasks',route=>route.fulfill({json:{tasks:[task,noWorkers]}}));
+  await page.route('**/api/tasks/list/archived',route=>route.fulfill({json:{tasks:[]}}));
   for(const entry of [task,deepTask])await page.route('**/api/tasks/'+entry.id+'/summary',route=>
    route.fulfill({json:{taskId:entry.id,overview:entry,runs:[]}}));
   state={features:{draftUpload:true,taskOverview:true,taskReference:1,taskConversation:1},runningTaskIds:['task','off-page'],messages:[silent,message,...silentDiagnostics,failed,quoted],artifacts:[artifact],inactiveInteractions:[{id:'expired',kind:'authorization',state:'expired',processId:'failed',sourceRequestId:'old-request'}],interactions:[{id:'approval',kind:'authorization',runId:'run',question:'合成操作审批',reason:'确认原请求',approval:{title:'合成操作审批',scope:'仅隔离测试',details:'node synthetic-check.mjs'}}]};fixture.reset(state);
@@ -60,12 +63,18 @@ try{
   assert.ok(await page.getByText('原授权请求已失效，旧决定不能恢复此回调。可在原事项对话核对当前状态。',{exact:true}).isVisible());
   assert.ok(await page.getByRole('button',{name:'预览 合成成果.txt',exact:true}).isVisible());
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  assert.equal(await page.getByText('正在发送协作消息',{exact:true}).count(),1);
+  assert.equal(await page.getByText('协作消息送达待核实',{exact:true}).count(),0);
+  assert.equal(await page.getByText('已排入 Worker 下一轮',{exact:true}).count(),0);
   const focus=page.getByRole('button',{name:'拒绝本次操作',exact:true});
   await focus.focus();
   const finalText='正式正文与事项标题保持。已完成。';
-  state={...state,messages:[{...silent,status:'completed',process:{...silent.process,state:'worked',status:'completed',revision:2}},{...message,finalAnswers:[{...finalAnswer,revision:2,text:finalText}],status:'completed',process:{...processNode,state:'worked',status:'completed',revision:2}},failed,quoted]};
+  state={...state,messages:[{...silent,status:'completed',process:{...silent.process,state:'worked',status:'completed',revision:2}},{...message,finalAnswers:[{...finalAnswer,revision:2,text:finalText}],status:'completed',process:{...processNode,state:'worked',status:'completed',revision:2,items:[...processNode.items.slice(0,-1),delivery('已补充到 Worker 当前轮','completed',2)]}},failed,quoted]};
   fixture.reset(state);
   await page.getByText(finalText,{exact:true}).waitFor();
+  assert.equal(await page.getByText('已补充到 Worker 当前轮',{exact:true}).count(),1);
+  assert.equal(await page.getByText('正在发送协作消息',{exact:true}).count(),0);
+  await page.locator('#message-reply').screenshot({path:join(destination,'worker-message-delivery-'+width+'.png'),animations:'disabled'});
   assert.deepEqual(await rowHeight(),{anchor:0,row:0});
   assert.ok(await focus.evaluate(node=>document.activeElement===node));
   assert.equal(await page.locator('#message-older').count(),0);

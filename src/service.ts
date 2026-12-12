@@ -88,7 +88,7 @@ import { inside } from "./files.js";
 import { ConversationHistory, conversationInput, type ConversationInput, type ConversationAcceptance, type MessageQuote } from "./web-history.js";
 import { MediaStore,type AttachmentRef } from './media-store.js';
 import { MEDIA_TOOLS,WORKER_FILE_TOOLS } from './media-tools.js';
-import {progressLabel,type MainProgress} from './main-progress.js';
+import {progressLabel,unsettledProgressLabel,workerMessageProgress,type MainProgress} from './main-progress.js';
 import {MainProcessHistory,indexWorkingMainProcesses,unconfirmedNativeEffectsSql,type ProcessNode} from './main-process.js';
 import {NativeThreadBindings,NativeTurnUsageReader,readWorkerTerminals} from './native-thread-bindings.js';
 import {webUpload} from './web-upload.js';
@@ -2155,7 +2155,7 @@ export class Homer {
     if(committed)this.notifyCommittedMessage(replyId);
     if(desktopReplyId)this.emitDesktopNotification('message',desktopReplyId,replyStatus==='completed'?context.nativeFinal:failureNotice);
     if(context.generation){
-      for(const activity of context.toolActivities?.values()??[])this.emitMain(context,{type:'tool_progress',...context.generation,text:'',progress:{...activity,label:activity.label==='创建任务'?'创建结果待核对':activity.label,phase:'end',status:'blocked'}});
+      for(const activity of context.toolActivities?.values()??[])this.emitMain(context,{type:'tool_progress',...context.generation,text:'',progress:{...activity,label:unsettledProgressLabel(activity.label),phase:'end',status:'blocked'}});
       context.toolActivities?.clear();
     }
     const ownerEnded=nativeTerminal||context.terminalConfirmed&&context.processEndEventId?.startsWith('host:engine_closed:');
@@ -2318,10 +2318,13 @@ export class Homer {
   private async mainActivity<T>(tool:string,work:()=>Promise<T>,args?:unknown):Promise<T>{
     const context=this.mainContext,label=progressLabel(tool),generation=context?.generation;
     if(!context||this.closing)return work();
-    const endLabel:MainProgress['label']=label;
+    const isWorkerMessage=tool==='worker_message';
+    let end:Pick<Extract<MainProgress,{phase:'end'}>,'label'|'status'>=isWorkerMessage
+      ?workerMessageProgress(undefined,args):{label,status:'failed'};
     let publicFact:PublicActivity|undefined;
     const invoke=async()=>{
         const result=await work();
+        end=isWorkerMessage?workerMessageProgress(result,args):{label,status:'completed'};
         try{
           publicFact=this.tasks.captureActivity(this.mainActor(),tool,args,result);
         }catch{/* Public fact collection must never change the business receipt. */}
@@ -2330,18 +2333,16 @@ export class Homer {
     if(context.event&&context.processId){
       const activity={id:'activity-'+randomUUID(),label};
       this.processes.tool(context.processId,{...activity,phase:'start',toolName:tool,turnId:context.nativeActivity?.turnId});
-      let status:'completed'|'failed'='failed';
-      try{const result=await invoke();status='completed';return result;}
-      finally{this.processes.tool(context.processId,{...activity,label:endLabel,phase:'end',status,toolName:tool,...(publicFact?{activity:publicFact}:{})});}
+      try{return await invoke();}
+      finally{this.processes.tool(context.processId,{...activity,...end,phase:'end',toolName:tool,...(publicFact?{activity:publicFact}:{})});}
     }
     if(!generation)return work();
     this.validateMainContext(context);
     const activity={id:'activity-'+randomUUID(),label};
     (context.toolActivities??=new Map()).set(activity.id,activity);
     this.emitMain(context,{type:'tool_progress',...generation,text:'',progress:{...activity,phase:'start'}},undefined,{toolName:tool});
-    let status:'completed'|'failed'='failed';
-    try{const result=await invoke();status='completed';return result;}
-    finally{if(this.mainContext===context&&!this.closing&&context.toolActivities?.delete(activity.id))this.emitMain(context,{type:'tool_progress',...generation,text:'',progress:{...activity,label:endLabel,phase:'end',status}},publicFact,{toolName:tool});}
+    try{return await invoke();}
+    finally{if(this.mainContext===context&&!this.closing&&context.toolActivities?.delete(activity.id))this.emitMain(context,{type:'tool_progress',...generation,text:'',progress:{...activity,...end,phase:'end'}},publicFact,{toolName:tool});}
   }
   private runReceipt(run: Run) {
     return `当前执行记录：${run.status}${run.errorCode ? `；原因 ${run.errorCode}` : ""}。`;
