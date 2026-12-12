@@ -133,6 +133,7 @@ export type EngineLike = {
   pid?: number;
   threadId?: string;
   readonly nativeThreadId?: string;
+  workerRolloutPath?(nativeId:string):Promise<string|undefined>;
   turnId?: string;
   on(event: string, listener: (...args: any[]) => void): any;
   start(): Promise<string>;
@@ -1007,6 +1008,10 @@ export class CodexEngine extends EventEmitter implements EngineLike {
     const mapped=native&&logical&&native!==logical&&params&&typeof params==='object'&&(params as any).threadId===logical?{...params,threadId:native}:params;
     return this.nativeRequest(method,mapped,signal).then(result=>native&&logical&&native!==logical&&result?.thread?.id===native?{...result,thread:{...result.thread,id:logical}}:result);
   }
+  async workerRolloutPath(nativeId:string):Promise<string|undefined>{
+    const {thread}=await this.nativeRequest('thread/read',{threadId:nativeId,includeTurns:false},AbortSignal.timeout(2000));
+    return thread?.id===nativeId&&typeof thread.path==='string'?thread.path:undefined;
+  }
   private nativeRequest(method: string, params: unknown, signal?: AbortSignal): Promise<any> {
     if (this.closing) return Promise.reject(new Error("engine_closed"));
     if (this.failure) return Promise.reject(this.failure);
@@ -1651,6 +1656,8 @@ export class CodexEngine extends EventEmitter implements EngineLike {
         recordHostTrace('codex_turn_request',{phase:'accepted',role:this.options.role,enginePid:this.pid,turn:this.diagnosticTurn,
           monotonicMs:hostWorkStart(),nativeStartedAtMs:timing.startedAtMs});
         options?.onStarted?.(this.turnId!,timing);
+        if(this.options.role==='worker'&&this.nativeThreadId)
+          this.emit('workerTurnBound',{threadId:this.threadId,nativeId:this.nativeThreadId,turnId:this.turnId});
       };
       if(this.batchesInput)active.bindStart=bind;
       this.diagnosticTurn++;

@@ -323,3 +323,53 @@ test('the fixed rollout format recovers only exact terminal evidence',async t=>{
  write([header,turn]);assert.deepEqual(await module.readWorkerTerminals(home,path,logical,[pending]),[]);
  write([header,turn,completed],'');assert.deepEqual(await module.readWorkerTerminals(home,path,logical,[pending]),[]);
 });
+
+test('live token records bind to the current native turn and never count a response twice',async t=>{
+ const parent=resolve('.codex/scratch/native-thread-bindings-unit');
+ mkdirSync(parent,{recursive:true});
+ const home=realpathSync(mkdtempSync(join(parent,'rollout-')));
+ t.after(()=>rmSync(home,{recursive:true,force:true}));
+ const directory=join(home,'sessions'),path=join(directory,'isolated.jsonl'),turnId='turn:a';
+ mkdirSync(directory);
+ const start={ordinal:1,type:'event_msg',payload:{type:'task_started',turn_id:turnId,root_turn_id:turnId}};
+ const header={ordinal:0,type:'session_meta',payload:{id:logical,history_mode:'paginated'}};
+ const usage=(ordinal:number,id:string,n:number,total:number,turn=turnId)=>({ordinal,type:'token_usage_record',payload:{
+  thread_id:logical,turn_id:turn,root_turn_id:turn,response_id:id,
+  usage:{total_tokens:n,input_tokens:n-1,cached_input_tokens:n-2,output_tokens:1},turn_token_usage:{total_tokens:total},
+ }});
+ const append=(row:unknown,newline='\n')=>writeFileSync(path,JSON.stringify(row)+newline,{flag:'a'});
+ append(header);
+ const reader=new module.NativeTurnUsageReader(home,path,logical,turnId);
+ assert.equal(await reader.read(),undefined);
+ append(start);
+ append(usage(2,'other',100,100,'stale'));
+ append(usage(3,'r1',100,100));
+ append(usage(4,'r1',100,100));
+ append(usage(5,'r2',200,300),'');
+ assert.equal(await reader.read(),100);
+ writeFileSync(path,'\n',{flag:'a'});
+ assert.equal(await reader.read(),300);
+ assert.equal(await reader.read(),300);
+ assert.equal(await new module.NativeTurnUsageReader(home,path,logical,turnId).read(),300);
+ append(usage(6,'r3',80,500));
+ await assert.rejects(reader.read(),/native_usage_record_incomplete/);
+ await assert.rejects(new module.NativeTurnUsageReader(home,path,'wrong',turnId).read(),/native_usage_thread_invalid/);
+});
+
+test('a resumed long rollout waits for the current turn marker to reach disk',async t=>{
+ const parent=resolve('.codex/scratch/native-thread-bindings-unit');
+ mkdirSync(parent,{recursive:true});
+ const home=realpathSync(mkdtempSync(join(parent,'rollout-')));
+ t.after(()=>rmSync(home,{recursive:true,force:true}));
+ const directory=join(home,'sessions'),path=join(directory,'long.jsonl'),turnId='turn:a';
+ mkdirSync(directory);
+ const append=(row:unknown)=>writeFileSync(path,JSON.stringify(row)+'\n',{flag:'a'});
+ append({ordinal:0,type:'session_meta',payload:{id:logical,history_mode:'paginated'}});
+ append({ordinal:1,type:'response_item',payload:'x'.repeat(8*1024*1024+1)});
+ const reader=new module.NativeTurnUsageReader(home,path,logical,turnId);
+ assert.equal(await reader.read(),undefined);
+ append({ordinal:2,type:'event_msg',payload:{type:'task_started',turn_id:turnId,root_turn_id:turnId}});
+ append({ordinal:3,type:'token_usage_record',payload:{thread_id:logical,turn_id:turnId,root_turn_id:turnId,response_id:'r',
+  usage:{total_tokens:100,input_tokens:90,output_tokens:10},turn_token_usage:{total_tokens:100}}});
+ assert.equal(await reader.read(),100);
+});

@@ -4,7 +4,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
 import {DatabaseSync} from 'node:sqlite';
-import {mkdirSync,mkdtempSync,rmSync,readFileSync,readdirSync,existsSync} from 'node:fs';
+import {mkdirSync,mkdtempSync,rmSync,readFileSync,readdirSync,existsSync,writeFileSync} from 'node:fs';
 import {resolve,join} from 'node:path';
 import {Homer,type Message} from '../src/service.js';
 import {homerWebBridge} from '../src/web-homer.js';
@@ -290,12 +290,14 @@ for(const outcome of ['completed','failed','interrupted'] as const)test('desktop
  }finally{await app.close();rmSync(dir,{recursive:true,force:true});}
 });
 
-for(const scenario of ['live','ended-in-queue','ended-before-start','ended-during-notice'] as const)test('compaction reminders respect active turns and inbox order: '+scenario,async t=>{
+for(const scenario of ['live','repeat-after-claim','token-and-compaction','restart-pending','ended-in-queue','ended-before-start','ended-during-notice'] as const)test('compaction reminders respect active turns and inbox order: '+scenario,async t=>{
  const scratch=resolve('.codex/scratch');mkdirSync(scratch,{recursive:true});
  const dir=mkdtempSync(join(scratch,'compaction-reminders-'));
  t.after(()=>rmSync(dir,{recursive:true,force:true}));
  const config={workspace:join(dir,'workspace'),runtime:join(dir,'runtime'),codexHome:join(dir,'empty-home'),nativeCodexHome:join(dir,'empty-home'),codexBin:'/usr/bin/false',model:'synthetic',requiresOpenaiAuth:false,stopGraceMs:100};
  mkdirSync(config.runtime);
+ const rollout=join(config.codexHome,'sessions','synthetic.jsonl');
+ if(scenario==='token-and-compaction')mkdirSync(join(config.codexHome,'sessions'),{recursive:true});
  const turns:string[]=[],steers:{turnId:string;text:string}[]=[];
  let sequence=0,worker:Peer,main:Peer,workerStarts=0,mainCloses=0;
  class Peer extends EventEmitter implements EngineLike{
@@ -305,6 +307,7 @@ for(const scenario of ['live','ended-in-queue','ended-before-start','ended-durin
    if(options.role==='worker')worker=this;else main=this;
   }
   async start(){return this.threadId;}
+  async workerRolloutPath(){return scenario==='token-and-compaction'?rollout:undefined;}
   async close(){if(this.options.role!=='worker')mainCloses++;this.release?.();return true;}
   async interrupt(){this.release?.();return true;}
   async steer(turnId:string,text:string){steers.push({turnId,text});return {turnId};}
@@ -332,6 +335,10 @@ for(const scenario of ['live','ended-in-queue','ended-before-start','ended-durin
        await until(()=>app.tasks.run(runId).status==='succeeded');
        await assert.rejects(this.call('worker_message',{workerId,message:'stale steer'}),/worker_not_ready/);
       }else{
+       if(scenario==='repeat-after-claim'&&text.includes('7 次压缩完成事件')){
+        for(const id of ['c8','c9','c9','c10','c11'])worker.compaction(id);
+        assert.deepEqual(reminder().map(row=>[row.state,row.compactions]),[['received',7],['pending',11]]);
+       }
        const receipt=await this.call('worker_message',{workerId,message:'live steer'}) as {route:string;state:string};
        assert.deepEqual([receipt.route,receipt.state],['steer','received']);
       }
@@ -342,8 +349,9 @@ for(const scenario of ['live','ended-in-queue','ended-before-start','ended-durin
    }finally{this.turnActive=false;this.release=undefined;}
   }
  }
- const app=new Homer(config,async()=>{},(options,handler)=>new Peer(options,handler));
- const reminder=()=>app.store.db.prepare("SELECT r.state,r.offeredTurnId FROM agent_messages m JOIN agent_receipts r ON r.messageId=m.id WHERE m.kind='worker_compaction_notice'").all();
+ const open=()=>new Homer(config,async()=>{},(options,handler)=>new Peer(options,handler));
+ let app=open();
+ const reminder=()=>app.store.db.prepare("SELECT r.state,r.offeredTurnId,json_extract(m.payloadJson,'$.compactions') compactions FROM agent_messages m JOIN agent_receipts r ON r.messageId=m.id WHERE m.kind='worker_compaction_notice' ORDER BY m.seq").all();
  try{
   await app.start();app.submitMessage({requestId:'seed',text:'seed'});
   await until(()=>!!main?.release&&!!worker?.release);
@@ -357,23 +365,56 @@ for(const scenario of ['live','ended-in-queue','ended-before-start','ended-durin
   for(let i=1;i<=4;i++){worker!.compaction('c'+i);worker!.compaction('c'+i);}
   assert.equal(reminder().length,0);
   worker!.compaction('c5');worker!.compaction('c5');worker!.compaction('c6');
-  assert.deepEqual(reminder().map(row=>row.state),['pending']);
+  assert.deepEqual(reminder().map(row=>[row.state,row.compactions]),[['pending',5]]);
+  worker!.emit('usage',{total:{totalTokens:20000000}});
+  assert.equal(reminder()[0]?.compactions,5,'a thread snapshot cannot qualify as verified per-turn usage');
+  worker!.compaction('c7');worker!.compaction('c7');
+  assert.deepEqual(reminder().map(row=>[row.state,row.compactions]),[['pending',7]]);
+  if(scenario==='restart-pending'){
+   await app.close();
+   app=open();
+   await app.start();
+   await until(()=>reminder()[0]?.state==='rejected');
+   assert.deepEqual(reminder().map(row=>[row.state,row.compactions]),[['rejected',7]]);
+   assert.equal(workerStarts,1);
+   assert.ok(turns.every(text=>!text.includes('[宿主压缩提醒]')));
+   return;
+  }
+  if(scenario==='token-and-compaction'){
+   const turn_id=worker!.turnId!,thread_id=worker!.threadId,tokens=13_000_000;
+   const rows=[
+    {ordinal:0,type:'session_meta',payload:{id:thread_id,history_mode:'paginated'}},
+    {ordinal:1,type:'event_msg',payload:{type:'task_started',turn_id,root_turn_id:turn_id}},
+    {ordinal:2,type:'token_usage_record',payload:{thread_id,turn_id,root_turn_id:turn_id,response_id:'r1',
+     usage:{total_tokens:tokens,input_tokens:tokens-1,output_tokens:1},turn_token_usage:{total_tokens:tokens}}},
+   ];
+   writeFileSync(rollout,rows.map(row=>JSON.stringify(row)).join('\n')+'\n');
+   worker!.emit('workerTurnBound',{threadId:thread_id,nativeId:thread_id,turnId:turn_id});
+   await until(()=>Number(app.store.db.prepare("SELECT json_extract(payloadJson,'$.tokens') tokens FROM agent_messages WHERE kind='worker_compaction_notice'").get()!.tokens)===tokens);
+   assert.equal(reminder().length,1);
+  }
   app.submitMessage({requestId:'behind',text:'behind'});
   assert.deepEqual(turns,['seed']);
   if(scenario==='ended-in-queue')worker!.release?.();
   main!.release?.();
   await until(()=>turns.includes('behind'));
   const alerts=turns.filter(text=>text.includes('[宿主压缩提醒]'));
-  if(scenario==='live'||scenario==='ended-during-notice'){
-   assert.equal(alerts.length,1);assert.match(alerts[0]!,/5 次压缩完成事件/);
+  if(scenario==='repeat-after-claim'){
+   await until(()=>turns.filter(text=>text.includes('[宿主压缩提醒]')).length===2);
+   assert.match(turns[4]!,/11 次压缩完成事件/);
    assert.deepEqual(turns.slice(0,4),['seed','ahead',alerts[0],'behind']);
+   worker!.release?.();
+  }else if(scenario==='live'||scenario==='token-and-compaction'||scenario==='ended-during-notice'){
+   assert.equal(alerts.length,1);assert.match(alerts[0]!,/7 次压缩完成事件/);
+   assert.deepEqual(turns.slice(0,4),['seed','ahead',alerts[0],'behind']);
+   if(scenario==='token-and-compaction')assert.match(alerts[0]!,/13000000 token/);
    assert.equal(reminder()[0]?.state,'received');assert.ok(reminder()[0]?.offeredTurnId);
    worker!.release?.();
   }else{
    assert.deepEqual(alerts,[]);assert.equal(reminder()[0]?.state,'rejected');
    assert.equal(reminder()[0]?.offeredTurnId,null);
   }
-  await app.idle();assert.equal(workerStarts,1);assert.equal(reminder().length,1);assert.equal(mainCloses,0);
-  assert.equal(steers.length,scenario==='live'?2:1);
+  await app.idle();assert.equal(workerStarts,1);assert.equal(reminder().length,scenario==='repeat-after-claim'?2:1);assert.equal(mainCloses,0);
+  assert.equal(steers.length,scenario==='repeat-after-claim'?3:scenario==='live'||scenario==='token-and-compaction'?2:1);
  }finally{await app.close();}
 });

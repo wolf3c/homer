@@ -616,14 +616,29 @@ export class RecursiveTasks{
    if(row.state==='offered')this.sql("UPDATE agent_receipts SET state='received',offeredTurnId=?,revision=revision+1 WHERE messageId=? AND recipientAgentId=? AND state='offered'",turnId,messageId,this.store.meta('mainAgentId')!);
   }
  }
- notifyWorkerCompaction(run:TaskRun,text:string){
-  const operationId='worker-compaction:'+run.id+':'+run.epoch+':'+run.turnId;
+ notifyWorkerCompaction(run:TaskRun,count:number,tokens=0){
+  const compactionBand=(n:number)=>n<5?0:n-(n-5)%2;
+  const tokenBand=(n:number)=>n<10_000_000?0:Math.floor(n/1_000_000);
+  const initialCompactions=compactionBand(count),initialTokenBand=tokenBand(tokens);
+  if(!initialCompactions&&!initialTokenBand)return;
+  const operationId='worker-compaction:'+run.id+':'+run.epoch+':'+run.turnId+':'+initialCompactions+':'+initialTokenBand;
   return this.store.transaction(()=>{
-   if(this.one("SELECT 1 FROM operations WHERE actorAgentId='host' AND scopeId=? AND operationId=?",run.taskId,operationId))return;
-   const key=id('op'),kind='worker_compaction_notice';
-   const payload={workerId:run.workerId,runId:run.id,epoch:run.epoch,threadId:run.threadId,turnId:run.turnId,text};
-   this.insertOperation(key,'host',run.taskId,operationId,kind,payload,'confirmed');
-   const messageId=this.message({agentId:'host',runId:run.id,epoch:run.epoch},key,this.store.meta('mainAgentId')!,run.taskId,run.version,kind,payload);
+   const kind='worker_compaction_notice',recipient=this.store.meta('mainAgentId')!;
+   const prior=this.one<{id:string;state:string;count:number|null;tokens:number|null}>(`SELECT m.id,r.state,json_extract(m.payloadJson,'$.compactions') count,json_extract(m.payloadJson,'$.tokens') tokens
+     FROM agent_messages m JOIN agent_receipts r ON r.messageId=m.id AND r.recipientAgentId=m.recipientAgentId
+     WHERE m.taskId=? AND m.senderAgentId='host' AND m.senderRunId=? AND m.senderEpoch=? AND m.recipientAgentId=? AND m.kind=?
+       AND json_extract(m.payloadJson,'$.turnId')=? ORDER BY m.seq DESC LIMIT 1`,run.taskId,run.id,run.epoch,recipient,kind,run.turnId);
+   if(prior&&compactionBand(prior.count??5)>=initialCompactions&&tokenBand(prior.tokens??0)>=initialTokenBand)return;
+   const text='本轮已观测到 '+count+' 次压缩完成事件。'+(tokens?'截至本轮最近可核验的逐响应记录，累计 '+tokens+' token，含已记录的压缩用量。':'')+'请核对最新进展并沿用用户原授权决定下一步。本提醒仅支持向仍在运行的原轮发送消息。';
+   const payload={workerId:run.workerId,runId:run.id,epoch:run.epoch,threadId:run.threadId,turnId:run.turnId,compactions:count,...(tokens?{tokens}:{}),text};
+   // Preserve the original queue position and the snapshot already offered to Main.
+   if(prior?.state==='pending'){
+    this.sql('UPDATE agent_messages SET payloadJson=? WHERE id=?',json(payload),prior.id);
+    return prior.id;
+   }
+   const key=id('op');
+   this.insertOperation(key,'host',run.taskId,operationId,kind,payload,'confirmed',{initialCompactions,initialTokenBand});
+   const messageId=this.message({agentId:'host',runId:run.id,epoch:run.epoch},key,recipient,run.taskId,run.version,kind,payload);
    this.sql('UPDATE operations SET responseJson=? WHERE id=?',json({messageId}),key);
    return messageId;
   });

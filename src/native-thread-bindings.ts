@@ -201,3 +201,77 @@ export async function readWorkerTerminals(home:string,path:string,nativeId:strin
   return [...found.values()];
  }finally{await file.close();}
 }
+
+// The native rollout is append-only during a turn. Read at most one bounded slice
+// per tick and retain only usage records for the bound native turn.
+export class NativeTurnUsageReader {
+ private offset?:number;
+ private ordinal?:number;
+ private identity?:{dev:number;ino:number};
+ private readonly responses=new Map<string,number>();
+ private total=0;
+ constructor(private readonly home:string,private readonly path:string,private readonly nativeId:string,private readonly turnId:string){}
+ async read():Promise<number|undefined>{
+  const root=await realpath(this.home),path=this.path;
+  if(relative(root,path).split(sep)[0]!=='sessions'||await realpath(path)!==path)throw Error('native_usage_path_invalid');
+  const file=await open(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+  try{
+   const before=await file.stat(),limit=8*1024*1024;
+   if(!before.isFile()||before.nlink!==1||this.identity&&(before.dev!==this.identity.dev||before.ino!==this.identity.ino))throw Error('native_usage_file_changed');
+   if(!this.identity){
+    const header=Buffer.alloc(64*1024);
+    const {bytesRead}=await file.read(header,0,header.length,0);
+    const newline=header.subarray(0,bytesRead).indexOf(10);
+    if(newline<0)return;
+    const row=JSON.parse(header.subarray(0,newline).toString('utf8'));
+    if(row.ordinal!==0||row.type!=='session_meta'||row.payload?.id!==this.nativeId||row.payload.history_mode!=='paginated')throw Error('native_usage_thread_invalid');
+    this.identity={dev:before.dev,ino:before.ino};
+   }
+   const start=this.offset??Math.max(0,before.size-limit);
+   if(before.size<start||this.offset!==undefined&&before.size-start>limit)throw Error('native_usage_cursor_invalid');
+   if(before.size===start)return this.ordinal===undefined?undefined:this.total;
+   const data=Buffer.alloc(before.size-start);
+   let bytes=0;
+   while(bytes<data.length){
+    const {bytesRead}=await file.read(data,bytes,data.length-bytes,start+bytes);
+    if(!bytesRead)throw Error('native_usage_file_changed');
+    bytes+=bytesRead;
+   }
+   const after=await lstat(path);
+   if(after.dev!==before.dev||after.ino!==before.ino||after.size<before.size||await realpath(path)!==path)throw Error('native_usage_file_changed');
+   let cursor=this.offset===undefined&&start>0?data.indexOf(10)+1:0;
+   const end=data.lastIndexOf(10)+1;
+   if(!end)return;
+   let ordinal=this.ordinal;
+   while(cursor<end){
+    const newline=data.indexOf(10,cursor),line=data.subarray(cursor,newline);
+    cursor=newline+1;
+    const row=JSON.parse(line.toString('utf8')),payload=row.payload;
+    if(ordinal===undefined){
+     if(row.type==='event_msg'&&payload?.type==='task_started'&&payload.turn_id===this.turnId&&payload.root_turn_id===this.turnId){
+      if(!Number.isSafeInteger(row.ordinal)||row.ordinal<=0)throw Error('native_usage_cursor_invalid');
+      ordinal=row.ordinal;
+     }
+     continue;
+    }
+    if(row.ordinal!==ordinal+1)throw Error('native_usage_cursor_invalid');
+    ordinal=row.ordinal;
+    if(row.type==='event_msg'&&['task_complete','task_started','turn_aborted'].includes(payload?.type))throw Error('native_usage_turn_ended');
+    if(row.type!=='token_usage_record'||payload?.thread_id!==this.nativeId||payload.turn_id!==this.turnId||payload.root_turn_id!==this.turnId)continue;
+    const id=payload.response_id,usage=payload.usage,n=usage?.total_tokens;
+    if(!validId(id)||!Number.isSafeInteger(n)||n<0||!Number.isSafeInteger(usage.input_tokens)||usage.input_tokens<0||
+       !Number.isSafeInteger(usage.output_tokens)||usage.output_tokens<0||n!==usage.input_tokens+usage.output_tokens)throw Error('native_usage_record_invalid');
+    const prior=this.responses.get(id);
+    if(prior!==undefined&&prior!==n)throw Error('native_usage_record_invalid');
+    if(prior!==undefined)continue;
+    const total=this.total+n;
+    if(!Number.isSafeInteger(total)||payload.turn_token_usage?.total_tokens!==total)throw Error('native_usage_record_incomplete');
+    this.responses.set(id,n);
+    this.total=total;
+   }
+   this.ordinal=ordinal;
+   this.offset=start+end;
+   return ordinal===undefined?undefined:this.total;
+  }finally{await file.close();}
+ }
+}

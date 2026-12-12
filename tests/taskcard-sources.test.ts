@@ -12,10 +12,66 @@ function observe(db:Parameters<typeof withTaskSources>[0],input:DisplayMessage,t
  return {...reply,diagnostics};
 }
 
+test('deferring an unstarted compaction reminder retains only the newer pending reminder',()=>{
+ const f=chatFixture();try{
+  const task=f.create(),worker=f.tasks.workerOpen(f.actor,{operationId:'open',taskId:task.taskId}),run=f.start(worker.workerId);
+  const first=f.tasks.notifyWorkerCompaction(run,5)!;
+  const offered=f.inputs.claim([], 'all')!;
+  assert.equal(offered.origin,'worker');
+  assert.equal(offered.messageId,first);
+  const newer=f.tasks.notifyWorkerCompaction(run,7)!;
+  assert.notEqual(newer,first);
+  assert.equal(f.tasks.notifyWorkerCompaction(run,9),newer);
+  if(offered.origin!=='worker')throw Error('expected worker reminder');
+  f.inputs.settleUnstartedInternal(offered,'pending');
+  const latest=f.inputs.claim([], 'all')!;
+  assert.equal(latest.messageId,newer);
+  assert.ok(latest.origin==='worker'&&latest.text.includes('9 次'));
+  assert.equal(f.inputs.claim([], 'all'),undefined);
+ }finally{f.close();}
+});
+
+test('token-only and compression thresholds share one pending notice and verify its receipt',()=>{
+ const f=chatFixture();try{
+  const task=f.create(),worker=f.tasks.workerOpen(f.actor,{operationId:'open',taskId:task.taskId}),run=f.start(worker.workerId);
+  assert.equal(f.tasks.notifyWorkerCompaction(run,0,9_999_999),undefined);
+  const notice=f.tasks.notifyWorkerCompaction(run,0,10_000_000)!;
+  assert.equal(f.tasks.notifyWorkerCompaction(run,0,10_999_999),undefined);
+  assert.equal(f.tasks.notifyWorkerCompaction(run,5,13_000_000),notice);
+  const active=f.inputs.claim([], 'all')!;
+  assert.ok(active.origin==='worker'&&active.text.includes('13000000 token')&&active.text.includes('5 次'));
+  assert.equal(f.inputs.claim([], 'all'),undefined);
+  f.consumeMain(notice);
+  const process=new MainProcessHistory(f.store.db).headers(['consumer:'+notice])[0]!;
+  assert.deepEqual(observe(f.store.db,message(process,'')).diagnostics,[]);
+  assert.equal(f.tasks.notifyWorkerCompaction(run,6,13_900_000),undefined);
+  const next=f.tasks.notifyWorkerCompaction(run,6,14_000_000)!;
+  assert.notEqual(next,notice);
+ }finally{f.close();}
+});
+
+test('an uncertain worker reminder retains its original snapshot after recovery',()=>{
+ const f=chatFixture();try{
+  const task=f.create(),worker=f.tasks.workerOpen(f.actor,{operationId:'open',taskId:task.taskId}),run=f.start(worker.workerId);
+  const first=f.tasks.notifyWorkerCompaction(run,5,10_000_000)!;
+  assert.equal(f.inputs.claim([], 'all')?.messageId,first);
+  f.inputs.reconcile();
+  const next=f.tasks.notifyWorkerCompaction(run,7,11_000_000)!;
+  assert.notEqual(next,first);
+  const prior=f.store.db.prepare(`SELECT r.state,json_extract(m.payloadJson,'$.tokens') tokens
+   FROM agent_messages m JOIN agent_receipts r ON r.messageId=m.id WHERE m.id=?`).get(first);
+  assert.equal(prior?.state,'uncertain');
+  assert.equal(prior?.tokens,10_000_000);
+  assert.equal(f.inputs.claim([], 'all')?.messageId,next);
+  assert.equal(f.inputs.claim([], 'all'),undefined);
+ }finally{f.close();}
+});
+
 test('compaction verifies the original receipt and never adds an association',()=>{
  const f=chatFixture();try{
   const task=f.create(),worker=f.tasks.workerOpen(f.actor,{operationId:'open',taskId:task.taskId}),run=f.start(worker.workerId);
-  const notice=f.tasks.notifyWorkerCompaction(run,'PRIVATE_COMPACTION')!;
+  const notice=f.tasks.notifyWorkerCompaction(run,5)!;
+  assert.equal(f.tasks.notifyWorkerCompaction(run,7),notice);
   f.consumeMain(notice);
   const other=f.create('Other proven task','other'),second=f.tasks.workerOpen(f.actor,{operationId:'open-other',taskId:other.taskId}),secondRun=f.start(second.workerId);
   const reply=f.tasks.endSegment(secondRun.id,secondRun.epoch,{status:'completed',text:'PRIVATE_REPLY'},true)!;
@@ -37,12 +93,19 @@ test('compaction verifies the original receipt and never adds an association',()
    }
   };
   check();
+  db.exec('SAVEPOINT legacy_compaction');
+  db.prepare("UPDATE operations SET operationId=substr(operationId,1,length(operationId)-4),detailsJson='{}' WHERE id=?").run(key);
+  db.prepare("UPDATE agent_messages SET payloadJson=json_remove(payloadJson,'$.compactions') WHERE id=?").run(notice);
+  check();
+  db.exec('ROLLBACK TO legacy_compaction; RELEASE legacy_compaction');
   db.prepare("INSERT INTO conversation_messages(id,threadId,role,text,status,createdAt) VALUES(?,?,?,?,?,?)").run(mixed.id,mixed.threadId,mixed.role,mixed.text,mixed.status,mixed.createdAt);
   recordWorkerHistoryRelations(db,f.actor.threadId!,[mixed]);
   assert.deepEqual(db.prepare('SELECT taskId FROM conversation_message_tasks WHERE messageId=?').all(mixed.id).map(row=>row.taskId),[other.taskId]);
   for(const [sql,id,reason] of [
    ["UPDATE operations SET responseJson='{' WHERE id=?",key],
    ["UPDATE operations SET responseJson=json_object('messageId','wrong') WHERE id=?",key],
+   ["UPDATE operations SET detailsJson=json_object('initialCompactions',7) WHERE id=?",key],
+   ["UPDATE agent_messages SET payloadJson=json_set(payloadJson,'$.compactions',4) WHERE id=?",notice],
    ["UPDATE operations SET kind='archive_work', detailsJson='{' WHERE id=?",key],
    ["UPDATE agent_messages SET kind='archive_request' WHERE id=?",notice],
    ["UPDATE agent_messages SET payloadJson='{' WHERE id=?",notice],

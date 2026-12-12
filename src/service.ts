@@ -90,7 +90,7 @@ import { MediaStore,type AttachmentRef } from './media-store.js';
 import { MEDIA_TOOLS,WORKER_FILE_TOOLS } from './media-tools.js';
 import {progressLabel,type MainProgress} from './main-progress.js';
 import {MainProcessHistory,indexWorkingMainProcesses,unconfirmedNativeEffectsSql,type ProcessNode} from './main-process.js';
-import {NativeThreadBindings,readWorkerTerminals} from './native-thread-bindings.js';
+import {NativeThreadBindings,NativeTurnUsageReader,readWorkerTerminals} from './native-thread-bindings.js';
 import {webUpload} from './web-upload.js';
 import {MediaWorkQueue} from './media-work.js';
 import {nativeTokenUsage} from './native-usage.js';
@@ -4323,17 +4323,44 @@ export class Homer {
         });
         const delivered=(source:string,id:string|number)=>{const key=created.requests.get(JSON.stringify([source,id]));if(key)try{this.interactions.markDelivered(key);}catch{}};
         const completedCompactions=new Set<string>();
+        let tokens=0;
+        const notifyWorker=(current:TaskRun)=>{
+          try{
+            if(this.tasks.notifyWorkerCompaction(current,completedCompactions.size,tokens))this.scheduleInternal();
+          }catch{/* A failed advisory does not change the active Worker turn. */}
+        };
+        engine.on('workerTurnBound',({threadId,nativeId,turnId}:{threadId:string;nativeId:string;turnId:string})=>{
+          if(!engine.workerRolloutPath)return;
+          let reader:NativeTurnUsageReader|undefined;
+          const read=async()=>{
+            if(!this.activeCompactionWorker(run.id,run.epoch,threadId,turnId))return;
+            try{
+              if(!reader){
+                const path=await engine.workerRolloutPath!(nativeId);
+                if(path)reader=new NativeTurnUsageReader(this.config.codexHome,path,nativeId,turnId);
+              }
+              const total=await reader?.read();
+              const current=this.activeCompactionWorker(run.id,run.epoch,threadId,turnId);
+              if(!current)return;
+              if(total!==undefined&&total>tokens){
+                tokens=total;
+                if(tokens>=10_000_000)notifyWorker(current);
+              }
+            }catch(error){
+              if((error as NodeJS.ErrnoException).code!=='ENOENT')return;
+            }
+            setTimeout(()=>void read(),2000).unref();
+          };
+          void read();
+        });
         engine.on('contextCompaction',event=>{
-          if(event.state!=='completed'||!event.itemId||completedCompactions.size>=workerCompactionThreshold||
+          if(event.state!=='completed'||!event.itemId||completedCompactions.has(event.itemId)||
              this.workers.get(run.id)!==created||event.threadId!==engine.threadId||event.turnId!==engine.turnId)return;
           const current=this.activeCompactionWorker(run.id,run.epoch,event.threadId,event.turnId);
           if(!current)return;
           completedCompactions.add(event.itemId);
-          if(completedCompactions.size!==workerCompactionThreshold)return;
-          try{
-            if(this.tasks.notifyWorkerCompaction(current,'本轮已观测到 '+workerCompactionThreshold+' 次压缩完成事件。请先核对该 Worker 的最新进展，沿用用户原授权决定下一步。本提醒仅支持向仍在运行的原轮发送消息。'))
-              this.scheduleInternal();
-          }catch{/* A failed advisory does not change the active Worker turn. */}
+          const count=completedCompactions.size;
+          if(count>=workerCompactionThreshold&&(count-workerCompactionThreshold)%2===0)notifyWorker(current);
         });
         engine.on('agentMessage',event=>{if(event.completed===true)this.tasks.recordWorkerOutput(run.id,created.epoch,event);});
         engine.on('turnTerminal',event=>{

@@ -86,7 +86,7 @@ test('business queue uses verified cross-page successors and leaves hidden maint
   const opened=f.tasks.workerOpen(f.actor,{operationId:'maintenance-worker',taskId:f.task.taskId,text:'Synthetic work'});
   const run=f.tasks.claim(opened.runId)!;
   f.tasks.bind(run.id,run.epoch,'maintenance-thread','maintenance-turn');
-  const maintenance=f.tasks.notifyWorkerCompaction(f.tasks.run(run.id),'Maintenance')!;
+  const maintenance=f.tasks.notifyWorkerCompaction(f.tasks.run(run.id),5)!;
   const a=f.inputs.accept({requestId:'a',text:'A'}).queueMessageId!;
   const b=f.inputs.accept({requestId:'b',text:'B'}).queueMessageId!;
   const first=f.inputs.dispatchPage(undefined,'epoch','business');
@@ -129,7 +129,7 @@ test('business move rolls back when an equal rank would displace a hidden waitin
   const opened=f.tasks.workerOpen(f.actor,{operationId:'same-rank-worker',taskId:f.task.taskId,text:'Synthetic work'});
   const run=f.tasks.claim(opened.runId)!;
   f.tasks.bind(run.id,run.epoch,'same-rank-thread','same-rank-turn');
-  const maintenance=f.tasks.notifyWorkerCompaction(f.tasks.run(run.id),'Maintenance')!;
+  const maintenance=f.tasks.notifyWorkerCompaction(f.tasks.run(run.id),5)!;
   const b=f.inputs.accept({requestId:'b',text:'B'}).queueMessageId!;
   const rank=Number(f.store.db.prepare('SELECT seq FROM agent_messages WHERE id=?').get(maintenance)!.seq);
   f.store.db.prepare("UPDATE agent_messages SET payloadJson=json_set(payloadJson,'$.queueOrder',?) WHERE id=?").run(rank,b);

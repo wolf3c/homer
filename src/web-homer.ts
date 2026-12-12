@@ -234,13 +234,23 @@ export function withTaskSources(db:DatabaseSync,messages:readonly DisplayMessage
  const compaction="(m.kind='worker_compaction_notice' OR o.kind='worker_compaction_notice')";
  const notices=new Map(batch(`SELECT m.id,m.taskId,m.taskVersion,m.senderAgentId,m.senderRunId,m.senderEpoch,m.kind,o.actorAgentId,o.kind AS operationKind,o.state AS operationState,o.scopeId,
    coalesce(ar.offeredTurnId,ar.processedBy) AS receivedTurnId,ar.state AS receiptState,
-   CASE WHEN ${compaction} AND json_valid(m.payloadJson) AND json_valid(o.responseJson) THEN
+   CASE WHEN ${compaction} AND json_valid(m.payloadJson) AND json_valid(o.responseJson) AND json_valid(o.detailsJson) THEN
      CASE WHEN json_extract(o.responseJson,'$.messageId')=m.id
        AND json_extract(m.payloadJson,'$.runId')=m.senderRunId
        AND json_type(m.payloadJson,'$.epoch')='integer' AND json_extract(m.payloadJson,'$.epoch')=m.senderEpoch AND m.senderEpoch>=0
        AND json_type(m.payloadJson,'$.threadId')='text' AND json_extract(m.payloadJson,'$.threadId')<>''
        AND json_type(m.payloadJson,'$.turnId')='text' AND json_extract(m.payloadJson,'$.turnId')<>''
-       AND o.operationId='worker-compaction:'||m.senderRunId||':'||m.senderEpoch||':'||json_extract(m.payloadJson,'$.turnId')
+       AND o.operationId='worker-compaction:'||m.senderRunId||':'||m.senderEpoch||':'||json_extract(m.payloadJson,'$.turnId')||
+         CASE WHEN json_type(o.detailsJson,'$.initialCompactions') IS NULL AND json_type(o.detailsJson,'$.initialTokenBand') IS NULL THEN ''
+           WHEN json_type(o.detailsJson,'$.initialCompactions')='integer' AND json_type(o.detailsJson,'$.initialTokenBand')='integer'
+             AND (json_extract(o.detailsJson,'$.initialCompactions')=0 OR
+               (json_extract(o.detailsJson,'$.initialCompactions')>=5 AND json_extract(o.detailsJson,'$.initialCompactions')%2=1))
+             AND (json_extract(o.detailsJson,'$.initialTokenBand')=0 OR json_extract(o.detailsJson,'$.initialTokenBand')>=10)
+             AND (json_extract(o.detailsJson,'$.initialCompactions')>0 OR json_extract(o.detailsJson,'$.initialTokenBand')>0)
+             AND json_type(m.payloadJson,'$.compactions')='integer' AND json_extract(m.payloadJson,'$.compactions')>=json_extract(o.detailsJson,'$.initialCompactions')
+             AND (json_extract(o.detailsJson,'$.initialTokenBand')=0 OR
+               (json_type(m.payloadJson,'$.tokens')='integer' AND json_extract(m.payloadJson,'$.tokens')/1000000>=json_extract(o.detailsJson,'$.initialTokenBand')))
+           THEN ':'||json_extract(o.detailsJson,'$.initialCompactions')||':'||json_extract(o.detailsJson,'$.initialTokenBand') END
      THEN json_extract(m.payloadJson,'$.workerId') END END AS compactionWorkerId,
    CASE WHEN NOT ${compaction} AND o.kind='worker_return' THEN json_extract(o.responseJson,'$.messageId')=m.id
      AND json_extract(m.payloadJson,'$.runId')=m.senderRunId AND json_extract(m.payloadJson,'$.epoch')=m.senderEpoch END AS replyMatches,

@@ -633,8 +633,17 @@ export class MainInputs {
   }
   // Only the caller that has not attempted a native turn may release its claim.
   settleUnstartedInternal(input:InternalInput,state:'pending'|'rejected'){
-    const result=this.db.prepare("UPDATE agent_receipts SET state=?,revision=revision+1 WHERE messageId=? AND recipientAgentId=? AND state='offered' AND revision=? AND offeredTurnId IS NULL")
-      .run(state,input.messageId,this.agent,input.revision);
+    const result=this.db.prepare(`UPDATE agent_receipts AS old SET state=CASE WHEN ?='pending' AND EXISTS (
+        SELECT 1 FROM agent_messages original JOIN agent_messages newer ON newer.taskId=original.taskId
+        JOIN agent_receipts receipt ON receipt.messageId=newer.id AND receipt.recipientAgentId=old.recipientAgentId
+        WHERE original.id=old.messageId AND original.kind='worker_compaction_notice' AND original.senderAgentId='host'
+          AND newer.seq>original.seq AND newer.kind=original.kind AND newer.senderAgentId='host'
+          AND newer.senderRunId=original.senderRunId AND newer.senderEpoch=original.senderEpoch
+          AND json_extract(newer.payloadJson,'$.turnId')=json_extract(original.payloadJson,'$.turnId')
+          AND receipt.state='pending'
+      ) THEN 'rejected' ELSE ? END,revision=revision+1
+      WHERE messageId=? AND recipientAgentId=? AND state='offered' AND revision=? AND offeredTurnId IS NULL`)
+      .run(state,state,input.messageId,this.agent,input.revision);
     if(!result.changes)throw Error('queue_revision_conflict');
   }
   deferClaim(input:QueuedInput,reason:'channel-preparing'|'model-selection'='channel-preparing'){
