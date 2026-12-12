@@ -68,10 +68,11 @@ for(const scenario of ['final','partial','failed','unknown','blocked','published
    assert.equal(mainCloses,0);assert.equal(mainInterrupts,0);
    const sentId=copies[0]!.id;
    assert.equal(sentId,process.messageId);assert.ok(copies[0]!.text.includes(raw));
-   const bridge=homerWebBridge(f.app),state=await bridge.history!.state(),attachment=state.artifacts?.find(artifact=>artifact.messageId===sentId)!;
-   assert.ok(attachment);
-   const file=await bridge.media!.read({messageId:sentId,assetId:attachment.assetId,revision:attachment.revision});
-   assert.equal(Buffer.from(file.data!,'base64').toString(),'# 已核对的材料');
+   const bridge=homerWebBridge(f.app),state=await bridge.history!.state(true);
+   assert.equal(f.app.history.message(sentId)?.attachments,undefined);
+   assert.ok(!state.artifacts?.some(artifact=>artifact.messageId===sentId));
+   const file=await bridge.readMessageFile!({threadId:state.threadId,messageId:sentId,destination:path});
+   assert.equal(file.bytes.toString(),'# 已核对的材料');
   }
   assert.equal(f.app.store.db.prepare('SELECT count(*) n FROM agent_messages WHERE id=?').get(reply.id)!.n,1);
   assert.equal(f.app.store.db.prepare('SELECT state FROM agent_receipts WHERE messageId=?').get(reply.id)!.state,'received');
