@@ -1,4 +1,5 @@
 import {replaceConversationReferences} from './conversation-message-tasks.js';
+import type {AttachmentRef} from './media-store.js';
 import {webScreenshotIds} from './preview-reference.js';
 import { createHash, randomUUID } from 'node:crypto';
 import {validatePreviewIntent} from './user-intent.js';
@@ -68,6 +69,7 @@ const recoveryRows = `FROM agent_messages m JOIN agent_receipts r ON r.messageId
         AND json_extract(p.value,'$.status') IN ('failed','interrupted','unknown') AND source.value=m.id)`;
 export const INPUT_ID_BATCH_LIMIT=160;
 
+export type SubmittedImage=AttachmentRef & {sources:number[]};
 export type QueuedInput = {
   origin:'user';
   messageId: string;
@@ -684,7 +686,13 @@ export class MainInputs {
     });
   }
   started(messageId: string, revision: number, generationId: string, turnId: string) { return this.store.transaction(() => this.startedInTransaction(messageId, revision, generationId, turnId)); }
-  startedInTransaction(messageId: string, revision: number, generationId: string, turnId: string) {
+  submittedImage(requestId:string,ref:AttachmentRef){
+    const row=this.row(requestId);
+    if(row?.receiptState!=='received'||!row.detailsJson)return;
+    const {submittedImages}=JSON.parse(row.detailsJson) as {submittedImages?:SubmittedImage[]};
+    return submittedImages?.find(image=>image.assetId===ref.assetId&&image.revision===ref.revision);
+  }
+  startedInTransaction(messageId: string, revision: number, generationId: string, turnId: string, submittedImages:SubmittedImage[]=[]) {
     if (!this.db.isTransaction) throw Error('queue_transaction_required');
       const r = this.db.prepare("SELECT m.payloadJson,r.revision,r.state,r.offeredTurnId,json_extract(o.detailsJson,'$.turnId') nativeTurnId FROM agent_messages m JOIN agent_receipts r ON r.messageId=m.id JOIN operations o ON o.id=m.operationKey WHERE m.id=? AND m.recipientAgentId=? AND m.kind='user_input'").get(messageId, this.agent);
       if (!r || r.revision !== revision)
@@ -693,7 +701,8 @@ export class MainInputs {
       if(r.state!=='offered')throw Error('queue_native_identity_conflict');
       this.db.prepare("UPDATE agent_receipts SET state='received',offeredTurnId=? WHERE messageId=?").run(generationId, messageId);
       // Native turnId is a transport reference only; it is never user identity.
-      this.db.prepare('UPDATE operations SET detailsJson=json_set(detailsJson,\'$.turnId\',?) WHERE id=(SELECT operationKey FROM agent_messages WHERE id=?)').run(turnId, messageId);
+      this.db.prepare(`UPDATE operations SET detailsJson=json_set(detailsJson,'$.turnId',?,'$.submittedImages',json(?))
+        WHERE id=(SELECT operationKey FROM agent_messages WHERE id=?)`).run(turnId,JSON.stringify(submittedImages),messageId);
   }
   finish(messageId: string, revision: number, state: 'completed' | 'failed' | 'interrupted') { return this.store.transaction(() => this.finishInTransaction(messageId,revision,state)); }
   finishInTransaction(messageId: string, revision: number, state: 'completed' | 'failed' | 'interrupted') {

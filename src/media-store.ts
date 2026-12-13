@@ -218,11 +218,11 @@ export class MediaStore{
    return bytes;
   }finally{closeSync(fd);}
  }
- referencesAtPath(path:string):AttachmentRef[]{
+ referencesAtPath(path:string,includeUnavailable=false):AttachmentRef[]{
   const id=basename(path);
   const rows=this.directory&&/^asset-[a-f0-9-]{36}$/.test(id)&&this.path(id)===path
     ?this.db.prepare('SELECT id,revision FROM media_assets WHERE id=?').all(id)
-    :this.db.prepare("SELECT id,revision FROM media_assets WHERE sourcePath=? AND state='ready' ORDER BY rowid DESC").all(path);
+    :this.db.prepare("SELECT id,revision FROM media_assets WHERE sourcePath=? AND (state='ready' OR ?) ORDER BY rowid DESC").all(path,Number(includeUnavailable));
   return rows.map(row=>({assetId:String(row.id),revision:Number(row.revision)}));
  }
  originalPath(ref:AttachmentRef){

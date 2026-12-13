@@ -19,22 +19,31 @@ test('fixed engine delivers local images from private storage and recovers their
   for (const dir of [cwd, home, media]) mkdirSync(dir, {recursive: true, mode: 0o700});
   writeFileSync(join(home, 'config.toml'), '[features]\napps=false\nplugins=false\nskip_host_skill_discovery=true\n[memories]\ngenerate_memories=false\nuse_memories=false\n');
 
-  const requests: {hashes: string[]; texts: string[]}[] = [];
+  const requests: {hashes: string[]; texts: string[]; messages:string[][]}[] = [];
   const server = createServer(async (req, res) => {
     if (req.url !== '/v1/responses' || req.method !== 'POST') { res.writeHead(403).end(); return; }
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(chunk);
     const data = JSON.parse(Buffer.concat(chunks).toString());
     if (data.client_metadata?.['x-openai-subagent']) { res.writeHead(403).end(); return; }
-    const hashes: string[] = [], texts: string[] = [];
+    const hashes: string[] = [], texts: string[] = [], messages:string[][]=[];
     for (const message of data.input) {
       if (message.role !== 'user' || !Array.isArray(message.content)) continue;
+      const parts:string[]=[];
       for (const item of message.content) {
-        if (item.type === 'input_image') hashes.push(digest(Buffer.from(item.image_url.split(',')[1], 'base64')));
-        if (item.type === 'input_text') texts.push(item.text);
+        if (item.type === 'input_image') {
+          const hash=digest(Buffer.from(item.image_url.split(',')[1], 'base64'));
+          hashes.push(hash);
+          parts.push(hash);
+        }
+        if (item.type === 'input_text') {
+          texts.push(item.text);
+          parts.push(item.text);
+        }
       }
+      messages.push(parts);
     }
-    requests.push({hashes, texts});
+    requests.push({hashes, texts, messages});
     const n = requests.length;
     const item = {type:'message', id:'msg-'+n, role:'assistant', phase:'final_answer', content:[{type:'output_text',text:'Synthetic reply.',annotations:[]}]};
     const response = {id:'resp-'+n,object:'response',status:'completed',model:data.model,output:[item],usage:{input_tokens:1,output_tokens:1,total_tokens:2}};
@@ -84,19 +93,29 @@ test('fixed engine delivers local images from private storage and recovers their
   writeFileSync(paths[0]!,jpeg); writeFileSync(paths[1]!,png);
   const first = await turn('ordered private images',paths);
   assert.deepEqual(first.hashes,[digest(jpeg),digest(png)]);
+  const swapped=await turn('swapped private images',[...paths].reverse());
+  const tagged=(index:number,path:string,bytes:Buffer)=>[
+    `<image name=[Image #${index}] path="${path}">`,digest(bytes),'</image>'];
+  const expected=[
+    ['ordered private images',...tagged(1,paths[0]!,jpeg),...tagged(2,paths[1]!,png)],
+    ['swapped private images',...tagged(1,paths[1]!,png),...tagged(2,paths[0]!,jpeg)],
+  ];
+  assert.deepEqual(swapped.messages.slice(-2),expected);
   assert.ok(await engine!.close());
   assert.equal(await open(threadId),threadId);
-  assert.deepEqual((await turn('resume retained')).hashes,first.hashes);
+  const retained=await turn('resume retained');
+  assert.deepEqual(retained.messages.slice(-3),[...expected,['resume retained']]);
+  assert.deepEqual(retained.hashes,swapped.hashes);
   assert.ok(await engine!.close());
   for (const path of paths) rmSync(path);
   assert.equal(await open(threadId),threadId);
-  assert.deepEqual((await turn('resume after removal')).hashes,first.hashes);
+  assert.deepEqual((await turn('resume after removal')).hashes,swapped.hashes);
 
   const gif = await sharp(randomBytes(16*32*3),{raw:{width:16,height:32,channels:3,pageHeight:16}}).gif().toBuffer();
   assert.equal((await sharp(gif,{animated:true}).metadata()).pages,2);
   writeFileSync(paths[0]!,gif);
   const gifRequest = await turn('gif fixture',[paths[0]!]);
-  assert.equal(gifRequest.hashes.length,first.hashes.length+1);
+  assert.equal(gifRequest.hashes.length,swapped.hashes.length+1);
   const broken = join(media,'broken');
   const unsupported=join(media,'unsupported');
   writeFileSync(unsupported,await sharp(png).tiff().toBuffer());

@@ -7,13 +7,14 @@ import type{TurnResult}from'./engine.js';
 import{inside}from'./files.js';
 import{MEDIA_POLICY,detectMedia,imageDimensions}from'./media-policy.js';
 const hash=(value:string|Buffer)=>createHash('sha256').update(value).digest('hex');
-export function completePng(bytes:Buffer){
+export function completePng(bytes:Buffer,staticOnly=false){
  let hasPixels=false;
  for(let offset=8;offset+12<=bytes.length;){
   const length=bytes.readUInt32BE(offset),end=offset+length+12;
   if(end>bytes.length||crc32(bytes.subarray(offset+4,end-4))!==bytes.readUInt32BE(end-4))return false;
   const type=bytes.toString('ascii',offset+4,offset+8);
   if(offset===8&&(type!=='IHDR'||length!==13))return false;
+  if(staticOnly&&type==='acTL')return false;
   if(type==='IDAT'&&length>0)hasPixels=true;
   if(type==='IEND')return hasPixels&&length===0&&end===bytes.length;
   offset=end;

@@ -1,3 +1,4 @@
+import './fixtures/synthetic-home.mjs';
 import assert from'node:assert/strict';
 import test from'node:test';
 import{writeFileSync,readFileSync,unlinkSync,rmSync}from'node:fs';
@@ -5,6 +6,7 @@ import{join,resolve}from'node:path';
 import{createHash}from'node:crypto';
 import{pathToFileURL}from'node:url';
 import{execFileSync}from'node:child_process';
+import{annotateImage}from'../src/create-markup.js';
 import{CodexEngine}from'../src/engine.js';
 import{ffmpegPath}from'../src/media-decode.js';
 import{createWebChat}from'../src/web-chat.js';
@@ -62,23 +64,27 @@ for(const mode of ['fixed','local-revoked','local-deleted','local-jpeg'] as cons
   assert.match(actual[0].text,/Keep this user instruction/);
   if(mode==='local-deleted'||jpeg){
    assert.match(actual[0].text,/批注时所见/);
-   assert.match(actual[0].text,new RegExp(`批注图片附件：${image.assetId}@${image.revision}`));
+   assert.match(actual[0].text,/批注图片附件：Image #1/);
+   assert.equal(actual[1].path,f.app.media.originalPath(image));
   }
   else{
    assert.match(actual[0].text,/来源不可用/);
    assert.doesNotMatch(actual[0].text,new RegExp(image.assetId+'|source\\.png'));
    assert.doesNotMatch(actual[0].text,/"region"/);
   }
-  assert.match(actual[0].text,new RegExp(independent.assetId));
+  assert.equal(actual.at(-1).path,f.app.media.originalPath(independent));
+  assert.deepEqual(readFileSync(actual.at(-1).path),bytes);
   assert.deepEqual(actual.slice(1),images.map(image=>{assert.ok('path' in image);return {type:'localImage',path:image.path};}));
   if(jpeg){
-   const oriented=readFileSync(actual[1].path),original=readFileSync(actual[2].path);
+   assert.deepEqual(readFileSync(actual[1].path),bytes);
+   const copy=await annotateImage({path:actual[1].path,rectangles:[input.resourceReference.annotations[0]!.region]},f.app.config.workspace,readFileSync);
+   const oriented=readFileSync(copy.path),original=readFileSync(actual[2].path);
    assert.equal(oriented.subarray(1,4).toString(),'PNG');
    assert.deepEqual([oriented.readUInt32BE(16),oriented.readUInt32BE(20)],[8,16]);
    assert.match(actual[0].text,/"region":\{"x":0,"y":0,"width":1,"height":1\}/);
    assert.ok(ffmpegPath);
    const rgb=execFileSync(ffmpegPath,['-v','error','-i','pipe:0','-f','rawvideo','-pix_fmt','rgb24','-threads','1','pipe:1'],{input:oriented});
-   const top=0,bottom=8*15*3;
+   const top=4*3,bottom=8*15*3;
    assert.ok(rgb.readUInt8(top)>200&&rgb.readUInt8(top+2)<50);
    assert.ok(rgb.readUInt8(bottom)<50&&rgb.readUInt8(bottom+2)>200);
    assert.deepEqual(original,bytes);

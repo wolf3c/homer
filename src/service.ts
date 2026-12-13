@@ -35,7 +35,7 @@ import {archiveSkillName,seedFirstLaunchSkills,shouldSeedFirstLaunchSkills} from
 import {NativeAccount,type NativeAccountState,type NativeUsageSnapshot} from './native-account.js';
 import {isMemberRoleSelection,memberModelSettings,sameMemberSelection,type MemberOverrides,type RoleSelection} from './member-models.js';
 import {applyChatGPTModelChanges,chatgptModelApplication,modelRowEdit,resolveChatGPTModels,type ChatGPTModelOverrides,type ModelRole,type NativeModel} from './model-config.js';
-import {createMarkup,CREATE_MARKUP_TOOL} from './create-markup.js';
+import {annotateImage,ANNOTATE_IMAGE_TOOL,createMarkup,isMarkupTool} from './create-markup.js';
 import {createMembershipTools,isMembershipWebTool} from './membership-web-tools.js';
 import {unconfirmedMembershipVideo,verifiedWorkerVideo} from './membership-video.js';
 import {readMembershipAudio,verifyMembershipAudioAttachment} from './membership-audio.js';
@@ -45,7 +45,7 @@ import {detectMedia,mediaLimit,MEDIA_POLICY,type MediaKind} from './media-policy
 import { RecursiveTasks, recursiveHash, type Actor, type TaskRun } from "./recursive-tasks.js";
 import type { AttachmentBytes, TaskArchiveRequest } from "./web-contract.js";
 import { RecursiveTools, RECURSIVE_TOOLS, MAIN_DYNAMIC_TOOLS, MAIN_TOOLS_HASH, validateRecursiveToolArguments, validateToolArguments, toolOperationId } from "./recursive-tools.js";
-import { MainInputs,MainInputClaimError, type QueuedInput,type MainInput,type InternalInput,type ScheduledInput } from "./recursive-main-inputs.js";
+import { MainInputs,MainInputClaimError, type QueuedInput,type SubmittedImage,type MainInput,type InternalInput,type ScheduledInput } from "./recursive-main-inputs.js";
 import {readScheduleDisplay,scheduleTitle,type ScheduleReadRequest} from './schedule-display.js';
 import {Schedules,SCHEDULE_TOOLS} from './schedules.js';
 import {ScheduleTools,type ScheduleSource} from './schedule-tools.js';
@@ -1653,7 +1653,7 @@ export class Homer {
       const catalog=hostMcpTools('main',!!this.membershipTools,configuredWebSearchMode(effectiveModelConfig(this.config,'main'))==='live',false,!!this.browserTransport,this.membershipSpeech())
         .concat([...this.mainPluginTools.values()].map(entry=>entry.tool));
       this.interactionMcp = new WorkerInteractionMcp(this.config.runtime, async (tool, args, meta) => {
-        if(membershipMediaTool(tool)||tool===CREATE_MARKUP_TOOL.name)return this.mainActivity(tool,()=>this.membershipMediaMcp(tool,args,meta,catalog),args);
+        if(membershipMediaTool(tool)||isMarkupTool(tool))return this.mainActivity(tool,()=>this.membershipMediaMcp(tool,args,meta,catalog),args);
         const interaction=MAIN_INTERACTION_TOOLS.some(t=>t.name===tool);
         if(interaction||MAIN_TOOLS.some(t=>t.name===tool)||RECURSIVE_TOOLS.some(t=>t.name===tool)){
           const engine=this.main,context=this.mainContext;
@@ -1919,14 +1919,30 @@ export class Homer {
       this.validateAnnotationOriginal(ref,image,dispatch);
     }else if(!/\.html?$/i.test(file.filename)&&!file.mime.startsWith('text/html'))throw Error('preview_source_mismatch');
   }
+  private validateImageDispatch(threadId:string,input:ConversationInput,reference:Extract<ResourceReference,{kind:'image'}>,freeze:boolean){
+    const {source,image}=reference;
+    if(source.kind==='message-file'&&source.draftAttachment){
+      this.validateResourceReference(threadId,input,reference,true);
+      return;
+    }
+    const asset=this.media.asset(image);
+    if(!freeze&&asset.sourcePath)throw Error('media_scope_denied'); // Dispatch would already have frozen this original.
+    if(source.kind==='message-file'){
+      this.resolveMessageFile({threadId,...source},source.inlineImage===true);
+      this.validateAnnotationOriginal(image,asset,freeze);
+    }else this.validateResourceReference(threadId,input,reference,freeze);
+  }
   private previewDispatch(threadId:string,input:ConversationInput,attachmentUrl:(ref:AttachmentRef)=>string|undefined,pairedOffice=false){
-    const omitted=new Set<string>(),retained=new Set<string>();
-    const describe=referencesOf(input).map(reference=>{
+    const omitted=new Set<string>(),retained=new Map<string,number[]>();
+    const describe=referencesOf(input).map((reference,index)=>{
+      const retain=(id:string)=>retained.set(id,[...(retained.get(id)??[]),index]);
       const pdfAttachment=isPdfReference(reference)&&reference.source.kind==='message-file'?reference.source.draftAttachment:undefined;
       const ids=pdfAttachment?[pdfAttachment.assetId]:reference.kind==='image'?[reference.image.assetId]:reference.kind==='web'
         ?reference.annotations.flatMap(note=>note.screenshot?[note.screenshot.assetId]:[]):[];
       try{
-        if(reference.source.kind==='message-file'&&reference.source.draftAttachment){
+        if(reference.kind==='image'){
+          this.validateImageDispatch(threadId,input,reference,true);
+        }else if(reference.source.kind==='message-file'&&reference.source.draftAttachment){
           this.validateResourceReference(threadId,input,reference,true);
         }else if(isPdfReference(reference)||isOfficeReference(reference)){
           const current=this.readOfficeReference(threadId,reference,pairedOffice);
@@ -1935,7 +1951,6 @@ export class Homer {
           if(current.filename!==reference.source.title||current.mime!==(isPdfReference(reference)?'application/pdf':officeMime(current.filename)))throw Error('preview_source_mismatch');
         }else if(reference.source.kind==='message-file'){
           this.resolveMessageFile({threadId,...reference.source},reference.source.inlineImage===true);
-          if(reference.kind==='image')this.validateAnnotationOriginal(reference.image,this.media.asset(reference.image),true);
         }else this.validateResourceReference(threadId,input,reference,true);
         let verified=reference,missingScreenshot=false;
         if(reference.kind==='web'){
@@ -1944,7 +1959,7 @@ export class Homer {
             if(!screenshot)return note;
             try{
               this.validateWebScreenshot(threadId,input,screenshot,true);
-              retained.add(screenshot.assetId);
+              retain(screenshot.assetId);
               return note;
             }catch{
               omitted.add(screenshot.assetId);
@@ -1952,7 +1967,7 @@ export class Homer {
               return {...note,screenshot:undefined};
             }
           })};
-        }else for(const id of ids)retained.add(id);
+        }else for(const id of ids)retain(id);
         const pdfUrl=pdfAttachment&&attachmentUrl(pdfAttachment);
         return (label:(image:AttachmentRef)=>string)=>
           (pdfAttachment?(pdfUrl?'PDF 批注附件（按 markdownUrl 匹配）：'+pdfUrl:'PDF 批注附件（按 path 匹配）：'+this.media.originalPath(pdfAttachment))+'\n':
@@ -1965,7 +1980,7 @@ export class Homer {
       }
     });
     const attachments=input.attachments?.filter(ref=>!omitted.has(ref.assetId)||retained.has(ref.assetId));
-    return {describe,attachments};
+    return {describe,attachments,retained};
   }
   async message(text:string,requestId:string=randomUUID(),quote?:MessageQuote,interactionId?:string):Promise<string> {
     const input=conversationInput({text,requestId,quote,interactionId});
@@ -2466,6 +2481,7 @@ export class Homer {
       checkChannel();
       const images:{path:string}[]=[];
       const imageNumbers=new Map<string,number>();
+      const submittedImages:SubmittedImage[]=[];
       const files=[];
       const messageId=context.requestId?this.history.inputs(this.store.meta('mainThread')!,[context.requestId]).get(context.requestId)?.id:undefined;
       const attachmentUrl=({assetId,revision}:AttachmentRef)=>messageId?`/api/media/${messageId}/${assetId}/${revision}`:undefined;
@@ -2474,6 +2490,7 @@ export class Homer {
         const asset=this.media.asset(ref),path=this.media.originalPath(ref);
         if(asset.kind==='image'){
           images.push({path});
+          submittedImages.push({...ref,sources:preview!.retained.get(ref.assetId)??[]});
           imageNumbers.set(ref.assetId,images.length);
         }else files.push({filename:asset.filename,mime:asset.mime,path,markdownUrl:attachmentUrl(ref)});
       }
@@ -2524,7 +2541,7 @@ export class Homer {
             for(const message of context.workerMessages)this.recordWorkerReceipt(processId,message);
           }
           if(context.queuedInput&&generation){
-            this.inputs.startedInTransaction(context.queuedInput.messageId,context.queuedInput.revision,generation.generationId,turnId);
+            this.inputs.startedInTransaction(context.queuedInput.messageId,context.queuedInput.revision,generation.generationId,turnId,submittedImages);
           }
         });
         context.generation=generation;
@@ -4127,10 +4144,52 @@ export class Homer {
     const run=this.tasks.workerReplyOrigin(input.messageId,input.taskId,input.taskVersion);
     if(run)return this.workerMediaInput(run);
   }
+  private mediaInput(run?:TaskRun){
+    const context=this.mainContext;
+    return run?this.workerMediaInput(run):context?.event?this.reportMediaInput(context.workerInput):this.mediaUserInput(context?.requestId);
+  }
+  private readAnnotationImage(input:ConversationInput,path:string,cwd:string){
+    const threadId=this.store.meta('mainThread')!;
+    const matches=this.media.referencesAtPath(path,true);
+    const refs=input.attachments?.filter(ref=>matches.some(m=>m.assetId===ref.assetId&&m.revision===ref.revision))??[];
+    if(matches.length){
+      const ref=refs[0],messageId=this.history.inputs(threadId,[input.requestId]).get(input.requestId)?.id;
+      if(!ref||refs.length!==1||!messageId)throw Error('media_scope_denied');
+      this.attachmentMessage({...ref,messageId});
+      const asset=this.media.asset(ref);
+      if(asset.kind!=='image'||this.media.originalPath(ref)!==path)throw Error('media_scope_denied');
+      // Only a source retained at dispatch can authorize the image later.
+      const sent=this.inputs.submittedImage(input.requestId,ref);
+      if(!sent)throw Error('media_scope_denied');
+      const references=referencesOf(input);
+      if(sent.sources.length&&!sent.sources.some(index=>{
+        const reference=references[index];
+        try{
+          if(reference?.kind==='image'&&reference.image.assetId===ref.assetId&&reference.image.revision===ref.revision)
+            this.validateImageDispatch(threadId,input,reference,false);
+          else if(reference?.kind==='web'&&reference.annotations.some(n=>n.screenshot?.assetId===ref.assetId&&n.screenshot.revision===ref.revision))
+            this.validateWebScreenshot(threadId,input,ref,false);
+          else return false;
+          return true;
+        }catch{return false;}
+      }))throw Error('media_scope_denied');
+      return asset.sourcePath?this.readDraftLocalOriginal(path,asset.hash).bytes:this.media.readAttachment(ref).bytes;
+    }
+    for(const {kind,source} of referencesOf(input)){
+      if(source.kind==='message-file'&&this.messageFilePath(source.destination)===path){
+        if(kind==='image'||source.draftAttachment||source.resource)throw Error('media_scope_denied');
+        const file=this.readMessageFile({threadId,...source});
+        if(source.sha256&&createHash('sha256').update(file.bytes).digest('hex')!==source.sha256)throw Error('preview_source_mismatch');
+        return file.bytes;
+      }
+    }
+    if(!inside(cwd,path))throw Error('media_scope_denied');
+    return this.readLocalAttachment(path).bytes;
+  }
   private async membershipMediaMcp(tool:string,args:unknown,meta:unknown,catalog:Tool[],slot?:WorkerSlot){
     const engine=slot?.engine??this.main;
     if(!engine)throw Error('tool_scope_denied');
-    const markup=tool===CREATE_MARKUP_TOOL.name;
+    const markup=isMarkupTool(tool);
     const guard=this.membershipGuard(slot,engine.threadId,engine.turnId,markup?'markup':'membership');
     const identity=await this.scheduleCalls.authenticate(engine,tool,args,meta,()=>{
       guard();
@@ -4141,11 +4200,26 @@ export class Homer {
       if(!cwd)throw Error('artifact_path_denied');
       if(!markup)return this.membershipMedia({tool,arguments:args,...identity},catalog,slot,guard,cwd);
       const context=this.mainContext;
-      const result=await createMarkup(args,cwd,()=>{
+      const check=()=>{
         guard();
+        if((slot?slot.turnCwd:context?.turnCwd)!==cwd)throw Error('artifact_path_denied');
         this.validateWorkDirectory(cwd);
         this.validateTaskFile(cwd,true);
-      });
+        try{accessSync(cwd,constants.W_OK);}catch{throw Error('artifact_path_denied');}
+      };
+      if(tool===ANNOTATE_IMAGE_TOOL.name){
+        const source=()=>this.mediaInput(slot?this.tasks.run(slot.id):undefined);
+        const requestId=source()?.requestId;
+        const result=await annotateImage(args,cwd,path=>{
+          check();
+          const input=source();
+          if(!input||input.requestId!==requestId)throw Error('media_scope_denied');
+          return this.readAnnotationImage(input,path,cwd);
+        });
+        if(!slot&&context)(context.toolFilePaths??=new Set()).add(result.path);
+        return result;
+      }
+      const result=await createMarkup(args,cwd,check);
       const turn=slot??context;
       if(turn)(turn.imagePaths??=new Map()).set(result.path,result.sha256);
       return result;
@@ -4156,7 +4230,7 @@ export class Homer {
     if(!gateway||!conversation)throw Error('tool_scope_denied');
 
     const context=this.mainContext,run=slot?this.tasks.run(slot.id):undefined;
-    const original=run?this.workerMediaInput(run):context?.event?this.reportMediaInput(context.workerInput):this.mediaUserInput(context?.requestId);
+    const original=this.mediaInput(run);
     const sourceRequestId=original?.requestId;
     const worker=run?this.mediaWorkerScope(run):undefined;
     const cwd=run?this.files.prepareRun(run.taskId,run.id):referenceCwd;
@@ -4301,7 +4375,7 @@ export class Homer {
         const catalog=hostMcpTools('worker',!!this.membershipTools,configuredWebSearchMode(effectiveModelConfig(this.config,'worker'))==='live',cua,!!this.browserTransport,this.membershipSpeech());
         const endpoint=pendingEndpoint=new WorkerInteractionMcp(this.config.runtime,async(tool,args,meta)=>{
           if(!created)throw Error('agent_identity_denied');
-          if(membershipMediaTool(tool)||tool===CREATE_MARKUP_TOOL.name)return this.membershipMediaMcp(tool,args,meta,catalog,created);
+          if(membershipMediaTool(tool)||isMarkupTool(tool))return this.membershipMediaMcp(tool,args,meta,catalog,created);
           if(tool==='ask_main'||WORKER_FILE_TOOLS.some(t=>t.name===tool)){
             const identity=await this.scheduleCalls.authenticate(created.engine,tool,args,meta,()=>!this.closing&&this.workers.get(run.id)===created&&!created.stopping);
             return this.withDesktopPower(()=>handle({...identity,tool,arguments:args}));

@@ -12,7 +12,7 @@ import type {Config} from '../src/config.js';
 import {CodexEngine,codexVersion,type ToolCall} from '../src/engine.js';
 import {memberRuntimeConfig,resolveMemberSelection} from '../src/member-models.js';
 import {audioTool,imageTool,videoTool,mediaToolsHash,membershipMediaTools} from '../src/membership-media.js';
-import {CREATE_MARKUP_TOOL} from '../src/create-markup.js';
+import {ANNOTATE_IMAGE_TOOL,CREATE_MARKUP_TOOL} from '../src/create-markup.js';
 import {Homer} from '../src/service.js';
 
 const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEElEQVR4nGOI6tkCRwzEcQCU8hmhmgeEcAAAAABJRU5ErkJggg==','base64');
@@ -62,7 +62,8 @@ for(const direct of [false,true])test('pinned media round trip in '+(direct?'Dee
   const legacyAttempts:Record<Role,string[]>={main:[],worker:[]};
   const callbacks:{role:Role;call:ToolCall;value?:any;code?:string}[]=[];
   const requests:string[]=[],gets:string[]=[],catalogs:Role[]=[];
-  let markupPath:string|undefined;
+  let markupPath:string|undefined,copyPath:string|undefined;
+  const views:string[]=[];
   let app:Homer|undefined, failure:unknown,seq=0,voiceEnabled=true,unavailableVideo=true,replyPath:string|undefined,workerReplyPath:string|undefined,workerAudioPath:string|undefined,legacyAudioPath:string|undefined,publishWorker=false;
   const server=createServer(async(req,res)=>{
     try{
@@ -151,6 +152,7 @@ for(const direct of [false,true])test('pinned media round trip in '+(direct?'Dee
           assert.equal(exec.description.includes(' mcp__homer_interactions__'+name+'('),!nonMember,name+' MCP Code Mode declaration');
         }
         assert.ok(exec.description.includes(' mcp__homer_interactions__create_markup('));
+        assert.ok(exec.description.includes(' mcp__homer_interactions__annotate_image('));
         if(!nonMember)assert.match(exec.description,/Use Flare for speed or Sunburst for quality and fine detail/);
       }
       catalogs.push(role);
@@ -179,6 +181,10 @@ for(const direct of [false,true])test('pinned media round trip in '+(direct?'Dee
         content:[{type:'output_text',text:links|| (delayDispatch&&role==='worker'?'coordinate delayed media':'Synthetic complete.'),annotations:[]}]};
       if(step){
         expected[role]=step.expected;
+        if(step.tool==='view_image'){
+          assert.ok(copyPath);
+          step={...step,args:{path:copyPath}};
+        }
         if(step.args.markup==='created-markup'){
           assert.ok(markupPath);step={...step,args:{...step.args,markup:markupPath}};
         }
@@ -192,7 +198,7 @@ for(const direct of [false,true])test('pinned media round trip in '+(direct?'Dee
         }
         item=!exec?{id:'call-'+id,type:'function_call',call_id:id,name:step.tool,arguments:JSON.stringify(step.args),...(step.hostTool?{namespace:'mcp__homer_interactions'}:{})}
           :{id:'call-'+id,type:'custom_tool_call',namespace:'functions',call_id:id,name:'exec',
-            input:'text(await tools.'+(step.hostTool?'mcp__homer_interactions__':'')+step.tool+'('+JSON.stringify(step.args)+'));'};
+            input:step.tool==='view_image'?'image((await tools.view_image('+JSON.stringify(step.args)+')).image_url);':'text(await tools.'+(step.hostTool?'mcp__homer_interactions__':'')+step.tool+'('+JSON.stringify(step.args)+'));'};
       }
       const response={id,model:data.model,object:'response',status:'completed',output:[item],usage:{input_tokens:1,output_tokens:1,total_tokens:2}};
       const events=[{type:'response.created',response:{...response,status:'in_progress',output:[]}},{type:'response.output_item.added',output_index:0,item},
@@ -233,13 +239,16 @@ for(const direct of [false,true])test('pinned media round trip in '+(direct?'Dee
         if(seedLegacy)options.tools=legacyTools;
       }
       const e=new CodexEngine(role==='worker'&&!nonMember?{...appConfig,desktopConnection:{...desktopConnection,worker:{...desktopConnection.worker,baseUrl:origin+'/worker/v1'}}}:appConfig,options,handler);
+      e.on('nativeProcess',event=>{
+        if(event.category==='imageView'&&event.completed&&event.status==='completed')views.push(role);
+      });
       const original=e.start.bind(e);
       e.start=async()=>{
         const thread=await original();
         starts.push({role,method:options.threadMigration?'migrate':options.threadId?'resume':'start',previous:options.threadId,thread,native:e.nativeThreadId!});
         const inventory=await e.request('mcpServerStatus/list',{threadId:thread,serverName:'homer_interactions',detail:'full',limit:100});
         const tools=inventory.data.find((entry:any)=>entry.name==='homer_interactions').tools;
-        for(const definition of [CREATE_MARKUP_TOOL,...(nonMember?[]:[imageTool,videoTool,audioTool])]){
+        for(const definition of [CREATE_MARKUP_TOOL,ANNOTATE_IMAGE_TOOL,...(nonMember?[]:[imageTool,videoTool,audioTool])]){
           const listed=tools[definition.name];
           if(definition===audioTool&&!voiceEnabled){
             assert.deepEqual(listed.inputSchema,{type:'object',required:['receipt'],additionalProperties:false,
@@ -272,6 +281,7 @@ for(const direct of [false,true])test('pinned media round trip in '+(direct?'Dee
     mediaMcp.membershipMediaMcp=async(tool,...args)=>{
       const result=await invokeMedia(tool,...args);
       if(tool==='create_markup')markupPath=result.path;
+      if(tool==='annotate_image')copyPath=result.path;
       return result;
     };
     await app.start();
@@ -401,10 +411,13 @@ for(const direct of [false,true])test('pinned media round trip in '+(direct?'Dee
       const beforeFork=starts.length,postCount=requests.length;
       legacyAttempts.main=[];legacyAttempts.worker=[];
       await start();
-      steps.main.push(host('create_markup',markup,'image/png'),
+      const annotate=host('annotate_image',{path:pngPath,rectangles:markup.rectangles},'image/png');
+      const view={tool:'view_image',args:{},expected:'image'};
+      steps.main.push(host('create_markup',markup,'image/png'),annotate,view,
         host('worker_message',{workerId:worker.workerId,message:'Draw a markup after switching accounts.'},'queued'));
-      steps.worker.push(host('create_markup',markup,'image/png'));
+      steps.worker.push(host('create_markup',markup,'image/png'),annotate,view);
       await turn('Draw local markups on Main and Worker.');
+      assert.deepEqual(views,['main','worker']);
       const alternate=starts.slice(beforeFork);
       assert.deepEqual(alternate.map(entry=>entry.role),['main','worker']);
       assert.equal(alternate[0]!.thread,starts[0]!.thread);

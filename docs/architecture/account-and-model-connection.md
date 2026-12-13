@@ -385,6 +385,8 @@ ChatGPT 登录沿用 Codex 原生审核模型选型，其模型目录中的 `cod
 
 ## 会员媒体工具接入
 
+2026-12-13 · [按需图片标记](../image-region-annotation-design.md#13-按需生成带框副本实施方案)与 `create_markup` 共用本地绘图和非会员入口。Main／Worker 只在识别框选对象时调用 `annotate_image` 并查看副本，用户只要带框图时直接交付。三条路径（Main、Worker 及回报轮）都从原始用户输入的启动回执核对实际发送的图片版本和引用下标。只复核发送时保留的批注来源，仍须通过现有附件读取授权。固定引擎合成回环确认非会员两端均能制图和查看，真实模型选择未验。
+
 2026-12-04 · 隔离源码候选。Main 和 Worker 通过现有 `homer_interactions` 接入 `generate_image`、`generate_video`、`generate_audio` 和 `create_markup`。会员工具复用[网关客户端](../../src/membership-web-tools.ts)，本地 Markup 对非会员开放。网关凭据和文件字节留在宿主，模型收到原件路径、回执和文本元数据。
 
 - **注册与恢复。** 新线程以空动态工具目录启动。会员音频目录按启动时同一网关的模型探测开放。未探测到 `homer-tts` 但有已确认 MP3 的会话开放仅回执取回。旧线程按原指纹恢复此前的动态目录，跨来源原生 fork 沿用历史声明。旧回调指引使用 MCP，调用它不会提交网关。账号切换沿现有安全冷重启加载该来源的目录。 [固定版目录边界](../2026-11-17-tool-refresh-research.md)

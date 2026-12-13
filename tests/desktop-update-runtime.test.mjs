@@ -206,7 +206,7 @@ if(!vm.SourceTextModule){
    './work-directories.js':{LIST_WORK_DIRECTORIES:(await import('../src/work-directories.js')).LIST_WORK_DIRECTORIES},
    './media-tools.js':{MEDIA_TOOLS:[],WORKER_MEDIA_TOOLS:[],WORKER_FILE_TOOLS:[]},'./interaction-limits.js':await import('../src/interaction-limits.js'),
    './membership-media.js':{audioTool:{inputSchema:{properties:{receipt:{type:'string'}}}},mcpMediaTools:()=>[]},
-   './create-markup.js':{CREATE_MARKUP_TOOL:{name:'create_markup'}},
+   './create-markup.js':{CREATE_MARKUP_TOOL:{name:'create_markup'},ANNOTATE_IMAGE_TOOL:{name:'annotate_image'}},
    './membership-web-tools.js':{MEMBERSHIP_TOOLS:[]},'./desktop-cua.js':{CUA_TOOLS:[]},'./schedules.js':{SCHEDULE_TOOLS:[]},
    'node:fs':{chmodSync:()=>{chmod=true;},unlinkSync:()=>{unlinked=true;}},
    'node:net':{createConnection(){},createServer:()=>({listening:true,once(){},listen(path,done){

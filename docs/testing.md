@@ -1621,11 +1621,13 @@ Node22.22.0，沿 `tests/fixtures/synthetic-home.mjs` 与 `core-system-proxy.mjs
 
 macOS arm64、Node 22.22.0、固定 Codex 0.171.0-alpha.7。本机回环服务核对了私有目录里的无扩展名 JPEG／PNG 的顺序和字节，双帧 GIF 产生一个图片输入。截断 PNG、TIFF、不可读文件和缺失路径被省略，轮次仍成功。原件移走后冷恢复仍能重放原图片。同轮 11 个约 3 MiB 的 PNG 输入、读取历史及冷恢复通过，既有 RPC 接收保护保持启用。此结果测量了实际提供给本地模型服务的输入，未测真实模型的理解、容量或其他引擎配置。
 
-原生用例在 engine 专项，`HOMER_TEST_CODEX_BIN` 须显式指向上述版本的可执行文件。测试使用合成 HOME、独立线程和回环假服务。
+当前原生用例在 engine 专项，`HOMER_TEST_CODEX_BIN` 须显式指向 Codex 0.177.3 可执行文件。测试使用合成 HOME、独立线程和回环假服务。
 
 ```sh
 env -i PATH="$PATH" HOMER_TEST_CODEX_BIN="$HOMER_TEST_CODEX_BIN" node --import tsx --test tests/attachment-native-input.engine.test.ts
 ```
+
+按需标记专项使用 Node 22.22.0、sharp 与 FFmpeg。运行 `node --import tsx --test tests/annotate-image.local-media.test.ts tests/preview-image.local-media.test.ts tests/draft-image-preview.local-media.test.ts` 核对制图、原件与批注发送，覆盖过滤后恢复文件、同图多来源、缺少发送回执以及派工和回报轮授权。上面的固定引擎命令可追加 `tests/membership-media.engine.test.ts`，检查顺序交换、历史、Main／Worker 的工具目录和原生查看，使用合成服务，不验证真实模型判断。
 
 宿主回归 `web-upload-host.test.ts` 核对 33 张原图、6 张视频帧、普通文件及无帧视频，检查输入顺序、来源版本和消息历史。`media-lifecycle` 与 `main-mailbox-projection` 覆盖软链、硬链、内容替换、旧预览缺失及未知回执下的 GC。本地媒体专项覆盖预览失败、批注及检查工具。390px 隔离 Chrome 逐项核对 33 个附件的选择、上传和发送；1440px 浏览器恢复 33 个普通附件后再添加一张带批注的图片，仅上传一次。完整显示名、空普通文件和消息字节预算仍按原合同处理。
 

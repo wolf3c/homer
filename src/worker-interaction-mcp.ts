@@ -15,12 +15,12 @@ import {INTERACTION_LIMITS,WORKER_APPROVAL_INSPECTION_BYTES} from './interaction
 import {audioTool,mcpMediaTools} from './membership-media.js';
 import {MEMBERSHIP_TOOLS} from './membership-web-tools.js';
 import {CUA_TOOLS} from './desktop-cua.js';
-import {CREATE_MARKUP_TOOL} from './create-markup.js';
+import {CREATE_MARKUP_TOOL,ANNOTATE_IMAGE_TOOL} from './create-markup.js';
 import {BROWSER_PREVIEW_TOOLS,previewFailureNote}from'./browser-preview-tools.js';
 import {SCHEDULE_TOOLS} from './schedules.js';
 
-export const HOST_MCP_TOOLS = [...MAIN_TOOLS,...RECURSIVE_TOOLS,...EXECUTION_TOOLS,LIST_WORK_DIRECTORIES,...MAIN_INTERACTION_TOOLS,...MEDIA_TOOLS,CREATE_MARKUP_TOOL,...SCHEDULE_TOOLS];
-export const WORKER_HOST_MCP_TOOLS = [...WORKER_INTERACTION_TOOLS,...WORKER_FILE_TOOLS,CREATE_MARKUP_TOOL,...EXECUTION_TOOLS,...SCHEDULE_TOOLS];
+export const HOST_MCP_TOOLS = [...MAIN_TOOLS,...RECURSIVE_TOOLS,...EXECUTION_TOOLS,LIST_WORK_DIRECTORIES,...MAIN_INTERACTION_TOOLS,...MEDIA_TOOLS,CREATE_MARKUP_TOOL,ANNOTATE_IMAGE_TOOL,...SCHEDULE_TOOLS];
+export const WORKER_HOST_MCP_TOOLS = [...WORKER_INTERACTION_TOOLS,...WORKER_FILE_TOOLS,CREATE_MARKUP_TOOL,ANNOTATE_IMAGE_TOOL,...EXECUTION_TOOLS,...SCHEDULE_TOOLS];
 const receiptOnly:Tool={...audioTool,description:'Resend an already completed MP3 using its original receipt. No new speech generation is available.',
     inputSchema:{type:'object',required:['receipt'],additionalProperties:false,properties:{receipt:audioTool.inputSchema.properties.receipt}}};
 export function hostMcpTools(role:'main'|'worker',membership=false,nativeWebSearch=false,cua=false,browser=false,speech:boolean|'receipt'=false){
