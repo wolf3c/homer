@@ -1,7 +1,7 @@
 import test from'node:test';
 import assert from'node:assert/strict';
 import{mkdtemp,mkdir,writeFile,readFile,readdir,rm,stat,truncate,realpath,utimes,chmod,rename,symlink,link as linkFile}from'node:fs/promises';
-import{resolve,join}from'node:path';
+import{resolve,join,dirname,basename}from'node:path';
 import{tmpdir}from'node:os';
 import{pathToFileURL}from'node:url';
 import{createRequire}from'node:module';
@@ -19,6 +19,7 @@ const require=createRequire(import.meta.url);
 const ui=process.env.HOMER_PREVIEW_UI,runtime=process.env.HOMER_PREVIEW_RUNTIME,evidence=process.env.HOMER_PREVIEW_EVIDENCE;
 const revealLabel=/^在(?: Finder |文件资源管理器|文件夹)中显示$/;
 if(!ui||!runtime||!evidence)throw Error('preview_electron_requires_explicit_ui_runtime_evidence');
+test('Preview local picker protection and PDF export',{timeout:60000},()=>runPreview('pdf'));
 test('desktop files and web open and refresh without their gateway',{timeout:60000},()=>runLocalOfflinePreview());
 if(process.platform==='darwin')test('macOS Preview close command returns to a local file and respects modals',{timeout:60000},()=>runLocalOfflinePreview(false,true));
 test('desktop history renders selectable Skill cards and opens their saved original',{timeout:60000},()=>runLocalOfflinePreview(true));
@@ -46,10 +47,18 @@ async function runPreview(mode='.'){
  const record=(name,detail)=>{checks.push({name,detail});console.log('PASS',name);};
  async function call(peer,name,args,id){const role=peer.options.role==='worker'?'worker':'main',argv=peer.options.interactionMcp.args;peer.emit('hostMcpToolStarted',{threadId:peer.threadId,turnId:peer.turnId,itemId:id,tool:name,arguments:args});const response=await mcpCall(argv[argv.indexOf(role)-1],name,args,{callId:id,'x-codex-turn-metadata':{turn_id:peer.turnId}});if(response.error)throw Error(response.error);return response.result;}
  try{
+  const printHtml=`<!doctype html><style>.paper{display:none}@media print{main{display:none}.paper{display:block}.next{break-before:page}}</style>
+   <script>window.pickers=[typeof showSaveFilePicker,typeof showOpenFilePicker,typeof showDirectoryPicker];onbeforeprint=()=>document.querySelector('span').textContent='LIVE_STATE'</script>
+   <main>SCREEN_ONLY</main><div class="paper">PRINT_ONLY <span></span></div><div class="paper next">PAGE_TWO</div>`;
   site=createServer(async(req,res)=>{
    if(req.url==='/start'||req.url==='/explicit-start')await slowPage;
    if(req.url==='/lock-stall'){await slowPage;res.destroy();return;}
    res.setHeader('Content-Type','text/html; charset=utf-8');res.setHeader('Content-Security-Policy',"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'");
+   if(req.url==='/plain'){res.setHeader('Content-Type','text/plain');res.end('HTTP_PLAIN_TEXT');return;}
+   if(req.url==='/print'||req.url==='/frame'){
+    res.setHeader('Content-Security-Policy',"default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'");
+    res.end(printHtml+(req.url==='/print'?'<iframe hidden src="/frame"></iframe>':''));return;
+   }
    if(req.url==='/link-source'){
     res.end('<!doctype html><meta charset="utf-8"><title>链接来源页</title><a href="/link-target" target="_blank">打开新页</a> <a href="/link-target">当前页跳转</a>');
     return;
@@ -186,6 +195,74 @@ async function runPreview(mode='.'){
   const waitPage=async target=>{let p;await until(()=>!!(p=electron.context().pages().find(p=>p.url()===target)));return p;};
   async function annotationMode(active){const button=host.getByRole('button',{name:'批注',exact:true});await button.click();await host.waitForFunction(active=>document.querySelector('.preview-annotation-button')?.getAttribute('aria-pressed')===String(active),active);await host.waitForFunction(()=>document.querySelector('.preview-annotation-button')?.getAttribute('aria-busy')==='false');}
   async function hoverMatch(target,selector){await target.locator(selector).hover();await target.waitForFunction(selector=>{const h=document.querySelector('[data-homer-annotation]')?.shadowRoot?.querySelector('.annotation-hover-outline'),e=document.querySelector(selector);if(!h||!e)return false;const a=h.getBoundingClientRect(),b=e.getBoundingClientRect();return Math.abs(a.x-b.x)<1&&Math.abs(a.y-b.y)<1&&Math.abs(a.width-b.width)<1&&Math.abs(a.height-b.height)<1;},selector);}
+  if(mode==='pdf'){
+   await f.app.message('Delegate both pages','preview-pdf-source');
+   await until(()=>f.engines.filter(e=>e.options.role==='worker'&&e.finish).length===2);
+   const [worker,other]=f.engines.filter(e=>e.options.role==='worker');
+   const {getDocument}=await import('pdfjs-dist/legacy/build/pdf.mjs');
+   await writeFile(localHtml,printHtml);
+   for(const [name,source] of [['web',{url:url+'/print'}],['local',{path:localHtml}]]){
+    const {pageId,document}=await call(worker,'preview_open',source,name+'-open'),target={pageId,document};
+    const read=await call(worker,'preview_read',target,name+'-read');
+    assert.match(read.content,/SCREEN_ONLY/);
+    if(name==='web'){
+     const page=await waitPage(source.url);
+     assert.equal(page.frames().length,2);
+     for(const frame of page.frames())assert.deepEqual(await frame.evaluate(()=>window.pickers),['undefined','undefined','undefined']);
+     assert.equal(await page.evaluate(async()=>(await navigator.storage.getDirectory()).kind),'directory');
+    }
+    await assert.rejects(call(other,'preview_export_pdf',target,name+'-other'),/preview_read_required/);
+    await assert.rejects(call(worker,'preview_export_pdf',{...target,document:document+1},name+'-stale'),/preview_document_changed/);
+    const receipt=await call(worker,'preview_export_pdf',target,name+'-export');
+    const data=await readFile(receipt.path);
+    assert.equal(receipt.bytes,data.length);
+    const pdf=await getDocument({data:new Uint8Array(data),useSystemFonts:true}).promise;
+    try{
+     assert.equal(pdf.numPages,2);
+     const text=async n=>(await (await pdf.getPage(n)).getTextContent()).items.map(i=>i.str).join(' ');
+     assert.match(await text(1),/PRINT_ONLY\s+LIVE_STATE/);
+     assert.doesNotMatch(await text(1),/SCREEN_ONLY/);
+     assert.match(await text(2),/PAGE_TWO/);
+    }finally{await pdf.destroy();}
+    await assert.rejects(call(worker,'preview_export_pdf',target,name+'-again'),/preview_read_required/);
+    if(name==='web'){
+     await electron.evaluate((_,href)=>{
+      const contents=testWindow.contentView.children.find(v=>v.webContents.getURL()===href).webContents;
+      const print=contents.printToPDF.bind(contents);
+      contents.printToPDF=async()=>{contents.printToPDF=print;return Buffer.alloc(12*1024*1024);};
+     },source.url);
+     await call(worker,'preview_read',target,'read-large');
+     await assert.rejects(call(worker,'preview_export_pdf',target,'large'),/preview_pdf_too_large/);
+     await electron.evaluate((_,href)=>{
+      const contents=testWindow.contentView.children.find(v=>v.webContents.getURL()===href).webContents;
+      const print=contents.printToPDF.bind(contents);
+      contents.printToPDF=async options=>{
+       contents.printToPDF=print;
+       const data=await print(options);
+       await contents.loadURL(href+'#changed');
+       return data;
+      };
+     },source.url);
+     await call(worker,'preview_read',target,'read-race');
+     await assert.rejects(call(worker,'preview_export_pdf',target,'race'),/preview_result_unconfirmed/);
+     assert.deepEqual(await readdir(dirname(receipt.path)),[basename(receipt.path)]);
+    }
+    record(name+' print CSS, live state, two PDF pages, caller and document checks');
+   }
+   const {pageId,document}=await call(worker,'preview_open',{url:url+'/plain'},'plain-open');
+   const target={pageId,document};
+   await call(worker,'preview_read',target,'plain-read');
+   const receipt=await call(worker,'preview_export_pdf',target,'plain-pdf');
+   const plain=await getDocument({data:new Uint8Array(await readFile(receipt.path)),useSystemFonts:true}).promise;
+   try{assert.match((await (await plain.getPage(1)).getTextContent()).items.map(i=>i.str).join(' '),/HTTP_PLAIN_TEXT/);}
+   finally{await plain.destroy();}
+   record('HTTP text/plain is exported from the rendered document');
+   await electron.close();const exit=await electronExit;
+   clearTimeout(watchdog);electronClosed=true;
+   assert.deepEqual(exit,{code:0,signal:null});assert.deepEqual(errors,[]);
+   await writeFile(join(out,'pdf-report.json'),JSON.stringify({checks,errors,exit,watchdog:false},null,2));
+   return;
+  }
   if(historyOnly){
    const card=host.getByRole('region',{name:'合成历史网页',exact:true});
    await card.getByRole('button',{name:'需要完善的结论',exact:true}).click();

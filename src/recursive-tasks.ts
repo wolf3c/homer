@@ -1002,7 +1002,12 @@ export class RecursiveTasks{
    if(!intent.resuming){let code='artifact_filename_conflict';try{this.files.verify(dir,path);}catch(error){if(error instanceof Error)code=error.message;}this.sql("UPDATE operations SET state='failed',detailsJson=json_set(detailsJson,'$.failureCode',?),revision=revision+1 WHERE id=?",code,intent.operationKey);throw Error(code);}
    const existing=this.files.verify(dir,path);if(existing.sha256!==hash)throw Error('artifact_filename_conflict');
   }
-  const actual=this.files.verify(dir,path),response:FileReceipt={path,sha256:actual.sha256,bytes:actual.bytes,state:'written',operationKey:intent.operationKey};
+  const actual=this.files.verify(dir,path);
+  if(actual.sha256!==hash||actual.bytes!==payload.bytes){
+   this.sql("UPDATE operations SET state='failed',detailsJson=json_set(detailsJson,'$.failureCode','result_hash_mismatch'),revision=revision+1 WHERE id=?",intent.operationKey);
+   throw Error('result_hash_mismatch');
+  }
+  const response:FileReceipt={path,sha256:actual.sha256,bytes:actual.bytes,state:'written',operationKey:intent.operationKey};
   this.store.transaction(()=>{this.guard(actor);this.sql("UPDATE operations SET responseJson=?,state='confirmed',revision=revision+1 WHERE id=?",json(response),intent.operationKey);this.lifecycle?.operationConfirmed?.(actor,intent.operationKey,'write_file',response);});return response;
  }
  captureActivity(actor:Actor,name:string,args:unknown,receipt:unknown):PublicActivity|undefined{

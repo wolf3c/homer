@@ -408,8 +408,22 @@ export class Homer {
     delete input.resumeHumanHelp;
     const result=await transport(actor,action,input);
     try{guard();}catch(error){
-      if(['act','navigate','close','show'].includes(action)||action==='open'&&input.source)throw Error('preview_result_unconfirmed');
+      if(['act','navigate','close','show','export_pdf'].includes(action)||action==='open'&&input.source)throw Error('preview_result_unconfirmed');
       throw error;
+    }
+    if(action==='export_pdf'){
+      const pdf=object(result);
+      if(pdf.error==='preview_pdf_too_large')throw Error('preview_pdf_too_large');
+      if(pdf.id!==input.pageId||pdf.document!==input.document||typeof pdf.data!=='string')throw Error('preview_pdf_invalid');
+      const bytes=Buffer.from(pdf.data,'base64');
+      if(detectMedia(bytes)!=='application/pdf'||!bytes.subarray(-32).toString('latin1').trimEnd().endsWith('%%EOF'))throw Error('preview_pdf_invalid');
+      const filename='preview-'+randomUUID()+'.pdf';
+      if(slot)return this.tasks.writeFile(this.workerActor(slot),{operationId:randomUUID(),filename,bytes});
+      const dir=canonicalDir(join(this.files.outputs,'preview'));
+      const path=this.files.writeBinary(dir,filename,bytes),receipt=this.files.verify(dir,path);
+      if(receipt.sha256!==createHash('sha256').update(bytes).digest('hex'))throw Error('result_hash_mismatch');
+      (context!.toolFilePaths??=new Set()).add(path);
+      return {...receipt,state:'written'};
     }
     if(action==='screenshot'){const image=result as {data:string;mime:string};return{mediaContent:[{type:'image',mimeType:image.mime,data:image.data}]};}
     if(action==='close')return{pageId:input.pageId,closed:true};

@@ -132,7 +132,9 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
  const localSession=session.fromPartition('homer-local-preview');
  const localSource=source=>source.kind==='message-file'||source.kind==='attachment';
  const localHtmlPolicy="default-src homer-preview: http: https: data: blob:; script-src 'unsafe-inline' 'unsafe-eval' homer-preview: http: https: data: blob:; style-src 'unsafe-inline' homer-preview: http: https:; connect-src http: https: ws: wss:; frame-src about: blob: http: https:; sandbox allow-scripts allow-forms";
- const preferences={session:browserSession,preload,sandbox:true,contextIsolation:true,nodeIntegration:false,webviewTag:false,backgroundThrottling:false};
+ // A save picker can truncate its target before Electron checks fileSystem permission.
+ // Disable local handles at document creation, including Preview popups. Keep OPFS and file inputs.
+ const preferences={session:browserSession,preload,disableBlinkFeatures:'FileSystemAccessLocal',sandbox:true,contextIsolation:true,nodeIntegration:false,webviewTag:false,backgroundThrottling:false};
  const publicPage=p=>({id:p.id,threadId:p.threadId,owner:p.owner,url:p.view.webContents.getURL(),title:(p.fileError||p.directFile?.reader?p.source.title:p.view.webContents.getTitle()||p.source.title).slice(0,500),document:p.document,control:locked(p)?'agent':'user',locked:locked(p),agentAssigned:!!p.agentAssigned,source:p.source,loading:!!p.loading,...(p.resultUnknown?{resultUnknown:true}:{}),...(p.directFile?{directFile:true}:{}),...(p.localPicked?{localPicked:true}:{}),...(p.directFile?.reader?{fileReader:true}:{}),...(p.directFile?.fileDocument===p.document&&p.directFile?.file?.sha256?{fileSha256:p.directFile.file.sha256}:{}),...(p.resource?{resource:p.resource}:{}),...(p.hasOriginal||p.directFile?.info?{hasOriginal:true}:{}),...(p.directFile?.info?{fileInfo:publicFileInfo(p.directFile.info)}:{}),...(p.error?{error:p.error}:{}),...(p.fileError?{fileError:p.fileError}:{}),...(p.locationDenied?{locationDenied:true}:{}),...(p.locationApproval?{locationApproval:p.locationApproval}:{})});
  const changed=()=>{const w=window();if(w&&!w.isDestroyed())w.webContents.send('homer:preview:changed');};
  const page=id=>{const p=pages.get(id);if(!p||p.closed||p.view.webContents.isDestroyed())throw Error('preview_page_unavailable');return p;};
@@ -957,8 +959,8 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
    if(!p.loading){p.readActor=actor;p.readDocument=p.document;}
    return {...publicPage(p),content:p.loading?'页面正在加载，请稍后重新读取。':'',offset:0,total:0,truncated:false};
   }
-  if(p.directFile?.reader&&['act','screenshot'].includes(action))throw Error('file_preview_unsupported');
-  const write=['act','navigate','close'].includes(action);
+  if(p.directFile?.reader&&['act','screenshot','export_pdf'].includes(action))throw Error('file_preview_unsupported');
+  const write=['act','navigate','close','export_pdf'].includes(action);
   const document=input.document??p.document;
   if(document!==p.document)throw Error('preview_document_changed');
   if(write){
@@ -995,6 +997,15 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
     p.readActor=actor;p.readDocument=document;
     const related=[...pages.values()].filter(other=>other!==p&&!other.pendingHome&&!other.directFile&&(other.popupParentId===p.id||other.threadId===actor.threadId&&other.owner===actor.owner));
     return {...publicPage(p),...result,relatedPages:related.slice(0,20).map(other=>({pageId:other.id,url:other.view.webContents.getURL(),title:other.view.webContents.getTitle()})),relatedPagesTruncated:related.length>20};
+   }
+   if(action==='export_pdf'){
+    // printToPDF runs page print handlers. Keep the input lock and recheck the document.
+    dispatchInput();
+    const pdf=await p.view.webContents.printToPDF({preferCSSPageSize:true,printBackground:true});
+    guard();
+    // desktop-runtime reads at most 16 MiB per JSON line, including the reply envelope.
+    if(pdf.length>12*1024*1024-1024)return {error:'preview_pdf_too_large'};
+    return {id:p.id,document,data:pdf.toString('base64')};
    }
    if(action==='screenshot'){const image=await p.view.webContents.capturePage(undefined,{stayHidden:true});guard();return {...publicPage(p),mime:'image/png',data:image.toPNG().toString('base64')};}
    if(action==='act'){

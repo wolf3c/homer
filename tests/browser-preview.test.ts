@@ -1,7 +1,9 @@
+import {annotationPdf} from './fixtures/annotation-pdf.js';
+import {createHash} from 'node:crypto';
 import {openTaskWorker} from './fixtures/open-task-worker.js';
 import assert from'node:assert/strict';
 import test from'node:test';
-import{writeFileSync,mkdirSync,symlinkSync}from'node:fs';
+import{writeFileSync,mkdirSync,symlinkSync,readFileSync}from'node:fs';
 import{join,dirname}from'node:path';
 import{pathToFileURL}from'node:url';
 import{htmlAttachmentFixture}from'./canvas-html-publication-fixture.js';
@@ -551,4 +553,57 @@ test('desktop HTML reads the original and uses its directory for supported resou
     assert.equal((await readLocalFile(pathToFileURL(appFile).href,undefined,undefined,value=>info.push(value),false,true)).mime,'text/plain');
     assert.equal(info.pop()?.directory,undefined);
   }finally{await rm(root,{recursive:true,force:true});}
+});
+
+test('Preview PDF returns verified, distinct Main and Worker outputs without caller paths',async()=>{
+ const f=fixture(),target={pageId:'page',document:3};
+ const bytes=annotationPdf(),data=bytes.toString('base64');
+ let reply:unknown={id:'page',document:3,data};
+ const check=(receipt:any)=>{
+  assert.equal(receipt.state,'written');
+  assert.deepEqual(readFileSync(receipt.path),bytes);
+  assert.equal(receipt.bytes,bytes.length);
+  assert.equal(receipt.sha256,createHash('sha256').update(bytes).digest('hex'));
+  assert(!('data' in receipt));
+ };
+ f.app.bindBrowserPreview(async(_actor,action)=>action==='export_pdf'?reply:{});
+ const paths:string[]=[];
+ try{
+  f.setScript(async(main,text)=>{
+   if(text==='PDF'){
+    assert((await call(main,'preview_export_pdf',{...target,path:'/ignored'},'path')).error);
+    assert((await call(main,'preview_export_pdf',{pageId:'page'},'no-document')).error);
+    for(const id of ['first','second']){
+     const {result,error}=await call(main,'preview_export_pdf',target,id);
+     assert.equal(error,undefined);check(result);paths.push(result.path);
+    }
+    assert.equal((await call(main,'preview_export_pdf',target,'first')).error,'host_call_already_dispatched');
+    await openTaskWorker(main,'PDF');
+   }
+   return {status:'completed',text:'Done'};
+  });
+  await f.app.start();await f.app.message('PDF','pdf-source');
+  assert.equal(paths.length,2);assert.notEqual(paths[0],paths[1]);
+  assert.equal(dirname(paths[0]!),join(f.app.config.workspace,'outputs','preview'));
+  await until(()=>f.engines.some(e=>e.options.role==='worker'&&e.finish));
+  const worker=f.engines.find(e=>e.options.role==='worker')!;
+  const {result,error}=await call(worker,'preview_export_pdf',target,'worker-pdf');
+  assert.equal(error,undefined);check(result);assert.match(result.path,/task-[^/\\]+[/\\]run-/);
+  const write=f.app.files.writeBinary.bind(f.app.files);
+  f.app.files.writeBinary=(dir,filename,original)=>{
+   const path=write(dir,filename,original);
+   const changed=Buffer.from(original);changed[10]=changed[10]!^1;
+   writeFileSync(path,changed);
+   return path;
+  };
+  assert.equal((await call(worker,'preview_export_pdf',target,'tampered')).error,'result_hash_mismatch');
+  const ops=f.app.store.db.prepare("SELECT state,responseJson FROM operations WHERE kind='write_file'").all();
+  assert.equal(ops.length,2);
+  assert.equal(ops.filter(op=>op.state==='confirmed').length,1);
+  assert(ops.some(op=>op.state==='failed'&&op.responseJson===null));
+  for(const [id,value] of Object.entries({stale:{id:'page',document:2,data},wrong:{id:'other',document:3,data},invalid:{id:'page',document:3,data:'b29wcw=='},large:{error:'preview_pdf_too_large'}})){
+   reply=value;
+   assert.equal((await call(worker,'preview_export_pdf',target,id)).error,id==='large'?'preview_pdf_too_large':'preview_pdf_invalid');
+  }
+ }finally{await f.close();}
 });

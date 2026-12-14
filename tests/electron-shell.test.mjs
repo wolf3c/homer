@@ -2147,6 +2147,17 @@ test('primary window title stays 荷马 across desktop startup modes and model s
   assert.equal(f.windows[0].title,'荷马',args.join(' ')+' / '+modelSource);
  }
 });
+test('PDF export distinguishes unsupported readers from unknown errors through runtime stdin',async()=>{
+ const f=await accountFixture({previewExecute:async(_owner,action,{pageId})=>{
+  if(action==='export_pdf')throw Error(pageId==='reader'?'file_preview_unsupported':'file_preview_unsupported_private');
+ }});
+ for(const [pageId,expected] of [['reader','file_preview_unsupported'],['other','preview_result_unconfirmed']]){
+  f.event({kind:'browser_request',id:pageId,owner:{threadId:'t',owner:'worker:a:1'},action:'export_pdf',input:{pageId,document:1}});
+  await f.tick();
+  assert.deepEqual(f.sent.map(s=>JSON.parse(s)).find(m=>m.id===pageId),{kind:'browser_result',id:pageId,error:expected});
+ }
+});
+
 test('production shell routes browser owner requests and bounded error results through runtime stdin',async()=>{
  const calls=[],f=await accountFixture({previewExecute:async(...args)=>{calls.push(args);if(args[1]==='bad')throw Error('private_browser_detail');return {content:'x'.repeat(5000)};}});
  f.event({kind:'browser_request',id:'browser-read',owner:{threadId:'t',owner:'worker:a:1'},action:'read',input:{pageId:'p'}});await f.tick();

@@ -1596,7 +1596,7 @@ try{
    let at;while((at=buffer.indexOf('\n'))>=0){
     const line=buffer.slice(0,at);buffer=buffer.slice(at+1);let value;try{value=JSON.parse(line);}catch{continue;}
     if(value.kind==='browser_request'){
-     void (async()=>{try{if(!browserPreview||closed||quitPending)throw Error('preview_unavailable');const result=await browserPreview.execute(value.owner,value.action,value.input);runtime.stdin.write(JSON.stringify({kind:'browser_result',id:value.id,value:result})+'\n');}catch(error){runtime.stdin.write(JSON.stringify({kind:'browser_result',id:value.id,error:/^(?:preview_[a-z_]+|artifact_missing|artifact_path_denied)$/.test(error?.message??'')?error.message:'preview_result_unconfirmed'})+'\n');}})();
+     void (async()=>{try{if(!browserPreview||closed||quitPending)throw Error('preview_unavailable');const result=await browserPreview.execute(value.owner,value.action,value.input);runtime.stdin.write(JSON.stringify({kind:'browser_result',id:value.id,value:result})+'\n');}catch(error){runtime.stdin.write(JSON.stringify({kind:'browser_result',id:value.id,error:/^(?:preview_[a-z_]+|file_preview_unsupported|artifact_missing|artifact_path_denied)$/.test(error?.message??'')?error.message:'preview_result_unconfirmed'})+'\n');}})();
     }
     else if(value.kind==='desktop_notification'){
      void showDesktopNotification(value.notice).catch(()=>{});

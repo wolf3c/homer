@@ -1494,6 +1494,8 @@ node_modules/.bin/tsc --noEmit -p ui/tsconfig.json
 
 ## 内置浏览器正式源码（2026-11-17）
 
+网页另存保护与当前页 PDF 的离线契约及共用成果写入回归运行 `node --import tsx --test tests/browser-preview.test.ts tests/task-chat-core.test.ts tests/multiple-artifact.test.ts`，包括写入后、确认前的等长内容替换。按下方准备三个环境变量后，可单跑 `node --import tsx --test --test-name-pattern="Preview local picker protection" tests/browser-preview.electron.test.mjs`。校验同源框架、OPFS、HTTP 纯文本、网页与本地 HTML 打印样式、两页内容、代次失效及生成后超限。使用项目 pdfjs-dist 解析，不接触实体打印机。
+
 `preview-electron` 已登记为显式专项，不进入默认 npm test。使用项目 Node 22、已安装 Electron/Playwright 与项目依赖，真实 UI/service/MCP/原生页面，EngineLike 为合成替身；不使用日常 profile、账号或模型。先构建，再从仓库根运行：
 
 ```sh

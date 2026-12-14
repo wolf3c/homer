@@ -1,5 +1,7 @@
 # Homer 核心架构
 
+2026-12-14 [网页另存保护与当前页 PDF](preview-architecture.md#网页另存保护与当前页-pdf)已接入源码，通过 macOS 隔离 Electron、离线验证和独立复审。Preview 局部禁用本地文件句柄，保留普通上传下载和 OPFS。已验证网页与本地 HTML 的 PDF 成果，安装版待验。
+
 2026-12-14 [桌面网页新标签反馈](preview-architecture.md#桌面网页新标签反馈)已接入源码并通过独立代码复审。隔离 Chrome 和 macOS Electron 定向验证新页滑入、高亮、双侧停靠、极窄栏操作与异步关闭回焦。系统读屏与安装版待验。
 
 2026-12-14 [macOS 用 Cmd+W 关闭当前预览标签](preview-architecture.md#macos-用-cmdw-关闭当前预览标签)已接入源码并通过独立复审。展开时关闭当前标签，收起时隐藏主窗口。隔离 Electron 验证文件返回、设置遮挡、窄窗和 AppKit 合成菜单快捷键。物理按键及安装包待验。
