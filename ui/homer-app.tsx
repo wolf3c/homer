@@ -481,10 +481,20 @@ function UserMessage() {
 const ScheduleNavigationContext=createContext<((id:string,trigger:HTMLElement)=>void)|undefined>(undefined);
 const TaskPreviewNavigationContext=createContext<((id:string,trigger:HTMLElement)=>void)|undefined>(undefined);
 const ProcessMessagesContext=createContext<ReadonlyMap<string,WebState['messages'][number]>>(new Map());
+function replyTitles(message:WebState['messages'][number],showAssociated=true){
+  const tasks=showAssociated?message.associatedTasks:undefined;
+  const archive=message.archiveSource;
+  if(!archive)return tasks;
+  if(!tasks?.length)return [archive];
+  const byId=new Map(tasks.map(task=>[task.taskId,task]));
+  byId.set(archive.taskId,archive);
+  return [...byId.values()];
+}
 function singleReplyTask(message:WebState['messages'][number],hasBody:boolean){
   if(message.role!=='assistant'||!hasBody||message.source||
      message.process?.sourceKind==='scheduled'||!['running','completed'].includes(message.status))return;
-  if(message.associatedTasks?.length===1)return message.associatedTasks[0];
+  const titles=replyTitles(message);
+  if(titles?.length===1)return titles[0];
 }
 function replyPosition(message:WebState['messages'][number],hasBody:boolean){
   return {message,hasBody,task:singleReplyTask(message,hasBody)};
@@ -495,6 +505,7 @@ function continuesReplyTask(previous:ReplyPosition|undefined,current:ReplyPositi
   const task=current.task,prior=previous.task;
   if(!task||!prior||prior.taskId!==task.taskId||prior.title!==task.title)return false;
   if(canOpenTask&&!entryVisible)return false;
+  if(!canOpenTask&&(previous.message.archiveSource||current.message.archiveSource))return false;
   const day=new Date(previous.message.createdAt);
   return Number.isFinite(day.getTime())&&day.toDateString()===new Date(current.message.createdAt).toDateString();
 }
@@ -530,15 +541,17 @@ function AssistantMessage() {
     ?original.scheduledSource:undefined;
   const scheduleId=scheduledSource?.scheduleId;
   const internal=process?.sourceKind==='worker';
-  const archive=original.archiveSource;
   const hasBody=parts.hasBody;
   const messageFiles=files.filter(file=>file.messageId===original.id&&isStandaloneArtifact(file));
   const hasBubble=hasAssistantBubble(original,hasBody,messageFiles.length>0);
   const completed=!!process&&confirmedTerminal(process)&&process.status==='completed';
-  const titles=original.associatedTasks;
-  const taskTitle=openTask&&!!titles?.length&&(hasBubble||internal&&process.turnIds.length>0&&!completed)&&<div className="message-task-title">
-    {titles.map(({taskId,title})=><button key={taskId} type="button" className="message-task-open" data-message-task={taskId} title={title}
-      onClick={event=>openTask(taskId,event.currentTarget)}><ListTodoIcon size={15} aria-hidden/><span>{title}</span></button>)}
+  const showAssociated=!!openTask&&(hasBubble||internal&&process.turnIds.length>0&&!completed);
+  const titles=replyTitles(original,showAssociated);
+  const taskTitle=!!titles?.length&&<div className="message-task-title">
+    {titles.map(({taskId,title})=>openTask
+      ? <button key={taskId} type="button" className="message-task-open" data-message-task={taskId} title={title}
+          onClick={event=>openTask(taskId,event.currentTarget)}><ListTodoIcon size={15} aria-hidden/><span>{title}</span></button>
+      : <span key={taskId}>{title}</span>)}
   </div>;
   const receipts=[
     ...(original?.createdTasks??[]).map(({taskId,title})=>({key:taskId,kind:'task' as const,status:'已新建',title,targetId:taskId})),
@@ -583,7 +596,6 @@ function AssistantMessage() {
       ?<button type="button" className="schedule-source" title={scheduledSource.title} aria-haspopup="dialog" onClick={event=>openSchedule(scheduleId,event.currentTarget)}><Clock3 size={15} aria-hidden/><span>{scheduledSource.title}</span></button>
       :<span className="schedule-source" title={scheduledSource.title}><Clock3 size={15} aria-hidden/><span>{scheduledSource.title}</span></span>}</p>:!scheduled&&!!metadata.sourceLabel&&!internal&&<p className="message-source-label">{metadata.sourceMessageId?<a href={'#message-'+String(metadata.sourceMessageId)}>{String(metadata.sourceLabel)}</a>:String(metadata.sourceLabel)}</p>}
     {internal&&taskTitle}
-    {archive&&<div className="message-task-title">{openTask?<button type="button" className="message-task-open" data-message-task={archive.taskId} onClick={event=>openTask(archive.taskId,event.currentTarget)}><ListTodoIcon size={15} aria-hidden/><span>归档〈{archive.title}〉</span></button>:<span>归档〈{archive.title}〉</span>}</div>}
     <ProcessMessageContent node={process} showWorkerMessages={hasBubble}>
     {hasBubble&&!internal&&taskTitle}
     {(hasBubble||receiptRows)&&<MessageDetails runtime message={original} afterBubble={receiptRows}>{bubble}</MessageDetails>}

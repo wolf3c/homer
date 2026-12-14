@@ -211,7 +211,7 @@ Function('require', 'exports', 'useMemo', 'useAuiState', 'MessagePrimitive', 'Ho
 const referenceExports: any = {};
 Function('require', 'exports', 'XIcon', declarations('../ui/reference-card.tsx', ['ReferenceCard']))(
   require, referenceExports, require('lucide-react').XIcon);
-const wrapperJs = 'const Fragment = require("react").Fragment;\n'+declarations('../ui/homer-app.tsx', ['UserMessage', 'AssistantMessage','QuoteSource','singleReplyTask','replyPosition','continuesReplyTask','isStandaloneArtifact','hasAssistantBubble']);
+const wrapperJs = 'const Fragment = require("react").Fragment;\n'+declarations('../ui/homer-app.tsx', ['UserMessage', 'AssistantMessage','QuoteSource','replyTitles','singleReplyTask','replyPosition','continuesReplyTask','isStandaloneArtifact','hasAssistantBubble']);
 // Keep the current production quote renderer in this rich-content boundary.
 // Only its stylesheet is omitted; installed primitives and icons stay real.
 const quotePath = new URL('../ui/vendor/assistant-ui/quote.tsx', import.meta.url);
@@ -248,6 +248,40 @@ function ConversationHarness({ source, openTask }: { source: any[]; openTask?: (
   return h(AssistantRuntimeProvider, { runtime }, h(timestampExports.MessageTimestamps, { messages: source }, h(ThreadPrimitive.Root, null, h(taskNavigation.Provider, { value: openTask }, h(ThreadPrimitive.Messages, { components: wrappers })))));
 }
 const renderConversation = (source: any[]) => renderToStaticMarkup(h(ConversationHarness, { source }));
+
+test('archive replies share task titles without changing the answer or exposing hidden associations',()=>{
+  const archiveSource={messageId:'request',taskId:'archived',title:'原事项'};
+  const process={sourceKind:'worker',turnIds:['turn'],status:'completed',items:[]};
+  const reply=m('result',1000,{role:'assistant',status:'completed',text:'已归档「旧名称」事项。',process,archiveSource,
+    associatedTasks:[{taskId:'other',title:'其他事项'},{taskId:'archived',title:'过期标题'},{taskId:'same-name',title:'原事项'}]});
+  const online=(message:typeof reply)=>renderToStaticMarkup(h(ConversationHarness,{source:[message],openTask:()=>{}}));
+  const html=online(reply);
+  assert.deepEqual([...html.matchAll(/data-message-task="([^"]+)"/g)].map(match=>match[1]),['other','archived','same-name']);
+  assert.equal(html.match(/class="message-task-title"/g)?.length,1);
+  assert.match(html,/<p>已归档「旧名称」事项。<\/p>/);
+  assert.doesNotMatch(html,/过期标题|归档〈/);
+  const offline=renderConversation([reply]);
+  assert.match(offline,/<span>原事项<\/span>/);
+  assert.doesNotMatch(offline,/message-task-open|其他事项|过期标题/);
+  const empty=online({...reply,text:''});
+  assert.match(empty,/data-message-task="archived"/);
+  assert.doesNotMatch(empty,/其他事项|same-name|assistant-message-bubble/);
+});
+
+test('archive replies only collapse behind a visible matching task while navigation is available',()=>{
+  const task={taskId:'one',title:'原事项'};
+  const first={role:'assistant',threadId:'thread',status:'completed',createdAt:1000,associatedTasks:[task]};
+  const next={...first,archiveSource:{...task,messageId:'request'}};
+  const prior=wrappers.replyPosition(first,true);
+  for(const associatedTasks of [[],[task]]){
+    const current=wrappers.replyPosition({...next,associatedTasks},true);
+    assert.equal(wrappers.continuesReplyTask(prior,current,false,false),false);
+    assert.equal(wrappers.continuesReplyTask(prior,current,false,true),false);
+    assert.equal(wrappers.continuesReplyTask(prior,current,true,true),true);
+  }
+  const multiple=wrappers.replyPosition({...next,associatedTasks:[{...task,taskId:'other'}]},true);
+  assert.equal(wrappers.continuesReplyTask(prior,multiple,true,true),false);
+});
 
 test('a send receipt shows only its channel, recipient names and sent text below the reply',()=>{
   const html=renderConversation([m('sent','2025-01-01T10:00:00Z',{role:'assistant',text:'我去问交期。',receipts:[

@@ -165,6 +165,26 @@ try{
   for(const record of silentDiagnostics)assert.deepEqual(await rowHeight(page.locator('#message-'+record.id)),{anchor:0,row:0});
   assert.equal(await page.getByText('部分任务来源尚未核实。',{exact:true}).count(),0);
   await page.screenshot({path:join(destination,'task-source-grouping-'+width+'.png')});
+  const archiveSource={messageId:'request',taskId:deepTask.id,title:deepTask.title};
+  const reply={...tail,associatedTasks:[],archiveSource,text:'已归档「旧名称」事项。',
+   process:{...silentDiagnostics[0].process,messageId:tail.id,sourceMessageIds:['request'],items:[]}};
+  fixture.update({messages:[{...lead,associatedTasks:[archiveSource]},reply]});
+  await page.getByText(reply.text,{exact:true}).waitFor();
+  assert.notEqual(await tailRow.getAttribute('data-continues-task'),null);
+  fixture.unavailable();
+  const title=tailRow.locator('.message-task-title');
+  await title.locator(':scope > span').waitFor();
+  assert.equal(await title.textContent(),deepTask.title);
+  assert.equal(await title.evaluate(node=>getComputedStyle(node).clipPath),'none');
+  fixture.update({});
+  const open=title.getByRole('button',{name:deepTask.title,exact:true,includeHidden:true});
+  await open.waitFor({state:'attached'});
+  assert.notEqual(await tailRow.getAttribute('data-continues-task'),null);
+  fixture.update({messages:[lead,reply]});
+  await open.waitFor();
+  await page.screenshot({path:join(destination,'archive-title-'+width+'.png')});
+  if(width===390)await open.click();else await open.press('Enter');
+  await preview.getByRole('tab',{name:deepTask.title,exact:true}).waitFor();
   assert.deepEqual(errors,[],JSON.stringify({errors,failedResponses}));checks.push({width,title:true,formalAnswer:true,noToolParts:true,noProgressReads:true,noCoordinationRows:true,silentAnchor:true,approvalFocusPreserved:true,failureNotice:true,inactiveNotice:true,artifact:true,staticTaskRow:true,approvalDecision:true,taskReference:true,taskPreview:true,runningTaskCount:true,sourceDiagnosticsFolded:true,consoleErrors:errors});await context.close();
  }
 }catch(error){failure=error;const page=chrome.browser.contexts().flatMap(c=>c.pages()).at(-1);if(page){await page.screenshot({path:join(destination,'failure.png')}).catch(()=>{});writeFileSync(join(destination,'failure.txt'),await page.locator('body').innerText().catch(()=>''));}}finally{exit=await chrome.finish();await fixture.close();writeFileSync(join(destination,'result.json'),JSON.stringify({checks,exit,failure:failure?String(failure):null},null,2));}
