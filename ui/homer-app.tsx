@@ -2863,6 +2863,7 @@ function HomerApp() {
     setScheduleSelection({id,readEpoch:state.history.readEpoch});
   };
   const browser=useBrowserPages(state.threadId);
+  const closingPages=useRef(new Set<string>());
   const [previewTabs,setPreviewTabs]=useState<{threadId:string;tabs:OpenPreviewTab[];activeId:string|null}>({threadId:state.threadId,tabs:[],activeId:null});
   if(previewTabs.threadId!==state.threadId){
     setPreviewTabs({threadId:state.threadId,tabs:[],activeId:null});setScopeReceipts(new Map());taskViews.current.clear();transfers.current.clear();setCanvasOpen(false);canvasTrigger.current=null;
@@ -2871,6 +2872,8 @@ function HomerApp() {
   const activePreviewTab=previewTabs.threadId===state.threadId?previewTabs.tabs.find(tab=>tab.id===previewTabs.activeId)??null:null;
   useEffect(()=>{
     if(!window.homerBrowserPreview)return;
+    // The native list can drop a page before its close promise settles.
+    const pending=new Set(closingPages.current);
     setPreviewTabs(old=>{
       if(old.threadId!==state.threadId)return old;
       const files=old.tabs.filter(tab=>!('kind'in tab)||tab.kind!=='browser');
@@ -2878,7 +2881,7 @@ function HomerApp() {
       const byId=new Map(pages.map(page=>[page.id,page]));
       const tabs=old.tabs.flatMap((tab):OpenPreviewTab[]=>{
         if(!('kind'in tab)||tab.kind!=='browser')return [tab];
-        const page=byId.get(tab.id);if(!page)return [];
+        const page=byId.get(tab.id);if(!page)return pending.has(tab.id)?[tab]:[];
         byId.delete(tab.id);
         return [{...tab,title:page.title,page}];
       });
@@ -2912,8 +2915,8 @@ function HomerApp() {
       if(canvasOpen&&previewKey===previewScope.current.key&&activeBrowser?.id===origin.pageId){
         const current=claimPreviewOpen();if(!current)return;
         void bridge.list(page.threadId).then(pages=>{
-          if(current()&&pages.some(source=>source.id===origin.pageId&&source.document===origin.document&&source.control==='user')
-            &&pages.some(child=>child.id===page.id))showBrowser(page);
+          const child=pages.find(item=>item.id===page.id);
+          if(current()&&child&&pages.some(source=>source.id===origin.pageId&&source.document===origin.document&&source.control==='user'))showBrowser(child);
         }).catch(()=>{});
       }
     });
@@ -3797,12 +3800,19 @@ function HomerApp() {
     updatePreviewScope(true,id);canvasTrigger.current=tab.trigger??null;setAnnotationFocus(undefined);
     setPreviewTabs(old=>({...old,activeId:id}));
   };
-  const closeArtifact=async(id:string,onClosed?:()=>void)=>{
+  const closeArtifact=async(id:string,onClosed?:(refocus:boolean)=>void)=>{
     const tab=previewTabs.tabs.find(tab=>tab.id===id);
     const page=tab&&'kind'in tab&&tab.kind==='browser'?tab.page:tab&&!('kind'in tab)&&!tab.resource?browser.pages.find(p=>!p.resource&&p.source.kind==='attachment'&&p.source.assetId===tab.assetId&&p.source.revision===tab.revision):undefined;
+    const gesture=previewFocusGesture.current,focused=document.activeElement;
+    if(page&&closingPages.current.has(page.id))return;
     if(page&&id===previewTabs.activeId)previewScope.current.generation++;
     const scope=previewScope.current.generation;
-    if(page){try{await window.homerBrowserPreview?.control({pageId:page.id,threadId:state.threadId,action:'close'});}catch{setPageNotice('网页关闭未确认，已保留预览。');return;}}
+    if(page){
+      closingPages.current.add(page.id);
+      try{await window.homerBrowserPreview?.control({pageId:page.id,threadId:state.threadId,action:'close'});}
+      catch{setPageNotice('网页关闭未确认，已保留预览。');return;}
+      finally{closingPages.current.delete(page.id);}
+    }
     const remove=(old:typeof previewTabs)=>{
       const at=old.tabs.findIndex(tab=>tab.id===id);if(at<0)return old;
       const tabs=old.tabs.filter(tab=>tab.id!==id);
@@ -3811,9 +3821,10 @@ function HomerApp() {
     const {tabs,activeId}=remove(previewTabs);if(tabs===previewTabs.tabs)return;
     const returnsToMain=tab&&'kind'in tab&&tab.kind==='task'&&!!tab.returnMessageId&&!tab.returnTo;
     const closeForFocus=narrowPreview&&returnsToMain;
-    if(id===previewTabs.activeId&&scope===previewScope.current.generation){
+    const current=scope===previewScope.current.generation;
+    if(current&&!closeForFocus)onClosed?.(gesture===previewFocusGesture.current&&focused===document.activeElement);
+    if(id===previewTabs.activeId&&current){
       setTaskOpenFailure(undefined);
-      if(!closeForFocus)onClosed?.();
       updatePreviewScope(tabs.length>0&&!closeForFocus,activeId);setAnnotationFocus(undefined);
       if(returnsToMain){
         const trigger=tab.trigger;

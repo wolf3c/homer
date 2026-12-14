@@ -168,7 +168,7 @@ const markdownComponents:Components={
  img:LazyMarkdownImage,
  a:({href,children})=><a href={href} target="_blank" rel="noopener noreferrer">{children}</a>,
 };
-type CanvasPanelProps={annotationDraft:AnnotationDraft;annotationFocus?:{key:string;id:string;nonce:string;history?:PreviewRequest};artifact:CanvasArtifact|null;webSource?:WebPreviewSource;onClose:()=>void;onLocationApproval?:(id:string)=>void;onSourceView?:(page:BrowserPage)=>void;onNativeFile?:(page:BrowserPage)=>void;returnFocusTo?:HTMLElement|null|(()=>HTMLElement|false|null);onReference:SavePreviewReference;referencesEnabled?:boolean;pdfAnnotations?:boolean;threadId?:string;tabs?:readonly (PreviewTab&{returnTo?:string;returnMessageId?:string})[];activeId?:string|null;scheduleContent?:ReactNode;favoriteContent?:ReactNode;taskContent?:(tab:Extract<PreviewTab,{kind:'task'}>)=>ReactNode;onSelectArtifact?:(id:string)=>void;onCloseArtifact?:(id:string,onClosed?:()=>void)=>void;onOpenLink?:(source:PreviewSource,href?:string,sourceCurrent?:()=>Promise<boolean>)=>void;isCurrent?:PreviewImportGuard;captureImageDraft?:()=>PreviewImportGuard;draftImageHandoff?:(tab:DraftImageTab,returnTo?:string)=>PreviewSaveHandoff|undefined};
+type CanvasPanelProps={annotationDraft:AnnotationDraft;annotationFocus?:{key:string;id:string;nonce:string;history?:PreviewRequest};artifact:CanvasArtifact|null;webSource?:WebPreviewSource;onClose:()=>void;onLocationApproval?:(id:string)=>void;onSourceView?:(page:BrowserPage)=>void;onNativeFile?:(page:BrowserPage)=>void;returnFocusTo?:HTMLElement|null|(()=>HTMLElement|false|null);onReference:SavePreviewReference;referencesEnabled?:boolean;pdfAnnotations?:boolean;threadId?:string;tabs?:readonly (PreviewTab&{returnTo?:string;returnMessageId?:string})[];activeId?:string|null;scheduleContent?:ReactNode;favoriteContent?:ReactNode;taskContent?:(tab:Extract<PreviewTab,{kind:'task'}>)=>ReactNode;onSelectArtifact?:(id:string)=>void;onCloseArtifact?:(id:string,onClosed?:(refocus:boolean)=>void)=>void;onOpenLink?:(source:PreviewSource,href?:string,sourceCurrent?:()=>Promise<boolean>)=>void;isCurrent?:PreviewImportGuard;captureImageDraft?:()=>PreviewImportGuard;draftImageHandoff?:(tab:DraftImageTab,returnTo?:string)=>PreviewSaveHandoff|undefined};
 
 type PreviewHomeActions={
   schedules?:(trigger:HTMLElement)=>void;
@@ -242,11 +242,14 @@ function PreviewHome({schedules,favorites,open}:PreviewHomeActions){
 export function CanvasPanel({activeCloseButton,tabs,activeId,scheduleContent,favoriteContent,taskContent,notice,threadId='',onSelectArtifact,onCloseArtifact,returnFocusTo,narrow,homeActions,onOpenHome,imageControl:sharedImageControl,...readerProps}:CanvasPanelProps&{activeCloseButton:RefObject<HTMLButtonElement|null>;narrow:boolean;notice?:string;imageControl?:RefObject<ImagePreviewControl|null>;homeActions?:PreviewHomeActions;onOpenHome?:(trigger:HTMLElement)=>void}) {
   const {artifact,webSource,onClose}=readerProps;
   const selected=activeId??artifact?.id??null;
-  const host=useRef<HTMLDivElement>(null),panel=useRef<HTMLDivElement>(null),collapseButton=useRef<HTMLButtonElement>(null),rail=useRef<HTMLDivElement>(null);
+  const host=useRef<HTMLDivElement>(null),panel=useRef<HTMLDivElement>(null),collapseButton=useRef<HTMLButtonElement>(null);
+  const [rail,setRail]=useState<HTMLDivElement|null>(null);
   const [actions,setActions]=useState<HTMLDivElement|null>(null);
   const [moreActions,setMoreActions]=useState<HTMLDivElement|null>(null);
   const focusNextView=useRef<string|true|undefined>(undefined);
-  const localImageControl=useRef<ImagePreviewControl|null>(null),focusSelectedTab=useRef(false),visibleTab=useRef<Element|null>(null),pointerFocus=useRef(false);
+  const localImageControl=useRef<ImagePreviewControl|null>(null),focusSelectedTab=useRef(false),pointerFocus=useRef(false);
+  const previous=useRef<{tabs:typeof tabs;selected:typeof selected}>(null);
+  const tabStatus=useRef<HTMLSpanElement>(null);
   const imageControl=sharedImageControl??localImageControl;
   const returnFocus=useRef<{tab:string;selector:string}|undefined>(undefined);
   const hasTabs=!!tabs?.length&&!webSource;
@@ -255,33 +258,68 @@ export function CanvasPanel({activeCloseButton,tabs,activeId,scheduleContent,fav
   const wasHome=useRef(showHome);
   useLayoutEffect(()=>{
     if(narrow&&document.hasFocus()&&!panel.current?.contains(document.activeElement)){
-      (rail.current?.querySelector<HTMLElement>('[role=tab][aria-selected=true]')??collapseButton.current)?.focus({preventScroll:true});
+      (rail?.querySelector<HTMLElement>('[role=tab][aria-selected=true]')??collapseButton.current)?.focus({preventScroll:true});
     }
   },[narrow]);
-  function ensureVisible(target:Element|null){
-    const list=rail.current,item=target?.closest('.canvas-tab-item');if(!list||!item||!list.contains(item))return;
-    const r=list.getBoundingClientRect(),t=item.getBoundingClientRect();
-    if(t.left<r.left)list.scrollLeft+=t.left-r.left;else if(t.right>r.right)list.scrollLeft+=t.right-r.right;
+  function ensureVisible(target:Element|null,behavior:ScrollBehavior='instant'){
+    const list=rail,item=target?.closest<HTMLElement>('.canvas-tab-item');if(!list||!item||!list.contains(item))return;
+    const active=list.querySelector<HTMLElement>('.canvas-tab-item:has([aria-selected=true])');
+    let {left,right}=list.getBoundingClientRect();
+    // A pinned tab can obscure a neighbour on either side. Measure its natural position when selecting it.
+    if(active===item)item.style.position='static';
+    else if(active&&getComputedStyle(active).position==='sticky'){
+      const style=getComputedStyle(list);
+      const covered=active.getBoundingClientRect().width+parseFloat(style.paddingLeft)+parseFloat(style.columnGap);
+      if(active.compareDocumentPosition(item)&Node.DOCUMENT_POSITION_FOLLOWING)left+=covered;
+      else right-=covered;
+    }
+    const rect=item.getBoundingClientRect();
+    if(active===item)item.style.removeProperty('position');
+    const delta=rect.left<left?rect.left-left:Math.max(0,rect.right-right);
+    if(Math.abs(delta)>.5||behavior==='instant')list.scrollBy({left:delta,behavior});
   }
   useLayoutEffect(()=>{
     const replacedHome=wasHome.current&&!tabs?.some(tab=>tab.id===previewHomeTab.id);
     wasHome.current=showHome;
-    const list=rail.current;if(!list)return;
+    const list=rail,old=previous.current;
+    previous.current=list?{tabs,selected}:null;
+    if(!list||!tabs)return;
     const active=list.querySelector<HTMLElement>('[role=tab][aria-selected=true]');
     if(!active)return;
-    if(focusSelectedTab.current||replacedHome&&document.activeElement===document.body){
-      focusSelectedTab.current=false;active?.focus({preventScroll:true});
+    const restore=focusSelectedTab.current||replacedHome&&document.activeElement===document.body;
+    focusSelectedTab.current=false;
+    if(restore)active.focus({preventScroll:true});
+    const added=old?.selected?tabs.flatMap((tab,index)=>
+      'kind'in tab&&tab.kind==='browser'&&tab.page.popupParentId===old.selected&&
+      !old.tabs?.some(item=>item.id===tab.id)?[index]:[]):[];
+    const last=added.at(-1);
+    if(last!==undefined&&(old?.selected===selected||added.some(index=>tabs[index]?.id===selected))){
+      const item=list.children[last]!;
+      const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches;
+      const highlight={backgroundColor:'var(--marked)',borderColor:'var(--marked-edge)'};
+      item.animate(reduced?[highlight,highlight]:[highlight,{...highlight,offset:.55},{}],1000);
+      tabStatus.current?.replaceChildren(added.map(index=>'已新建第 '+(index+1)+' 个标签').join('。'));
+      const focused=document.activeElement?.closest('.canvas-tab-item');
+      if(focused&&list.contains(focused)&&(!focused.contains(active)||getComputedStyle(focused).position!=='sticky')){
+        ensureVisible(focused);
+      }else{
+        ensureVisible(item,reduced?'instant':'smooth');
+      }
+    }else if(restore||old?.selected!==selected){
+      ensureVisible(active);
     }
-    visibleTab.current=active;
-    ensureVisible(active);
-    const observer=new ResizeObserver(()=>ensureVisible(visibleTab.current?.isConnected?visibleTab.current:list.querySelector('[role=tab][aria-selected=true]')));
+  },[selected,tabs,showHome,rail]);
+  useLayoutEffect(()=>{
+    const list=rail;if(!list)return;
+    const observer=new ResizeObserver(()=>ensureVisible(list.contains(document.activeElement)
+      ?document.activeElement:list.querySelector('[role=tab][aria-selected=true]')));
     observer.observe(list);return()=>observer.disconnect();
-  },[selected,tabs,actions,showHome]);
+  },[rail]);
   useLayoutEffect(()=>{
     const pending=returnFocus.current;
     if(!pending||!panel.current)return;
     if(pending.tab!==selected){returnFocus.current=undefined;return;}
-    const root=panel.current,selector=pending.selector,fallback=rail.current?.querySelector('[role=tab][aria-selected=true]');
+    const root=panel.current,selector=pending.selector,fallback=rail?.querySelector('[role=tab][aria-selected=true]');
     const observer=new MutationObserver(restore);
     function stop(){observer.disconnect();document.removeEventListener('focusin',changedFocus);if(returnFocus.current===pending)returnFocus.current=undefined;}
     function changedFocus(event:FocusEvent){if(event.target!==fallback)stop();}
@@ -298,7 +336,7 @@ export function CanvasPanel({activeCloseButton,tabs,activeId,scheduleContent,fav
   const title=showHome?'预览':'预览：'+(webSource?.title??tabs?.find(tab=>tab.id===selected)?.title??artifact?.title??'从对话中选择成果');
   const collapse=<button type="button" ref={collapseButton} className="canvas-collapse" aria-controls="canvas-panel" aria-expanded={true} aria-label="收起预览" title="收起预览" onClick={onClose}><PanelRight size={18} aria-hidden/></button>;
   const newTab=onOpenHome&&<button type="button" className="canvas-tab-new" aria-label="新建标签页" title="新建标签页" onClick={event=>{
-    if(homeSelected)rail.current?.querySelector<HTMLElement>('[role=tab][aria-selected=true]')?.focus({preventScroll:true});
+    if(homeSelected)rail?.querySelector<HTMLElement>('[role=tab][aria-selected=true]')?.focus({preventScroll:true});
     else{focusSelectedTab.current=true;onOpenHome(event.currentTarget);}
   }}><Plus size={18} aria-hidden/></button>;
   const browser=tabs?.find(tab=>tab.id===selected&&'kind'in tab&&tab.kind==='browser');
@@ -332,7 +370,7 @@ export function CanvasPanel({activeCloseButton,tabs,activeId,scheduleContent,fav
       if(!document.hasFocus()||document.activeElement!==document.body)return;
       const menus=panel.current?.querySelectorAll<HTMLElement>('.preview-toolbar-more button');
       const next=Array.from(menus??[]).find(button=>button.getClientRects().length)
-        ??rail.current?.querySelector<HTMLElement>('[role=tab][aria-selected=true]');
+        ??rail?.querySelector<HTMLElement>('[role=tab][aria-selected=true]');
       next?.focus({preventScroll:true});
     });
     return()=>cancelAnimationFrame(frame);
@@ -346,19 +384,20 @@ export function CanvasPanel({activeCloseButton,tabs,activeId,scheduleContent,fav
     if(!open)onClose();
   }}><Dialog.Portal container={host}>
     {narrow&&<Dialog.Backdrop className="canvas-backdrop"/>}
-    <Dialog.Popup ref={panel} id="canvas-panel" className="canvas-panel" role={narrow?'dialog':'complementary'} aria-modal={narrow||undefined} aria-label={title} initialFocus={()=>rail.current?.querySelector<HTMLElement>('[role=tab][aria-selected=true]')??collapseButton.current??panel.current} finalFocus={()=>{
+    <Dialog.Popup ref={panel} id="canvas-panel" className="canvas-panel" role={narrow?'dialog':'complementary'} aria-modal={narrow||undefined} aria-label={title} initialFocus={()=>panel.current?.querySelector<HTMLElement>('[role=tab][aria-selected=true]')??collapseButton.current??panel.current} finalFocus={()=>{
       const target=typeof returnFocusTo==='function'?returnFocusTo():returnFocusTo;
       return target===false?false:target?.isConnected&&target.getClientRects().length&&getComputedStyle(target).visibility==='visible'?target:document.querySelector<HTMLElement>('.conversation-header [aria-controls="canvas-panel"]');
     }}>
     <Dialog.Title className="sr-only">{title}</Dialog.Title>
     {hasTabs?<Tabs.Root className="canvas-tabs" value={selected} onValueChange={id=>{if(typeof id==='string')onSelectArtifact?.(id);}}>
       <div className="canvas-tab-bar">
-      <Tabs.List className="canvas-tab-rail" ref={rail} aria-label="预览标签" activateOnFocus={false} loopFocus onPointerDownCapture={()=>{pointerFocus.current=true;}} onPointerUpCapture={()=>{pointerFocus.current=false;}} onPointerCancelCapture={()=>{pointerFocus.current=false;}} onFocusCapture={event=>{visibleTab.current=event.target;if(!pointerFocus.current)ensureVisible(event.target);}}>
+      <Tabs.List className="canvas-tab-rail" ref={setRail} aria-label="预览标签" activateOnFocus={false} loopFocus onPointerDownCapture={()=>{pointerFocus.current=true;}} onPointerUpCapture={()=>{pointerFocus.current=false;}} onPointerCancelCapture={()=>{pointerFocus.current=false;}} onFocusCapture={event=>{if(!pointerFocus.current)ensureVisible(event.target);}}>
         {tabs.map((tab,index)=>{
           const next=tab.id===selected?(tabs.find(item=>item.id===tab.returnTo)??(tabs[index+1]??tabs[index-1])):undefined;
           const target=tab&&'kind'in tab&&tab.kind==='message-file'?previewTargetProps(tab):undefined;
           const closeTarget=next&&'kind'in next&&next.kind==='message-file'?previewTargetProps(next):undefined;
           let label=tab.title;
+          if('kind'in tab&&tab.kind==='browser'&&tabs.some(other=>other.id!==tab.id&&other.title===tab.title))label+=' · 第 '+(index+1)+' 个标签';
           if(!('kind' in tab)){
             const sameName=tabs.filter((item):item is CanvasArtifact=>!('kind' in item)&&item.title===tab.title);
             const repeatedAsset=new Set(sameName.map(item=>item.assetId)).size!==sameName.length;
@@ -367,20 +406,24 @@ export function CanvasPanel({activeCloseButton,tabs,activeId,scheduleContent,fav
             let length=8;while(length<key.length&&sameName.some(item=>item.id!==tab.id&&sourceKey(item).slice(0,length)===key.slice(0,length)))length++;
             label=tab.title+(sameName.length>1?' · '+key.slice(0,length):'');
           }
-          return <div key={tab.id} className="canvas-tab-item" role="presentation">
+          return <div key={tab.id} className="canvas-tab-item" role="presentation" data-browser={'kind'in tab&&tab.kind==='browser'&&['web','browser'].includes(tab.page.source.kind)||undefined}>
             <Tabs.Tab {...target} value={tab.id} className="canvas-tab" title={tab.title+' · '+tab.id} aria-label={label}><span>{label}</span></Tabs.Tab>
             <button type="button" className="canvas-tab-close" ref={tab.id===selected?activeCloseButton:undefined} {...closeTarget} aria-label={('kind' in tab?'关闭':'关闭文件：')+label} title={('kind' in tab?'关闭':'关闭文件：')+label} onKeyDown={event=>{if(['ArrowLeft','ArrowRight','Home','End'].includes(event.key))event.stopPropagation();}} onClick={event=>{
               if(imageControl.current?.canLeave()===false)return;
-              focusSelectedTab.current=tab.id===selected||event.currentTarget===document.activeElement;
+              const refocus=tab.id===selected||event.currentTarget===document.activeElement;
               if(tab.id===selected&&next&&tab.returnTo===next.id&&tab.returnMessageId&&'kind'in tab&&tab.kind==='task')
                 returnFocus.current={tab:next.id,selector:'[data-conversation-message='+CSS.escape(tab.returnMessageId)+'] :is([data-task-reference='+CSS.escape(tab.task.id)+'] button, [data-message-task='+CSS.escape(tab.task.id)+'])'};
               const read=next&&'kind'in next&&next.kind==='message-file'&&tabReads.get(next);
-              onCloseArtifact?.(tab.id,read&&!event.isTrusted?()=>{read.restore=true;}:undefined);
+              onCloseArtifact?.(tab.id,unchanged=>{
+                focusSelectedTab.current=refocus&&unchanged;
+                if(read&&!event.isTrusted)read.restore=true;
+              });
             }}><XIcon size={14} aria-hidden/></button>
           </div>;
         })}
       </Tabs.List>
       {newTab}{collapse}</div>
+      <span ref={tabStatus} className="sr-only" role="status"/>
       {navigationNotice}
       {tabs.map(tab=><Tabs.Panel className="canvas-tab-panel" key={tab.id} value={tab.id} keepMounted hidden={tab.id!==selected}>{'kind'in tab&&tab.kind==='task'&&(tab.id===selected||tab.id===draftOwner)?taskContent?.(tab):
         tab.id===selected?<>{statusBar}{reader}</>:null}</Tabs.Panel>)}

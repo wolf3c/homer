@@ -54,7 +54,7 @@ try{
  const read=f.bridge.media.read;f.bridge.media.read=async selector=>{if(readFailure)throw Error(readFailure.error);return read(selector);};
  // Use the real local server for business 409; explicit 403/404 responses are injected below.
  chrome=await isolatedChrome(destination);
- for(const width of process.env.HOMER_TABS_RED||process.env.HOMER_TABS_EXTRA?[1440]:process.env.HOMER_TABS_WIDTH?[Number(process.env.HOMER_TABS_WIDTH)]:[1440,390,320]){
+ for(const width of process.env.HOMER_TABS_POPUP||process.env.HOMER_TABS_RED||process.env.HOMER_TABS_EXTRA?[1440]:process.env.HOMER_TABS_WIDTH?[Number(process.env.HOMER_TABS_WIDTH)]:[1440,390,320]){
   const p=await chrome.page(f.server.url,width);let frame;
   const ev=x=>p.evaluate(x),until=x=>p.until(x,10000),record=label=>{checks.push({width,label});console.log(width,label);};
   const click=async selector=>actualClick(p,await ev(`document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect().toJSON()`));
@@ -80,6 +80,121 @@ try{
   };
   try{
    if(process.env.HOMER_PATCH_PREVIEW){await verifyPatchPreview({p,chrome,files,destination,width,record});continue;}
+   if(process.env.HOMER_TABS_POPUP){
+    await p.command('Page.addScriptToEvaluateOnNewDocument',{source:`(()=>{
+     const page=(id,popupParentId)=>({id,threadId:'synthetic-history',owner:'test',title:'同名网页长标题'.repeat(5),document:1,control:'user',popupParentId,url:'https://example.org',source:{kind:'browser',url:'https://example.org',title:'网页'}});
+     const pages=Array.from({length:12},(_,i)=>page('p'+(i+1)));
+     const mock=window.mock={pages,page,rail:()=>document.querySelector('.canvas-tab-rail'),items:()=>[...document.querySelectorAll('.canvas-tab-item')],
+      append:(...ids)=>{pages.push(...ids.map(id=>page(id,'p12')));mock.changed();}};
+     window.homerBrowserPreview={list:async()=>pages.slice(),onChanged:f=>{mock.changed=f;return ()=>{};},onShow:f=>{mock.show=f;return ()=>{};},
+      onCloseCurrent:f=>{mock.menu=f;return ()=>{};},present:async()=>true,annotations:async()=>{},onAnnotation:()=>()=>{},
+      control:()=>new Promise((resolve,reject)=>Object.assign(mock,{resolve,reject}))};
+    })()`});
+    await p.navigate();await until(()=>window.mock?.show&&!!document.querySelector('[contenteditable=true]'));
+    await ev(()=>mock.show(mock.pages.at(-1)));await until(()=>mock.items().length===12&&mock.rail().scrollLeft>0);
+    await ev(()=>{
+     mock.body=document.querySelector('.browser-preview-viewport');
+     mock.notices=[];
+     const status=document.querySelector('.canvas-tabs > [role=status]');
+     new MutationObserver(()=>mock.notices.push(status.textContent)).observe(status,{childList:true});
+     mock.hits=item=>[...item.children].every(node=>{
+      const r=node.getBoundingClientRect();
+      return node.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
+     });
+    });
+    const position=()=>ev(()=>mock.rail().scrollLeft);
+    const before=await position();
+    await p.screenshot('before.png');await ev(()=>mock.append('p13'));await until(()=>mock.items().length===13);
+    await until(`mock.rail().scrollLeft>${before}&&mock.items().at(-1).getAnimations().length===1`);
+    const during=await position();await p.screenshot('during.png');
+    await until(()=>!mock.items().at(-1).getAnimations().length);await p.screenshot('after.png');
+    assert.ok(during<await position());assert.equal(await active(),'p12');
+    assert.equal(await ev(()=>mock.hits(mock.items()[12])&&mock.body===document.querySelector('.browser-preview-viewport')),true);
+    assert.deepEqual(await ev(()=>mock.notices),['已新建第 13 个标签']);
+    await ev(()=>mock.append('p14','p15'));await until(()=>mock.items().length===15);
+    for(const id of ['p16','p17','p18']){await ev(`mock.append('${id}')`);await until(`mock.items().length===${+id.slice(1)}`);}
+    await until(()=>mock.hits(mock.items()[17])&&mock.hits(mock.items()[11]));
+    assert.deepEqual(await ev(()=>mock.notices.join('。').split('。')),Array.from({length:6},(_,i)=>'已新建第 '+(i+13)+' 个标签'));
+    assert.equal(await ev(()=>['.canvas-tab','.canvas-tab-close'].every(sel=>new Set(mock.items().map(el=>el.querySelector(sel).ariaLabel)).size===18)),true);
+    assert.equal(await active(),'p12');await p.screenshot('left.png');
+    await ev(()=>{mock.rail().scrollLeft=0;mock.pages[17]={...mock.pages[17],title:'加载完成'};mock.changed();});
+    await until(()=>mock.items()[17].innerText.includes('加载完成'));await delay(300);
+    assert.ok(await position()<=1);assert.equal(await ev(()=>mock.hits(mock.items()[11])&&mock.hits(mock.items()[0])),true);
+    await p.screenshot('right.png');
+    record('12→18 smooth reveal, one announcement per ID, both sticky edges and manual interruption');
+    await ev(()=>mock.items()[0].firstElementChild.focus());await key('ArrowRight','ArrowRight',39);
+    await ev(()=>mock.append('p19'));await until(()=>mock.items().length===19);
+    assert.equal(await active(),'p12');
+    assert.equal(await ev(()=>document.activeElement===mock.items()[1].firstElementChild&&mock.hits(mock.items()[1])),true);
+    await key('Tab','Tab',9);await ev(()=>mock.append('p20'));await until(()=>mock.items().length===20);
+    assert.equal(await ev(()=>document.activeElement===mock.items()[1].lastElementChild&&mock.hits(mock.items()[1])),true);
+    await ev(()=>mock.items()[1].firstElementChild.focus());await key('Enter','Enter',13);assert.equal(await active(),'p2');
+    await ev(()=>mock.items()[11].firstElementChild.click());await until(()=>mock.hits(mock.items()[11]));
+    await p.command('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
+    await ev(()=>{document.querySelector('[contenteditable=true]').focus();mock.append('p21');});
+    await until(()=>mock.items().length===21);
+    assert.equal(await ev(()=>mock.hits(mock.items()[20])&&document.activeElement.isContentEditable),true);
+    await click('.canvas-tab-item:last-child .canvas-tab');assert.equal(await active(),'p21');
+    record('keyboard and close focus outrank popup, reduced motion reveals a clickable target');
+    for(const size of [320,250,181]){
+     const x=await ev(()=>document.querySelector('.preview-separator').getBoundingClientRect().x);
+     const drag=(type,x)=>p.command('Input.dispatchMouseEvent',{type,x,y:400,button:'left',buttons:type==='mouseReleased'?0:1,clickCount:1});
+     await drag('mousePressed',x+.5);await drag('mouseMoved',width-size-.5);await drag('mouseReleased',width-size-.5);
+     await delay(120);await p.screenshot('pane-'+size+'.png');
+     assert.ok(Math.abs(await ev(()=>document.querySelector('.preview-side-panel').getBoundingClientRect().width)-size)<2);
+     assert.equal(await ev(()=>mock.hits(mock.items().at(-1))&&document.documentElement.scrollWidth<=innerWidth),true);
+     assert.equal(await ev(()=>getComputedStyle(mock.items().at(-1)).position),size===181?'static':'sticky');
+    }
+    await p.command('Emulation.setTouchEmulationEnabled',{enabled:true});
+    await until(()=>mock.items().at(-1).lastElementChild.offsetWidth===44);
+    await ev(()=>mock.items().at(-1).firstElementChild.focus());
+    await key('Home','Home',36);await until(()=>mock.hits(mock.items()[0]));
+    await key('End','End',35);await until(()=>mock.hits(mock.items().at(-1)));
+    record('real separator drag to 320, 250 and 181px with accessible tab and close targets');
+    const closeCurrent=()=>click('.canvas-tab-item:has([aria-selected=true]) .canvas-tab-close');
+    await closeCurrent();await until(()=>!!mock.resolve);
+    await ev(()=>{mock.pages[0]={...mock.pages[0],title:'刷新'};mock.changed();});
+    await until(()=>mock.items()[0].innerText.includes('刷新'));
+    assert.equal(await ev(()=>document.activeElement.className),'canvas-tab-close');
+    await ev(()=>{mock.pages.pop();mock.changed();});await delay(100);
+    assert.equal(await active(),'p21');
+    await ev(()=>mock.resolve());await until(()=>mock.items().length===20);
+    assert.equal(await ev(()=>document.activeElement.matches('[role=tab][aria-selected=true]')),true);
+    await ev(()=>{mock.menu();mock.reject();});await delay(100);
+    assert.equal(await active(),'p20');
+    await ev(()=>{mock.menu();document.querySelector('[contenteditable=true]').focus();});
+    await p.command('Input.insertText',{text:'继续输入'});await ev(()=>mock.resolve());await until(()=>mock.items().length===19);
+    assert.equal(await ev(()=>document.activeElement.isContentEditable),true);
+    await collapse();await reopen();assert.equal(await ev(()=>document.querySelector('.canvas-tabs > [role=status]').textContent),'');
+    record('delayed close waits for success, rejected menu close retains tab, typing retains focus, reopen is silent');
+    await p.navigate();await until(()=>!!window.mock?.show&&!!document.querySelector('[contenteditable=true]'));
+    await ev(()=>{mock.pages.splice(0,11);mock.changed();mock.show(mock.pages[0]);});
+    await until(()=>mock.items().length===1);
+    await ev(()=>{
+     mock.notices=[];
+     const status=document.querySelector('.canvas-tabs > [role=status]');
+     new MutationObserver(()=>mock.notices.push(status.textContent)).observe(status,{childList:true});
+     mock.foreground=()=>mock.show(mock.pages.at(-1),{pageId:'p12',document:1});
+     mock.pages.push(mock.page('first','p12'));mock.foreground();
+    });
+    await until(()=>mock.items()[1]?.firstElementChild.ariaSelected==='true');
+    await ev(()=>mock.changed());await delay(80);
+    assert.equal(await position(),0);
+    await ev(()=>mock.items()[0].firstElementChild.click());await until(()=>mock.items()[0].firstElementChild.ariaSelected==='true');
+    await ev(()=>mock.append('second'));await until(()=>mock.items().length===3);
+    await ev(()=>mock.foreground());await until(()=>mock.items()[2].firstElementChild.ariaSelected==='true');
+    await ev(()=>{mock.pages[2]={...mock.pages[2],error:'合成加载失败'};mock.changed();});
+    await until(()=>document.querySelector('.browser-preview .canvas-note')?.textContent==='合成加载失败');
+    assert.deepEqual(await ev(()=>mock.notices),['已新建第 2 个标签','已新建第 3 个标签']);
+    await ev(()=>{mock.menu();mock.items()[0].firstElementChild.focus();mock.items()[0].firstElementChild.click();});
+    await until(()=>mock.items()[0].firstElementChild.ariaSelected==='true');
+    await ev(()=>mock.resolve());await until(()=>mock.items().length===2);
+    assert.equal(await active(),'p12');
+    assert.equal(await ev(()=>document.activeElement===mock.items()[0].firstElementChild),true);
+    record('show before/after list, no overflow, failure without replay and switching during close');
+    assert.deepEqual(p.errors,[]);
+    continue;
+   }
    await p.command('Page.addScriptToEvaluateOnNewDocument',{source:`(()=>{
     const create=URL.createObjectURL,revoke=URL.revokeObjectURL,originalFetch=window.fetch;window.__fileProbe={created:[],revoked:[],aborted:0,mediaTextReads:0,holds:{},releases:{}};
     const blobText=Blob.prototype.text;Blob.prototype.text=function(...args){if(this.type.startsWith('audio/')||this.type.startsWith('video/'))__fileProbe.mediaTextReads++;return blobText.apply(this,args);};

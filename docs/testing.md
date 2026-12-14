@@ -835,6 +835,10 @@ node scripts/build-mobile-ui.mjs .codex/scratch/mobile-update-implementation-202
 2026-11-03 的历史记录为移动测试 32/32、桥接／请求 17/17、浏览器 2/2 通过，均无跳过；两端类型检查和独立 UI 打包通过。autolinking 只验证元数据可发现，不能替代原生编译链接。真实键盘／读屏、有消息时阅读锚点、iOS storefront、正式覆盖安装及 Yezi2 缓存撤回传播／实际安装包下载仍待后续定向验收；额外内置浏览器 file:// 复核遭工具策略拒绝，不算通过。详细范围见 [手机提示方案](mobile-app-update-notice.md#验收清单与当前证据)。未运行无关全量、TURN 长测、原生构建、安装、发布或付费模型任务。
 
 
+## 桌面网页新标签反馈
+
+按下节构建独立 UI 并设置同样的三个临时目录，将 `HOMER_PATCH_PREVIEW=1` 换为 `HOMER_TABS_POPUP=1`，运行 `node --import tsx tests/preview-tabs.browser.mjs`。使用独立 Chrome、真实 HomerApp 与合成桌面网页桥。在 1440 px 窗口拖动分隔条至 320、250、181 px，检查新建提示、滚动、键盘和异步关闭。核对截图与 `chrome-exit.json` 中的正常退出和 watchdog 状态。原生来源和关闭命令另按[内置浏览器专项](#内置浏览器正式源码2026-11-17)运行 `browser-preview.electron.test.mjs` 的链接和 macOS 关闭用例。
+
 ## 补丁成果预览
 
 `node --test tests/diff-viewer-preview.test.mjs tests/mobile-client.test.mjs` 验证实际 CanvasReader、固定 DiffViewer 与 parser、MIME 分流、资源门槛、原文／下载、异常和共享移动下载适配；使用合成 HTTP、DOM 与剪贴板，不连接账号或模型。新增 `diff-viewer-preview.test.mjs` 由默认核心自动收集。

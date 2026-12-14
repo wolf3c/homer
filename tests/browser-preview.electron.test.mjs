@@ -1518,16 +1518,25 @@ async function runPreview(mode='.'){
    const close=(name)=>host.getByRole('button',{name:'关闭'+name,exact:true}).click();
    await selected('链接来源页');
    let linkSource;await until(()=>!!(linkSource=electron.context().pages().find(page=>page.url()===url+'/link-source')));
+   await host.evaluate(()=>{
+    const status=document.querySelector('.canvas-tabs > [role=status]');
+    window.tabNotices=[];
+    new MutationObserver(()=>window.tabNotices.push(status.textContent)).observe(status,{childList:true});
+   });
+   const notices=()=>host.evaluate(()=>window.tabNotices);
    await linkSource.getByRole('link',{name:'打开新页',exact:true}).press('Enter');
    await selected('新页目标');
+   assert.deepEqual(await notices(),['已新建第 2 个标签']);
    await close('新页目标');await selected('链接来源页');
    await linkSource.getByRole('link',{name:'当前页跳转',exact:true}).click();
    await selected('新页目标');
    await host.getByRole('button',{name:'后退',exact:true}).click();
    await selected('链接来源页');
+   assert.equal((await notices()).length,1);
    await linkSource.evaluate(()=>{window.open('/script-popup');});
    await host.getByRole('tab',{name:'脚本新页',exact:true,selected:false}).waitFor();
    await selected('链接来源页');
+   assert.deepEqual(await notices(),['已新建第 2 个标签','已新建第 2 个标签']);
    await close('脚本新页');
    const current=await host.evaluate(async threadId=>(await window.homerBrowserPreview.list(threadId)).find(page=>page.title==='链接来源页'),f.app.store.meta('mainThread'));
    const actor={threadId:current.threadId,owner:current.owner,requestId:'link-probe',turnId:'link-turn'};
@@ -1537,6 +1546,7 @@ async function runPreview(mode='.'){
    await host.getByRole('tab',{name:'新页目标',exact:true,selected:false}).waitFor();
    await selected('链接来源页');
    await execute('show',{pageId:current.id,control:'release'});
+   assert.equal((await notices()).length,2,'Agent popup does not trigger user feedback');
    await close('新页目标');await close('链接来源页');
    await host.getByRole('link',{name:'打开附有 Demo 的方案',exact:true}).click();
    let requestSeen,continueRequest;

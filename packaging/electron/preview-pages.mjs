@@ -276,7 +276,8 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
    const link=p.popupLink;p.popupLink=undefined;
    return{action:'allow',overrideBrowserWindowOptions:{webPreferences:preferences},createWindow:options=>{
     const child=make({threadId:p.threadId,owner:p.owner,source:p.source,url},options);child.agentAssigned=p.agentAssigned;child.popupParentId=p.id;
-    if(link?.url===url&&link.document===p.document&&link.expires>=Date.now()&&selected===p.id&&!locked(p))
+    child.notifyPopup=selected===p.id&&!locked(p);
+    if(link?.url===url&&link.document===p.document&&link.expires>=Date.now()&&child.notifyPopup)
      window().webContents.send('homer:preview:show',publicPage(child),{pageId:p.id,document:p.document});
     return child.view.webContents;
    }};
@@ -797,7 +798,8 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
  });
  for(const method of ['list','present','control','annotations','reply','location-grants','revoke-location'])ipcMain.handle('homer:preview:'+method,async(event,input)=>{
   if(!uiCaller(event))throw Error('preview_sender_denied');
-  if(method==='list')return [...pages.values()].filter(p=>p.threadId===input&&!p.pendingHome&&!p.directFile?.unloaded).map(publicPage);
+  if(method==='list')return [...pages.values()].filter(p=>p.threadId===input&&!p.pendingHome&&!p.directFile?.unloaded)
+   .map(p=>p.notifyPopup?{...publicPage(p),popupParentId:p.popupParentId}:publicPage(p));
   if(method==='location-grants')return [...grants].sort();
   if(method==='revoke-location'){if(grants.has(input))saveGrant(input,false);return [...grants].sort();}
   const p=page(input?.pageId);if(method==='annotations'&&p.threadId!==input.threadId)throw Error('preview_scope_denied');
