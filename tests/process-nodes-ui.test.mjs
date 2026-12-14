@@ -9,6 +9,21 @@ const node={id:'node',threadId:'t',seq:1,revision:2,sourceKind:'user',sourceMess
 const projected=(history,nodes,inbox=[])=>projectConversation(history,nodes,inbox);
 const page=(messages,revision=1,units=messages.map(m=>m.id),artifacts=[])=>({protocol:3,threadId:'t',revision,messages,units,queue:[],before:null,after:null,artifacts});
 const snapshot=(p)=>({threadId:'t',messages:p.messages,artifacts:p.artifacts,history:{protocol:3,readEpoch:'epoch',page:p}});
+test('Worker delivery tools stay hidden in live and summary views without filtering reply text',()=>{
+ const states=[
+  ['正在发送协作消息','running'],['已补充到 Worker 当前轮','completed'],
+  ['已排入 Worker 下一轮','completed'],['已送达 Worker 续办轮','completed'],
+  ['协作消息未发送，当前受阻','blocked'],['协作消息发送失败','failed'],
+  ['协作消息未发送','failed'],['协作消息送达待核实','blocked'],
+ ];
+ const items=states.map(([label,status],i)=>({id:'delivery-'+i,seq:i+1,revision:1,kind:'tool',label,status}));
+ const live=items.map(item=>({...item,category:'host',toolName:'worker_message'}));
+ const summary={...node,state:'worked',status:'completed',details:'unloaded',items:items.slice(1)};
+ const body=h('p',null,'已补充到 Worker 当前轮');
+ for(const process of [{...node,items:live},summary])
+  assert.equal(renderToStaticMarkup(h(ProcessMessageContent,{node:process},body)),renderToStaticMarkup(body));
+});
+
 test('production React SSR and real projection retain one final, silent/no-final fallback and exact public action identity',()=>{
  const worked={...node,revision:3,state:'worked',status:'completed',items:[{id:'final',kind:'commentary',seq:1,revision:1,phase:'final_answer',turnId:'turn',itemId:'final',text:'ONLY FINAL',completed:true}],final:{id:'final',text:'ONLY FINAL'}},messages=projected([message],[worked]).messages;assert.equal(messages.length,1);assert.equal(messages[0].text,'');assert.deepEqual(messages[0].finalAnswers.map(({id,text})=>[id,text]),[['final','ONLY FINAL']]);const html=renderToStaticMarkup(h(ProcessMessageContent,{node:messages[0].process,renderText:text=>h('p',null,text)},h('div',null,messages[0].finalAnswers.map(({id,text})=>h('p',{key:id},text)))));assert.doesNotMatch(html,/data-slot="run-activity"|<button|<dialog|已结束/);assert.equal(html.match(/ONLY FINAL/g).length,1);
  assert.equal(projected([{...message,text:''}],[{...worked,items:[],final:undefined}]).messages[0].text,'');assert.equal(projected([message],[{...worked,items:[],final:{id:'reply',text:message.text}}]).messages[0].text,message.text);assert.equal(projected([message],[]).messages[0].text,message.text);

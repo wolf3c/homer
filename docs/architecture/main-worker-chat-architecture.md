@@ -369,7 +369,7 @@ Worker 每次原生冷初始化，复用配置控制连接读取生效根标记�
 
 建项和派工各有独立操作回执。派工事务核对目标事项状态，保存首条消息并创建 Run。派工失败保留原事项。中断后凭建项回执找回事项、凭派工回执找回 Worker，未知执行不自动重发。
 
-[Worker 消息投递进度方案](worker-message-delivery-progress.md)定义主对话怎样依据实际回执显示当前轮接收、下一轮排队、受阻、失败及待核实。
+[Worker 消息投递进度](worker-message-delivery-progress.md)保留原始回执。主聊天隐藏内部投递状态，影响工作结果时由主 Agent 说明。
 
 开会话及转交变更时，宿主从已有消息和版本记录取出本事项已授权的相关用户原文，随说明送入 Worker，保留来源引用并绑定本轮实际采用的版本。Worker 无需读取整个主聊天。Homer 在委派正文或工作笔记中区分用户要求、已核实事实和自己的执行安排。Agent 自定条件不能当成用户要求；续办、改向或归档时，结合当前目标和用途重新判断是否仍适用。复用原消息、任务版本和笔记，不增加必填报告格式。[事项版本与来源校验](../../src/recursive-tasks.ts) · [原始请求与分工参考](https://github.com/deepseek-ai/dsh-superagent-prototype/blob/main/docs/004-prompts.md)
 

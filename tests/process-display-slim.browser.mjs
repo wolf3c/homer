@@ -8,7 +8,7 @@ const destination=resolve(process.env.HOMER_BROWSER_EVIDENCE),webDir=resolve(pro
 const decisions=[];let state;
 const pageReads=[];
 const fixture=await composerFixture({webDir,beforeDir:webDir,branding:resolve('assets/branding/odysseus-20261030/homer-odysseus-256.png'),historyPage:({body,json,revision})=>{
- const messages=[older,...state.messages];
+ const messages=[older,historyReply,...state.messages];
  const {around,limit,taskId}=body.request;
  if(taskId)return json({protocol:3,threadId:older.threadId,revision,messages:[],units:[],before:null,after:null,artifacts:[],scope:{taskId,range:'synthetic-task-range',tail:'synthetic-task-tail'}});
  if(limit===undefined)pageReads.push(around);
@@ -32,6 +32,10 @@ const silent={...message,id:'silent',finalAnswers:undefined,createdAt:1699900000
  delivery('协作消息送达待核实','blocked'),
 ]}};
 const older={...silent,id:'older',status:'completed',createdAt:1699800000000,process:{...silent.process,id:'older',messageId:'older',state:'worked',status:'completed'}};
+const historyReply={...older,id:'history-reply',text:'补充要求尚未确认，需核对方案。',createdAt:1699800001000,
+ process:{...older.process,id:'history-reply',messageId:'history-reply',details:'unloaded',items:[
+  {id:'delivery-failed',seq:1,revision:2,kind:'tool',label:'协作消息发送失败',status:'failed'},
+ ]}};
 const silentDiagnostics=['legacy-diagnostic-one','legacy-diagnostic-two'].map(id=>({...older,id,audience:'internal',taskSourceUnresolved:true,
  process:{...older.process,id,messageId:id,sourceKind:'worker',endEventId:'turn:turn:terminal:completed',items:[delivery('已排入 Worker 下一轮','completed')]}}));
 const failed={...message,id:'failed',finalAnswers:undefined,status:'completed',taskSources:[],taskSourceUnresolved:true,process:{...processNode,id:'failed',messageId:'failed',state:'worked',status:'completed',items:[
@@ -63,7 +67,7 @@ try{
   assert.ok(await page.getByText('原授权请求已失效，旧决定不能恢复此回调。可在原事项对话核对当前状态。',{exact:true}).isVisible());
   assert.ok(await page.getByRole('button',{name:'预览 合成成果.txt',exact:true}).isVisible());
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
-  assert.equal(await page.getByText('正在发送协作消息',{exact:true}).count(),1);
+  assert.equal(await page.getByText('正在发送协作消息',{exact:true}).count(),0);
   assert.equal(await page.getByText('协作消息送达待核实',{exact:true}).count(),0);
   assert.equal(await page.getByText('已排入 Worker 下一轮',{exact:true}).count(),0);
   const focus=page.getByRole('button',{name:'拒绝本次操作',exact:true});
@@ -72,15 +76,20 @@ try{
   state={...state,messages:[{...silent,status:'completed',process:{...silent.process,state:'worked',status:'completed',revision:2}},{...message,finalAnswers:[{...finalAnswer,revision:2,text:finalText}],status:'completed',process:{...processNode,state:'worked',status:'completed',revision:2,items:[...processNode.items.slice(0,-1),delivery('已补充到 Worker 当前轮','completed',2)]}},failed,quoted]};
   fixture.reset(state);
   await page.getByText(finalText,{exact:true}).waitFor();
-  assert.equal(await page.getByText('已补充到 Worker 当前轮',{exact:true}).count(),1);
+  assert.equal(await page.getByText('已补充到 Worker 当前轮',{exact:true}).count(),0);
   assert.equal(await page.getByText('正在发送协作消息',{exact:true}).count(),0);
   await page.locator('#message-reply').screenshot({path:join(destination,'worker-message-delivery-'+width+'.png'),animations:'disabled'});
   assert.deepEqual(await rowHeight(),{anchor:0,row:0});
   assert.ok(await focus.evaluate(node=>document.activeElement===node));
+  await page.reload();
+  await page.getByText(finalText,{exact:true}).waitFor();
+  assert.equal(await page.getByText('已补充到 Worker 当前轮',{exact:true}).count(),0);
   assert.equal(await page.locator('#message-older').count(),0);
   await page.getByRole('link',{name:'查看引用 1 的原消息',exact:true}).press('Enter');
   await page.getByText('原消息已定位；原文暂无法准确定位，摘录与批注已保留。',{exact:true}).waitFor();
   assert.equal(pageReads.at(-1),older.id);
+  await page.getByText(historyReply.text,{exact:true}).waitFor();
+  assert.equal(await page.getByText('协作消息发送失败',{exact:true}).count(),0);
   assert.deepEqual(await rowHeight(page.locator('#message-older')),{anchor:0,row:0});
   assert.ok(await page.locator('.thread-viewport').evaluate(node=>document.activeElement===node));
   const workStatus=page.getByRole('button',{name:'工作状态，2 项事项运行中',exact:true});

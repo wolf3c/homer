@@ -8,8 +8,6 @@ const workerMessageLabels={
  notSent:'协作消息未发送',
  unknown:'协作消息送达待核实',
 } as const;
-const workerMessageProgressLabels:readonly string[]=Object.values(workerMessageLabels);
-export const isWorkerMessageProgressLabel=(label:string)=>workerMessageProgressLabels.includes(label);
 export const PROGRESS_LABELS=['检查资料','执行任务','核对成果','发送消息','创建任务','任务已创建','未创建任务','创建结果待核对','检查协作请求','答复协作请求','转交用户确认','发送协作消息','调用工具',...Object.values(workerMessageLabels)] as const;
 export type MainProgress={id:string;label:typeof PROGRESS_LABELS[number]}&({phase:'start'}|{phase:'end';status:'completed'|'failed'|'blocked'});
 type ProgressResult=Pick<Extract<MainProgress,{phase:'end'}>,'label'|'status'>;

@@ -596,7 +596,7 @@ function AssistantMessage() {
       ?<button type="button" className="schedule-source" title={scheduledSource.title} aria-haspopup="dialog" onClick={event=>openSchedule(scheduleId,event.currentTarget)}><Clock3 size={15} aria-hidden/><span>{scheduledSource.title}</span></button>
       :<span className="schedule-source" title={scheduledSource.title}><Clock3 size={15} aria-hidden/><span>{scheduledSource.title}</span></span>}</p>:!scheduled&&!!metadata.sourceLabel&&!internal&&<p className="message-source-label">{metadata.sourceMessageId?<a href={'#message-'+String(metadata.sourceMessageId)}>{String(metadata.sourceLabel)}</a>:String(metadata.sourceLabel)}</p>}
     {internal&&taskTitle}
-    <ProcessMessageContent node={process} showWorkerMessages={hasBubble}>
+    <ProcessMessageContent node={process}>
     {hasBubble&&!internal&&taskTitle}
     {(hasBubble||receiptRows)&&<MessageDetails runtime message={original} afterBubble={receiptRows}>{bubble}</MessageDetails>}
     {!!original&&!process&&status?.type === "running" && !content.some(part => part.type === "text" && part.text) && <p className="thinking" role="status">处理阶段待确认</p>}
