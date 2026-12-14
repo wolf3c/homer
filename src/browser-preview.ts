@@ -49,6 +49,7 @@ export type BrowserPreviewBridge={
  openWeb?(input:{threadId:string;source:Extract<PreviewSource,{kind:'browser'|'web'}>;url?:string;origin?:PreviewWebOrigin}):Promise<BrowserPage>;
  openHome?(input:{threadId:string;url?:string}):Promise<{page:BrowserPage;created:boolean}|null>;
  more?(input:PreviewMoreAction):Promise<PreviewMoreResult>;
+ onCloseCurrent?(listener:()=>void|'hide'):()=>void;
  onNativePointer?(listener:(pageId:string)=>void):()=>void;
  list(threadId:string):Promise<BrowserPage[]>;
  locationGrants?():Promise<string[]>;

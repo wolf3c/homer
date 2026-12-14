@@ -71,7 +71,11 @@ test('actual Electron app renders and restarts its original synthetic conversati
    return {electronProcesses:metrics.length,cpuPercent:metrics.reduce((n,p)=>n+p.cpu.percentCPUUsage,0),workingSetMiB:metrics.reduce((n,p)=>n+p.memory.workingSetSize,0)/1024};
   });
   t.diagnostic(JSON.stringify({synthetic:true,metric:'electron_idle_1s',...idle}));
-  await instance.evaluate(({Menu})=>Menu.getApplicationMenu().items[0].submenu.items.find(item=>item.label==='关闭窗口').click());
+  await instance.evaluate(({Menu,BrowserWindow})=>new Promise(resolve=>{
+   const main=BrowserWindow.getAllWindows()[0];
+   main.once('hide',()=>resolve(true));
+   Menu.getApplicationMenu().items[0].submenu.items.find(item=>item.label==='关闭窗口').click();
+  }));
   assert.equal(await instance.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].isVisible()),false);
   await instance.evaluate(({app})=>app.emit('activate'));
   assert.equal(await instance.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].isVisible()),true);

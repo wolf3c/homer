@@ -3,7 +3,7 @@ import {OfficePreview} from './office-preview';
 import {PdfPreview} from './pdf-preview';
 import {canDecodePreviewText,decodePreviewText,isPatchFile,markdownPreview,MAX_PATCH_BYTES,PATCH_PREFIX_BYTES} from '../src/preview-text';
 import {parsePreviewDiff} from '../src/preview-diff';
-import {previewFileCanReveal,type MessageFileInfo,type PreviewFileNavigation} from '../src/browser-preview';
+import {previewFileCanReveal,type MessageFileInfo,type PreviewFileNavigation,type PreviewFileResult} from '../src/browser-preview';
 import {LazyMarkdownImage} from './lazy-media';
 import {deliverPairedFile,mobileFileSaveReady,subscribePairedBridge} from './mobile-file-transfer';
 import type {MobileFileOperation} from '../src/paired-transfer-contract';
@@ -59,6 +59,8 @@ class PatchPreviewBoundary extends Component<{children:ReactNode;fallback:ReactN
 
 export type CanvasArtifact = {id:string;title:string;messageId:string;assetId:string;revision:number;sha256:string;size?:number;resource?:string;destination?:string;localOriginal?:true;sourceView?:true;nativeSource?:{pageId:string;document:number};imageHistory?:ImagePreviewNotes};
 type MessageFileTab={kind:'message-file';id:string;title:string;messageId:string;destination:string;reload:number;resource?:string;sourceView?:true;localPicked?:true;nativeSource?:{pageId:string;document:number};navigation?:PreviewFileNavigation;provider?:true;inlineImage?:true};
+// A menu command cannot authorize a new disk read. Keep only this open tab's last result.
+const tabReads=new WeakMap<MessageFileTab,{result:PreviewFileResult;restore?:boolean}>();
 export type DraftImageTab={kind:'draft-image';id:string;title:string;read:(signal:AbortSignal)=>Promise<Blob>;annotationDraft:AnnotationDraft;image:{assetId:string;revision:number};highlight?:string;save:SaveImageNotes;focusDraft:()=>void;draftCurrent:PreviewImportGuard};
 export const previewHomeTab={kind:'home',id:'preview-home',title:'打开内容'} as const;
 export type PreviewTab=typeof previewHomeTab|DraftImageTab|{kind:'linked-image';id:string;title:string;src:string}|{kind:'task';id:string;title:string;task:import('../src/task-overview').OverviewTask}|CanvasArtifact|MessageFileTab|{kind:'schedules';id:'schedules';title:string}|{kind:'favorites';id:'favorites';title:string}|{kind:'browser';id:string;title:string;page:BrowserPage};
@@ -166,7 +168,7 @@ const markdownComponents:Components={
  img:LazyMarkdownImage,
  a:({href,children})=><a href={href} target="_blank" rel="noopener noreferrer">{children}</a>,
 };
-type CanvasPanelProps={annotationDraft:AnnotationDraft;annotationFocus?:{key:string;id:string;nonce:string;history?:PreviewRequest};artifact:CanvasArtifact|null;webSource?:WebPreviewSource;onClose:()=>void;onLocationApproval?:(id:string)=>void;onSourceView?:(page:BrowserPage)=>void;onNativeFile?:(page:BrowserPage)=>void;returnFocusTo?:HTMLElement|null|(()=>HTMLElement|false|null);onReference:SavePreviewReference;referencesEnabled?:boolean;pdfAnnotations?:boolean;threadId?:string;tabs?:readonly (PreviewTab&{returnTo?:string;returnMessageId?:string})[];activeId?:string|null;scheduleContent?:ReactNode;favoriteContent?:ReactNode;taskContent?:(tab:Extract<PreviewTab,{kind:'task'}>)=>ReactNode;onSelectArtifact?:(id:string)=>void;onCloseArtifact?:(id:string)=>void;onOpenLink?:(source:PreviewSource,href?:string,sourceCurrent?:()=>Promise<boolean>)=>void;isCurrent?:PreviewImportGuard;captureImageDraft?:()=>PreviewImportGuard;draftImageHandoff?:(tab:DraftImageTab,returnTo?:string)=>PreviewSaveHandoff|undefined};
+type CanvasPanelProps={annotationDraft:AnnotationDraft;annotationFocus?:{key:string;id:string;nonce:string;history?:PreviewRequest};artifact:CanvasArtifact|null;webSource?:WebPreviewSource;onClose:()=>void;onLocationApproval?:(id:string)=>void;onSourceView?:(page:BrowserPage)=>void;onNativeFile?:(page:BrowserPage)=>void;returnFocusTo?:HTMLElement|null|(()=>HTMLElement|false|null);onReference:SavePreviewReference;referencesEnabled?:boolean;pdfAnnotations?:boolean;threadId?:string;tabs?:readonly (PreviewTab&{returnTo?:string;returnMessageId?:string})[];activeId?:string|null;scheduleContent?:ReactNode;favoriteContent?:ReactNode;taskContent?:(tab:Extract<PreviewTab,{kind:'task'}>)=>ReactNode;onSelectArtifact?:(id:string)=>void;onCloseArtifact?:(id:string,onClosed?:()=>void)=>void;onOpenLink?:(source:PreviewSource,href?:string,sourceCurrent?:()=>Promise<boolean>)=>void;isCurrent?:PreviewImportGuard;captureImageDraft?:()=>PreviewImportGuard;draftImageHandoff?:(tab:DraftImageTab,returnTo?:string)=>PreviewSaveHandoff|undefined};
 
 type PreviewHomeActions={
   schedules?:(trigger:HTMLElement)=>void;
@@ -237,7 +239,7 @@ function PreviewHome({schedules,favorites,open}:PreviewHomeActions){
   </div></div>;
 }
 
-export function CanvasPanel({tabs,activeId,scheduleContent,favoriteContent,taskContent,notice,threadId='',onSelectArtifact,onCloseArtifact,returnFocusTo,narrow,homeActions,onOpenHome,imageControl:sharedImageControl,...readerProps}:CanvasPanelProps&{narrow:boolean;notice?:string;imageControl?:RefObject<ImagePreviewControl|null>;homeActions?:PreviewHomeActions;onOpenHome?:(trigger:HTMLElement)=>void}) {
+export function CanvasPanel({activeCloseButton,tabs,activeId,scheduleContent,favoriteContent,taskContent,notice,threadId='',onSelectArtifact,onCloseArtifact,returnFocusTo,narrow,homeActions,onOpenHome,imageControl:sharedImageControl,...readerProps}:CanvasPanelProps&{activeCloseButton:RefObject<HTMLButtonElement|null>;narrow:boolean;notice?:string;imageControl?:RefObject<ImagePreviewControl|null>;homeActions?:PreviewHomeActions;onOpenHome?:(trigger:HTMLElement)=>void}) {
   const {artifact,webSource,onClose}=readerProps;
   const selected=activeId??artifact?.id??null;
   const host=useRef<HTMLDivElement>(null),panel=useRef<HTMLDivElement>(null),collapseButton=useRef<HTMLButtonElement>(null),rail=useRef<HTMLDivElement>(null);
@@ -367,12 +369,13 @@ export function CanvasPanel({tabs,activeId,scheduleContent,favoriteContent,taskC
           }
           return <div key={tab.id} className="canvas-tab-item" role="presentation">
             <Tabs.Tab {...target} value={tab.id} className="canvas-tab" title={tab.title+' · '+tab.id} aria-label={label}><span>{label}</span></Tabs.Tab>
-            <button type="button" className="canvas-tab-close" {...closeTarget} aria-label={('kind' in tab?'关闭':'关闭文件：')+label} title={('kind' in tab?'关闭':'关闭文件：')+label} onKeyDown={event=>{if(['ArrowLeft','ArrowRight','Home','End'].includes(event.key))event.stopPropagation();}} onClick={event=>{
+            <button type="button" className="canvas-tab-close" ref={tab.id===selected?activeCloseButton:undefined} {...closeTarget} aria-label={('kind' in tab?'关闭':'关闭文件：')+label} title={('kind' in tab?'关闭':'关闭文件：')+label} onKeyDown={event=>{if(['ArrowLeft','ArrowRight','Home','End'].includes(event.key))event.stopPropagation();}} onClick={event=>{
               if(imageControl.current?.canLeave()===false)return;
               focusSelectedTab.current=tab.id===selected||event.currentTarget===document.activeElement;
               if(tab.id===selected&&next&&tab.returnTo===next.id&&tab.returnMessageId&&'kind'in tab&&tab.kind==='task')
                 returnFocus.current={tab:next.id,selector:'[data-conversation-message='+CSS.escape(tab.returnMessageId)+'] :is([data-task-reference='+CSS.escape(tab.task.id)+'] button, [data-message-task='+CSS.escape(tab.task.id)+'])'};
-              onCloseArtifact?.(tab.id);
+              const read=next&&'kind'in next&&next.kind==='message-file'&&tabReads.get(next);
+              onCloseArtifact?.(tab.id,read&&!event.isTrusted?()=>{read.restore=true;}:undefined);
             }}><XIcon size={14} aria-hidden/></button>
           </div>;
         })}
@@ -480,6 +483,7 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
     return await response.json() as MessageFileInfo;
   }
   function invalidateFile(error:FileReadFailure){
+    if(local)tabReads.delete(local);
     transferAbort.current?.abort();
     if(file)URL.revokeObjectURL(file.url);
     setFile(null);setLocalInfo(undefined);setNotice('');setReadError(error);
@@ -513,11 +517,23 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
       return <a {...previewTargetProps(source,raw)} href={isMessageFileLink(raw)?'#':href||'#'} onClick={event=>{event.preventDefault();if(event.isTrusted)openLink.current?.(source,raw);}}>{children}</a>;
     }} : {}),
   }),[attachmentPath,source,canOpenLinks,local,threadId]);
+  const renderAfterRead=useRef(false);
+  function renderHtml(pageId:string){
+    const epoch=generation.current;
+    void window.homerBrowserPreview?.control({threadId,pageId,action:'render'})
+      .then(page=>{
+        if(!page||!readerCurrent()||generation.current!==epoch)return;
+        if(document.activeElement===document.body||moreActions?.contains(document.activeElement))onSourceTransition(page.id);
+        onNativeFile?.(page);
+      })
+      .catch(()=>setNotice('网页显示未确认，请重新打开。'));
+  }
   const documentRefresh=tabArtifact&&(officeFormat(tabArtifact.title)||annotationFocus?.history?.kind==='text'&&annotationFocus.history.annotations?.some(note=>note.pdf))?annotationFocus?.nonce:undefined;
   const imageFile=useMemo(()=>file&&source&&(source.kind==='attachment'||source.kind==='message-file'&&source.sha256)?new File([file.blob],file.name,{type:file.mime}):undefined,[file,source]);
   useLayoutEffect(()=>{
     generation.current++;setFile(null);setSourceView(local?.sourceView??artifact?.sourceView);setLocalInfo(undefined);setReadError(undefined);setMediaError('');actionPending.current=false;setActing(false);setNotice('');setRuntime('');setReady(false);setSelection('idle');
     if(!artifact&&!local||webSource){setLoading(false);return;}
+    const render=renderAfterRead.current;renderAfterRead.current=false;
     const controller=new AbortController();let objectUrl='',readId:string|undefined;setLoading(true);
     void (async()=>{try{
       if(mobileView&&!pairedSelection&&artifact?.size!==undefined&&Math.ceil(artifact.size/3)*4>=MOBILE_PACKET_BYTES)
@@ -527,7 +543,10 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
       if(desktopFile&&(directLocal||directAttachment)){
         const stamp=local?.nativeSource??artifact?.nativeSource;
         readId=stamp?undefined:crypto.randomUUID();
-        const result=await desktopFile({threadId,...(stamp?{page:stamp}:local?{
+        const tab=local&&!stamp&&window.homerBrowserPreview?.platform==='darwin'?local:undefined;
+        const saved=tab&&tabReads.get(tab);
+        if(tab)tabReads.delete(tab);
+        const result=saved?.restore?saved.result:await desktopFile({threadId,...(stamp?{page:stamp}:local?{
           source:{kind:'message-file',messageId:local.messageId,destination:local.destination,resource:local.resource,title:local.title,...(local.inlineImage?{inlineImage:true as const}:{})},sourceView:local.sourceView,readId,navigation:local.navigation,
         }:{
           source:{...artifact!,kind:'attachment'},sourceView:artifact?.sourceView,readId,
@@ -538,7 +557,10 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
         }
         if('page'in result||!result.htmlPageId)readId=undefined;
         if('page'in result){onNativeFile?.(result.page);return;}
+        // The unloaded HTML page is released on unmount. Restore only its source.
+        if(tab&&(result.bytes||result.info))tabReads.set(tab,{result:{...result,htmlPageId:undefined}});
         htmlPageId=result.htmlPageId;
+        if(render&&htmlPageId)renderHtml(htmlPageId);
         if(result.info){
           const platform=window.homerBrowserPreview?.platform??'';
           setLocalInfo({...result.info,kind:'local',overLimit:result.error==='file_type_or_size_denied',reveal:previewFileCanReveal(platform),platform});
@@ -934,17 +956,11 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
   if(isMarkdown||pairedHtml||isHtml&&!canOpenLinks)moreCommands.push({
     label:showSource?(isMarkdown?'查看排版':'查看预览'):'查看源码',run:()=>setSourceView(!showSource),
   });
-  if(isHtml&&showSource&&source&&canOpenLinks)moreCommands.push({label:'查看页面',changesView:!!(file?.htmlPageId||local?.nativeSource||artifact?.nativeSource),run:()=>{
+  if(isHtml&&showSource&&source&&canOpenLinks)moreCommands.push({label:'查看页面',target:local?previewTargetProps(local):undefined,changesView:!!(file?.htmlPageId||directLocal||artifact?.nativeSource),run:()=>{
     const epoch=generation.current;
-    if(file?.htmlPageId){
-      void window.homerBrowserPreview?.control({threadId,pageId:file.htmlPageId,action:'render'})
-        .then(page=>{
-          if(!page||!readerCurrent()||generation.current!==epoch)return;
-          if(document.activeElement===document.body||moreActions?.contains(document.activeElement))onSourceTransition(page.id);
-          onNativeFile?.(page);
-        })
-        .catch(()=>setNotice('网页显示未确认，请重新打开。'));
-      return;
+    if(file?.htmlPageId)return renderHtml(file.htmlPageId);
+    if(directLocal&&!local?.nativeSource){
+      renderAfterRead.current=true;setRetry(value=>value+1);return;
     }
     const pageId=(local?.nativeSource??artifact?.nativeSource)?.pageId;
     if(pageId&&openLink.current)onSourceTransition(pageId);

@@ -48,11 +48,11 @@ import {FileList} from './file-list';
 import type {ImagePreviewNotes} from './preview-image-editor';
 import {CanvasPanel,previewHomeTab,type CanvasArtifact,type DraftImageTab,type PreviewTab} from "./canvas-panel";
 import type {ImagePreviewControl} from './preview-image-editor';
-import{BrowserPreviewContext,openBrowserPreview,openPreviewLink,previewTargetProps,useBrowserPages}from'./browser-preview';
+import{BrowserPreviewContext,previewBlockedByModal,openBrowserPreview,openPreviewLink,previewTargetProps,useBrowserPages}from'./browser-preview';
 import type{BrowserPage}from'../src/browser-preview';
 import {flushSync} from "react-dom";
 import { createRoot } from "react-dom/client";
-import { Fragment,createContext,useContext,useCallback,useLayoutEffect, useEffect, useRef, useState,useSyncExternalStore,useMemo, type FormEvent, type ReactNode } from "react";
+import { Fragment,createContext,useContext,useCallback,useLayoutEffect, useEffect,useEffectEvent, useRef, useState,useSyncExternalStore,useMemo, type FormEvent, type ReactNode } from "react";
 import {
   AssistantRuntimeProvider, ComposerPrimitive, MessagePrimitive,
   ThreadPrimitive, useAui, useAuiState, useExternalStoreRuntime, type AppendMessage,
@@ -3783,13 +3783,21 @@ function HomerApp() {
     if(tabs.length!==previewTabs.tabs.length)setPreviewTabs(old=>({...old,tabs,activeId}));
     updatePreviewScope(false,activeId);setAnnotationFocus(undefined);captureAnchor();setCanvasOpen(false);
   };
+  const activeCloseButton=useRef<HTMLButtonElement>(null);
+  const closeFromMenu=useEffectEvent(()=>{
+    if(previewBlockedByModal())return;
+    if(!canvasOpen)return 'hide' as const;
+    if(!previewTabs.tabs.length)return closeCanvas();
+    activeCloseButton.current?.click();
+  });
+  useLayoutEffect(()=>window.homerBrowserPreview?.onCloseCurrent?.(closeFromMenu),[]);
   const selectArtifact=(id:string)=>{
     const tab=previewTabs.tabs.find(tab=>tab.id===id);if(!tab||id===previewTabs.activeId||!canLeaveImage())return;
     setTaskOpenFailure(undefined);
     updatePreviewScope(true,id);canvasTrigger.current=tab.trigger??null;setAnnotationFocus(undefined);
     setPreviewTabs(old=>({...old,activeId:id}));
   };
-  const closeArtifact=async(id:string)=>{
+  const closeArtifact=async(id:string,onClosed?:()=>void)=>{
     const tab=previewTabs.tabs.find(tab=>tab.id===id);
     const page=tab&&'kind'in tab&&tab.kind==='browser'?tab.page:tab&&!('kind'in tab)&&!tab.resource?browser.pages.find(p=>!p.resource&&p.source.kind==='attachment'&&p.source.assetId===tab.assetId&&p.source.revision===tab.revision):undefined;
     if(page&&id===previewTabs.activeId)previewScope.current.generation++;
@@ -3805,6 +3813,7 @@ function HomerApp() {
     const closeForFocus=narrowPreview&&returnsToMain;
     if(id===previewTabs.activeId&&scope===previewScope.current.generation){
       setTaskOpenFailure(undefined);
+      if(!closeForFocus)onClosed?.();
       updatePreviewScope(tabs.length>0&&!closeForFocus,activeId);setAnnotationFocus(undefined);
       if(returnsToMain){
         const trigger=tab.trigger;
@@ -4392,7 +4401,7 @@ function HomerApp() {
            })} key={state.threadId} answerTarget={answerTarget?.historyThreadId===state.threadId?answerTarget:undefined} onAnswerTarget={item=>setAnswerTarget(item?{...item,historyThreadId:state.threadId}:undefined)} interactionsVerified={connected&&!activePages.current.interactions.checking} attachmentOwner={attachmentOwner} composerRuntime={runtime.thread.composer} bindAttachments={read=>{attachmentContext.current=read;}} state={state} connected={connected} onSend={sendInput} editDraft={editDraft} onQueueBusy={setComposerBusy} approvalContent={approvalContent} queueContent={<HomerMessageQueue processing={processing?{docked:indicator.docked,anchor:indicator.setQueueAnchor}:undefined} state={state} connected={connected} operations={queueOperations} editorBusy={composerBusy||(!state.features?.queueDispatch&&activePages.current.queue.checking)}/>}/>}
           <HomerSelectionToolbar key={'quote-'+state.threadId} viewport={viewport} />
         </ThreadPrimitive.Root></ComposerInputFocusContext.Provider>
-      </main><div className="status-aside-slot" ref={setStatusContainer}/></div></div></Panel>{canvasOpen&&<><Separator className="preview-separator"/><Panel id="preview" className="preview-side-panel" minSize={narrowPreview?'0px':'181px'}><CanvasPanel narrow={narrowPreview} annotationDraft={annotationDraft} key={state.threadId} threadId={state.threadId} tabs={previewTabs.tabs} activeId={previewTabs.activeId} onOpenHome={openPreviewHome} homeActions={{
+      </main><div className="status-aside-slot" ref={setStatusContainer}/></div></div></Panel>{canvasOpen&&<><Separator className="preview-separator"/><Panel id="preview" className="preview-side-panel" minSize={narrowPreview?'0px':'181px'}><CanvasPanel activeCloseButton={activeCloseButton} narrow={narrowPreview} annotationDraft={annotationDraft} key={state.threadId} threadId={state.threadId} tabs={previewTabs.tabs} activeId={previewTabs.activeId} onOpenHome={openPreviewHome} homeActions={{
        schedules:state.history?trigger=>openSchedules(trigger,true):undefined,
        favorites:state.features?.messageFavorites?trigger=>openFavorites(trigger,true):undefined,
        open:!mobileView&&window.homerBrowserPreview?.openHome?openFromPreviewHome:undefined,

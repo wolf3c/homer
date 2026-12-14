@@ -42,6 +42,10 @@ type LocationPanel={scope:string;session:symbol;grants?:string[];history?:boolea
 const locationLabel=(type:string)=>type==='geolocation-approximate'?'近似位置':'位置';
 type Props={page:BrowserPage;annotationDraft:AnnotationDraft;onReference:import('./preview-reference').SavePreviewReference;enabled:boolean;focusId?:string;focusKey?:string;focusRequest?:string;historyNote?:PreviewAnnotation;historyNumber?:number;historySha256?:string;suspended?:boolean;isCurrent?:()=>boolean;onLocationApproval?:(id:string)=>void;onSourceView?:(page:BrowserPage)=>void};
 const previewModal='[aria-modal="true"]:not(#canvas-panel),[data-slot="dialog-overlay"],.desktop-settings-backdrop,.desktop-feature-tour-backdrop';
+export function previewBlockedByModal(){
+ return !!document.querySelector('[data-preview-settings-open]')||
+  Array.from(document.querySelectorAll(previewModal)).some(el=>el.checkVisibility({visibilityProperty:true}));
+}
 const previewOverlay=previewModal+', [role="dialog"]:not(#canvas-panel), [role="menu"], .browser-location-panel';
 const overlaps=(a:DOMRect,b:DOMRect)=>Math.min(a.right,b.right)>Math.max(a.left,b.left)&&Math.min(a.bottom,b.bottom)>Math.max(a.top,b.top);
 const positionProperty=/^(transform(?:Origin)?|translate|scale|rotate|top|right|bottom|left|inset.*)$/;

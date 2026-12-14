@@ -1,5 +1,7 @@
 # Homer 核心架构
 
+2026-12-14 [macOS 用 Cmd+W 关闭当前预览标签](preview-architecture.md#macos-用-cmdw-关闭当前预览标签)已接入源码并通过独立复审。展开时关闭当前标签，收起时隐藏主窗口。隔离 Electron 验证文件返回、设置遮挡、窄窗和 AppKit 合成菜单快捷键。物理按键及安装包待验。
+
 2026-12-12 [收藏引用与主输入框焦点](preview-architecture.md#收藏引用与主输入框焦点)已接入源码，并在隔离 Chrome 验证宽窄窗、草稿和键盘焦点。正式安装版与配对真机待验。
 
 2026-12-12 [任务中的主动联系](multi-channel-architecture.md#任务中的主动联系)已通过正常启动路径接入两项工具、外发授权、发件箱和[气泡下方发消息展示](multi-channel-architecture.md#发消息的气泡下方展示)。分页、短等待和不重投通过合成验证，实际安装版和实网收件待验。[原交互方案](multi-channel-architecture.md#主动联系已绑定目标)保留供对照。

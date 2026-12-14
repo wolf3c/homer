@@ -20,6 +20,7 @@ const ui=process.env.HOMER_PREVIEW_UI,runtime=process.env.HOMER_PREVIEW_RUNTIME,
 const revealLabel=/^在(?: Finder |文件资源管理器|文件夹)中显示$/;
 if(!ui||!runtime||!evidence)throw Error('preview_electron_requires_explicit_ui_runtime_evidence');
 test('desktop files and web open and refresh without their gateway',{timeout:60000},()=>runLocalOfflinePreview());
+if(process.platform==='darwin')test('macOS Preview close command returns to a local file and respects modals',{timeout:60000},()=>runLocalOfflinePreview(false,true));
 test('desktop history renders selectable Skill cards and opens their saved original',{timeout:60000},()=>runLocalOfflinePreview(true));
 test('desktop Preview opens explicit document links and preserves foreground ownership', {timeout:60000},()=>runPreview('links'));
 test('native HTML modal annotation preserves its draft and uses the real Composer', {timeout:60000},()=>runPreview('modal'));
@@ -2210,7 +2211,7 @@ async function runPreview(mode='.'){
  finally{clearTimeout(watchdog);claimRelease?.();if(electron&&!electronClosed)await electron.close();if(web)await web.close();await f.close();if(site)await new Promise(r=>site.close(r));await rm(scratch,{recursive:true,force:true});}
 }
 
-async function runLocalOfflinePreview(skillCards=false){
+async function runLocalOfflinePreview(skillCards=false,closeCommand=false){
  const scratch=await realpath(await mkdtemp(join(tmpdir(),'homer-preview-local-')));
  const privateFolder=join(scratch,'inaccessible');
  const f=fixture();
@@ -2406,6 +2407,71 @@ app.setPath('userData',${JSON.stringify(join(scratch,'profile'))});
   await host.waitForFunction(async id=>{const response=await fetch('/api/history/state');return response.ok&&(await response.json()).threadId===id;},threadId);
   const openPreview=host.getByRole('button',{name:'预览',exact:true});
   const home=host.locator('#canvas-panel');
+  if(closeCommand){
+   host.setDefaultTimeout(5000);
+   await electron.evaluate(({ipcMain})=>{
+    ipcMain.handle('homer:preview:hide-window',()=>globalThis.testWindow.hide());
+   });
+   const close=()=>electron.evaluate(()=>globalThis.testWindow.webContents.mainFrame.send('homer:preview:close-current'));
+   const visible=()=>electron.evaluate(()=>globalThis.testWindow.isVisible());
+   const markdown=host.getByRole('link',{name:'离线 Markdown',exact:true});
+   await markdown.click();
+   const heading=home.getByRole('heading',{name:'Offline Markdown'});
+   await heading.waitFor();
+   await host.getByRole('link',{name:'离线样式',exact:true}).click();
+   await home.getByText(/nested.*color/).first().waitFor();
+   await writeFile(text,'# Changed on disk');
+   await host.getByRole('button',{name:'设置',exact:true}).click();
+   await host.getByRole('button',{name:'关闭设置',exact:true}).waitFor();
+   await close();
+   await host.waitForTimeout(5100);
+   assert.equal(await home.locator('.canvas-tab-close').count(),2);
+   await host.getByRole('button',{name:'关闭设置',exact:true}).click();
+   await host.waitForFunction(()=>!document.querySelector('[data-preview-settings-open],.desktop-settings-backdrop'));
+   await host.locator('.composer-area [contenteditable=true]').first().focus();
+   const reads=await electron.evaluate(()=>globalThis.reads);
+   await close();
+   await heading.waitFor();
+   assert.equal(await electron.evaluate(()=>globalThis.reads),reads);
+   await choosePreviewAction(host,'重新读取');
+   const changed=home.getByRole('heading',{name:'Changed on disk'});
+   await changed.waitFor();
+   const cover=async()=>{
+    await host.getByRole('link',{name:'离线样式',exact:true}).click();
+    await home.getByText(/nested.*color/).first().waitFor();
+    await close();
+   };
+   await host.getByRole('link',{name:'离线 HTML 源码',exact:true}).click();
+   const source=home.locator('[data-preview-text]').getByText('First original',{exact:false}).first();
+   await source.waitFor();
+   await cover();await source.waitFor();
+   await choosePreviewAction(host,'查看页面');
+   await until(async()=>(await pages()).some(p=>p.title==='First original'&&!p.loading));
+   await close();await changed.waitFor();
+   await host.getByRole('link',{name:'本地目录',exact:true}).click();
+   const directory=home.getByText('此文件夹无法预览。',{exact:true});
+   await directory.waitFor();
+   await cover();await directory.waitFor();
+   await rename(folder,join(scratch,'previous-folder'));
+   await home.getByRole('button',{name:revealLabel}).first().click();
+   await home.getByRole('alert').first().waitFor();
+   await cover();await home.getByRole('alert').first().waitFor();
+   assert.equal(await directory.count(),0);
+   await close();await changed.waitFor();
+   await electron.evaluate(()=>globalThis.testWindow.setContentSize(500,780));
+   await host.locator('#canvas-panel[aria-modal=true]').waitFor();
+   await close();
+   await home.waitFor({state:'detached'});
+   assert.equal(await visible(),true);
+   await close();
+   await until(async()=>!await visible());
+   await electron.evaluate(()=>{globalThis.testWindow.show();});
+   assert.equal(await visible(),true);
+   await electron.close();electron=undefined;
+   assert.deepEqual(await exit,{code:0,signal:null});
+   assert.equal(watchdogFired,false);
+   return;
+  }
   if(skillCards){
    const errors=[];
    host.on('pageerror',error=>errors.push(error.message));

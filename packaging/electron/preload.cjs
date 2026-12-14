@@ -56,6 +56,11 @@ if(process.isMainFrame===true){
   more:input=>navigator.userActivation.isActive&&
    (!(input?.action==='reveal'&&!input.page&&input.localIdentity?.directory===true)||userTarget(input.file,input.file?.destination))
    ?ipcRenderer.invoke('homer:preview:more',input):Promise.reject(new Error('preview_user_action_required')),
+  onCloseCurrent:callback=>{
+   const listener=()=>{if(callback()==='hide')void ipcRenderer.invoke('homer:preview:hide-window').catch(()=>{});};
+   ipcRenderer.on('homer:preview:close-current',listener);
+   return()=>ipcRenderer.removeListener('homer:preview:close-current',listener);
+  },
   onNativePointer:callback=>{const listener=(_event,id)=>callback(id);ipcRenderer.on('homer:preview:native-pointer',listener);return()=>ipcRenderer.removeListener('homer:preview:native-pointer',listener);},
   ...Object.fromEntries(['list','present','control','annotations','reply'].map(name=>[name,input=>name==='control'&&input?.action==='render'&&!navigator.userActivation.isActive
    ?Promise.reject(new Error('preview_user_action_required')):ipcRenderer.invoke('homer:preview:'+name,input)])),

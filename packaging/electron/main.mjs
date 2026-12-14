@@ -1510,9 +1510,21 @@ function startNodeSample(target,name){
  const requestedMs=Number(process.hrtime.bigint()/1_000_000n);
  child.stdin.write(JSON.stringify({kind:'performance_sample',id,target,requestedMs})+'\n',error=>{if(error)reportNodeSample({id});});
 }
+function canCloseFromMenu(){
+ return window&&!window.isDestroyed()&&window.isFocused()&&!capturePanel&&
+  !window.webContents.isDestroyed()&&!window.webContents.isLoadingMainFrame();
+}
+function closeFromMenu(){
+ if(process.platform!=='darwin')return window.hide();
+ if(!canCloseFromMenu())return;
+ const contents=window.webContents;
+ const frame=contents.mainFrame;
+ if(permissionCaller({sender:contents,senderFrame:frame},frame))frame.send('homer:preview:close-current');
+ else if(!origin||contents.getURL()==='about:blank'||!contents.getURL())window.hide();
+}
 function refreshMenu(){
  Menu.setApplicationMenu(Menu.buildFromTemplate([
-  {label:'荷马',submenu:[{role:'about'},...(updateState?[{id:'update',label:(windowsRecovery()||macInstallAttempted&&updateState.error)?'退出后重新打开以核对更新…':updateState.status==='ready'?(updateState.downloadPending?'下载并更新…':'重启并更新…'):updateState.status==='downloading'?'正在后台下载…':updateState.status==='checking'?'正在检查更新…':'检查更新…',enabled:!['checking','downloading'].includes(updateState.status)&&!quitPending&&!(updateState.status==='ready'&&!updateState.version),click:()=>windowsRecovery()?void recoverUpdateExit():updateState.status==='ready'?requestUpdate():checkUpdate(true)}]:[]), {type:'separator'},{label:'设置…',accelerator:'CmdOrCtrl+,',click:openSettings},{type:'separator'},{label:'关闭窗口',accelerator:'Command+W',click:()=>window.hide()},{role:'hide'},{type:'separator'},{id:'quit',label:'退出荷马',accelerator:'Command+Q',click:()=>windowsRecovery()?void recoverUpdateExit():app.quit()}]},
+  {label:'荷马',submenu:[{role:'about'},...(updateState?[{id:'update',label:(windowsRecovery()||macInstallAttempted&&updateState.error)?'退出后重新打开以核对更新…':updateState.status==='ready'?(updateState.downloadPending?'下载并更新…':'重启并更新…'):updateState.status==='downloading'?'正在后台下载…':updateState.status==='checking'?'正在检查更新…':'检查更新…',enabled:!['checking','downloading'].includes(updateState.status)&&!quitPending&&!(updateState.status==='ready'&&!updateState.version),click:()=>windowsRecovery()?void recoverUpdateExit():updateState.status==='ready'?requestUpdate():checkUpdate(true)}]:[]), {type:'separator'},{label:'设置…',accelerator:'CmdOrCtrl+,',click:openSettings},{type:'separator'},{label:'关闭窗口',accelerator:'Command+W',click:closeFromMenu},{role:'hide'},{type:'separator'},{id:'quit',label:'退出荷马',accelerator:'Command+Q',click:()=>windowsRecovery()?void recoverUpdateExit():app.quit()}]},
   {label:'编辑',submenu:[{role:'undo'},{role:'redo'},{type:'separator'},{role:'cut'},{role:'copy'},{role:'paste'},{role:'selectAll'}]},
   {label:'显示',submenu:[{role:'zoomIn'},{role:'zoomOut'},{role:'resetZoom'},{label:'显示主窗口',accelerator:'Command+1',click:showWindow},
    ...(['darwin','win32'].includes(process.platform)?[{type:'separator'},{id:'capture-selection',label:'选取窗口或区域…',click:()=>captureDesktop(true)}]:[])]},
@@ -1550,6 +1562,9 @@ try{
   recoverDesktopOwner(paths.codexHome,processIdentity,leaseOwnerGone);
   // Do not top-level await readiness: Electron waits for its ESM entry to load.
   app.whenReady().then(async()=>{
+  if(process.platform==='darwin')ipcMain.handle('homer:preview:hide-window',(event,...args)=>{
+   if(!args.length&&canCloseFromMenu()&&permissionCaller(event,event.senderFrame))window.hide();
+  });
   registerDesktopPermissions();
   registerDesktopSettings(profile);
   registerDesktopAppearance(profile);

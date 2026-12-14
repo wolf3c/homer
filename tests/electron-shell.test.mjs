@@ -38,7 +38,7 @@ async function fixture(args=['Homer','--test-profile','/synthetic/profile'],open
  });child.exitCode=null;child.signalCode=null;
  child.stdio=[child.stdin,child.stdout,child.stderr,new PassThrough()];child.stdio[3].on('data',value=>credentials.push(String(value)));
  class BrowserWindow extends EventEmitter{
-  constructor(options){super();this.options=options;this.hidden=options.show===false;this.webContents=new EventEmitter();this.webContents.session=session;this.settingsMessages=[];this.webContents.executeJavaScript=async()=>{if(this.contentsDestroyed)throw Error('Object has been destroyed');return native.unsaved!==true;};this.webContents.getURL=()=>this.url??'about:blank';this.webContents.isDestroyed=()=>this.contentsDestroyed??false;this.webContents.setWindowOpenHandler=cb=>handlers.set('window-open',cb);windows.push(this);}
+  constructor(options){super();this.options=options;this.hidden=options.show===false;this.webContents=new EventEmitter();this.webContents.session=session;this.settingsMessages=[];this.webContents.executeJavaScript=async()=>{if(this.contentsDestroyed)throw Error('Object has been destroyed');return native.unsaved!==true;};this.webContents.isLoadingMainFrame=()=>!!this.loading;this.webContents.getURL=()=>this.url??'about:blank';this.webContents.isDestroyed=()=>this.contentsDestroyed??false;this.webContents.setWindowOpenHandler=cb=>handlers.set('window-open',cb);windows.push(this);}
   async loadURL(url){this.webContents.emit('did-start-navigation',{url,isSameDocument:false,isMainFrame:true});this.url=url;this.webContents.mainFrame={url,origin:new URL(url).origin,detached:false,isDestroyed:()=>false,send:(...args)=>this.settingsMessages.push(args)};}isMinimized(){return this.minimized??false;}restore(){this.minimized=false;}show(){this.hidden=false;}hide(){this.hidden=true;}focus(){this.focused=true;}isDestroyed(){return this.destroyed??false;}setTitle(value){this.title=value;}
   async loadFile(path){await this.loadURL(pathToFileURL(path).href);this.emit('ready-to-show');}
   showInactive(){this.show();}
@@ -1386,9 +1386,27 @@ test('settings readiness is revoked by navigation and rejects preview and subfra
  const f=await permissionFixture(),w=f.windows[0];await settingsReady(f,w,true);await w.loadURL('http://127.0.0.1:56789/preview/interactive');settingsItem(f).click();assert.equal(w.settingsMessages.length,0);await assert.rejects(()=>settingsReady(f,w,true),/desktop_settings_forbidden/);
  await w.loadURL('http://127.0.0.1:56789/');const ready=f.handlers.get('homer:settings:ready');await assert.rejects(()=>ready({sender:w.webContents,senderFrame:{...w.webContents.mainFrame}},true),/desktop_settings_forbidden/);await settingsReady(f,w,true);assert.equal(w.settingsMessages.length,1);
 });
+test('macOS close requires a focused trusted main frame and an explicit hide reply',async()=>{
+ const f=await permissionFixture(),w=f.windows[0],contents=w.webContents;
+ const close=f.handlers.get('menu')[0].submenu.find(item=>item.label==='关闭窗口');
+ const hide=f.handlers.get('homer:preview:hide-window'),event={sender:contents,senderFrame:contents.mainFrame};
+ assert.equal(close.accelerator,'Command+W');
+ w.focused=false;close.click();hide(event);
+ w.focus();w.loading=true;close.click();hide(event);w.loading=false;
+ assert.deepEqual(w.settingsMessages,[]);
+ close.click();
+ assert.deepEqual(w.settingsMessages,[['homer:preview:close-current']]);
+ hide({...event,senderFrame:{...event.senderFrame}});hide(event,'extra');
+ assert.equal(w.hidden,false);
+ await w.loadURL('http://127.0.0.1:56789/');hide(event);
+ assert.equal(w.hidden,false);
+ hide({sender:contents,senderFrame:contents.mainFrame});
+ assert.equal(w.hidden,true);
+ w.show();f.setPlatform('win32');close.click();assert.equal(w.hidden,true);
+});
 test('settings recreates an absent primary window without starting another backend or changing close and quit',async()=>{
  const f=await permissionFixture();f.forgetWindow();settingsItem(f).click();await f.tick();const w=f.windows.at(-1);await settingsReady(f,w,true);assert.equal(w.settingsMessages.length,1);assert.equal(f.spawnCount(),1);
- const menu=f.handlers.get('menu')[0].submenu;menu.find(item=>item.label==='关闭窗口').click();assert.equal(w.hidden,true);assert.ok(menu.some(item=>item.role==='hide'));assert.ok(menu.some(item=>item.role==='about'));
+ const menu=f.handlers.get('menu')[0].submenu;menu.find(item=>item.label==='关闭窗口').click();assert.equal(w.hidden,false);assert.deepEqual(w.settingsMessages.at(-1),['homer:preview:close-current']);assert.ok(menu.some(item=>item.role==='hide'));assert.ok(menu.some(item=>item.role==='about'));
  menu.find(item=>item.id==='quit').click();await f.tick();assert.equal(w.hidden,false);assert.equal(f.messages.at(-1).message,'退出荷马？');
 });
 for(const state of ['detached','frame destroyed','contents destroyed','query','foreign origin'])test('settings rejects readiness from '+state,async()=>{
@@ -2007,7 +2025,7 @@ test('preload exposes fixed Promise methods and allowlisted settings tokens in t
   await notifications.set('attention',false);
   assert.deepEqual(calls.at(-1),['homer:notification','set','attention',false]);
   const browser=exposed.find(([name])=>name==='homerBrowserPreview')[1];
-  assert.deepEqual(Object.keys(browser),['platform','file','cancelFile','fileLink','openWeb','openHome','more','onNativePointer','list','present','control','annotations','reply','locationGrants','revokeLocation','onChanged','onAnnotation','onShow','onLink']);
+  assert.deepEqual(Object.keys(browser),['platform','file','cancelFile','fileLink','openWeb','openHome','more','onCloseCurrent','onNativePointer','list','present','control','annotations','reply','locationGrants','revokeLocation','onChanged','onAnnotation','onShow','onLink']);
   await assert.rejects(browser.file({threadId:'thread',source:{kind:'message-file',messageId:'message',destination:'/tmp/file.html'}}),/preview_user_action_required/);
   await assert.rejects(browser.openWeb({threadId:'thread',source:{kind:'browser',url:'https://example.invalid',title:'Example'}}),/preview_user_action_required/);
   await assert.rejects(browser.openHome({threadId:'thread'}),/preview_user_action_required/);
