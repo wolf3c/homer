@@ -430,6 +430,18 @@ button.schedule-source>span{text-decoration:underline;text-underline-offset:3px}
 .chat-apps-card form { margin: 10px 0; }
 .chat-apps-card label { display: grid; gap: 6px; margin: 8px 0; max-width: 320px; font-size: 13px; }
 .chat-apps-card input { width: 100%; min-width: 0; border: 1px solid var(--line); border-radius: 6px; padding: 9px; font: inherit; }
+.chat-apps-guide, .chat-apps-faq { font-size: 13px; line-height: 1.6; }
+.chat-apps-guide { margin: -14px -14px 14px; padding: 6px 14px; background: var(--canvas); border-radius: 10px 10px 0 0; border-bottom: 1px solid var(--line); }
+.chat-apps-guide a { display: inline-flex; align-items: center; gap: 5px; color: var(--annotation-active); font-size: 14px; }
+.chat-apps-guide ol { margin: 0 0 8px; padding-left: 20px; }
+.chat-apps-guide li + li { margin-top: 6px; }
+.chat-apps-guide button[aria-expanded=true] svg { transform: rotate(180deg); }
+.chat-apps-guide + form { display: inline; }
+.chat-apps-guide + form label { max-width: none; }
+.chat-apps-guide + form .chat-apps-credentials { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); column-gap: 12px; }
+.chat-apps-faq { border-top: 1px solid var(--line); margin-top: 8px; padding-top: 6px; }
+.chat-apps-faq button[aria-expanded=true] svg { transform: rotate(90deg); }
+.desktop-settings-popup .chat-apps-faq button { padding-inline: 0; }
 .desktop-settings-popup button.chat-apps-row { min-height:52px; }
 .chat-apps-row strong { display:block; font-size:14px; }
 .chat-apps-row small { display:block; margin-top:3px; color:var(--muted); }

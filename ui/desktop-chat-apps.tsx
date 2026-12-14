@@ -1,6 +1,7 @@
 import {useEffect,useId,useRef,useState,type FormEvent} from 'react';
+import {Collapsible} from '@base-ui/react/collapsible';
 import {Popover} from '@base-ui/react/popover';
-import {ArrowLeft,ChevronRight,CircleAlert,Info,Plus} from 'lucide-react';
+import {ArrowLeft,ChevronDown,ChevronRight,CircleAlert,ExternalLink,Info,Plus} from 'lucide-react';
 import wechatLogo from '../assets/branding/chat-apps/wechat.png';
 import telegramLogo from '../assets/branding/chat-apps/telegram.svg';
 import dingtalkLogo from '../assets/branding/chat-apps/dingtalk.png';
@@ -46,6 +47,30 @@ const authErrors:Record<string,string>={
   channel_wrong_account:'该凭据对应另一个 Bot。请核对当前绑定。',
   wechat_unbind_before_replacing_account:'扫码账号与原绑定不一致，请用原微信账号重新扫码。',
 };
+
+function BotGuide({telegram}:{telegram:boolean}){
+  return <Collapsible.Root className="chat-apps-guide">
+    <div className="chat-apps-actions">
+      <a href={telegram?'https://t.me/BotFather':'https://open-dev.dingtalk.com/fe/app'} target="_blank" rel="noopener noreferrer">
+        {telegram?'打开 @BotFather':'打开钉钉开发者后台'} <ExternalLink size={14} aria-hidden/>
+      </a>
+      <Collapsible.Trigger type="button" className="chat-apps-quiet" render={(props,{open})=>
+        <button {...props}>{open?'收起帮助':'更多帮助'}<ChevronDown size={14} aria-hidden/></button>}/>
+    </div>
+    <Collapsible.Panel>
+      {telegram?<ol>
+        <li><strong>创建 Bot</strong>　在 Telegram 打开认证的 @BotFather，首次使用点「开始」，发送 <code>/newbot</code>。</li>
+        <li><strong>设置名称和用户名</strong>　先发显示名称，再发未被占用的用户名。用户名用 5–32 个英文字母、数字或下划线，以 <code>bot</code> 结尾，例如 <code>my_homer_bot</code>。</li>
+        <li><strong>复制 Token</strong>　从 BotFather 的回复中完整复制 HTTP API Token，粘贴到下方。</li>
+      </ol>:<ol>
+        <li><strong>创建应用</strong>　登录后选择组织，进入「应用开发 → 企业内部应用 → 钉钉应用」，点「创建应用」，填写名称和描述后保存。</li>
+        <li><strong>启用机器人</strong>　在「添加应用能力」中添加「机器人」。在「应用能力 → 机器人」（或「机器人与消息推送」）开启配置，填写机器人名称和其他必填项，消息接收模式选 <strong>Stream</strong>，按提示保存或发布机器人。</li>
+        <li><strong>申请发送权限</strong>　在「权限管理」搜索并申请「企业内机器人发送消息权限」，用于回复私聊。</li>
+        <li><strong>发布应用</strong>　在「版本管理与发布」创建新版本，勾选机器人，将自己纳入可见范围。按组织要求完成审批，确认版本已发布。</li>
+      </ol>}
+    </Collapsible.Panel>
+  </Collapsible.Root>;
+}
 
 export function DesktopChatApps(){
   const bridge=window.homerDesktopChatApps!;
@@ -104,6 +129,7 @@ export function DesktopChatApps(){
   },[bridge]);
 
   const flow=state?.flow;
+  const addingBot=form&&!form.target&&!form.peerKind&&form.channel!=='wechat';
   const watching=!!state?.busy||!!form&&!!flow&&['starting','scan','scanned','pair','applying'].includes(flow.phase);
   const watchingOperation=watching||applying;
   useEffect(()=>{
@@ -265,10 +291,15 @@ export function DesktopChatApps(){
         </div>
       </div>}
     {form?<section className="chat-apps-card" aria-live="polite">
-      {flow&&<h3>{phase[flow.phase]}</h3>}
+      {flow&&<h3>{flow.phase==='pair'&&addingBot&&form.channel==='dingtalk'?'在钉钉机器人私聊里发起配对':phase[flow.phase]}</h3>}
+      {!flow&&addingBot&&<BotGuide telegram={form.channel==='telegram'}/>}
       {!flow&&!form.peerKind&&form.channel==='telegram'&&<form onSubmit={event=>void begin(form.channel,form.target,secret(event,'token'))}>
-        <p>在 Telegram 的 BotFather 创建专用 Bot，或获取同一个 Bot 的新 Token。</p>
+        {form.target?<p>请输入同一 Bot 的新 Token。</p>:<>
+          <h3>填写 Bot Token</h3>
+          <p>请使用荷马专用的 Bot，避免与其他程序同时收消息。</p>
+        </>}
         <label>Bot Token<input name="token" type="password" autoComplete="off" maxLength={146} required disabled={busy}/></label>
+        {!form.target&&<p>请勿在聊天或截图中分享 Token。验证后还需与要绑定的 Bot 私聊配对。</p>}
         <button className="primary-button" disabled={busy}>验证 Bot</button>
       </form>}
       {!flow&&!form.peerKind&&form.channel==='dingtalk'&&<form onSubmit={event=>{
@@ -278,9 +309,15 @@ export function DesktopChatApps(){
         event.currentTarget.reset();
         void begin('dingtalk',form.target,undefined,credentials);
       }}>
-        <p>使用组织已批准且启用 Stream 的专用机器人。</p>
-        <label>AppKey<input name="appKey" type="password" autoComplete="off" maxLength={104} required disabled={busy}/></label>
-        <label>AppSecret<input name="appSecret" type="password" autoComplete="off" maxLength={200} required disabled={busy}/></label>
+        {form.target?<p>请输入同一应用的 AppKey 和新 AppSecret。</p>:<>
+          <h3>填写应用凭据</h3>
+          <p>请使用组织已批准、专供荷马使用的 Stream 机器人。群自定义 Webhook 机器人不适用。在同一应用的「凭证与基础信息」或「应用信息」中复制以下两项。</p>
+        </>}
+        <div className="chat-apps-credentials">
+          <label>Client ID（AppKey）<input name="appKey" type="password" autoComplete="off" maxLength={104} required disabled={busy}/></label>
+          <label>Client Secret（AppSecret）<input name="appSecret" type="password" autoComplete="off" maxLength={200} required disabled={busy}/></label>
+        </div>
+        {!form.target&&<p>请勿在聊天或截图中分享密钥。验证后还需在机器人私聊中配对。</p>}
         <button className="primary-button" disabled={busy}>验证机器人</button>
       </form>}
       {!flow&&!form.peerKind&&form.channel==='wechat'&&<button type="button" onClick={()=>void begin(form.channel,form.target)} disabled={busy}>生成二维码</button>}
@@ -292,10 +329,16 @@ export function DesktopChatApps(){
         <label>验证码<input name="code" inputMode="numeric" autoComplete="off" pattern="[0-9]{4,12}" maxLength={12} required disabled={busy}/></label>
         <button className="primary-button" disabled={busy}>确认验证码</button>
       </form>}
-      {flow?.phase==='pair'&&<><p>{form.peerKind==='group'?'先添加机器人，再由原绑定员工在钉钉群里 @机器人 并发送下方指令。':'请在这个机器人的私聊中发送下方一次性指令。'}</p><code className="chat-apps-command">{flow.command}</code>{telegramInvite&&<p>也可将此链接发给受邀者 <a href={telegramInvite} target="_blank" rel="noopener noreferrer">打开 Bot 并配对</a></p>}</>}
+      {flow?.phase==='pair'&&<>
+        {addingBot?<p>{form.channel==='dingtalk'?'在钉钉搜索机器人名称，打开单聊，发送下方完整指令。':'点 BotFather 回复中的链接，或搜索用户名，打开要绑定的 Bot 私聊。按提示点「开始」，将下方完整指令发给它，别发给 BotFather。'}</p>:
+          <p>{form.peerKind==='group'?'先添加机器人，再由原绑定员工在钉钉群里 @机器人 并发送下方指令。':'请在这个机器人的私聊中发送下方一次性指令。'}</p>}
+        <code className="chat-apps-command">{flow.command}</code>
+        {addingBot&&<p>指令仅供本人使用，请勿转发或发到群里。从开始验证起，请在 5 分钟内返回荷马确认绑定。</p>}
+        {telegramInvite&&<p>也可将此链接发给受邀者 <a href={telegramInvite} target="_blank" rel="noopener noreferrer">打开 Bot 并配对</a></p>}
+      </>}
       {flow?.phase==='confirm'&&<>
-        <p>{form.peerKind?'核对邀请对象。所有入口共用 Homer 的历史和事项，群回复对群成员可见。':flow.target?'确认继续使用这个机器人的原私聊。':'请核对你刚刚发起配对的私聊。'}</p>
-        <dl><dt>{form.channel==='dingtalk'?'机器人':'Bot'}</dt><dd>{flow.label}</dd><dt>{form.peerKind==='group'?'群聊':'私聊'}</dt><dd>{flow.peer}</dd></dl>
+        <p>{form.peerKind?'核对邀请对象。所有入口共用 Homer 的历史和事项，群回复对群成员可见。':flow.target?'确认继续使用这个机器人的原私聊。':'请确认刚才是你本人在该机器人私聊中发送了配对指令。绑定后，这个入口与桌面共用荷马的历史和事项。'}</p>
+        <dl><dt>{form.channel==='telegram'?'Bot':form.peerKind?'机器人':'绑定编号'}</dt><dd>{flow.label}</dd><dt>{form.peerKind==='group'?'群聊':'私聊'}</dt><dd>{flow.peer}</dd></dl>
         <button className="primary-button" type="button" disabled={busy} onClick={()=>void act(async()=>{
           setApplying(true);await bridge.confirm({id:flow.id});setForm(undefined);if(!form.peerKind)setSelected(undefined);
         })}>确认并绑定</button>
@@ -308,6 +351,12 @@ export function DesktopChatApps(){
         </button>
       </>}
       <button className="chat-apps-quiet" type="button" disabled={busy} onClick={back}>取消</button>
+      {!flow&&addingBot&&<Collapsible.Root className="chat-apps-faq">
+        <Collapsible.Trigger type="button" className="chat-apps-quiet">
+          <ChevronRight size={14} aria-hidden/>{form.channel==='telegram'?'验证时提示 Bot 冲突？':'没有创建权限，或搜不到机器人？'}
+        </Collapsible.Trigger>
+        <Collapsible.Panel><p>{form.channel==='telegram'?'如果 Bot 已设置 Webhook 或有其他程序在接收消息，建议为荷马另建一个 Bot。':'请联系组织管理员协助创建或授权。确认应用已发布、你在可见范围内，再切到对应组织搜索机器人名称。'}</p></Collapsible.Panel>
+      </Collapsible.Root>}
     </section>:row&&selected?<div>
       <section className="chat-apps-card">
         <h3>{names[selected.channel]}@{row.label}</h3>

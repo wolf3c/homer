@@ -252,6 +252,34 @@ test('chat apps show multiple actionable bindings without counts in the channel 
  assert.equal(d.all().filter(n=>n.getAttribute('aria-label')==='如何关闭 Telegram 群隐私模式').length,1);
 }));
 
+for(const [adapterId,name,href,step,renew] of [
+ ['dingtalk','钉钉','https://open-dev.dingtalk.com/fe/app','企业内机器人发送消息权限','新 AppSecret'],
+ ['telegram','Telegram','https://t.me/BotFather','/newbot','新 Token'],
+])test(name+' creation help is separate from the official link and omitted on renewal',async()=>withDom(async d=>{
+ const binding={adapterId,accountKey:'fixture',label:'Fixture bot',state:'reauthorize',failed:0,unknown:0};
+ d.doc.getElementById=id=>d.find(n=>n.getAttribute('id')===id);
+ window.homerDesktopChatApps={state:async()=>({bindings:[binding],busy:false,stopped:false,readError:false})};
+ await d.render(React.createElement(get().DesktopSettings));
+ await d.click(button(d,'设置'));await d.click(button(d,'连接聊天应用'));await d.click(button(d,'添加'+name));
+ const link=d.find(n=>n.tagName==='A'&&n.getAttribute('href')===href),help=button(d,'更多帮助');
+ assert.equal(link.getAttribute('rel'),'noopener noreferrer');
+ assert.equal(help.getAttribute('aria-expanded'),'false');
+ assert.equal(help.getAttribute('type'),'button');
+ assert.equal(link.parentNode,help.parentNode);
+ const input=d.find(n=>n.tagName==='INPUT');
+ assert.equal(input.type,'password');
+ input.value='fixture';
+ await d.click(help);
+ assert.ok(d.container.textContent.includes(step));
+ await d.click(button(d,'收起帮助'));
+ assert.equal(d.find(n=>n.tagName==='INPUT').value,'fixture');
+ await d.click(button(d,'取消'));
+ await d.click(d.find(n=>n.tagName==='BUTTON'&&n.textContent.includes(binding.label)));
+ await d.click(button(d,'重新授权'));
+ assert.ok(d.container.textContent.includes(renew));
+ assert.ok(!button(d,'更多帮助')&&!d.find(n=>n.getAttribute('href')===href));
+}));
+
 test('DingTalk settings authorize a group and remove only the selected peer',async()=>withDom(async d=>{
  const binding={adapterId:'dingtalk',accountKey:'fixture-bot',label:'Fixture robot',state:'ready',failed:0,unknown:0};
  d.doc.getElementById=id=>d.find(n=>n.getAttribute('id')===id);
