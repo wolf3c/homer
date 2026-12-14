@@ -526,6 +526,7 @@ button.schedule-source>span{text-decoration:underline;text-underline-offset:3px}
 
 .composer-approval{max-width:760px;margin:0 auto 8px}
 .composer-approval .interaction-approval{margin:0}
+.composer-approval:has(+ .homer-message-queue) > .interaction-approval:only-child > [data-slot="approval-card"]:last-child{margin-bottom:12px}
 .composer-approval [data-slot="approval-card"].max-w-sm{max-width:100%}
 .composer-approval [data-slot="approval-card"]{overflow-wrap:anywhere}
 .composer-approval [data-slot="approval-card"]>div:last-child{flex-wrap:wrap}

@@ -144,12 +144,16 @@ try{
   try{
    p=await browser.page(f.url,width);
    await p.command('Page.addScriptToEvaluateOnNewDocument',{source:`
+     if(${width}!==320)window.homerMainDraft={read:async()=>({}),write:async()=>true};
      window.homerDesktopNotifications={subscribe(check,open){window.selectNotice=open;return ()=>{}},visibility:async()=>{}};
    `});
    await p.navigate();
    await p.until(()=>!!document.querySelector('.composer-area #task-interaction-first button:not(:disabled)'));
    assert.equal(await p.evaluate(()=>document.querySelectorAll('.thread-viewport [data-slot="approval-card"]').length),0);
-   assert.equal(await p.evaluate(()=>document.querySelector('.composer-approval').nextElementSibling.classList.contains('composer')),true);
+   if(width===320)assert.equal(await p.evaluate(()=>document.querySelector('.composer-approval').nextElementSibling.classList.contains('composer')),true);
+   else assert.equal(await p.evaluate(()=>!!document.querySelector('.composer-approval + .sr-only[role="status"] + .composer')),true);
+   assert.equal(await p.evaluate(()=>document.querySelector('.composer').getBoundingClientRect().top-
+     document.querySelector('#task-interaction-first').getBoundingClientRect().bottom),20);
    await p.evaluate(()=>document.querySelector('#task-interaction-first a').click());
    await p.until(()=>document.activeElement?.id==='message-synthetic-history-28');
    const contentEditable='.composer .aui-lexical-input[contenteditable="true"]';
@@ -171,9 +175,17 @@ try{
 
    const q={messageId:'synthetic-queued',requestId:'synthetic-queued',statusText:'待发送',state:'queued',revision:0,
      input:{requestId:'synthetic-queued',text:'已排队的合成消息'},user:{text:'已排队的合成消息'}};
-   f.update({queue:[q]});
+   f.update({queue:[q],...pending([first])});
    await p.until(()=>!!document.querySelector('.homer-message-queue'));
    assert.equal(await p.evaluate(()=>document.querySelector('.composer-approval').nextElementSibling.classList.contains('homer-message-queue')),true);
+   assert.deepEqual(await p.evaluate(()=>{
+     const card=document.querySelector('#task-interaction-first'),queue=document.querySelector('.homer-message-queue'),composer=document.querySelector('.composer');
+     return [queue.getBoundingClientRect().top-card.getBoundingClientRect().bottom,
+       composer.getBoundingClientRect().top-queue.getBoundingClientRect().bottom,
+       getComputedStyle(queue).borderBottomLeftRadius,getComputedStyle(composer).borderTopLeftRadius];
+   }),[12,0,'0px','0px']);
+   f.update(pending([first,second]));
+   await p.until(()=>!!document.querySelector('.approval-switch'));
    await p.evaluate(()=>document.querySelector('#task-interaction-first summary').focus());
    await p.command('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',text:'\r',windowsVirtualKeyCode:13});
    await p.command('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});

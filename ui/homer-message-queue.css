@@ -13,10 +13,12 @@
 
 /* Collapsible queue and composer surface. */
 .homer-message-queue{max-width:760px;margin-bottom:8px;position:relative;border:1px solid var(--strong-line);border-radius:14px;background:var(--surface);padding:4px 12px 6px}
-.composer-area > .homer-message-queue:has(+ .composer){margin-bottom:0;border-bottom:0;border-radius:14px 14px 0 0}
-.composer-area > .homer-message-queue + .composer{border-radius:0 0 14px 14px;border-top-color:var(--line)}
-.composer-area:has(> .homer-message-queue + .composer .aui-lexical-input:focus) > .homer-message-queue{border-color:var(--focus)}
-.composer-area > .homer-message-queue + .composer:has(.aui-lexical-input:focus){border-top-color:var(--line)}
+/* Only the invisible draft status may sit between the joined surfaces. */
+.composer-area:has(> .homer-message-queue + .composer, > .homer-message-queue + .sr-only[role="status"] + .composer){
+  & > .homer-message-queue{margin-bottom:0;border-bottom:0;border-radius:14px 14px 0 0}
+  & > .composer{border-radius:0 0 14px 14px;border-top-color:var(--line)}
+  &:has(> .composer .aui-lexical-input:focus) > .homer-message-queue{border-color:var(--focus)}
+}
 .homer-message-queue .queue-toggle{display:flex;align-items:center;justify-content:space-between;gap:12px;width:calc(100% + 24px);min-height:36px;margin:-4px -12px 0;padding:4px 16px;border-radius:13px 13px 0 0;background:transparent;border:0;color:var(--muted);font-size:13px;font-weight:500;text-align:left}
 .homer-message-queue .queue-toggle:hover:not(:disabled){background:var(--canvas)}
 .homer-message-queue:has(.queue-toggle[aria-expanded=false]){padding-bottom:0}
