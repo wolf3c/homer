@@ -48,16 +48,17 @@ for(const [label,data,expected] of [
  ['invalid balance',{total_available:-1,total_used:0,unlimited_quota:false,expires_at:0},'engine_account_status_unconfirmed'],
  ['unlimited',{total_available:0,total_used:0,unlimited_quota:true,expires_at:0},'engine_account_status_unconfirmed'],
 ] as const)test('failed model authentication checks fresh native usage: '+label,async()=>{
- const seen:string[]=[];const gateway=await localServer((req,res)=>{seen.push(req.url!);assert.equal(req.headers.authorization,'Bearer synthetic-key');res.end(JSON.stringify({code:true,data}));});
+ const seen:string[]=[];const gateway=await localServer((req,res)=>{seen.push(req.url!);assert.equal(req.headers['x-homer-notice'],undefined);assert.equal(req.headers.authorization,'Bearer synthetic-key');res.end(JSON.stringify({code:true,data}));});
  try{assert.equal(await api.queryHomerTokenFailure('synthetic-key',{gatewayOrigin:gateway.origin,allowSyntheticLoopback:true}),expected);assert.deepEqual(seen,['/api/usage/token/']);}finally{await gateway.close();}
 });
 for(const status of [401,403,500,302])test('failed model usage status '+status+' never invents zero credit or follows redirects',async()=>{
  const seen:string[]=[];const gateway=await localServer((req,res)=>{seen.push(req.url!);res.writeHead(status,{Location:'/leak'});res.end('{}');});
  try{assert.equal(await api.queryHomerTokenFailure('synthetic-key',{gatewayOrigin:gateway.origin,allowSyntheticLoopback:true}),status===401||status===403?'engine_authentication_failed':'engine_account_status_unconfirmed');assert.deepEqual(seen,['/api/usage/token/']);}finally{await gateway.close();}
 });
-for(const status of [401,403])for(const body of [null,'Unauthorized','x'.repeat(65537)])test('failed model authentication retains HTTP '+status+' without requiring a JSON error body: '+(body?.length??0),async t=>{
+for(const status of [401,403])for(const body of [null,'Unauthorized','x'.repeat(65537)])test('wallet and failed model authentication retain HTTP '+status+' without requiring a JSON error body: '+(body?.length??0),async t=>{
  t.mock.method(globalThis,'fetch',async()=>new Response(body,{status}));
  assert.equal(await api.queryHomerTokenFailure('synthetic-key',boundary),'engine_authentication_failed');
+ await assert.rejects(account.queryHomerWallet({subject:'user_a',token:'synthetic-key'},boundary),/TOKEN_UNAVAILABLE/);
 });
 test('failed model usage checks are bounded and never expose transport diagnostics',async t=>{
  let calls=0;
@@ -217,7 +218,7 @@ test('real loopback performs exact exchange once; invalid callback cannot write,
    assert.equal(response.status,200);
    assert.equal(await response.text(),'授权请求已收到，请返回 Homer 查看连接结果。此页面可以关闭。');
   })()});
-  assert.deepEqual((await connected).selection,defaults);await browser;assert.equal(accepted,1);assert.equal(posts,1);assert.equal(api.readHomerConnection(file,boundary).token,'synthetic-key');
+  assert.deepEqual((await connected).connection.selection,defaults);await browser;assert.equal(accepted,1);assert.equal(posts,1);assert.equal(api.readHomerConnection(file,boundary).token,'synthetic-key');
   await assert.rejects(fetch(callbackUrl));
   hold=true;const cancel=new AbortController();let sent:()=>void=()=>{};const requested=new Promise<void>(r=>sent=r);
   const late=api.authorizeHomerConnection({...boundary,websiteOrigin:website.origin,allowSyntheticLoopback:true,file,signal:cancel.signal,openBrowser:async(raw:string)=>{
@@ -229,16 +230,22 @@ test('real loopback performs exact exchange once; invalid callback cannot write,
 });
 test('native queries use exact origin paths, send Token only to usage, and refuse redirects',async()=>{
  let redirect=false;const seen:string[]=[];
+ const name='homer-'+createHash('sha256').update('user_a').digest('hex').slice(0,40);
+ let extra:Record<string,unknown>={};
  const gateway=await localServer((req,res)=>{
   seen.push(req.url!);
-  if(req.url==='/api/status'){assert.equal(req.headers.authorization,undefined);res.end(JSON.stringify({success:false}));return;}
-  assert.equal(req.url,'/api/usage/token/');assert.equal(req.headers.authorization,'Bearer synthetic-key');
+  if(req.url==='/api/status'){assert.equal(req.headers['x-homer-notice'],undefined);assert.equal(req.headers.authorization,undefined);res.end(JSON.stringify({success:false}));return;}
+  assert.equal(req.url,'/api/usage/token/');assert.equal(req.headers['x-homer-notice'],'1');assert.equal(req.headers.authorization,'Bearer synthetic-key');
   if(redirect){res.writeHead(302,{Location:'/leak'});res.end();return;}
-  res.end(JSON.stringify({code:true,data:{total_available:10,total_used:2,unlimited_quota:false,expires_at:0}}));
+  res.end(JSON.stringify({code:true,data:{total_available:10,total_used:2,unlimited_quota:false,expires_at:0,...extra}}));
  });
  try{
   const b={gatewayOrigin:gateway.origin,allowSyntheticLoopback:true};
-  assert.deepEqual(await api.queryHomerWallet({subject:'user_a',token:'synthetic-key'},b),{available:10,used:2,unit:'原生额度',expiresAt:0});
+  for(extra of [{},{name,homer_notice:'unknown'},{name,homer_notice:1},{homer_notice:'welcome200-v1'},{name:name+'0',homer_notice:'welcome200-v1'},{name,homer_notice:'welcome200-v1'}]){
+   const result=await api.queryHomerWallet({subject:'user_a',token:'synthetic-key'},b);
+   assert.deepEqual(result.wallet,{available:10,used:2,unit:'原生额度',expiresAt:0});
+   assert.equal(result.notice,extra.name===name&&extra.homer_notice==='welcome200-v1'?'welcome200-v1':undefined);
+  }
   redirect=true;await assert.rejects(api.queryHomerWallet({subject:'user_a',token:'synthetic-key'},b));assert.equal(seen.includes('/leak'),false);
  }finally{await gateway.close();}
 });
@@ -311,7 +318,7 @@ test('public GET negotiates V2 once and falls back as a pair without credentials
  let status=200,body:unknown=alternate,redirect=false;const seen:string[]=[];
  const website=await localServer((req,res)=>{
   seen.push(req.url!);assert.equal(req.method,'GET');assert.equal(req.headers.authorization,undefined);assert.equal(req.headers.cookie,undefined);
-  assert.equal(req.headers['x-homer-config-version'],'2');assert.match(String(req.headers['cache-control']),/no-cache/);
+  assert.equal(req.headers['x-homer-notice'],undefined);assert.equal(req.headers['x-homer-config-version'],'2');assert.match(String(req.headers['cache-control']),/no-cache/);
   if(redirect){res.writeHead(302,{Location:'/leak'}).end();return;}
   res.writeHead(status).end(JSON.stringify(body));
  });
@@ -332,22 +339,29 @@ test('PKCE delivers the chosen pair or defaults only after valid account and Tok
  const dir=realpathSync(mkdtempSync(join(tmpdir(),'homer-exchange-'))),file=join(dir,'runtime-config.json');
  let status=200,payload:Record<string,unknown>={};let requests=0;
  const website=await localServer((req,res)=>{
-  requests++;assert.equal(req.url,'/api/homer/v1/token');assert.equal(req.headers['x-homer-config-version'],'2');
+  requests++;assert.equal(req.headers['x-homer-notice'],'1');assert.equal(req.url,'/api/homer/v1/token');assert.equal(req.headers['x-homer-config-version'],'2');
   res.writeHead(status).end(JSON.stringify(payload));
  });
  const options={websiteOrigin:website.origin,gatewayOrigin:website.origin,allowSyntheticLoopback:true,file,signal:new AbortController().signal,
   openBrowser:async(raw:string)=>{const url=new URL(raw);await fetch(url.searchParams.get('redirect_uri')+'?code='+Buffer.alloc(32,1).toString('base64url')+'&state='+url.searchParams.get('state'));}};
  try{
   for(const [wire,expected]of [[alternate,alternate],[null,defaults],[undefined,defaults],[runtimeConfig(),defaults],[{...alternate,main:{model:'absent',effort:'medium'}},defaults]]){
-   payload={...credentials(),config:wire};assert.deepEqual((await api.authorizeHomerConnection(options)).selection,expected);
+   payload={...credentials(),config:wire};assert.deepEqual((await api.authorizeHomerConnection(options)).connection.selection,expected);
+   assert.deepEqual(JSON.parse(readFileSync(file,'utf8')),{subject:'user_a',token:'synthetic-key'});
+  }
+  for(const homer_notice of ['welcome200-v1','unknown',['welcome200-v1'],null]){
+   payload={...credentials(),homer_notice};
+   const result=await api.authorizeHomerConnection(options);
+   assert.equal(result.notice,homer_notice==='welcome200-v1'?homer_notice:undefined);
+   assert.deepEqual(result.connection,{subject:'user_a',token:'synthetic-key',selection:defaults});
    assert.deepEqual(JSON.parse(readFileSync(file,'utf8')),{subject:'user_a',token:'synthetic-key'});
   }
   const before=readFileSync(file);
-  for(const [response,error]of [[{subject:'another',modelToken:'other-key',config:null},'ACCOUNT_MISMATCH'],[{subject:'user_a',config:null},'INVALID_REQUEST'],[{...credentials(),modelToken:''},'INVALID_REQUEST']] as const){
+  for(const [response,error]of [[{...credentials(),homer_notice:'welcome200-v1',unexpected:true},'INVALID_REQUEST'],[{subject:'another',modelToken:'other-key',config:null},'ACCOUNT_MISMATCH'],[{subject:'user_a',config:null},'INVALID_REQUEST'],[{...credentials(),modelToken:''},'INVALID_REQUEST']] as const){
    payload=response;await assert.rejects(api.authorizeHomerConnection(options),new RegExp(error));assert.deepEqual(readFileSync(file),before);
   }
   status=403;payload={error:{code:'FORBIDDEN'}};await assert.rejects(api.authorizeHomerConnection(options),/FORBIDDEN/);
-  assert.equal(requests,9);assert.deepEqual(readFileSync(file),before);
+  assert.equal(requests,14);assert.deepEqual(readFileSync(file),before);
  }finally{await website.close();rmSync(dir,{recursive:true,force:true});}
 });
 test('disconnecting an old alias connection removes Token and accountRef while retaining readable subject',()=>{
@@ -366,5 +380,5 @@ test('disconnecting an old alias connection removes Token and accountRef while r
 
 for(const [name,expires,expected] of [['no expiry',0,null],['future',4102444800,null],['expired',1,'TOKEN_UNAVAILABLE'],['missing',undefined,'USAGE_UNAVAILABLE'],['invalid',-1,'USAGE_UNAVAILABLE']] as const)test('wallet query verifies credential expiry before offering purchase: '+name,async()=>{
  const gateway=await localServer((req,res)=>res.end(JSON.stringify(req.url==='/api/status'?{success:false}:{code:true,data:{total_available:0,total_used:0,unlimited_quota:false,expires_at:expires}})));
- try{const result=api.queryHomerWallet({subject:'synthetic-user',token:'synthetic-key'},{gatewayOrigin:gateway.origin,allowSyntheticLoopback:true});if(expected)await assert.rejects(result,new RegExp(expected));else{const wallet=await result;assert.equal(wallet.available,0);assert.equal(wallet.expiresAt,expires);}}finally{await gateway.close();}
+ try{const result=api.queryHomerWallet({subject:'synthetic-user',token:'synthetic-key'},{gatewayOrigin:gateway.origin,allowSyntheticLoopback:true});if(expected)await assert.rejects(result,new RegExp(expected));else{const {wallet}=await result;assert.equal(wallet.available,0);assert.equal(wallet.expiresAt,expires);}}finally{await gateway.close();}
 });

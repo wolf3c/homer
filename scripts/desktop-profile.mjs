@@ -39,6 +39,26 @@ export function saveDesktopMemberConfig(root,subject,overrides){
   return {memberModels:Object.keys(memberModels).length?memberModels:undefined};
  });
 }
+export function desktopMemberNotice(root,site,subject,id){
+ // Only the desktop shell writes notices. Model settings can be saved by another process.
+ const file=join(root,'member-notices.json'),key=hash([site,subject,id]);
+ const read=()=>lstatSync(file,{throwIfNoEntry:false})?JSON.parse(privateFile(file)):{};
+ let state;
+ try{state=read()[key];}
+ catch{return undefined;} // An unreadable preference may already be dismissed.
+ function save(next){
+  state=next;
+  try{
+   unlinkIfPresent(file+'.pending');
+   writePrivateJson(file,()=>({...read(),[key]:next}));
+  }catch{/* Preserve the choice in this session if storage is unavailable. */}
+ }
+ return {
+  get pending(){return state==='pending';},
+  receive(notice){if(notice===id&&state===undefined)save('pending');},
+  dismiss(){if(state==='pending')save('dismissed');},
+ };
+}
 export function readDesktopCaptureShortcut(root){
  return JSON.parse(privateFile(join(root,markerName))).captureShortcut;
 }

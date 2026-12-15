@@ -13,6 +13,32 @@ import {prepareDesktopProfile,acquireDesktopOwner,assertDesktopControlPaths,read
 const parent=resolve('.codex/scratch/macos-desktop-application/profile-unit-tests');mkdirSync(parent,{recursive:true});
 const make=()=>mkdtempSync(join(parent,'synthetic-'));
 const version={format:1,schema:'synthetic-schema',codex:'0.163.0'};
+test('member notice preferences isolate sites and accounts and keep dismissals during write failure',t=>{
+ const root=make();t.after(()=>rmSync(root,{recursive:true,force:true}));
+ prepareDesktopProfile(root,version,{initialize:true});
+ const notice=(subject='user_a',site='site_a')=>desktopProfile.desktopMemberNotice(root,site,subject,'welcome200-v1');
+ const original=notice();original.receive('unknown');assert.equal(original.pending,false);
+ original.receive('welcome200-v1');assert.equal(notice().pending,true);
+ assert.equal(notice('user_b').pending,false);assert.equal(notice('user_a','site_b').pending,false);
+ assert.doesNotMatch(readFileSync(join(root,'member-notices.json'),'utf8'),/user_a|site_a/);
+ mkdirSync(join(root,'member-notices.json.pending'));
+ original.dismiss();original.receive('welcome200-v1');assert.equal(original.pending,false);
+ assert.equal(notice().pending,true);
+});
+test('member notices and model preferences use independent atomic writes',t=>{
+ const root=make();t.after(()=>rmSync(root,{recursive:true,force:true}));
+ prepareDesktopProfile(root,version,{initialize:true});
+ const notice=()=>desktopProfile.desktopMemberNotice(root,'site','user_a','welcome200-v1');
+ const pending=join(root,'member-notices.json.pending'),profile=join(root,'desktop-profile.json.pending');
+ writeFileSync(pending,'notice');
+ desktopProfile.saveDesktopMemberConfig(root,'user_a',{main:{model:'synthetic'}});
+ assert.equal(readFileSync(pending,'utf8'),'notice');
+ writeFileSync(profile,'model');
+ notice().receive('welcome200-v1');assert.equal(notice().pending,true);
+ notice().dismiss();assert.equal(notice().pending,false);
+ assert.equal(readFileSync(profile,'utf8'),'model');
+ assert.equal(desktopProfile.readDesktopMemberConfig(root,'user_a').main.model,'synthetic');
+});
 test('new desktop defaults to full access while an upgraded profile keeps its own permission configuration',t=>{
  const fresh=make(),upgraded=make(),fixture=make();
  for(const root of [fresh,upgraded,fixture])t.after(()=>rmSync(root,{recursive:true,force:true}));

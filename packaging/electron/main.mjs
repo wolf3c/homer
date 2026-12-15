@@ -13,7 +13,7 @@ import{registerPreviewScheme,createBrowserPreview}from'./preview-pages.mjs';
 import {createDesktopPerformanceTrace} from './performance-trace.mjs';
 registerPreviewScheme();
 // This entry is copied to Resources/app.asar/main.mjs by Forge.
-import {prepareDesktopProfile,recoverDesktopOwner,assertDesktopControlPaths,readDesktopModelSource,saveDesktopModelSource,readDesktopChatGPTConfig,readDesktopCaptureShortcut,saveDesktopCaptureShortcut,readDesktopPowerConfig,saveDesktopPowerConfig,readDesktopNotificationPreferences,saveDesktopNotificationPreferences,readMainComposerDraft,saveMainComposerDraft,readDesktopAppearance,saveDesktopAppearance,isDesktopOperationMode,readDesktopOperationMode,saveDesktopOperationMode} from '../homer/scripts/desktop-profile.mjs';
+import {desktopMemberNotice,prepareDesktopProfile,recoverDesktopOwner,assertDesktopControlPaths,readDesktopModelSource,saveDesktopModelSource,readDesktopChatGPTConfig,readDesktopCaptureShortcut,saveDesktopCaptureShortcut,readDesktopPowerConfig,saveDesktopPowerConfig,readDesktopNotificationPreferences,saveDesktopNotificationPreferences,readMainComposerDraft,saveMainComposerDraft,readDesktopAppearance,saveDesktopAppearance,isDesktopOperationMode,readDesktopOperationMode,saveDesktopOperationMode} from '../homer/scripts/desktop-profile.mjs';
 import {DesktopPowerCoordinator,POWER_DEFAULTS,validatePowerPreferences} from '../homer/dist/desktop-power.js';
 import {createMacWakeAdapter} from '../homer/scripts/macos-power.mjs';
 import {createWindowsWakeAdapter} from '../homer/scripts/windows-power.mjs';
@@ -26,7 +26,7 @@ import {WEB_UPLOAD_BYTES} from '../homer/dist/web-upload.js';
 import {MEDIA_POLICY,detectMedia,imageDimensions} from '../homer/dist/media-policy.js';
 import {parseWindowAX,previewImageAnnotations} from '../homer/dist/preview-reference.js';
 
-import {validateHomerOrigins,readHomerConnection,authorizeHomerConnection,disconnectHomerConnection,queryHomerWallet,queryHomerMemberSelection} from '../homer/dist/homer-account.js';
+import {WELCOME_NOTICE,validateHomerOrigins,readHomerConnection,authorizeHomerConnection,disconnectHomerConnection,queryHomerWallet,queryHomerMemberSelection} from '../homer/dist/homer-account.js';
 
 const resources=process.resourcesPath,bundle=process.platform==='win32'?resolve(resources,'..'):resolve(resources,'../..');
 let window,child,origin,acknowledged=false,startupRefused=false,closed=false,exitCode,exitSignal,quitPending=false,quitAuthorized=false,quitSent=false,allowQuit=false,stopTimer,permissionNavigation=0,browserPreview;
@@ -143,7 +143,14 @@ function getNativeAccountState(){
  return nativeRead;
 }
 let dailyTokenFile,accountOrigins,accountSynthetic=false,connection,activeConnection,connectionError,pendingConnection,wallet,walletError,walletUpdatedAt;
-let configAbort;
+let configAbort,memberNotice;
+function setMemberConnection(value,notice){
+ if(value.subject!==connection?.subject||!memberNotice){
+  memberNotice=desktopMemberNotice(desktopProfile,accountOrigins.websiteOrigin,value.subject,WELCOME_NOTICE);
+ }
+ connection=value;
+ memberNotice?.receive(notice);
+}
 let accountRevision=0,walletRevision=0,walletDirty=true,walletRead,quitAction,pendingLoginUrl;
 const accountBoundary=()=>({gatewayOrigin:accountOrigins?.gatewayOrigin??'',allowSyntheticLoopback:accountSynthetic});
 const connectionKind=value=>value?.subject&&value.token?'website':'disconnected';
@@ -152,7 +159,8 @@ const memberSettingsActive=()=>modelSource==='website'&&connectionReady(activeCo
  connection.subject===activeConnection.subject&&connection.token===activeConnection.token&&JSON.stringify(connection.selection)===JSON.stringify(activeConnection.selection)&&
  !pendingConnection&&!quitPending&&connectionError!=='TOKEN_UNAVAILABLE'&&walletError!=='TOKEN_UNAVAILABLE'&&(!wallet?.expiresAt||wallet.expiresAt>Date.now()/1000);
 const accountCode=error=>['INVALID_REQUEST','UNAUTHORIZED','FORBIDDEN','ACCOUNT_UNAVAILABLE','CONFLICT','RATE_LIMITED','UNAVAILABLE','ACCOUNT_MISMATCH','CONNECTION_FILE_INVALID','CONNECTION_WRITE_FAILED','CONNECTION_CANCELLED','MODEL_CONFIG_UNAVAILABLE','TOKEN_UNAVAILABLE','USAGE_UNAVAILABLE','NOT_CONNECTED'].includes(error?.message)?error.message:'UNAVAILABLE';
-const accountState=()=>({supported:!!dailyTokenFile,configured:!!accountOrigins,source:modelSource,memberRevision:accountRevision,websiteReady:connectionReady(connection),native:nativeStatus?{account:nativeStatus.account,connected:nativeStatus.connected,phase:nativeStatus.phase,pending:!!nativeStatus.loginId,canReopen:!!nativeStatus.authUrl}:undefined,nativeError,connection:connectionKind(connection),active:connectionKind(modelSource==='website'?activeConnection:null),pending:!!pendingConnection,canReopen:!!pendingConnection&&!!pendingLoginUrl,needsRestart:connectionReady(connection)&&JSON.stringify(connection)!==JSON.stringify(activeConnection),error:connectionError,...(wallet?{wallet,updatedAt:walletUpdatedAt}:{}),walletError,stale:walletDirty||!!wallet?.expiresAt&&wallet.expiresAt<=Date.now()/1000});
+const visibleMemberNotice=()=>memberNotice?.pending&&memberSettingsActive()?WELCOME_NOTICE:undefined;
+const accountState=()=>({memberNotice:visibleMemberNotice(),supported:!!dailyTokenFile,configured:!!accountOrigins,source:modelSource,memberRevision:accountRevision,websiteReady:connectionReady(connection),native:nativeStatus?{account:nativeStatus.account,connected:nativeStatus.connected,phase:nativeStatus.phase,pending:!!nativeStatus.loginId,canReopen:!!nativeStatus.authUrl}:undefined,nativeError,connection:connectionKind(connection),active:connectionKind(modelSource==='website'?activeConnection:null),pending:!!pendingConnection,canReopen:!!pendingConnection&&!!pendingLoginUrl,needsRestart:connectionReady(connection)&&JSON.stringify(connection)!==JSON.stringify(activeConnection),error:connectionError,...(wallet?{wallet,updatedAt:walletUpdatedAt}:{}),walletError,stale:walletDirty||!!wallet?.expiresAt&&wallet.expiresAt<=Date.now()/1000});
 function registerMainDraft(profile){
  for(const operation of ['read','write'])ipcMain.handle('homer:main-draft:'+operation,(event,thread,changes)=>{
   if(!permissionCaller(event,event.senderFrame)||typeof thread!=='string'||! /^[\w:-]{1,256}$/.test(thread)
@@ -199,7 +207,7 @@ async function loadWebsiteConnection(){
  const operation=new AbortController();configAbort=operation;
  try{
   const selection=await queryHomerMemberSelection({...accountOrigins,allowSyntheticLoopback:accountSynthetic},operation.signal);
-  if(!operation.signal.aborted&&!quitPending)connection={...credentials,selection};
+  if(!operation.signal.aborted&&!quitPending)setMemberConnection({...credentials,selection});
  }finally{if(configAbort===operation)configAbort=undefined;}
 }
 function registerDesktopAccount(){
@@ -246,6 +254,10 @@ function registerDesktopAccount(){
    quitAction='restart';requestQuit();
    return accountState();
   },
+  dismissNotice:input=>{
+   if(input?.revision!==accountRevision||input.notice!==WELCOME_NOTICE||Object.keys(input).length!==2||!visibleMemberNotice())throw Error('desktop_notice_unavailable');
+   memberNotice.dismiss();accountChanged();
+  },
   memberModels:async()=>{
    if(!memberSettingsActive())throw Error('chatgpt_model_source_changed');
    const revision=accountRevision;
@@ -266,10 +278,10 @@ function registerDesktopAccount(){
    if(quitPending)return accountState();
    cancelConnection();connectionError=undefined;
    if(!accountOrigins){connectionError='CONFIGURATION_REQUIRED';return accountState();}
-   const operation=new AbortController();pendingConnection=operation;
+   const operation=new AbortController();pendingConnection=operation;accountChanged();
    void authorizeHomerConnection({...accountOrigins,allowSyntheticLoopback:accountSynthetic,file:dailyTokenFile,signal:operation.signal,openBrowser:url=>{if(pendingConnection!==operation||operation.signal.aborted)return Promise.resolve();pendingLoginUrl=url;accountChanged();return shell.openExternal(url);},onCallback:()=>{if(pendingConnection===operation){pendingLoginUrl=undefined;accountChanged();}}}).then(value=>{
     if(pendingConnection!==operation||operation.signal.aborted||quitPending)return;
-    connection=value;accountRevision++;
+    setMemberConnection(value.connection,value.notice);accountRevision++;
     wallet=undefined;walletUpdatedAt=undefined;walletError=undefined;walletDirty=true;walletRevision++;
    }).catch(error=>{if(pendingConnection===operation&&!operation.signal.aborted&&!quitPending)connectionError=accountCode(error);})
    .finally(()=>{if(pendingConnection===operation){pendingConnection=undefined;pendingLoginUrl=undefined;if(!operation.signal.aborted&&!quitPending){accountChanged();showWindow();}}});
@@ -287,9 +299,16 @@ function registerDesktopAccount(){
      const observed=walletRevision,value=await queryHomerWallet(credentials,accountBoundary());
      if(revision!==accountRevision)break;
      if(observed!==walletRevision)continue;
-     wallet=value;walletUpdatedAt=new Date().toISOString();walletError=undefined;walletDirty=false;break;
+     if(credentials.token===connection?.token&&credentials.subject===connection.subject)memberNotice?.receive(value.notice);
+     wallet=value.wallet;walletUpdatedAt=new Date().toISOString();walletError=undefined;walletDirty=false;break;
     }while(true);}
-    catch(error){if(revision===accountRevision){walletError=accountCode(error);walletDirty=true;}}
+    catch(error){
+     if(revision===accountRevision){
+      // Only a successful balance read or a new login can clear confirmed credential failure.
+      if(walletError!=='TOKEN_UNAVAILABLE')walletError=accountCode(error);
+      walletDirty=true;
+     }
+    }
     finally{walletRead=undefined;accountChanged();}
     return accountState();
    })();
@@ -301,7 +320,7 @@ function registerDesktopAccount(){
  };
  for(const [name,action]of Object.entries(actions))ipcMain.handle('homer:account:'+name,async(event,...args)=>{
   const frame=event.senderFrame,navigation=permissionNavigation;
-  if(args.length>(['applyCodex','applyMemberModel'].includes(name)?1:0)||!permissionCaller(event,frame))throw Error('desktop_account_forbidden');
+  if(args.length>(['applyCodex','applyMemberModel','dismissNotice'].includes(name)?1:0)||!permissionCaller(event,frame))throw Error('desktop_account_forbidden');
   const result=dailyTokenFile?await action(args[0],()=>navigation===permissionNavigation&&permissionCaller(event,frame)):{supported:false};
   if(navigation!==permissionNavigation||!permissionCaller(event,frame))throw Error('desktop_account_forbidden');
   return result;

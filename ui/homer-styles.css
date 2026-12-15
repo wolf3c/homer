@@ -387,6 +387,15 @@ button.schedule-source>span{text-decoration:underline;text-underline-offset:3px}
 @media(max-width:600px){.model-failure-notice-quota .model-failure-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.model-failure-notice-quota .model-failure-account{grid-column:1/-1;grid-row:1;justify-self:start;margin:0}}
 
 /* Mobile shell owns visibility and version decisions; this is only its snapshot. */
+.home-banner{display:flex;align-items:center;justify-content:center;flex:none;color:var(--positive);background:var(--positive-bg);border-bottom:1px solid color-mix(in srgb,var(--positive) 15%,var(--positive-bg));padding:6px 12px;gap:10px}
+.home-banner strong{font-size:16px;line-height:1.4;font-weight:600}
+.home-banner b{font-variant-numeric:tabular-nums;font-size:19px;white-space:nowrap}
+.home-banner>svg{margin-left:auto;flex:none}
+.home-banner>button{margin-left:auto;flex:none;background:transparent;display:grid;place-items:center;width:44px;height:44px;border-radius:9px;color:inherit}
+.home-banner>button:hover{background:color-mix(in srgb,currentColor 7%,transparent)}
+@container conversation-panel (min-width:390px){.home-banner::before{content:"";width:44px;flex:none}}
+@container conversation-panel (max-width:650px){.home-banner{gap:8px;padding:4px 6px 4px 14px}.home-banner strong{font-size:15px}.home-banner b{font-size:17px}}
+@container conversation-panel (max-width:359px){.home-banner{gap:6px}}
 .mobile-update-notice{flex-shrink:0;background:var(--soft);border-bottom:1px solid var(--line);color:var(--ink);font-size:14px}
 .mobile-update-row{display:flex;flex-wrap:wrap;align-items:center;padding-left:16px}
 .mobile-update-row>span{flex:1 1 auto;overflow-wrap:anywhere}

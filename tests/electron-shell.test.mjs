@@ -1,3 +1,5 @@
+import {desktopMemberNotice} from '../scripts/desktop-profile.mjs';
+import {WELCOME_NOTICE} from '../src/homer-account.ts';
 import {resolveChatGPTModels} from '../src/model-config.ts';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
@@ -79,7 +81,7 @@ async function fixture(args=['Homer','--test-profile','/synthetic/profile'],open
  };
  const cp={execFile:(bin,args,options,done)=>{if(bin.endsWith('/homer-window-capture')){const process=new EventEmitter();native.capture?.(bin,args,options,(...result)=>{done(...result);process.emit('close');});return process;}nativeCalls.push(['verify',bin,args]);const finish=()=>done(native.verifyError&&!options.env.HOMER_UPDATE_FILE.endsWith('Homer.exe')?Error('private_verify'):null,native.verifyOutput&&!options.env.HOMER_UPDATE_FILE.endsWith('Homer.exe')?native.verifyOutput:JSON.stringify({valid:options.env.HOMER_UPDATE_FILE.endsWith('Homer.exe')||!native.invalidSignature,subject:options.env.HOMER_UPDATE_FILE.endsWith('Homer.exe')?'CN=Homer, O=Homer, C=CN':native.signer??'CN=Homer, O=Homer, C=CN',path:options.env.HOMER_UPDATE_FILE,embedded:true}));if(native.holdVerify)native.releaseVerify=finish;else queueMicrotask(finish);},execFileSync:(_bin,args)=>{if(args.includes('-R')&&native.untrustedSigner)throw Error('signer');return Buffer.alloc(0);},spawn(bin,args,options){spawnCount++;launches.push({bin,args,options});return child;}};
  let stored=Object.hasOwn(native,'connection')?native.connection:{token:'synthetic-file-token',subject:'fixture_user'};
- const account={queryHomerMemberSelection:async options=>{nativeCalls.push(['config']);return native.config?native.config(options):defaultSelection;},readHomerConnection:path=>{tokenFiles.push(path);if(native.invalidTokenFile)throw Error('CONNECTION_FILE_INVALID');return stored;},validateHomerOrigins:v=>v,authorizeHomerConnection:async options=>{const value=native.authorize?await native.authorize(options):{token:'synthetic-website-token',subject:'fixture_user',selection:defaultSelection};if(!options.signal.aborted)stored={token:value.token,subject:value.subject};return value;},disconnectHomerConnection:()=>{nativeCalls.push(['disconnect']);if(native.disconnectError)throw Error('CONNECTION_WRITE_FAILED');stored=stored?.subject?{subject:stored.subject}:null;},queryHomerWallet:async()=>{nativeCalls.push(['wallet']);return native.wallet?native.wallet():{available:5,used:2,unit:'原生额度'};}};
+ const account={WELCOME_NOTICE,queryHomerMemberSelection:async options=>{nativeCalls.push(['config']);return native.config?native.config(options):defaultSelection;},readHomerConnection:path=>{tokenFiles.push(path);if(native.invalidTokenFile)throw Error('CONNECTION_FILE_INVALID');return stored;},validateHomerOrigins:v=>v,authorizeHomerConnection:async options=>{const value=native.authorize?await native.authorize(options):{token:'synthetic-website-token',subject:'fixture_user',selection:defaultSelection};if(!options.signal.aborted)stored={token:value.token,subject:value.subject};return {connection:value,notice:native.loginNotice};},disconnectHomerConnection:()=>{nativeCalls.push(['disconnect']);if(native.disconnectError)throw Error('CONNECTION_WRITE_FAILED');stored=stored?.subject?{subject:stored.subject}:null;},queryHomerWallet:async()=>{nativeCalls.push(['wallet']);return {wallet:native.wallet?await native.wallet():{available:5,used:2,unit:'原生额度'},notice:native.walletNotice};}};
  class NsisUpdater extends EventEmitter{constructor(options){super();nativeCalls.push(['nsis',options]);this.on('error',()=>{if(this.logger!==null)console.error('private_library_log');});}checkForUpdates(){nativeCalls.push(['check-update',this.logger]);if(native.checkReject){this.emit('error',Error('private_check'));return Promise.reject(Error('private_check'));}return Promise.resolve(native.nullCheck?null:{downloadPromise:native.downloadReject?Promise.resolve().then(()=>{this.emit('error',Error('private_download'));throw Error('private_download');}):Promise.resolve([])});}quitAndInstall(...args){if(this.quitAndInstallCalled)return;this.quitAndInstallCalled=true;nativeCalls.push(['install-update',...args]);if(native.closeBeforeInstallError)for(const w of windows){w.destroyed=true;w.contentsDestroyed=true;}if(native.installError)throw Error('private_install');if(native.installAsyncError)this.emit('error',Error('EACCES UNKNOWN private_install'));queueMicrotask(()=>app.quit());}}
  class MacUpdater{
   constructor(options){nativeCalls.push(['feed',options]);return updater;}
@@ -98,6 +100,7 @@ async function fixture(args=['Homer','--test-profile','/synthetic/profile'],open
  modules['../homer/dist/preview-local-html.js']=await import('../src/preview-local-html.ts');
  modules['./preview-pages.mjs']={registerPreviewScheme(){},createBrowserPreview(){return{close(){},expirePermissions(){},releaseAll(){},async execute(...args){if(native.previewExecute)return native.previewExecute(...args);throw Error('preview_unavailable');}};}};
  Object.assign(modules['../homer/scripts/desktop-profile.mjs'],{
+  desktopMemberNotice:(_root,...args)=>native.noticeRoot?desktopMemberNotice(native.noticeRoot,...args):undefined,
   readMainComposerDraft:root=>native.mainDraft?.read(root),
   saveMainComposerDraft:(root,draft)=>native.mainDraft?.write(root,draft),
   readDesktopCaptureShortcut:()=>native.captureShortcut,
@@ -849,6 +852,9 @@ test('real account preload forwards one complete role payload and keeps other ac
  const api=exposed.homerDesktopAccount,roles={main:{model:'synthetic-main',effort:'high',serviceTier:null},worker:{model:'synthetic-worker',effort:'low',serviceTier:'priority'}};
  await api.applyCodex(roles);assert.deepEqual(calls.at(-1),['homer:account:applyCodex',roles]);
  await api.applyCodex();assert.deepEqual(calls.at(-1),['homer:account:applyCodex']);
+ const input={notice:WELCOME_NOTICE,revision:1};
+ await api.dismissNotice(input);assert.deepEqual(calls.at(-1),['homer:account:dismissNotice',input]);
+ await assert.rejects(api.dismissNotice(input,input),/arguments/);
  const count=calls.length;await assert.rejects(api.applyCodex(roles,roles),/arguments/);await assert.rejects(api.state(roles),/arguments/);await assert.rejects(api.nativeModels(roles),/arguments/);assert.equal(calls.length,count);
 });
 async function accountFixture(native={}){const f=await fixture(['Homer'],undefined,undefined,{adopted:true,published:true,...native});f.event({kind:'url',url:'http://127.0.0.1:56789/',desktopAccessToken:'a'.repeat(64)});await f.tick();return f;}
@@ -1025,6 +1031,69 @@ test('a balance read started during website authorization cannot publish the pre
  finishWallet({available:999,used:0,unit:'old'});await pending;
  const state=await accountCall(f,'state');assert.equal(state.wallet,undefined);assert.equal(state.stale,true);assert.equal(state.source,'codex');
 });
+function noticeProfile(t){
+ const root=realpathSync(mkdtempSync(join(tmpdir(),'notice-')));
+ t.after(()=>rmSync(root,{recursive:true,force:true}));
+ writeFileSync(join(root,'desktop-profile.json'),'{}',{mode:0o600});
+ return root;
+}
+test('welcome credit survives restart, binds to the active member and stays dismissed across both paths',async t=>{
+ const noticeRoot=noticeProfile(t),options={noticeRoot,modelSource:'website'};
+ const login=await accountFixture({...options,connection:null,loginNotice:WELCOME_NOTICE});
+ await accountCall(login,'connect');await login.tick();
+ const saved=await accountCall(login,'state');assert.equal(saved.needsRestart,true);assert.equal(saved.memberNotice,undefined);
+ for(const other of [{modelSource:'codex'},{connection:null},{connection:{subject:'other',token:'other'}}]){
+  assert.equal((await accountCall(await accountFixture({...options,...other}),'state')).memberNotice,undefined);
+ }
+ const f=await accountFixture(options),state=await accountCall(f,'state');
+ assert.equal(state.memberNotice,WELCOME_NOTICE);
+ const input={revision:state.memberRevision,notice:WELCOME_NOTICE};
+ await assert.rejects(accountCall(f,'dismissNotice',{...input,notice:'unknown'}),/desktop_notice_unavailable/);
+ await assert.rejects(accountCall(f,'dismissNotice',{...input,revision:input.revision+1}),/desktop_notice_unavailable/);
+ await assert.rejects(f.handlers.get('homer:account:dismissNotice')({...accountEvent(f),senderFrame:{}},input),/desktop_account_forbidden/);
+ assert.equal((await accountCall(f,'refresh')).memberNotice,WELCOME_NOTICE);
+ await accountCall(f,'dismissNotice',input);
+ assert.equal((await accountCall(f,'refresh')).memberNotice,undefined);
+ const again=await accountFixture({...options,loginNotice:WELCOME_NOTICE,walletNotice:WELCOME_NOTICE,authorize:()=>({...websiteConnection(),token:'synthetic-file-token'})});
+ await accountCall(again,'connect');await again.tick();
+ assert.equal((await accountCall(again,'state')).memberNotice,undefined);
+ assert.equal((await accountCall(again,'refresh')).memberNotice,undefined);
+ assert.equal(JSON.stringify(again.credentials).includes(WELCOME_NOTICE),false);
+});
+test('wallet notice requires a current revision and hides on authentication failure',async t=>{
+ const noticeRoot=noticeProfile(t);
+ let finish;
+ const f=await accountFixture({noticeRoot,modelSource:'website',walletNotice:WELCOME_NOTICE,wallet:()=>new Promise(r=>finish=r)});
+ const pending=accountCall(f,'refresh');await f.tick();await accountCall(f,'cancel');
+ finish({available:200});await pending;
+ assert.equal((await accountCall(f,'state')).memberNotice,undefined);
+ let error;
+ const g=await accountFixture({noticeRoot,modelSource:'website',walletNotice:WELCOME_NOTICE,
+  authorize:()=>({...websiteConnection(),token:'synthetic-file-token'}),
+  wallet:()=>{if(error)throw Error(error);return {available:3};}});
+ const late=await accountCall(g,'state');
+ assert.equal(late.memberNotice,WELCOME_NOTICE);assert.deepEqual(plain(late.wallet),{available:3});
+ for(error of ['TOKEN_UNAVAILABLE','UNAVAILABLE','USAGE_UNAVAILABLE']){
+  const hidden=await accountCall(g,'refresh');
+  assert.equal(hidden.memberNotice,undefined);assert.equal(hidden.walletError,'TOKEN_UNAVAILABLE');
+ }
+ error=undefined;
+ assert.equal((await accountCall(g,'refresh')).memberNotice,WELCOME_NOTICE);
+ error='TOKEN_UNAVAILABLE';
+ assert.equal((await accountCall(g,'refresh')).memberNotice,undefined);
+ await accountCall(g,'connect');await g.tick();
+ assert.equal((await accountCall(g,'state')).memberNotice,WELCOME_NOTICE);
+});
+test('wallet invalidation discards a credited marker from the superseded snapshot',async t=>{
+ let finish,reads=0;
+ const accountApi={queryHomerWallet:async()=>++reads===1?new Promise(resolve=>finish=resolve):{wallet:{available:15}}};
+ const f=await accountFixture({noticeRoot:noticeProfile(t),modelSource:'website',accountApi});
+ const pending=accountCall(f,'refresh');
+ f.event({kind:'account_usage_dirty'});await f.tick();
+ finish({wallet:{available:200},notice:WELCOME_NOTICE});
+ const state=await pending;
+ assert.equal(reads,2);assert.equal(state.wallet.available,15);assert.equal(state.memberNotice,undefined);
+});
 test('wallet refresh merges concurrent reads and runtime events only expose invalidation',async()=>{
  let settle;const f=await accountFixture({wallet:()=>new Promise(r=>settle=r)});
  const a=accountCall(f,'refresh'),b=accountCall(f,'refresh');await f.tick();assert.equal(f.nativeCalls.filter(c=>c[0]==='wallet').length,1);
@@ -1081,7 +1150,7 @@ test('login takes its exchange pair once, then a new desktop uses its own startu
  let stored=null;
  const accountApi={readHomerConnection:()=>stored,authorizeHomerConnection:async()=>{
   const {subject,token}=websiteConnection();stored={subject,token};
-  return {...stored,selection:alternate};
+  return {connection:{...stored,selection:alternate}};
  }};
  const f=await accountFixture({accountApi});
  await accountCall(f,'connect');await f.tick();

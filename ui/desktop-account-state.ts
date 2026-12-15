@@ -3,9 +3,9 @@ import {CHATGPT_MODEL_ERRORS,chatgptModelError,type ChatGPTModelApplication,type
 import type {NativeUsageSnapshot} from '../src/native-account';
 
 type NativeAccountChange='native-account-changed'|'native-account-disconnected'|'member-models-changed';
-export type AccountState={supported:boolean;configured:boolean;memberRevision?:number;source?:'codex'|'website';native?:{account:'none'|'chatgpt'|'other'|'unknown';connected:boolean;phase:string;pending:boolean;canReopen:boolean};nativeError?:string;websiteReady?:boolean;connection:'website'|'disconnected';active:'website'|'disconnected';pending:boolean;canReopen:boolean;needsRestart:boolean;error?:string;wallet?:{available:number;used:number;unit:string;expiresAt?:number};updatedAt?:string;walletError?:string;stale:boolean};
+export type AccountState={supported:boolean;configured:boolean;memberRevision?:number;memberNotice?:'welcome200-v1';source?:'codex'|'website';native?:{account:'none'|'chatgpt'|'other'|'unknown';connected:boolean;phase:string;pending:boolean;canReopen:boolean};nativeError?:string;websiteReady?:boolean;connection:'website'|'disconnected';active:'website'|'disconnected';pending:boolean;canReopen:boolean;needsRestart:boolean;error?:string;wallet?:{available:number;used:number;unit:string;expiresAt?:number};updatedAt?:string;walletError?:string;stale:boolean};
 type AccountAction='state'|'connect'|'cancel'|'reopen'|'refresh'|'openWebsite'|'disconnect'|'restart'|'nativeConnect'|'nativeCancel'|'nativeReopen'|'applyCodex'|'applyWebsite';
-type AccountBridge=Omit<Record<AccountAction,()=>Promise<AccountState>>,'applyCodex'>&{applyCodex:(roles?:ChatGPTModelApplication)=>Promise<AccountState>;nativeModels:()=>Promise<NativeModelSettings>;memberModels:()=>Promise<NativeModelSettings>;applyMemberModel:(input:{revision:number;edit:ModelRowEdit})=>Promise<NativeModelSettings>;nativeUsage:()=>Promise<NativeUsageSnapshot>;onChange:(callback:(reason?:NativeAccountChange)=>void)=>()=>void};
+type AccountBridge=Omit<Record<AccountAction,()=>Promise<AccountState>>,'applyCodex'>&{dismissNotice:(input:{revision:number;notice:'welcome200-v1'})=>Promise<void>;applyCodex:(roles?:ChatGPTModelApplication)=>Promise<AccountState>;nativeModels:()=>Promise<NativeModelSettings>;memberModels:()=>Promise<NativeModelSettings>;applyMemberModel:(input:{revision:number;edit:ModelRowEdit})=>Promise<NativeModelSettings>;nativeUsage:()=>Promise<NativeUsageSnapshot>;onChange:(callback:(reason?:NativeAccountChange)=>void)=>()=>void};
 declare global{interface Window{homerDesktopAccount?:AccountBridge;}}
 
 export const accountErrors:Record<string,string>={
@@ -56,7 +56,8 @@ export function useDesktopAccount({currentSourceOnly=false,withWallet=true}:{cur
  },[bridge,apply]);
  useEffect(()=>{
   const expiresAt=state?.wallet?.expiresAt;
-  if(!withWallet||currentSourceOnly&&state?.source!=='website'||!expiresAt||expiresAt<=Date.now()/1000||state.stale||state.walletError)return;
+  if(!expiresAt||expiresAt<=Date.now()/1000)return;
+  if(!state.memberNotice&&(!withWallet||currentSourceOnly&&state.source!=='website'||state.stale||state.walletError))return;
   // Reconcile once at expiry; long-lived credentials respect the timer limit.
   const timer=window.setTimeout(()=>void apply('state',undefined,true),Math.min(expiresAt*1000-Date.now(),2147483647));
   return()=>window.clearTimeout(timer);

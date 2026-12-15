@@ -32,8 +32,8 @@ const Popover={Root:({children})=>children,Trigger:pass('button'),Portal:()=>nul
 const primitives={
  '@base-ui/react/dialog':{Dialog},'@base-ui/react/tabs':{Tabs},'@base-ui/react/button':{Button},'@base-ui/react/popover':{Popover},
 };
-function load(){
- const result=buildSync({entryPoints:['ui/desktop-permissions.tsx'],bundle:true,write:false,format:'cjs',platform:'node',jsx:'automatic',loader:{'.png':'dataurl','.svg':'dataurl','.css':'empty'},define:{'import.meta.env.BASE_URL':JSON.stringify(uiBase)},external:['react','react/jsx-runtime',...Object.keys(primitives)],logLevel:'silent'});
+function load(entry='ui/desktop-permissions.tsx'){
+ const result=buildSync({entryPoints:[entry],bundle:true,write:false,format:'cjs',platform:'node',jsx:'automatic',loader:{'.png':'dataurl','.svg':'dataurl','.css':'empty'},define:{'import.meta.env.BASE_URL':JSON.stringify(uiBase)},external:['react','react/jsx-runtime',...Object.keys(primitives)],logLevel:'silent'});
  const m={exports:{}};Function('require','module','exports',result.outputFiles[0].text)(name=>primitives[name]??require(name),m,m.exports);return m.exports;
 }
 let components;
@@ -63,6 +63,24 @@ function bridge(checkValue={...granted,accessibility:'not-granted',screen:'not-d
 }
 async function panel(d,api){if(api)window.homerDesktopPermissions=api;await d.render(React.createElement(get().DesktopPermissions));}
 
+test('home banner follows the current account without starting a wallet read or login polling',async()=>withDom(async d=>{
+ const {MemberNotice}=load('ui/member-notice.tsx');
+ let change,memberNotice,polls=0,refreshes=0;
+ const dismissed=[];
+ window.setInterval=()=>{polls++;};
+ window.homerDesktopAccount={
+  state:async()=>({source:'website',active:'website',stale:true,native:{pending:true},memberRevision:7,memberNotice}),
+  onChange:fn=>{change=fn;return()=>{};},refresh:async()=>{refreshes++;},
+  dismissNotice:async input=>{dismissed.push(input);memberNotice=undefined;change();},
+ };
+ await d.render(React.createElement(MemberNotice));assert.equal(d.container.textContent,'');
+ memberNotice='unknown';await act(async()=>change());assert.equal(d.container.textContent,'');
+ memberNotice='welcome200-v1';await act(async()=>change());
+ assert.equal(d.container.textContent,'登录赠送的 200 积分 已到账');
+ await d.click(button(d,'关闭到账提醒'));
+ assert.deepEqual(dismissed,[{notice:'welcome200-v1',revision:7}]);
+ assert.equal(d.container.textContent,'');assert.equal(refreshes,0);assert.equal(polls,0);
+}));
 test('one settings dialog exposes permissions and mobile devices without starting network requests',async()=>withDom(async d=>{
  const original=globalThis.fetch,calls=[];
  globalThis.fetch=async(...args)=>{calls.push(args);throw Error('unexpected_settings_request');};
