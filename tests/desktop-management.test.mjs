@@ -89,10 +89,17 @@ test('live model private IPC writes the real desktop profile separately from ado
  },process,{});
  try{
   await receive({kind:'init',desktop:true,config:{appData:legacy,desktopAdopted:true,desktopProfile:profile,runtime,workspace,codexHome:home,nativeCodexHome:home,codexBin:resolve('tests/fixtures/model-settings-app-server.mjs'),model:'synthetic-hot-text',requiresOpenaiAuth:true,stopGraceMs:100,desktopModelSource:'codex',desktopResources:{bundleRoot:'synthetic',manifestSha256:'a'.repeat(64)},pauseOldDesktopWork:true}});
-  await receive({kind:'desktop_account',id:'save',method:'apply-models',input:roles});assert.equal(sent.findLast(value=>value.id==='save').value,true);
+  const readRevision=async()=>{
+   await receive({kind:'desktop_account',id:'models',method:'models'});
+   const receipt=sent.findLast(value=>value.id==='models');
+   assert.equal(receipt.error,undefined);
+   assert.ok(Number.isSafeInteger(receipt.value.revision));
+   return receipt.value.revision;
+  };
+  await receive({kind:'desktop_account',id:'save',method:'apply-models',input:{revision:await readRevision(),changes:roles}});assert.equal(sent.findLast(value=>value.id==='save').value,true);
   assert.deepEqual(JSON.parse(readFileSync(marker)).chatgpt,roles);assert.deepEqual(app.config.chatgpt,roles);assert.equal(existsSync(join(legacy,'desktop-profile.json')),false);
   const before=readFileSync(marker,'utf8');writeFileSync(marker+'.pending','held',{mode:0o600});
-  await receive({kind:'desktop_account',id:'failed',method:'apply-models',input:{...roles,main:{model:'synthetic-hot-text',effort:'high',serviceTier:null}}});
+  await receive({kind:'desktop_account',id:'failed',method:'apply-models',input:{revision:await readRevision(),changes:{main:{model:'synthetic-hot-text',effort:'high',serviceTier:null}}}});
   assert.equal(sent.findLast(value=>value.id==='failed').error,'chatgpt_model_save_failed');assert.equal(readFileSync(marker,'utf8'),before);assert.deepEqual(app.config.chatgpt,roles);
  }finally{await receive({kind:'stop'});await app?.close();rmSync(root,{recursive:true,force:true});}
 });

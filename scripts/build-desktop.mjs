@@ -18,9 +18,9 @@ const unsignedWindows=process.argv.includes('--unsigned-windows');
 const distribution=process.argv.includes('--distribution')?{identity:windows?process.env.HOMER_WINDOWS_CERT_SHA1:process.env.HOMER_MAC_SIGNING_IDENTITY,publisher:windows?process.env.HOMER_WINDOWS_PUBLISHER:undefined,keychainProfile:process.env.HOMER_NOTARY_KEYCHAIN_PROFILE,releaseTag:option('--release-tag'),...(unsignedWindows?{unsignedWindows:true}:{})}:undefined;
 const appleSilicon=process.platform==='darwin'&&arch==='arm64';
 const rtcCandidate=process.argv.includes('--with-mobile-rtc');
-if(rtcCandidate&&!appleSilicon)throw Error('desktop_mobile_rtc_platform_invalid');
-const buildMobileRtc=appleSilicon&&Boolean(distribution||rtcCandidate);
-if(buildMobileRtc&&Number(minimumMacOS.split('.')[0])<27)throw Error('desktop_mobile_rtc_minimum_macos_required');
+if(rtcCandidate&&windows)throw Error('desktop_mobile_rtc_platform_invalid');
+const buildMobileRtc=!windows&&Boolean(distribution||rtcCandidate||!appleSilicon&&minimumMacOS==='13.0');
+if(buildMobileRtc&&Number(minimumMacOS.split('.')[0])<(appleSilicon?27:13))throw Error('desktop_mobile_rtc_minimum_macos_required');
 if(unsignedWindows&&(!windows||!distribution))throw Error('desktop_unsigned_windows_invalid');
 if(distribution&&(!unsignedWindows&&(!/^[0-9A-Fa-f]{40}$/.test(distribution.identity??'')||(!windows&&!distribution.keychainProfile)||(windows&&!/^CN=.+,/.test(distribution.publisher??'')))||!/^v?[0-9][A-Za-z0-9._-]*$/.test(distribution.releaseTag??'')||process.argv.includes('--prepare-candidate')||process.argv.includes('--local-working-tree')))throw Error('desktop_distribution_inputs_required');
 const requestedBuild=option('--build-number');
@@ -79,20 +79,25 @@ for(const pkg of identity.packages){
 }
 const mobileRtc=buildMobileRtc?await import(pathToFileURL(join(stage,'scripts/desktop-mobile-rtc.mjs')).href):undefined;
 if(mobileRtc){
- const addon=join(homer,'node_modules',mobileRtc.desktopMobileRtcAddon);
- const nativePackage=notices.find(pkg=>pkg.path===dirname(mobileRtc.desktopMobileRtcAddon));
+ const addonPath=mobileRtc.desktopMobileRtcAddon(arch),addon=join(homer,'node_modules',addonPath);
+ const nativePackage=notices.find(pkg=>pkg.path===dirname(addonPath));
  if(!nativePackage||!lstatSync(addon).isFile())throw Error('desktop_mobile_rtc_dependency_missing');
  const nativeBuild=join(scratch,'mobile-rtc-addon');
  const proxyEnv=Object.fromEntries(Object.entries(process.env).filter(([name])=>/^(https?|all|no)_proxy$/i.test(name)));
- execFileSync('/bin/bash',[join(stage,'scripts/build-mobile-rtc-addon.sh'),option('--rtc-openssl-root')??'/opt/homebrew/opt/openssl@3',nativeBuild],{
-  cwd:stage,stdio:'inherit',timeout:600000,env:{...proxyEnv,PATH:dirname(process.execPath)+':/opt/homebrew/bin:/usr/bin:/bin',HOME:join(scratch,'build-home'),TMPDIR:join(scratch,'build-tmp'),LANG:'en_US.UTF-8'},
+ execFileSync('/bin/bash',[join(stage,'scripts/build-mobile-rtc-addon.sh'),appleSilicon?(option('--rtc-openssl-root')??'/opt/homebrew/opt/openssl@3'):'-',nativeBuild],{
+  cwd:stage,stdio:'inherit',timeout:appleSilicon?600000:1200000,env:{...proxyEnv,PATH:dirname(process.execPath)+':/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin',HOME:join(scratch,'build-home'),TMPDIR:join(scratch,'build-tmp'),LANG:'en_US.UTF-8'},
  });
  cpSync(join(nativeBuild,'node_datachannel.node'),addon);
  nativePackage.contentsHash=dependencyFilesHash(dirname(addon));
 }
 cpSync(join(dependencies.node,windows?'node.exe':'bin/node'),join(payload,windows?'node.exe':'node'));
-if(distribution&&!windows)execFileSync('/usr/bin/codesign',['--force','--sign',distribution.identity,'--timestamp=http://timestamp.apple.com/ts01','--options','runtime','--entitlements',join(stage,'packaging/electron/node-entitlements.plist'),join(payload,'node')],{stdio:'inherit'});
+if(distribution&&!windows){
+ console.log('Signing bundled Node.js');
+ execFileSync('/usr/bin/codesign',['--force','--sign',distribution.identity,'--timestamp=http://timestamp.apple.com/ts01','--options','runtime','--entitlements',join(stage,'packaging/electron/node-entitlements.plist'),join(payload,'node')],{stdio:'inherit',timeout:180000,killSignal:'SIGKILL'});
+ console.log('Bundled Node.js signed');
+}
 mkdirSync(join(payload,'runtime'),{recursive:true});mkdirSync(join(payload,'licenses'),{recursive:true});
+if(buildMobileRtc&&!appleSilicon)cpSync(join(scratch,'mobile-rtc-addon/OpenSSL-LICENSE'),join(payload,'licenses/OpenSSL-LICENSE'));
 cpSync(dependencies.codex,join(payload,'runtime/codex'),{recursive:true});cpSync(dependencies.cli,join(payload,'runtime/codex-cli'),{recursive:true});
 if(dependencies.cua){
  if(!windows)execFileSync('/usr/bin/codesign',['--verify','--strict',join(dependencies.cua,'cua-driver')],{stdio:'inherit'});
@@ -185,7 +190,7 @@ let mobileRtcProof;
 if(mobileRtc){
  const zip=artifacts.find(path=>path.endsWith('.zip'));
  if(!zip)throw Error('desktop_mobile_rtc_archive_missing');
- mobileRtcProof=mobileRtc.verifyDesktopMobileRtcArchive(zip,scratch,{notarized:Boolean(distribution)});
+ mobileRtcProof=mobileRtc.verifyDesktopMobileRtcArchive(zip,scratch,{arch,notarized:Boolean(distribution)});
 }
 const receipt={...metadata,provenance,bundle,signature:distribution?(windows?(unsignedWindows?'unsigned Windows; native acceptance unverified':'Authenticode NSIS; native acceptance unverified'):'Developer ID; notarized and stapled'):'ad-hoc local candidate; not Developer ID or notarized',artifacts:artifacts.map(path=>({path,bytes:statSync(path).size,sha256:hash(readFileSync(path))})),runtimePackages:identity.packages.length,...(mobileRtcProof?{mobileRtc:mobileRtcProof}:{})};
 writeFileSync(join(scratch,'desktop-build-result.json'),JSON.stringify(receipt,null,2)+'\n');

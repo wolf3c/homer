@@ -1,11 +1,64 @@
 import {openTaskWorker} from './fixtures/open-task-worker.js';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {join} from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
 import {Homer} from '../src/service.js';
 import {NativeThreadBindings} from '../src/native-thread-bindings.js';
 import {fixture,openWorker,running,complete} from './recursive-fixture.js';
 import {syntheticHost} from '../scripts/recursive-synthetic-host.js';
 import {EngineRpcUnconfirmed,type TurnResult} from '../src/engine.js';
+
+test('a Main source switch can use exact native receipts for old commands without rewriting history',()=>{
+ const f=fixture(),bindings=new NativeThreadBindings(f.store);
+ const logical=f.store.meta('mainThread')!,turn='synthetic-completed-turn',item='synthetic-command';
+ const owner='synthetic-homer-branch';
+ let native:DatabaseSync|undefined;
+ try{
+  bindings.publish(logical,logical,{nativeId:logical,provider:'openai',parentNativeId:null},()=>true);
+  bindings.beginFork(logical,logical,'homer',()=>true);
+  bindings.publish(logical,logical,{nativeId:owner,provider:'homer',parentNativeId:logical},()=>true);
+  bindings.bindTurn(logical,owner,turn,()=>true);
+  const allowed=()=> (Homer.prototype as any).nativeForkAllowed.call(
+   {store:f.store,nativeThreads:bindings,config:{codexHome:f.dir}},logical,undefined,true);
+  const processId='historical-command',key='publicMainNode:v1:'+processId;
+  f.processes.start({id:processId,threadId:logical,sourceKind:'user',sourceMessageIds:[],messageId:'synthetic-reply'},turn);
+  f.processes.native(processId,{threadId:logical,turnId:turn,itemId:item,category:'command',status:'running',completed:false});
+  f.processes.finish(processId,'completed','turn:'+turn+':terminal:completed');
+  const before=f.store.meta(key)!;
+  assert.equal(allowed(),false,'no archive');
+  native=new DatabaseSync(join(f.dir,'thread_history_1.sqlite'));
+  native.exec('CREATE TABLE thread_items(thread_id TEXT,turn_id TEXT,item_id TEXT,item_type TEXT,item_json TEXT,completed_at_ms INTEGER,PRIMARY KEY(thread_id,turn_id,item_id))');
+  const put=native.prepare('INSERT OR REPLACE INTO thread_items VALUES (?,?,?,?,?,?)');
+  const receipt=(source:string,round:string,id:string,kind:string,status:string,completedAt:number|null)=>
+   put.run(source,round,id,kind,JSON.stringify({id,type:kind,status}),completedAt);
+  receipt(logical,turn,item,'commandExecution','completed',10);
+  receipt(owner,'another-turn',item,'commandExecution','completed',10);
+  receipt(owner,turn,'another-item','commandExecution','completed',10);
+  assert.equal(allowed(),false,'another branch, turn or item cannot confirm this command');
+  receipt(owner,turn,item,'commandExecution','inProgress',10);
+  assert.equal(allowed(),false,'a command without a terminal status stays unresolved');
+  receipt(owner,turn,item,'commandExecution','completed',null);
+  assert.equal(allowed(),false,'a missing completion receipt stays unresolved');
+  receipt(owner,turn,item,'fileChange','completed',10);
+  assert.equal(allowed(),false,'a receipt for another item type stays unresolved');
+  for(const status of ['completed','failed']){
+   receipt(owner,turn,item,'commandExecution',status,10);
+   assert.equal(allowed(),true,'the exact terminal determines readiness, even if the command failed');
+  }
+  const node=JSON.parse(before);
+  for(const [field,value] of [['status','running'],['status','blocked'],['category','fileChange']]){
+   f.store.setMeta(key,JSON.stringify({...node,items:[{...node.items[0],[field]:value}]}));
+   assert.equal(allowed(),false);
+  }
+  f.store.setMeta(key,JSON.stringify({...node,endEventId:'host:engine_closed'}));
+  assert.equal(allowed(),false);
+  f.store.setMeta(key,before);
+  assert.equal(allowed(),true);
+  assert.equal((Homer.prototype as any).nativeForkAllowed.call({store:f.store,nativeThreads:bindings,config:{codexHome:f.dir}},logical),false,'other uses of the gate still require the stored receipt');
+  assert.equal(f.store.meta(key),before);
+ }finally{native?.close();f.close();}
+});
 
 function setup(){
  const f=fixture(),bindings=new NativeThreadBindings(f.store),opened=openWorker(f),actor=running(f,opened.runId);

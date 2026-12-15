@@ -52,13 +52,32 @@ export function mainInputProcessingSql(message='m'){
     OR (${message}.kind<>'user_input' AND ${mainProcessSourceSql(message)}))`;
 }
 export function unconfirmedNativeEffectsSql(process='p'){
-  return `EXISTS(SELECT 1 FROM json_each(${process}.value,'$.items') item
-    WHERE json_extract(item.value,'$.kind')='tool' AND json_extract(item.value,'$.category')<>'host'
+  return `EXISTS(SELECT 1 FROM json_each(${process}.value,'$.items') item WHERE ${unconfirmedNativeEffectSql(process)})`;
+}
+
+function unconfirmedNativeEffectSql(process:string){
+  return `json_extract(item.value,'$.kind')='tool' AND json_extract(item.value,'$.category')<>'host'
       AND json_extract(item.value,'$.status') IN ('running','unknown','blocked')
       AND NOT coalesce(json_extract(item.value,'$.category')='webSearch'
         AND json_extract(item.value,'$.status')='unknown' AND json_extract(${process}.value,'$.state')='worked'
         AND json_extract(item.value,'$.turnId')<>''
-        AND json_extract(${process}.value,'$.endEventId')='turn:'||json_extract(item.value,'$.turnId')||':terminal:completed',0))`;
+        AND json_extract(${process}.value,'$.endEventId')='turn:'||json_extract(item.value,'$.turnId')||':terminal:completed',0)`;
+}
+
+// A completed turn only identifies candidates. Each command still needs its own native receipt.
+export function unresolvedMainForkEffects(db:DatabaseSync,threadId:string){
+  return db.prepare(`SELECT CASE WHEN
+    json_extract(item.value,'$.category')='command' AND json_extract(item.value,'$.status')='unknown'
+    AND json_extract(p.value,'$.state')='worked' AND json_extract(p.value,'$.status')='completed'
+    AND json_extract(p.value,'$.endEventId')='turn:'||json_extract(item.value,'$.turnId')||':terminal:completed'
+    AND json_extract(item.value,'$.threadId')=json_extract(p.value,'$.threadId')
+    AND json_type(item.value,'$.turnId')='text' AND json_extract(item.value,'$.turnId')<>''
+    AND json_type(item.value,'$.itemId')='text' AND json_extract(item.value,'$.itemId')<>''
+    AND json_extract(item.value,'$.id')='native:'||json_array(json_extract(item.value,'$.threadId'),json_extract(item.value,'$.turnId'),json_extract(item.value,'$.itemId'))
+    THEN json_extract(item.value,'$.turnId') END AS turnId,
+    json_extract(item.value,'$.itemId') AS itemId
+    FROM meta p, json_each(p.value,'$.items') item WHERE p.key GLOB '${prefix}*'
+    AND json_extract(p.value,'$.threadId')=? AND ${unconfirmedNativeEffectSql('p')}`).all(threadId) as {turnId:string|null;itemId:string|null}[];
 }
 
 function clockTiming(clock: TurnClock): ProcessTiming {
