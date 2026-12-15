@@ -4,12 +4,14 @@
 
 ## 下发与兼容
 
+**v0.2.13 之后的下一版候选，尚未上线。** 会员 Worker 的网站默认和随包回退由 `gpt-6.1-terra / high` 调整为 `gpt-6.2-sol / high`。Main 仍用 `gpt-6.1-terra / medium`。已保存的角色覆盖和 ChatGPT 设置不变。网站切换会影响所有支持新组合且继承默认的客户端，旧包离线时仍按各自随包配置回退。网站 V1 的 Worker 推理档同步移除 Sol 不支持的 `none`。
+
 配置 GET `/api/homer/v1/config` 和 PKCE 兑换 POST `/api/homer/v1/token` 共用一份选型。网站启用精简下发后，带 `X-Homer-Config-Version: 2` 的新版只收到 Main 和 Worker 的模型 ID 与推理档。兑换响应的账号和 Token 仍在原有外层，模型选型放在 `config`。
 
 ```json
 {
   "main": { "model": "gpt-6.1-terra", "effort": "medium" },
-  "worker": { "model": "gpt-6.1-terra", "effort": "high" }
+  "worker": { "model": "gpt-6.2-sol", "effort": "high" }
 }
 ```
 
@@ -74,10 +76,10 @@ AMH 生产 `/api/pricing` 的 `default` 组及交付账号的 `/api/user/models`
 ## 验收
 
 1. 用隔离资料验证新版登录和启动、旧版 V1 登录、升级复用原账号和线程，以及降级后重取 V1 配置并续办原线程。
-2. 用隔离资料启动候选安装包，确认随包 Codex 实际读取包内的 `models.json`。使用默认选型，让 Main 通过 Code Mode 派工、Worker 返回结果，并触发一次原生审核。从实际出站请求的 `model` 和 `reasoning.effort` 核对 Main 为 `gpt-6.1-terra / medium`、Worker 为 `gpt-6.1-terra / high`、审核为 `gpt-6-luna / low`。会员路由按随包声明验收。[原生审核请求断言](../../tests/native-membership-auto-review.engine.test.mjs#L30)
+2. 用隔离资料启动候选安装包，确认随包 Codex 实际读取包内的 `models.json`。使用默认选型，让 Main 通过 Code Mode 派工、Worker 返回结果，并触发一次原生审核。从实际出站请求的 `model` 和 `reasoning.effort` 核对 Main 为 `gpt-6.1-terra / medium`、Worker 为 `gpt-6.2-sol / high`、审核为 `gpt-6-luna / low`。会员路由按随包声明验收。[原生审核请求断言](../../tests/native-membership-auto-review.engine.test.mjs#L30)
 3. 再用一组不同于默认值的有效网站选型，核对桌面就绪状态和两角色出站值。配置 GET 超时、收到完整 V1、单个角色无效或成功兑换返回 `config: null` 时，两角色都用默认值。单独模拟授权失败，确认该次登录失败。
 
-**2026-11-19 本地安装包验收通过。** macOS arm64 候选包内的 Codex `0.171.0-alpha.7` 对回环网关实际发出了上述三组请求。发出请求时，Main 和 Worker 的进程参数均指向包内同一份 `models.json`。Main 通过 Code Mode 调用会员 `web_search` 并派工，Luna 放行测试操作，Worker 写入标记并把结果交回 Main。网站互换 Main／Worker 推理档后，重启实发为 `high`／`medium`。完整 V1、无效 Worker、GET 超时和兑换选型为空均回到默认组合，单独的授权失败没有写入凭据。
+**2026-11-19 本地安装包验收通过。** macOS arm64 候选包内的 Codex `0.171.0-alpha.7` 对回环网关实际发出请求，当时 Worker 默认仍为 `gpt-6.1-terra / high`。发出请求时，Main 和 Worker 的进程参数均指向包内同一份 `models.json`。Main 通过 Code Mode 调用会员 `web_search` 并派工，Luna 放行测试操作，Worker 写入标记并把结果交回 Main。网站互换 Main／Worker 推理档后，重启实发为 `high`／`medium`。完整 V1、无效 Worker、GET 超时和兑换选型为空均回到默认组合，单独的授权失败没有写入凭据。
 
 V1 对照包（`8d8a70dc`）先登录并创建线程。升级后保留账号、Token 和原线程，降级后旧包重新取得完整 V1，并在同一线程成功发言。联调使用 yezi2 的真实 GET、PKCE 处理代码和合成网关响应。候选 ZIP SHA-256 为 `955b78b9eed574058e4916b9f45ba0578c50613f02e580f96ab824dc3c255811`。[安装包专项](../../tests/member-selection-package.test.mjs) · [运行说明](../testing.md#会员选型安装包联调)
 

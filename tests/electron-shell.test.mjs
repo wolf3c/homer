@@ -19,7 +19,7 @@ const installerBytes=Buffer.from('synthetic Windows installer');
 function windowsUpdate(info){return {files:[{url:'https://github.com/wolf3c/homer/releases/download/v'+info.version+'/Homer-windows-x64.exe',sha512:createHash('sha512').update(installerBytes).digest('base64'),size:installerBytes.length}],...info};}
 
 // Link the real entry to OS fixtures. No test switches or probes in the app.
-const defaultSelection={main:{model:'gpt-6.1-terra',effort:'medium'},worker:{model:'gpt-6.1-terra',effort:'high'}};
+const defaultSelection={main:{model:'gpt-6.1-terra',effort:'medium'},worker:{model:'gpt-6.2-sol',effort:'high'}};
 const channelLifecycleCall=call=>call.length===3&&call[0]==='native-account'&&call[1]==='channel-manage'&&
  call[2]?.action==='cancel'&&Object.keys(call[2]).sort().join(',')==='action,input'&&
  call[2].input&&typeof call[2].input==='object'&&!Array.isArray(call[2].input)&&Object.keys(call[2].input).length===0;

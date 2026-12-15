@@ -1,4 +1,4 @@
 {
   "main": { "model": "gpt-6.1-terra", "effort": "medium" },
-  "worker": { "model": "gpt-6.1-terra", "effort": "high" }
+  "worker": { "model": "gpt-6.2-sol", "effort": "high" }
 }

@@ -72,7 +72,10 @@ test('final Homer Main and Worker complete member Code Mode Only loops',{timeout
   assert.equal(process.version,'v22.22.0');assert.equal(execFileSync(binary,['--version'],{encoding:'utf8',timeout:10000}).trim(),'codex-cli 0.177.3');
   const selection=synthetic?resolveMemberSelection(null):await queryHomerMemberSelection({websiteOrigin:'https://super-tree.com'});
   const delivered=memberRuntimeConfig(selection,'https://models.super-tree.com');
-  for(const role of ['main','worker'])assert.match(delivered[role].model,/^gpt-6\.1(?:-|$)/,'member_gpt_6_1_required');
+  assert.deepEqual(selection,{
+   main:{model:'gpt-6.1-terra',effort:'medium'},
+   worker:{model:'gpt-6.2-sol',effort:'high'},
+  },'expected_member_defaults');
   report.models=Object.fromEntries(['main','worker'].map(role=>[role,{model:delivered[role].model,effort:delivered[role].effort}]));
   server=createServer(async(req,res)=>{
    let record;

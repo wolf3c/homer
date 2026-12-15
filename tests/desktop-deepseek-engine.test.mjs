@@ -163,7 +163,7 @@ test('website A/B snapshots govern new Workers, resumed main and rollback while 
   await app.close();
   app=new Homer(bound(a),async()=>{});await app.start();
   const rollback=JSON.parse(await app.message('synthetic rollback A'));assert.equal(rollback.model,'gpt-6.1-terra');assert.equal(rollback.effort,'medium');assert.equal(rollback.contextWindow,272000);assert.equal(rollback.autoCompactTokenLimit,244800);
-  const rolledWorker=await worker(a);assert.equal(rolledWorker.model,'gpt-6.1-terra');assert.equal(rolledWorker.effort,'high');assert.equal(rolledWorker.contextWindow,272000);assert.equal(rolledWorker.autoCompactTokenLimit,244800);
+  const rolledWorker=await worker(a);assert.equal(rolledWorker.model,'gpt-6.2-sol');assert.equal(rolledWorker.effort,'high');assert.equal(rolledWorker.contextWindow,272000);assert.equal(rolledWorker.autoCompactTokenLimit,244800);
   assert.equal(app.store.meta('mainThread'),thread);assert.equal(app.store.meta('binding'),binding);
   assert.deepEqual(app.store.db.prepare('SELECT * FROM conversation_messages ORDER BY rowid LIMIT ?').all(prior.length),prior);
   assert.equal(readFileSync(historicalFile,'utf8'),'synthetic historical artifact\n');

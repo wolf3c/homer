@@ -9,7 +9,7 @@ const boundary={gatewayOrigin:'https://gateway.example.invalid'};
 const runtimeConfig=()=>({main:{baseUrl:boundary.gatewayOrigin+'/v1',model:'deepseek-flash',context:{contextWindow:512000,autoCompactTokenLimit:400000,autoCompactTokenLimitScope:'total'},effort:'max',fast:false},worker:{baseUrl:boundary.gatewayOrigin+'/v1',model:'deepseek-flash',context:{contextWindow:512000,autoCompactTokenLimit:400000,autoCompactTokenLimitScope:'total'},effort:'max',fast:false}});
 const credentials=()=>({subject:'user_a',modelToken:'synthetic-key'});
 const api=account as any;
-const defaults={main:{model:'gpt-6.1-terra',effort:'medium'},worker:{model:'gpt-6.1-terra',effort:'high'}};
+const defaults={main:{model:'gpt-6.1-terra',effort:'medium'},worker:{model:'gpt-6.2-sol',effort:'high'}};
 const alternate={main:defaults.worker,worker:defaults.main};
 test('private runtime pipe requires a valid identity and exact bundled selection',()=>{
  const connection={subject:'user_a',token:'synthetic-key',selection:alternate};

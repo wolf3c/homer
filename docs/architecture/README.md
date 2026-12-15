@@ -198,6 +198,8 @@
 
 2026-11-20，yezi2 6.1.45 已启用线上 V2。本机 Mac（Homer 0.1.19，build 307）登录时的 PKCE 兑换和重启时的配置 GET 均返回精简选型。两次均为 `gpt-6.1-terra`，Main 用 `medium`，Worker 用 `high`。本机日常推理仍使用 ChatGPT 套餐，其他平台暂未验。[线上精简下发验收状态](member-model-selection.md#线上精简下发验收状态)
 
+2026-12-15 [会员模型默认选型](member-model-selection.md#下发与兼容)计划在 v0.2.13 之后的下一版将 Worker 网站默认及随包回退改为 `gpt-6.2-sol / high`。Main 和个人覆盖保持不变。候选已做合成验证，网站上线、成品及真实推理待验。
+
 2026-11-24 [会员自选与逐行恢复](member-model-selection.md#会员自选与逐行恢复提案)已接入源码。会员在同来源逐行保存，下一轮生效。ChatGPT 设置也支持逐行恢复。隔离离线、固定 Codex 回环及宽窄屏组件验证通过。安装版及[生产网关同线程兼容性](../todo.md)待验。
 
 2026-11-19 [会员模型选型与随包目录](member-model-selection.md)取代[前一版随包方案](account-and-model-connection.md#会员模型随包配置)，Homer 和 yezi2 已在本地实现。新版桌面和运行进程共用同一份内存选型，仅网站选型失败时整组回退到随包默认值。Codex 直接读取随包原生 `models.json`，旧客户端沿用 V1。macOS arm64 候选包已通过 Main、Worker、Luna 实际出站及 V1 同线程升降级联调。随包八款模型已核对 AMH 生产目录，并通过[真实会员路由验收](member-model-selection.md#amh-真实会员路由验收)（每款仅测一次 `low`，AMH 均回显对应模型 ID 和推理档）。候选包在回环网关完成[八轮角色轮换](member-model-selection.md#八款模型轮换验收)，16 次 Luna 审核及 8 次 Worker 回传均通过。[默认选型端到端验收](member-model-selection.md#默认选型端到端验收)已用隔离候选包、本地 yezi2 和真实 AMH 跑通，两次 Luna 审核、Worker 回传及 8 条账单均已核对。[异步压缩专项验收](member-model-selection.md#异步压缩专项验收)已在隔离的 Luna 配置和 2% 后台触发阈值下验证压缩期间继续对话、密文回放及上下文续接。[Terra 会员显式压缩路由验收](member-model-selection.md#terra-会员显式压缩路由验收)覆盖 `default` 组渠道 6 的 `medium` 和 `high` 两档。会员继续沿用常规压缩，暂缓开启异步压缩。候选包 65% 阈值的后台压缩验收留待有明确需求时再做。

@@ -12,7 +12,7 @@ const candidate=process.env.HOMER_TEST_APP,legacy=process.env.HOMER_TEST_V1_APP,
 const read=path=>JSON.parse(readFileSync(path,'utf8'));
 const manifest=bundle=>read(join(bundle,'Contents/Resources/desktop-manifest.json'));
 const terra='gpt-6.1-terra';
-const defaults={main:{model:terra,effort:'medium'},worker:{model:terra,effort:'high'}};
+const defaults={main:{model:terra,effort:'medium'},worker:{model:'gpt-6.2-sol',effort:'high'}};
 const alternate={main:{model:terra,effort:'high'},worker:{model:terra,effort:'medium'}};
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 async function until(check,label){

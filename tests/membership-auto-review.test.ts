@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {isMemberSelection, memberCatalogPath, memberRuntimeConfig, resolveMemberSelection} from '../src/member-models.js';
 
-const defaults = {main:{model:'gpt-6.1-terra',effort:'medium'},worker:{model:'gpt-6.1-terra',effort:'high'}};
+const defaults = {main:{model:'gpt-6.1-terra',effort:'medium'},worker:{model:'gpt-6.2-sol',effort:'high'}};
 test('both member roles must select listed models and supported efforts', () => {
   const swapped = {main:defaults.worker,worker:defaults.main};
   assert.deepEqual(resolveMemberSelection(swapped),swapped);
