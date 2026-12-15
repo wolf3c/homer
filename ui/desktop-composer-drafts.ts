@@ -1,3 +1,5 @@
+import {normalizeTaskDraft,normalizePendingTasks,type UnconfirmedInput} from './conversation-client.js';
+
 type Change = [key: string, value: object | null];
 type DraftBridge = {
   read(threadId: string): Promise<Record<string, object>>;
@@ -15,6 +17,10 @@ export type PendingDraftIssue = [key: string, issue: DraftIssue];
 
 export async function openDesktopComposerDrafts(bridge: DraftBridge, threadId: string) {
   const records = new Map(Object.entries(await bridge.read(threadId)));
+  for(const [key,value] of records){
+    if(key==='pending'&&Array.isArray(value))normalizePendingTasks(value as UnconfirmedInput[]);
+    else if(key==='main'||key.startsWith('task:'))normalizeTaskDraft(value);
+  }
   const dirty = new Map<string, Change>();
   const failed = new Set<string>();
   let confirmedPending = records.get('pending');

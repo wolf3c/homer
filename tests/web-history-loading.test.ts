@@ -555,12 +555,22 @@ test('task candidate pages retain a failed accepted input outcome without a proc
   f.store.setMeta('mainAgentId','main:synthetic');
   const {taskId,version}=f.tasks.createTask({agentId:'main:synthetic',threadId:thread},
     {operationId:'failed-task-input',goal:'Synthetic task',workingDirectory:process.cwd()});
-  const requestId='failed-input',taskReference={taskId,version,title:'Synthetic task'};
-  const {replyId}=f.history.accept(thread,{requestId,text:'Synthetic accepted input',taskReference});
+  const second=f.tasks.createTask({agentId:'main:synthetic',threadId:thread},
+    {operationId:'second-task-input',goal:'Second task',workingDirectory:process.cwd()});
+  const requestId='failed-input',taskReferences=[{taskId,version,title:'Synthetic task'},{taskId:second.taskId,version:second.version,title:'Second task'}];
+  const {replyId}=f.history.accept(thread,{requestId,text:'Synthetic accepted input',taskReferences});
   const outcome='input-outcome:'+replyId;
   f.history.record(outcome,thread,'Synthetic failure','failed',requestId);
-  const result=await bridgeFixture(f).history!.page({readEpoch:'synthetic-epoch',request:{taskId}});
-  assert.equal(result.messages.find(message=>message.id===outcome)?.status,'failed');
+  const bridge=bridgeFixture(f);
+  const read=(taskId:string)=>bridge.history!.page({readEpoch:'synthetic-epoch',request:{taskId}});
+  for(const ref of taskReferences){
+   const result=await read(ref.taskId),message=result.messages.find(message=>message.id===outcome);
+   assert.equal(message?.status,'failed');
+   assert.equal(result.messages.some(message=>message.role==='user'),false);
+   assert.deepEqual(message?.source?.taskReferences,taskReferences);
+  }
+  f.history.revokeMessage(thread,f.history.inputs(thread,[requestId]).get(requestId)!.id);
+  assert.equal((await read(taskId)).messages.find(message=>message.id===outcome)?.source,undefined);
  }finally{f.close();}
 });
 
@@ -597,9 +607,9 @@ test('task history shares transactional versions and leaves unrelated text appen
   assert.ok(completed.taskRevision!>withLink.taskRevision!);
   const other=await read(b.taskId);
   // Leave a scoped row in the TEMP map before the production INSERT OR IGNORE.
-  replaceConversationReferences(db,'user-0',a.taskId,[]);
+  replaceConversationReferences(db,'user-0',[a],[]);
   const beforeLink=await read(a.taskId);
-  const link=()=>replaceConversationReferences(db,'node-2',a.taskId,[]);
+  const link=()=>replaceConversationReferences(db,'node-2',[a],[]);
   assert.throws(()=>f.store.transaction(()=>{link();throw Error('synthetic rollback');}),/synthetic rollback/);
   assert.deepEqual(await read(a.taskId),beforeLink);
   link();
@@ -683,7 +693,7 @@ test('task range refresh reads process headers in bounded batches before followi
    // Additional process associations arrive inside the already-open range.
    const link=db.prepare('INSERT OR IGNORE INTO conversation_message_tasks(taskId,messageId) VALUES(?,?)');
    for(let index=1;index<total;index++)link.run(taskId,'node-'+index);
-   f.history.accept(thread,{requestId:'new-task-input',text:'New task message',taskReference});
+   f.history.accept(thread,{requestId:'new-task-input',text:'New task message',taskReferences:[taskReference]});
 
    const headers=f.processes.headers.bind(f.processes);
    const batchSizes:number[]=[];

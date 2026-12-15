@@ -1,3 +1,4 @@
+import {taskReferencesOf} from '../src/web-contract.js';
 import type {ComposerSkillChoice} from '../src/composer-skills.js';
 
 export type DraftSkill=ComposerSkillChoice&{offset:number};
@@ -14,7 +15,7 @@ export function draftQuotes(value: { quote?: MessageQuote; quotes?: AnnotatedQuo
 }
 export type ScheduleContext=ScheduleReference;
 export {scheduleMessageText};
-export type ComposerDraft = { skillDraft?:DraftSkill[]; taskReference?:TaskReference; scheduleContext?:ScheduleContext; text: string; quotes: AnnotatedQuote[]; resourceReference?:ResourceReference; resourceReferences?:ResourceReference[]; requestId?:string; attachments?:import('../src/media-store.js').MediaView[] };
+export type ComposerDraft = { skillDraft?:DraftSkill[]; taskReferences?:TaskReference[]; scheduleContext?:ScheduleContext; text: string; quotes: AnnotatedQuote[]; resourceReference?:ResourceReference; resourceReferences?:ResourceReference[]; requestId?:string; attachments?:import('../src/media-store.js').MediaView[] };
 export type QuoteDraft=AnnotatedQuote&{draftId:string};
 export function quoteDrafts(quotes:readonly AnnotatedQuote[],newId:()=>string):QuoteDraft[]{
  const used=new Set<string>();return quotes.map(q=>{let id=(q as QuoteDraft).draftId;if(typeof id!=='string'||!id||used.has(id))id=newId();used.add(id);return {...q,draftId:id};});
@@ -34,15 +35,34 @@ export type UnconfirmedInput={input:ConversationInput;taskScope?:string;answerRe
   snapshot?:undefined;skillDraft?:DraftSkill[];attachments:NonNullable<ComposerDraft['attachments']>;quotes:QuoteDraft[];contextOrder:string[];
   resources:Pick<PendingDraftSnapshot,'htmlMetadata'|'imageAssets'>;
 })};
+// Normalize only the decoded objects so confirmed pending snapshots retain identity.
+export function normalizeTaskDraft<T>(value:T):T{
+  if(value && typeof value==='object' && 'taskReference' in value){
+    const draft=value as {taskReference?:TaskReference;taskReferences?:TaskReference[]};
+    draft.taskReferences=taskReferencesOf(draft);
+    delete draft.taskReference;
+  }
+  return value;
+}
+export function normalizePendingTasks(items:UnconfirmedInput[]|undefined){
+  for(const item of items??[]){
+    normalizeTaskDraft(item.input);
+    normalizeTaskDraft(item.draft?.snapshot);
+  }
+  return items;
+}
+export function scopedTask(input:ConversationInput){
+  return input.taskReferences?.length===1?input.taskReferences[0]:undefined;
+}
 export function unconfirmedInputs(items:readonly UnconfirmedInput[],accepted:readonly (string|{role:string;requestId?:string|null})[]):UnconfirmedInput[]{
   const ids=new Set(accepted.flatMap(item=>typeof item==='string'?[item]:item.role==='user'&&item.requestId?[item.requestId]:[]));
   return items.filter(item=>!ids.has(item.input.requestId));
 }
-export function restoreComposerDraft(draft: { skillDraft?:DraftSkill[];taskReference?:TaskReference; scheduleContext?:ScheduleContext; text: string; quote?: MessageQuote; quotes?: AnnotatedQuote[];resourceReference?:ResourceReference; resourceReferences?:ResourceReference[];requestId?:string;attachments?:ComposerDraft['attachments'] } | undefined, pending: ConversationInput | undefined, accepted: boolean): ComposerDraft | undefined {
-  const current = draft ? { text: draft.text, quotes: draftQuotes(draft),...(draft.skillDraft?.length?{skillDraft:draft.skillDraft}:{}),...(draft.taskReference?{taskReference:draft.taskReference}:{}),...(draft.scheduleContext?{scheduleContext:draft.scheduleContext}:{}),...(draft.resourceReference?{resourceReference:draft.resourceReference}:{}),...(draft.resourceReferences?{resourceReferences:draft.resourceReferences}:{}),...(draft.requestId?{requestId:draft.requestId}:{}),...(draft.attachments?.length?{attachments:draft.attachments}:{}) } : undefined;
+export function restoreComposerDraft(draft: { skillDraft?:DraftSkill[];taskReferences?:TaskReference[]; scheduleContext?:ScheduleContext; text: string; quote?: MessageQuote; quotes?: AnnotatedQuote[];resourceReference?:ResourceReference; resourceReferences?:ResourceReference[];requestId?:string;attachments?:ComposerDraft['attachments'] } | undefined, pending: ConversationInput | undefined, accepted: boolean): ComposerDraft | undefined {
+  const current = draft ? { text: draft.text, quotes: draftQuotes(draft),...(draft.skillDraft?.length?{skillDraft:draft.skillDraft}:{}),...(draft.taskReferences?{taskReferences:draft.taskReferences}:{}),...(draft.scheduleContext?{scheduleContext:draft.scheduleContext}:{}),...(draft.resourceReference?{resourceReference:draft.resourceReference}:{}),...(draft.resourceReferences?{resourceReferences:draft.resourceReferences}:{}),...(draft.requestId?{requestId:draft.requestId}:{}),...(draft.attachments?.length?{attachments:draft.attachments}:{}) } : undefined;
   if (!pending) return current;
-  const previous = { ...scheduleDraft(pending), quotes: draftQuotes(pending),...(pending.taskReference?{taskReference:pending.taskReference}:{}),...(pending.resourceReference?{resourceReference:pending.resourceReference}:{}),...(pending.resourceReferences?{resourceReferences:pending.resourceReferences}:{}) };
-  const same = current && (!current.requestId||current.requestId===pending.requestId)&&JSON.stringify(current.taskReference)===JSON.stringify(pending.taskReference)&&JSON.stringify(current.resourceReference)===JSON.stringify(pending.resourceReference)&&JSON.stringify(current.resourceReferences)===JSON.stringify(pending.resourceReferences)&& scheduleMessageText(current.text,current.scheduleContext) === pending.text && JSON.stringify(current.attachments?.map(({assetId,revision})=>({assetId,revision}))??[])===JSON.stringify(pending.attachments??[])&&sameQuoteContent(current.quotes,previous.quotes)&&JSON.stringify(skillReferences(current.skillDraft))===JSON.stringify(pending.skills??[]);
+  const previous = { ...scheduleDraft(pending), quotes: draftQuotes(pending),...(pending.taskReferences?{taskReferences:pending.taskReferences}:{}),...(pending.resourceReference?{resourceReference:pending.resourceReference}:{}),...(pending.resourceReferences?{resourceReferences:pending.resourceReferences}:{}) };
+  const same = current && (!current.requestId||current.requestId===pending.requestId)&&JSON.stringify(current.taskReferences)===JSON.stringify(pending.taskReferences)&&JSON.stringify(current.resourceReference)===JSON.stringify(pending.resourceReference)&&JSON.stringify(current.resourceReferences)===JSON.stringify(pending.resourceReferences)&& scheduleMessageText(current.text,current.scheduleContext) === pending.text && JSON.stringify(current.attachments?.map(({assetId,revision})=>({assetId,revision}))??[])===JSON.stringify(pending.attachments??[])&&sameQuoteContent(current.quotes,previous.quotes)&&JSON.stringify(skillReferences(current.skillDraft))===JSON.stringify(pending.skills??[]);
   if (accepted) return same ? undefined : current;
   return current ?? previous;
 }
@@ -60,11 +80,11 @@ export function canSubmitMessage(text: string, quotes: readonly AnnotatedQuote[]
   if(referencesOf({resourceReference,resourceReferences}).some(r=>r.kind==='image'&&!attachments.some(ref=>ref.assetId===r.image.assetId&&ref.revision===r.image.revision)))return false;
   return !!text.trim() || quotes.some(quote => !!quote.annotation.trim()) || attachments.length>0 || referencesOf({resourceReference,resourceReferences}).some(resourceHasComment);
 }
-export function prepareMessage(text: string, quote: MessageQuote | AnnotatedQuote[] | undefined, pending: ConversationInput | undefined, newId: () => string,attachments:NonNullable<ConversationInput['attachments']>=[],resourceReference?:ResourceReference,resourceReferences?:ResourceReference[],taskReference?:TaskReference): ConversationInput {
+export function prepareMessage(text: string, quote: MessageQuote | AnnotatedQuote[] | undefined, pending: ConversationInput | undefined, newId: () => string,attachments:NonNullable<ConversationInput['attachments']>=[],resourceReference?:ResourceReference,resourceReferences?:ResourceReference[],taskReferences?:TaskReference[]): ConversationInput {
   const quotes = Array.isArray(quote) ? protocolQuotes(quote) : undefined;
   const current = quotes ?? (quote&&!Array.isArray(quote) ? [{ ...quote, annotation: "" }] : []);
-  if (pending && JSON.stringify(pending.taskReference)===JSON.stringify(taskReference)&&JSON.stringify(pending.resourceReference)===JSON.stringify(resourceReference)&&JSON.stringify(pending.resourceReferences)===JSON.stringify(resourceReferences)&& !pending.interactionId && pending.text === text && JSON.stringify(pending.attachments??[])===JSON.stringify(attachments)&&sameQuoteContent(draftQuotes(pending),current)) return pending;
-  return structuredClone({ requestId: newId(), text,...(taskReference?{taskReference}:{}),...(resourceReference?{resourceReference}:{}),...(resourceReferences?.length?{resourceReferences}:{}), ...(attachments.length?{attachments:attachments.map(({assetId,revision})=>({assetId,revision}))}:{}),...(quotes?.length ? { quotes: quotes.map(item => ({ ...item })) } : quote && !Array.isArray(quote) ? { quote: protocolQuote(quote) } : {}) });
+  if (pending && JSON.stringify(pending.taskReferences)===JSON.stringify(taskReferences)&&JSON.stringify(pending.resourceReference)===JSON.stringify(resourceReference)&&JSON.stringify(pending.resourceReferences)===JSON.stringify(resourceReferences)&& !pending.interactionId && pending.text === text && JSON.stringify(pending.attachments??[])===JSON.stringify(attachments)&&sameQuoteContent(draftQuotes(pending),current)) return pending;
+  return structuredClone({ requestId: newId(), text,...(taskReferences?.length?{taskReferences}:{}),...(resourceReference?{resourceReference}:{}),...(resourceReferences?.length?{resourceReferences}:{}), ...(attachments.length?{attachments:attachments.map(({assetId,revision})=>({assetId,revision}))}:{}),...(quotes?.length ? { quotes: quotes.map(item => ({ ...item })) } : quote && !Array.isArray(quote) ? { quote: protocolQuote(quote) } : {}) });
 }
 
 // Question responses use the direct interaction endpoint. Service refusal
@@ -88,7 +108,7 @@ export function canAcceptInput(connected: boolean, upgrade: {phase: string; acce
 
 // A definitive source rejection may restore the optimistically cleared editor.
 // Its original payload also remains in pending storage; never replace newer work.
-export function restoreRejectedSourceDraft(current:{taskReference?:TaskReference;scheduleContext?:ScheduleContext;text:string;quotes:readonly AnnotatedQuote[];requestId:string;attachments?:readonly unknown[];uploading?:boolean;resourceReference?:ResourceReference;resourceReferences?:ResourceReference[]},input:ConversationInput,clearedRequestId:string){
- if(current.requestId!==clearedRequestId||current.text||current.taskReference||current.scheduleContext||current.quotes.length||current.uploading||current.attachments?.length||referencesOf(current).length)return;
- return {...scheduleDraft(input),quotes:draftQuotes(input),requestId:input.requestId,...(input.taskReference?{taskReference:input.taskReference}:{}),...(input.attachments?{attachments:input.attachments}:{}),...(input.resourceReference?{resourceReference:input.resourceReference}:{}),...(input.resourceReferences?{resourceReferences:input.resourceReferences}:{})};
+export function restoreRejectedSourceDraft(current:{taskReferences?:TaskReference[];scheduleContext?:ScheduleContext;text:string;quotes:readonly AnnotatedQuote[];requestId:string;attachments?:readonly unknown[];uploading?:boolean;resourceReference?:ResourceReference;resourceReferences?:ResourceReference[]},input:ConversationInput,clearedRequestId:string){
+ if(current.requestId!==clearedRequestId||current.text||current.taskReferences||current.scheduleContext||current.quotes.length||current.uploading||current.attachments?.length||referencesOf(current).length)return;
+ return {...scheduleDraft(input),quotes:draftQuotes(input),requestId:input.requestId,...(input.taskReferences?{taskReferences:input.taskReferences}:{}),...(input.attachments?{attachments:input.attachments}:{}),...(input.resourceReference?{resourceReference:input.resourceReference}:{}),...(input.resourceReferences?{resourceReferences:input.resourceReferences}:{})};
 }

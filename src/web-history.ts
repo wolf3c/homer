@@ -1,3 +1,4 @@
+import {MAX_TASK_REFERENCES,taskReferencesOf} from './web-contract.js';
 import {isAbsolute} from "node:path";
 import {CONVERSATION_MESSAGE_TASKS_SCHEMA,inheritRequestTaskRelations,recordConversationDelivery,replaceConversationReferences} from './conversation-message-tasks.js';
 import { createHash, randomUUID } from "node:crypto";
@@ -20,14 +21,14 @@ function quotePosition(value:unknown,text:string):MessageQuote['position']{
 export type AnnotatedQuote = MessageQuote & { annotation: string };
 export type TaskReference = {taskId:string;version:number;title:string};
 export type SkillReference = {name:string;path:string};
-export type ConversationInput = { skills?:SkillReference[]; requestId: string; text: string; taskReference?:TaskReference; scheduleReference?:ScheduleReference; quote?: MessageQuote; quotes?: AnnotatedQuote[]; resourceReference?:ResourceReference; resourceReferences?:ResourceReference[]; interactionId?: string; questionAnswers?: Record<string,string[]>; attachments?: AttachmentRef[] };
+export type ConversationInput = { skills?:SkillReference[]; requestId: string; text: string; taskReferences?:TaskReference[]; scheduleReference?:ScheduleReference; quote?: MessageQuote; quotes?: AnnotatedQuote[]; resourceReference?:ResourceReference; resourceReferences?:ResourceReference[]; interactionId?: string; questionAnswers?: Record<string,string[]>; attachments?: AttachmentRef[] };
 export type ConversationMessage = {
   skills?:SkillReference[];
   id: string; threadId: string; requestId: string | null;
   role: "user" | "assistant"; text: string;
   status: "queued" | "processing" | "cancelled" | "running" | "completed" | "interrupted" | "failed";
   quote?: MessageQuote; quotes?: AnnotatedQuote[]; resourceReference?:ResourceReference; resourceReferences?:ResourceReference[]; createdAt: number;
-  taskReference?:TaskReference;
+  taskReferences?:TaskReference[];
   scheduleReference?:ScheduleReference;
   taskId?: string | null;
   taskVersion?: number | null;
@@ -45,23 +46,22 @@ type AssistantMessage = {
   threadId: string; requestId?: string | null; text: string; attachments?: readonly AttachmentRef[];
   taskId?: string | null; taskVersion?: number | null; operationKey: string;
 };
-type ConversationReferences = Pick<ConversationInput,'quote'|'quotes'|'resourceReference'|'resourceReferences'|'taskReference'|'skills'>;
+type ConversationReferences = Pick<ConversationInput,'quote'|'quotes'|'resourceReference'|'resourceReferences'|'taskReferences'|'skills'>;
 type Row = Omit<ConversationMessage, keyof ConversationReferences|'scheduleReference'> & { quote: string | null; scheduleReferenceJson:string|null };
 // Preserve the legacy single-owner JSON bytes; only mixed inputs use both keys.
 export function encodeConversationReferences(input: ConversationReferences): string | null {
   const resources = input.resourceReferences ? { resourceReferences: input.resourceReferences } : input.resourceReference ? { resourceReference: input.resourceReference } : undefined;
   const messages = input.quotes ? { quotes: input.quotes } : input.quote ? { quote: input.quote } : {};
-  if(input.skills?.length)return JSON.stringify({...resources,...messages,taskReference:input.taskReference,skills:input.skills});
-  if(input.taskReference)return JSON.stringify({...resources,...messages,taskReference:input.taskReference});
+  if(input.taskReferences||input.skills?.length)return JSON.stringify({...resources,...messages,taskReferences:input.taskReferences,skills:input.skills});
   return resources ? JSON.stringify({ ...resources, ...messages }) : input.quotes ? JSON.stringify(input.quotes) : input.quote ? JSON.stringify(input.quote) : null;
 }
 export function decodeConversationReferences(json: string | null): ConversationReferences {
   const value: unknown = json ? JSON.parse(json) : undefined;
   if (Array.isArray(value)) return { quotes: value as AnnotatedQuote[] };
   if (!value || typeof value !== 'object') return {};
-  if ('resourceReferences' in value || 'resourceReference' in value || 'taskReference' in value || 'skills' in value) return {
+  if ('resourceReferences' in value || 'resourceReference' in value || 'taskReferences' in value || 'taskReference' in value || 'skills' in value) return {
     ...('skills' in value ? {skills:parseSkillReferences(value.skills)} : {}),
-    ...('taskReference' in value ? {taskReference:parseTaskReference(value.taskReference)} : {}),
+    ...('taskReferences' in value || 'taskReference' in value ? {taskReferences:parseTaskReferences(value)} : {}),
     ...('resourceReferences' in value ? { resourceReferences: parseResourceReferences(value.resourceReferences) } : 'resourceReference' in value ? { resourceReference: parseResourceReference(value.resourceReference) } : {}),
     ...('quotes' in value ? { quotes: value.quotes as AnnotatedQuote[] } : 'quote' in value ? { quote: value.quote as MessageQuote } : {}),
   };
@@ -82,6 +82,23 @@ function parseTaskReference(value:unknown):TaskReference{
     !Number.isSafeInteger(ref.version)||ref.version<1||typeof ref.title!=='string'||!ref.title.trim()||ref.title.length>16000)
     throw Error('invalid_task_reference');
   return {taskId:ref.taskId,version:ref.version,title:ref.title};
+}
+function parseTaskReferences(value:object){
+  const input=value as Parameters<typeof taskReferencesOf>[0];
+  if(input.taskReference!==undefined&&input.taskReferences!==undefined)throw Error('invalid_task_reference');
+  const refs=taskReferencesOf(input);
+  if(refs===undefined)return;
+  if(!Array.isArray(refs)||!refs.length||refs.length>MAX_TASK_REFERENCES)throw Error('invalid_task_reference');
+  const parsed=refs.map(parseTaskReference);
+  if(new Set(parsed.map(ref=>ref.taskId)).size!==parsed.length)throw Error('invalid_task_reference');
+  return parsed;
+}
+// Only compare old fingerprints. Never persist a second representation.
+export function matchesLegacyTaskHash(input:ConversationInput, expected:string, hash:(input:ConversationInput)=>string){
+  const {taskReferences,...rest}=input;
+  if(taskReferences?.length!==1)return false;
+  const legacy={...rest,taskReference:taskReferences[0]};
+  return hash(legacy)===expected;
 }
 function parseScheduleReference(value:unknown):ScheduleReference{
   const ref=value as ScheduleReference|null;
@@ -106,11 +123,11 @@ export function conversationInput(value: unknown): ConversationInput {
   const input = value as ConversationInput;
   const skills=input.skills===undefined?undefined:parseSkillReferences(input.skills);
   if(skills?.length&&(input.interactionId!==undefined||input.questionAnswers!==undefined))throw Error('interaction_response_kind');
-  const taskReference=input.taskReference===undefined?undefined:parseTaskReference(input.taskReference);
+  const taskReferences=parseTaskReferences(input);
   const scheduleReference=input.scheduleReference===undefined?undefined:parseScheduleReference(input.scheduleReference);
   if(scheduleReference&&(input.interactionId!==undefined||input.questionAnswers!==undefined||typeof input.text!=='string'||scheduleMessageBody(input.text,scheduleReference)===undefined))
     throw Error('invalid_schedule_reference');
-  if(taskReference&&(input.interactionId!==undefined||input.questionAnswers!==undefined))throw Error('invalid_task_reference');
+  if(taskReferences&&(input.interactionId!==undefined||input.questionAnswers!==undefined))throw Error('invalid_task_reference');
   const validQuote = (quote: unknown): quote is MessageQuote => !!quote && typeof quote === "object" &&
     typeof (quote as MessageQuote).messageId === "string" && /^[\w:-]{1,100}$/.test((quote as MessageQuote).messageId) &&
     ((quote as MessageQuote).whole===undefined||(quote as MessageQuote).whole===true) &&
@@ -141,7 +158,7 @@ export function conversationInput(value: unknown): ConversationInput {
       Object.entries(answers).some(([id,list])=>!id.trim()||id.length>200||!Array.isArray(list)||!list.length||list.length>16||list.some(value=>typeof value!=='string'||!value.trim()||value.length>16000))||JSON.stringify(answers).length>64000)throw Error('interaction_answer_scope');
     questionAnswers=Object.fromEntries(Object.entries(answers).sort(([a],[b])=>a<b?-1:a>b?1:0).map(([id,list])=>[id,[...list]]));
   }
-  return { requestId: input.requestId, text: input.text,...(skills?{skills}:{}),...(scheduleReference?{scheduleReference}:{}),...(taskReference?{taskReference}:{}),...(resourceReference?{resourceReference}:{}),...(resourceReferences?{resourceReferences}:{}),
+  return { requestId: input.requestId, text: input.text,...(skills?{skills}:{}),...(scheduleReference?{scheduleReference}:{}),...(taskReferences?{taskReferences}:{}),...(resourceReference?{resourceReference}:{}),...(resourceReferences?{resourceReferences}:{}),
     ...(input.quote ? { quote: { messageId: input.quote.messageId, text: input.quote.text,...(input.quote.whole?{whole:input.quote.whole}:{}),...(input.quote.itemIds?{itemIds:[...input.quote.itemIds]}:{}),...(input.quote.position!==undefined?{position:quotePosition(input.quote.position,input.quote.text)}:{}) } } : {}),
     ...(quotes?.length ? { quotes } : {}), ...(attachments?.length?{attachments}:{}), ...(input.interactionId ? { interactionId: input.interactionId } : {}),...(questionAnswers?{questionAnswers}:{}) };
 }
@@ -328,7 +345,9 @@ export class ConversationHistory {
   accept(threadId: string, value: ConversationInput, options: AcceptOptions = {}) {
     const input = conversationInput(value);
     if (options.source !== undefined && !/^[a-z][a-z0-9_:-]{1,100}$/.test(options.source)) throw new Error("invalid_input_source");
-    const hash = createHash("sha256").update(JSON.stringify([input.text, input.quotes ? { quotes: input.quotes.map(quoteContent) } : input.quote ? quoteContent(input.quote) : null, input.interactionId ?? null, ...(options.source ? [options.source] : []),...(options.optionId?[{optionId:options.optionId}]:[]),...(input.attachments? [{attachments:input.attachments}]:[]),...(input.questionAnswers?[{questionAnswers:input.questionAnswers}]:[]),...(input.resourceReference?[{resourceReference:input.resourceReference}]:[]),...(input.resourceReferences?[{resourceReferences:input.resourceReferences}]:[]),...(input.taskReference?[{taskReference:input.taskReference}]:[]),...(input.skills?.length?[{skills:input.skills}]:[])])).digest("hex");
+    const fingerprint = ({taskReferences,taskReference}:ConversationInput & {taskReference?:TaskReference}) =>
+      createHash("sha256").update(JSON.stringify([input.text, input.quotes ? { quotes: input.quotes.map(quoteContent) } : input.quote ? quoteContent(input.quote) : null, input.interactionId ?? null, ...(options.source ? [options.source] : []),...(options.optionId?[{optionId:options.optionId}]:[]),...(input.attachments? [{attachments:input.attachments}]:[]),...(input.questionAnswers?[{questionAnswers:input.questionAnswers}]:[]),...(input.resourceReference?[{resourceReference:input.resourceReference}]:[]),...(input.resourceReferences?[{resourceReferences:input.resourceReferences}]:[]),...(taskReferences?[{taskReferences}]:taskReference?[{taskReference}]:[]),...(input.skills?.length?[{skills:input.skills}]:[])])).digest("hex");
+    const hash=fingerprint(input);
     const persist = (receipt: ConversationReceipt) => {
       const result: unknown = options.persist?.(receipt);
       if (result && typeof (result as PromiseLike<unknown>).then === "function") throw new Error("accept_hook_must_be_synchronous");
@@ -338,7 +357,7 @@ export class ConversationHistory {
     try {
       const existing = this.db.prepare("SELECT * FROM conversation_inputs WHERE requestId=?").get(input.requestId) as { threadId: string; hash: string; replyId: string } | undefined;
       if (existing) {
-        if (existing.threadId !== threadId || existing.hash !== hash) throw new Error("request_id_conflict");
+        if (existing.threadId !== threadId || existing.hash !== hash && !matchesLegacyTaskHash(input,existing.hash,fingerprint)) throw new Error("request_id_conflict");
         const receipt = persist({ fresh: false, replyId: existing.replyId });
         this.db.exec("COMMIT");
         return receipt;
@@ -349,7 +368,7 @@ export class ConversationHistory {
       this.db.prepare("INSERT INTO conversation_inputs VALUES(?,?,?,?)").run(input.requestId, threadId, hash, replyId);
       const insert = this.db.prepare("INSERT INTO conversation_messages(id,threadId,requestId,role,text,status,quote,createdAt,scheduleReferenceJson) VALUES(?,?,?,?,?,?,?,?,?)");
       insert.run(messageId, threadId, input.requestId, "user", input.text, "completed", encodeConversationReferences(input), now,input.scheduleReference?JSON.stringify(input.scheduleReference):null);
-      replaceConversationReferences(this.db,messageId,input.taskReference?.taskId,originals);
+      replaceConversationReferences(this.db,messageId,input.taskReferences,originals);
       if(input.attachments)this.db.prepare('INSERT INTO conversation_attachments VALUES(?,?)').run(messageId,JSON.stringify(input.attachments));
       insert.run(replyId, threadId, input.requestId, "assistant", "", "running", null, now,null);
       const receipt = persist({ fresh: true, replyId });

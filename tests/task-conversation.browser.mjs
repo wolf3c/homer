@@ -109,7 +109,7 @@ try{
     return {ok:true};
    };
    const inputs=new MainInputs(f.tasks,f.history,input=>{
-    if(input.taskReference?.title!==readTaskReference(db,a)?.title)throw Error('task_reference_stale');
+    if(input.taskReferences?.[0]?.title!==readTaskReference(db,a)?.title)throw Error('task_reference_stale');
    });
    f.bridge.submit=async (input,scope)=>{
     assert.deepEqual(scope,{threadId:thread,readEpoch:'synthetic-browser-epoch'});
@@ -355,7 +355,7 @@ try{
     };
     await key('Enter',13);
     await page.until(()=>document.querySelector('.task-conversation .draft-notice')?.textContent.includes('消息未获接收'),7000);
-    check(submitted.length===1&&submitted[0].taskReference.taskId===a&&submitted[0].resourceReferences[0].annotations.length===1,
+    check(submitted.length===1&&!('taskReference' in submitted[0])&&submitted[0].taskReferences.length===1&&submitted[0].taskReferences[0].taskId===a&&submitted[0].resourceReferences[0].annotations.length===1,
      'the actual task submit preserved the intended annotation before confirmed rejection');
     check(await text(draft)==='事项 A 草稿'&&await text(primary)==='主对话合成草稿'&&
      (await text('.task-conversation .composer-context')).includes('只写入事项草稿的图片批注'),
@@ -872,7 +872,7 @@ try{
    await page.until(()=>!document.querySelector('.task-conversation .send-button')?.disabled,7000);
    await click('.task-conversation .send-button');
    await page.until(()=>document.querySelector('.task-conversation [contenteditable=true]')?.textContent==='',7000);
-   check(submitted.length===2&&submitted[0].requestId===submitted[1].requestId&&submitted[1].taskReference.title==='合成事项 A 修订','explicit retry reuses request and refreshes reference');
+   check(submitted.length===2&&submitted[0].requestId===submitted[1].requestId&&submitted[1].taskReferences[0].title==='合成事项 A 修订','explicit retry reuses request and refreshes reference');
    check(inputs.list().filter(item=>item.input.requestId===submitted[1].requestId).length===1,'single primary queue item');
    check(!!submitted[1].attachments?.[0]?.assetId&&submitted[0].attachments?.[0]?.assetId===submitted[1].attachments[0].assetId&&submitted[1].requestId===uploaded[0].requestId,'stale retry keeps upload and request binding');
    check(await text(primary)==='主对话合成草稿','task send never changes main draft');

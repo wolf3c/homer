@@ -49,13 +49,16 @@ export function backfillConversationTaskRoots(db: DatabaseSync, repair=false) {
      SELECT u.id,u.threadId,u.requestId,u.replyId,q.id FROM users u CROSS JOIN
        json_each(CASE WHEN json_type(u.refs)='array' THEN u.refs ELSE json_extract(u.refs,'$.quotes') END) refs
      CROSS JOIN conversation_messages q ON q.id=json_extract(refs.value,'$.messageId') AND q.threadId=u.threadId AND q.rowid<u.position AND q.audience='user' AND q.revokedAt IS NULL AND q.status!='cancelled'
+   ), selected AS (
+     SELECT u.id,t.id AS taskId FROM users u JOIN tasks t ON t.id=json_extract(u.refs,'$.taskReference.taskId')
+     WHERE json_type(u.refs,'$.taskReferences') IS NULL
+     UNION ALL
+     SELECT u.id,t.id FROM users u CROSS JOIN json_each(u.refs,'$.taskReferences') ref
+     JOIN tasks t ON t.id=json_extract(ref.value,'$.taskId') WHERE ref.type='object'
    ), explicit AS (
-     SELECT t.id AS taskId,u.id,u.threadId,u.requestId,u.replyId
-     FROM users u JOIN tasks t ON t.id=json_extract(u.refs,'$.taskReference.taskId')
+     SELECT s.taskId,u.id,u.threadId,u.requestId,u.replyId FROM users u JOIN selected s ON s.id=u.id
      UNION
-     SELECT t.id,q.id,q.threadId,q.requestId,q.replyId FROM quoted q
-     JOIN users origin ON origin.id=q.messageId
-     JOIN tasks t ON t.id=json_extract(origin.refs,'$.taskReference.taskId')
+     SELECT s.taskId,q.id,q.threadId,q.requestId,q.replyId FROM quoted q JOIN selected s ON s.id=q.messageId
      UNION
      SELECT d.taskId,q.id,q.threadId,q.requestId,q.replyId FROM quoted q
      JOIN conversation_message_tasks d ON d.messageId=q.messageId AND d.deliveryTaskVersion IS NOT NULL
@@ -149,10 +152,10 @@ export function recordConversationDelivery(db: DatabaseSync, messageId: string, 
    ON CONFLICT(taskId,messageId) DO UPDATE SET deliveryTaskVersion=coalesce(excluded.deliveryTaskVersion,deliveryTaskVersion)`).run(taskId,messageId,version);
 }
 
-export function replaceConversationReferences(db: DatabaseSync, messageId: string, taskId: string|undefined, originals: readonly string[]) {
+export function replaceConversationReferences(db: DatabaseSync, messageId: string, references: readonly {taskId:string}[]|undefined, originals: readonly string[]) {
  db.prepare('DELETE FROM conversation_message_tasks WHERE messageId=? AND deliveryTaskVersion IS NULL').run(messageId);
  const add = db.prepare('INSERT OR IGNORE INTO conversation_message_tasks(taskId,messageId) VALUES(?,?)');
- if (taskId) add.run(taskId,messageId);
+ for (const {taskId} of references??[]) add.run(taskId,messageId);
  if (originals.length) db.prepare(`INSERT OR IGNORE INTO conversation_message_tasks(taskId,messageId)
    SELECT r.taskId,? FROM json_each(?) quoted JOIN conversation_message_tasks r ON r.messageId=quoted.value`)
   .run(messageId,JSON.stringify(originals));

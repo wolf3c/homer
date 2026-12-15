@@ -4,7 +4,7 @@ import {createWebChat} from '../src/web-chat.js';
 function fixture(){
  const calls:{op:string;input:unknown}[]=[];
  const record=(op:string)=>(input:unknown)=>{calls.push({op,input});return Promise.resolve({accepted:true});};
- const bridge={submit:record('submit'),stop:record('stop'),respond:async(id:string,input:unknown)=>record('respond')({id,input}),history:{state:async()=>({}),page:record('page'),receipts:record('receipts')},media:{upload:record('upload')}} as unknown as WebBridge;
+ const bridge={submit:record('submit'),queue:{interrupt:record('interrupt')},mainControl:record('control'),stop:record('stop'),respond:async(id:string,input:unknown)=>record('respond')({id,input}),history:{state:async()=>({}),page:record('page'),receipts:record('receipts')},media:{upload:record('upload')}} as unknown as WebBridge;
  return {calls,chat:createWebChat(bridge)};
 }
 test('shared chat handler preserves request identity and uses the existing message validator',async()=>{
@@ -14,6 +14,19 @@ test('shared chat handler preserves request identity and uses the existing messa
  await assert.rejects(chat('messages.submit',{requestId:'not valid',text:'synthetic'}),/invalid_message/);assert.equal(calls.length,1);
  await chat('interactions.respond',{id:'question-1',input:{requestId:'answer-1',text:'answer'}});
  assert.deepEqual(calls.at(-1),{op:'respond',input:{id:'question-1',input:{requestId:'answer-1',text:'answer'}}});
+});
+test('a scoped send requires one task and a legacy single is normalized at ingress',async()=>{
+ const {chat,calls}=fixture(),scope={threadId:'chat',readEpoch:'epoch'};
+ const taskReference={taskId:'A',version:1,title:'A'},input={text:'continue',requestId:'followup'};
+ await chat('messages.submit',{scope,input:{...input,taskReference}});
+ assert.deepEqual(calls[0]?.input,{...input,taskReferences:[taskReference]});
+ const multi={...input,taskReferences:[taskReference,{...taskReference,taskId:'B'}]};
+ await assert.rejects(chat('messages.submit',{scope,input:multi}),/task_reference_scope_denied/);
+ await chat('messages.submit',multi);
+ await chat('messages.interrupt',{input:multi,target:{messageId:'message',generationId:'generation'}});
+ const resume={...scope,action:'resume',pauseId:'pause',input:multi};
+ await chat('main.control',resume);
+ assert.deepEqual(calls.map(call=>call.input),[{...input,taskReferences:[taskReference]},multi,multi,resume]);
 });
 test('history uses the original scope validation and passes the same receipt ids',async()=>{
  const {chat,calls}=fixture();

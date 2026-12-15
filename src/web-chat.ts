@@ -151,7 +151,7 @@ export function createWebChat(bridge:WebBridge,desktop=false){
   if(path==='/api/messages'){
     if(!input||typeof input!=='object'||!Object.hasOwn(input,'scope'))return bridge.submit(conversationInput(input),undefined,paired);
     const scope=input.scope,message=conversationInput(input.input);
-    if(!message.taskReference||message.scheduleReference||message.interactionId||!id(scope?.threadId)||!id(scope.readEpoch)||
+    if(message.taskReferences?.length!==1||message.scheduleReference||message.interactionId||!id(scope?.threadId)||!id(scope.readEpoch)||
        Object.keys(scope).some(key=>!['threadId','readEpoch'].includes(key))||
        Object.keys(input).some(key=>!['input','scope'].includes(key)))throw Error('task_reference_scope_denied');
     return bridge.submit(message,scope,paired);

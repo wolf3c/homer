@@ -6,6 +6,7 @@ import ts from 'typescript';
 import React from 'react';
 import {buildSync} from 'esbuild';
 import {referencesOf,referenceKey} from '../src/preview-reference.js';
+import {taskReferencesOf} from '../src/web-contract.js';
 import {scheduleMessageBody} from '../src/schedule-reference.js';
 import {renderToStaticMarkup} from 'react-dom/server';
 
@@ -22,14 +23,15 @@ const ast=ts.createSourceFile('homer-app.tsx',source,ts.ScriptTarget.Latest,true
 const declaration=ast.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='UserMessage');
 const channel=ast.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='ChannelSourceLabel');
 const completed=ast.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='CompletedInteractionCard');
-const js='const Fragment = require("react").Fragment;\n'+ts.transpileModule((completed?'export '+completed.getText(ast)+'\n':'')+(channel?channel.getText(ast)+'\n':'')+'export '+declaration.getText(ast),{compilerOptions:{target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX,module:ts.ModuleKind.CommonJS}}).outputText;
+const taskCards=ast.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='taskReferenceCards');
+const js='const Fragment = require("react").Fragment;\n'+ts.transpileModule(taskCards.getText(ast)+'\n'+(completed?'export '+completed.getText(ast)+'\n':'')+(channel?channel.getText(ast)+'\n':'')+'export '+declaration.getText(ast),{compilerOptions:{target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX,module:ts.ModuleKind.CommonJS}}).outputText;
 
 function render(metadata){
  const calls={};
  const reference=props=>{(calls.references??=[]).push(props.reference);return React.createElement('aside',null,props.reference.source.title);};
  const exports={};
- Function('require','exports','useContext','MessageIdPrefixContext','ScheduleNavigationContext','scheduleMessageBody','useAuiState','draftQuotes','MessagePrimitive','Markdown','MediaAttachments','MessageBubble','MessageDetails','MessageDaySeparator','MessageTimestamp','InactiveInteractionNotes','TaskReferenceSource','MessageQuotes','referencesOf','referenceKey','ResourceReferenceBlock','QuestionFlow','ApprovalCard','telegramLogo','wechatLogo','dingtalkLogo','SenderPopover','PopoverTrigger','PopoverContent',js)(
-  require,exports,context=>context,'message-',undefined,scheduleMessageBody,
+ Function('require','exports','taskReferencesOf','useContext','MessageIdPrefixContext','ScheduleNavigationContext','scheduleMessageBody','useAuiState','draftQuotes','MessagePrimitive','Markdown','MediaAttachments','MessageBubble','MessageDetails','MessageDaySeparator','MessageTimestamp','InactiveInteractionNotes','TaskReferenceSource','MessageQuotes','referencesOf','referenceKey','ResourceReferenceBlock','QuestionFlow','ApprovalCard','telegramLogo','wechatLogo','dingtalkLogo','SenderPopover','PopoverTrigger','PopoverContent',js)(
+  require,exports,taskReferencesOf,context=>context,'message-',undefined,scheduleMessageBody,
   selector=>selector({message:{metadata:{custom:metadata},content:[{type:'text',text:metadata.original?.text??''}]}}),value=>value.quotes??(value.quote?[value.quote]:[]),
   {Root:props=>React.createElement('article',props),Parts:()=>React.createElement('p',null,metadata.original?.text)},()=>null,
   props=>{calls.media=props;return React.createElement(React.Fragment,null,...(props.references??[]).map((r,i)=>React.createElement(reference,{key:i,reference:r})),props.media.length?React.createElement('figure',null,props.media.map(m=>m.filename).join(', ')):null);},

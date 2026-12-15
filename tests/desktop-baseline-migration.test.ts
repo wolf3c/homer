@@ -181,7 +181,7 @@ test('desktop migration preserves message position and formal delivery scope in 
  } finally {f.close();}
 });
 
-test('the v11 backfill retains a historical quote and its reply through an explicit original association',async()=>{
+for(const legacy of [true,false])test('the v11 backfill retains a quote and reply through explicit task associations (legacy='+legacy+')',async()=>{
  const root=mkdtempSync(join(tmpdir(),'homer-task-migration-'));
  const path=join(root,'homer.sqlite'),store=new Store(path);
  let original:string,followup:string,replyId:string;
@@ -189,7 +189,10 @@ test('the v11 backfill retains a historical quote and its reply through an expli
   const history=new ConversationHistory(store.db);
   store.setMeta('mainThread','thread');
   store.db.exec("INSERT INTO tasks(id,title,headVersion,state,revision,createdAt,updatedAt) VALUES('A','A',1,'open',1,0,0)");
-  history.accept('thread',{requestId:'first',text:'原用户消息',taskReference:{taskId:'A',version:1,title:'A'}});
+  store.db.exec("INSERT INTO tasks(id,title,headVersion,state,revision,createdAt,updatedAt) VALUES('B','B',1,'open',1,0,0)");
+  const a={taskId:'A',version:1,title:'A'};
+  history.accept('thread',{requestId:'first',text:'原用户消息',taskReferences:legacy?[a]:[a,{taskId:'B',version:1,title:'B'}]});
+  if(legacy)store.db.prepare("UPDATE conversation_messages SET quote=? WHERE role='user'").run(JSON.stringify({taskReference:a}));
   original=history.inputs('thread',['first']).get('first')!.id;
   ({replyId}=history.accept('thread',{requestId:'second',text:'补充',quote:{messageId:original,text:'原用户消息'}}));
   followup=history.inputs('thread',['second']).get('second')!.id;
@@ -204,8 +207,10 @@ test('the v11 backfill retains a historical quote and its reply through an expli
   await migrateDesktopBaseline(root,join(root,'unused-codex'));
   const db=new Store(path);
   try{
-   const rows=db.db.prepare('SELECT messageId FROM conversation_message_tasks WHERE taskId=?').all('A').map(row=>row.messageId);
-   assert.deepEqual(new Set(rows),new Set([original,followup,replyId,'input-outcome:'+replyId]));
+   for(const id of legacy?['A']:['A','B']){
+    const rows=db.db.prepare('SELECT messageId FROM conversation_message_tasks WHERE taskId=?').all(id).map(row=>row.messageId);
+    assert.deepEqual(new Set(rows),new Set([original,followup,replyId,'input-outcome:'+replyId]));
+   }
    assert.deepEqual(db.db.prepare('PRAGMA foreign_key_check').all(),[]);
   }finally{db.close();}
  }finally{rmSync(root,{recursive:true,force:true});}

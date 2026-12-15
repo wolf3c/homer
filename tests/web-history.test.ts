@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
-import { ConversationHistory } from "../src/web-history.js";
+import {createHash} from "node:crypto";
+import { ConversationHistory,conversationInput } from "../src/web-history.js";
 
 test("matter references survive history and bind the acceptance identity", () => {
   const db = new DatabaseSync(":memory:");
@@ -10,9 +11,28 @@ test("matter references survive history and bind the acceptance identity", () =>
     const taskReference = {taskId:'task-a',version:2,title:'同名事项'};
     const input = {requestId:'request-task',text:'补齐验证',taskReference};
     assert.equal(history.accept('thread-a',input).fresh,true);
-    assert.deepEqual(new ConversationHistory(db).list('thread-a')[0]?.taskReference,taskReference);
+    assert.deepEqual(new ConversationHistory(db).list('thread-a')[0]?.taskReferences,[taskReference]);
+    const {requestId,text}=input;
+    const current={requestId,text,taskReferences:[taskReference]};
+    const row=db.prepare("SELECT quote FROM conversation_messages WHERE role='user'").get()!;
+    assert.deepEqual(JSON.parse(String(row.quote)),{taskReferences:[taskReference]});
+    assert.equal(history.accept('thread-a',current).fresh,false);
+    const oldHash=createHash('sha256').update(JSON.stringify([text,null,null,{taskReference}])).digest('hex');
+    db.prepare("UPDATE conversation_inputs SET hash=?").run(oldHash);
+    db.prepare("UPDATE conversation_messages SET quote=? WHERE role='user'").run(JSON.stringify({taskReference}));
+    assert.deepEqual(history.list('thread-a')[0]?.taskReferences,[taskReference]);
+    assert.equal(history.accept('thread-a',current,{validateFresh:()=>assert.fail()}).fresh,false);
+    const another={...taskReference,taskId:'task-b'};
+    for(const taskReferences of [[another],[taskReference,another],[{...taskReference,title:'改名'}],[{...taskReference,version:3}]]){
+      assert.throws(()=>history.accept('thread-a',{...current,taskReferences}),/request_id_conflict/);
+    }
+    const twenty=Array.from({length:20},(_,i)=>({...taskReference,taskId:'ref-'+i}));
+    assert.deepEqual(conversationInput({requestId,text,taskReferences:twenty}).taskReferences,twenty);
+    for(const taskReferences of [null,[],[null],taskReference,[taskReference,taskReference],[...twenty,another]]){
+      assert.throws(()=>conversationInput({requestId,text,taskReferences}),/invalid_task_reference/);
+    }
+    assert.throws(()=>conversationInput({...input,...current}),/invalid_task_reference/);
     assert.equal(history.accept('thread-a',input).fresh,false);
-    assert.throws(()=>history.accept('thread-a',{...input,taskReference:{...taskReference,taskId:'task-b'}}),/request_id_conflict/);
     assert.throws(()=>history.accept('thread-a',{...input,requestId:'request-answer',interactionId:'interaction-1'}),/invalid_task_reference/);
   } finally {
     db.close();
@@ -130,14 +150,16 @@ test("an accepted quote and its reply share the original message's multiple disp
   const db = new DatabaseSync(":memory:");
   try {
     const history = new ConversationHistory(db);
-    history.accept("thread", {requestId:"source",text:"原消息",taskReference:{taskId:"A",version:1,title:"事项 A"}});
+    const task=(taskId:string)=>({taskId,version:1,title:"事项 "+taskId});
+    const a=task("A"),b=task("B"),c=task("C");
+    history.accept("thread", {requestId:"source",text:"原消息",taskReferences:[b,c]});
     const source = history.list("thread").find(message=>message.role==="user")!;
     const accepted = history.accept("thread", {requestId:"followup",text:"继续处理",
-      taskReference:{taskId:"B",version:1,title:"事项 B"},quote:{messageId:source.id,text:"原消息"}});
+      taskReferences:[a,b],quote:{messageId:source.id,text:"原消息"}});
     history.finish(accepted.replyId,"已处理","completed");
     const rows = db.prepare("SELECT taskId,deliveryTaskVersion FROM conversation_message_tasks WHERE messageId=? ORDER BY taskId").all(accepted.replyId);
     assert.deepEqual(rows.map(row=>({...row})),[
-      {taskId:"A",deliveryTaskVersion:null},{taskId:"B",deliveryTaskVersion:null},
+      {taskId:"A",deliveryTaskVersion:null},{taskId:"B",deliveryTaskVersion:null},{taskId:"C",deliveryTaskVersion:null},
     ]);
   } finally {db.close();}
 });

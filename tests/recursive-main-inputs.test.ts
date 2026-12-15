@@ -6,7 +6,7 @@ import { Store } from '../src/store.js';
 import { Files } from '../src/files.js';
 import { WorkerInteractions } from '../src/worker-interactions.js';
 import { ConversationHistory } from '../src/web-history.js';
-import { RecursiveTasks } from '../src/recursive-tasks.js';
+import { RecursiveTasks,recursiveHash } from '../src/recursive-tasks.js';
 import { MainInputs } from '../src/recursive-main-inputs.js';
 mkdirSync('.codex/scratch/linear-conversation-timeline-review/regression-runtime',{recursive:true});
 function fixture() { const dir = mkdtempSync(resolve('.codex/scratch/linear-conversation-timeline-review/regression-runtime/main-input-')); const store = new Store(join(dir, 'db.sqlite')); new WorkerInteractions(store.db); const history = new ConversationHistory(store.db); const tasks = new RecursiveTasks(store, new Files(join(dir, 'workspace'))); tasks.migrate(); store.setMeta('mainThread', 'synthetic-main-thread'); const inputs = new MainInputs(tasks, history); return { store, history, inputs, tasks, close() { store.close(); rmSync(dir, { recursive: true, force: true }); } }; }
@@ -15,15 +15,38 @@ test('a queued matter reference survives a legacy edit and recovery',()=>{
  try{
   const inputs=new MainInputs(f.tasks,f.history,()=>{});
   const taskReference={taskId:'task-example',version:1,title:'合成事项'};
-  const input={requestId:'q-task',text:'原要求',taskReference};
+  const input={requestId:'q-task',text:'原要求',taskReferences:[taskReference,{...taskReference,taskId:'second'}]};
   assert.throws(()=>inputs.accept(input,{source:'channel_plugin',persist:()=>{}}),/task_reference_scope_denied/);
   inputs.accept(input);
   const item=inputs.list()[0]!;
-  assert.throws(()=>inputs.edit({requestId:input.requestId,operationId:'replace-task',expectedRevision:item.revision,input:{...input,taskReference:{...taskReference,version:2}}}),/task_reference_changed/);
+  assert.throws(()=>inputs.edit({requestId:input.requestId,operationId:'replace-task',expectedRevision:item.revision,input:{...input,taskReferences:[...input.taskReferences].reverse()}}),/task_reference_changed/);
   inputs.edit({requestId:input.requestId,operationId:'edit-text',expectedRevision:item.revision,input:{requestId:input.requestId,text:'更新要求'}});
   const restored=new MainInputs(f.tasks,f.history,()=>{}).claim()!;
   assert.equal(restored.input.text,'更新要求');
-  assert.deepEqual(restored.input.taskReference,taskReference);
+  assert.deepEqual(restored.input.taskReferences,input.taskReferences);
+  assert.equal(inputs.accept(input).fresh,false);
+  assert.deepEqual(f.store.db.prepare('SELECT taskId FROM conversation_message_tasks ORDER BY taskId').all().map(row=>row.taskId),['second','task-example']);
+ }finally{f.close();}
+});
+test('old queued inputs and edit receipts still match the same single reference after restart',()=>{
+ const f=fixture();
+ try{
+  const inputs=new MainInputs(f.tasks,f.history,()=>{}),db=f.store.db;
+  const taskReference={taskId:'one',version:2,title:'任务'},requestId='old-queue';
+  const original={requestId,text:'原要求',taskReference};
+  const accepted=inputs.accept(original);
+  const expectedRevision=inputs.list()[0]!.revision;
+  const edit={requestId,expectedRevision,operationId:'old-edit',input:{...original,text:'新要求'}};
+  const result=inputs.edit(edit);
+  db.prepare("UPDATE operations SET payloadHash=? WHERE operationId=?").run(recursiveHash(edit),edit.operationId);
+  db.prepare("UPDATE agent_messages SET payloadJson=json_set(payloadJson,'$.inputHash',?) WHERE id=?").run(recursiveHash(edit.input),accepted.queueMessageId!);
+  db.prepare("UPDATE conversation_messages SET quote=? WHERE role='user'").run(JSON.stringify({taskReference}));
+  const restarted=new MainInputs(f.tasks,f.history,()=>{});
+  const input={requestId,text:edit.input.text,taskReferences:[taskReference]};
+  assert.deepEqual(restarted.edit({...edit,input}),result);
+  assert.throws(()=>restarted.edit({...edit,input:{...input,text:'冲突'}}),/queue_operation_conflict/);
+  assert.equal(restarted.accept(original).fresh,false);
+  assert.deepEqual(restarted.claim()!.input,input);
  }finally{f.close();}
 });
 test('a resumed session leaves old pending inputs untouched while processing a newly submitted input',()=>{

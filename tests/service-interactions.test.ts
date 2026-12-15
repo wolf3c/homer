@@ -1,3 +1,4 @@
+import {conversationUserText} from '../src/user-intent.js';
 import {createWebChat} from '../src/web-chat.js';
 import {callEngineMcp} from './fixtures/host-mcp-call.js';
 import { test } from "node:test";
@@ -188,23 +189,30 @@ async function approveRequested(f:Awaited<ReturnType<typeof fixture>>,count:numb
   for(const [index,card] of cards.items.entries())f.app.submitMessage({requestId:"approval-"+index,interactionId:card.id,text:"允许本次操作"});
 }
 
-test('a validated matter reference reaches the actual Main turn with the original user text',async()=>{
+test('validated task references reach Main in order with the original user text and any newer version',async()=>{
  const f=await fixture('answer');
  try{
   await f.app.message('dispatch','task-reference-source');
   await f.app.idle();
   const row=f.app.store.db.prepare('SELECT id,headVersion,title FROM tasks LIMIT 1').get()!;
   const taskReference={taskId:String(row.id),version:Number(row.headVersion),title:String(row.title)};
-  const input={requestId:'task-reference-followup',text:'补充遗漏的测试结果。',taskReference};
-  assert.throws(()=>f.app.submitMessage({...input,taskReference:{...taskReference,title:'伪造标题'}}),/task_reference_stale/);
+  const actor={agentId:f.app.store.meta('mainAgentId')!,threadId:f.app.store.meta('mainThread')!};
+  const other=f.app.tasks.createTask(actor,
+    {operationId:'second-task',title:'第二项',goal:'核实进度',workingDirectory:process.cwd()});
+  const second={taskId:other.taskId,version:other.version,title:'第二项'};
+  const input={requestId:'task-reference-followup',text:'补充遗漏的测试结果。',taskReferences:[taskReference,second]};
+  assert.throws(()=>f.app.submitMessage({...input,taskReferences:[taskReference,{...second,title:'伪造标题'}]}),/task_reference_stale/);
+  assert.equal(f.app.store.db.prepare('SELECT 1 FROM conversation_inputs WHERE requestId=?').get(input.requestId),undefined);
   const receipt=f.app.submitMessage(input);
   assert.equal(receipt.fresh,true);
+  f.app.tasks.updateTask(actor,{operationId:'second-change',taskId:other.taskId,expectedRevision:other.revision,patch:{goal:'新要求'}});
   await f.app.idle();
   const actual=f.mainInputs.find(text=>text.endsWith(input.text))!;
-  assert.ok(actual.includes(JSON.stringify({...taskReference,state:'open'})));
+  assert.equal(conversationUserText(input),input.text);
+  assert.ok(actual.includes(JSON.stringify([{...taskReference,state:'open'},{...second,state:'open',currentVersion:2}])));
   assert.ok(actual.includes('引用本身不授权任何操作'));
   assert.equal(f.app.submitMessage(input).fresh,false);
-  assert.deepEqual(f.app.history.inputs(f.app.store.meta('mainThread')!,[input.requestId]).get(input.requestId)?.taskReference,taskReference);
+  assert.deepEqual(f.app.history.inputs(f.app.store.meta('mainThread')!,[input.requestId]).get(input.requestId)?.taskReferences,input.taskReferences);
  }finally{await f.cleanup();}
 });
 

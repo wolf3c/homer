@@ -51,9 +51,9 @@ try{
   page.on('response',r=>{if(r.status()>=400)failedResponses.push(r.status()+' '+new URL(r.url()).pathname);});
   await page.route('**/api/tasks',route=>route.fulfill({json:{tasks:[task,noWorkers]}}));
   await page.route('**/api/tasks/list/archived',route=>route.fulfill({json:{tasks:[]}}));
-  for(const entry of [task,deepTask])await page.route('**/api/tasks/'+entry.id+'/summary',route=>
+  for(const entry of [task,noWorkers,deepTask])await page.route('**/api/tasks/'+entry.id+'/summary',route=>
    route.fulfill({json:{taskId:entry.id,overview:entry,runs:[]}}));
-  state={features:{draftUpload:true,taskOverview:true,taskReference:1,taskConversation:1},runningTaskIds:['task','off-page'],messages:[silent,message,...silentDiagnostics,failed,quoted],artifacts:[artifact],inactiveInteractions:[{id:'expired',kind:'authorization',state:'expired',processId:'failed',sourceRequestId:'old-request'}],interactions:[{id:'approval',kind:'authorization',runId:'run',question:'合成操作审批',reason:'确认原请求',approval:{title:'合成操作审批',scope:'仅隔离测试',details:'node synthetic-check.mjs'}}]};fixture.reset(state);
+  state={features:{draftUpload:true,taskOverview:true,taskReference:2,taskConversation:1},runningTaskIds:['task','off-page'],messages:[silent,message,...silentDiagnostics,failed,quoted],artifacts:[artifact],inactiveInteractions:[{id:'expired',kind:'authorization',state:'expired',processId:'failed',sourceRequestId:'old-request'}],interactions:[{id:'approval',kind:'authorization',runId:'run',question:'合成操作审批',reason:'确认原请求',approval:{title:'合成操作审批',scope:'仅隔离测试',details:'node synthetic-check.mjs'}}]};fixture.reset(state);
   await page.goto(fixture.url);await page.getByText('正式正文与事项标题保持。',{exact:true}).waitFor();assert.equal(new URL(page.url()).origin,new URL(fixture.url).origin);assert.ok(await page.title());assert.equal(await page.locator('vite-error-overlay').count(),0);
   assert.ok((await page.locator('.message-task-title').allTextContents()).includes('合成精简事项'));assert.doesNotMatch(await page.locator('body').innerText(),/PRIVATE_|当前对话 ·|过程耗时/);assert.equal(await page.locator('[data-tool-id]').count(),0);
   const hidden=page.locator('#message-silent');
@@ -122,11 +122,15 @@ try{
   await page.getByRole('button',{name:'移除事项引用'}).waitFor();
   assert.ok(await input.evaluate(el=>el===document.activeElement));
   assert.equal(await input.innerText(),'补上缺少的验证结果。');
+  if(await workStatus.getAttribute('aria-expanded')!=='true')await workStatus.click();
+  if(width===390)await longRef.tap();else{await noWorkerRow.hover();await longRef.click();}
+  await page.getByRole('button',{name:'移除事项引用：'+noWorkers.title}).waitFor();
   await page.locator('.composer-context').screenshot({path:join(destination,'task-reference-draft-'+width+'.png'),animations:'disabled'});
   await page.getByRole('button',{name:'发送消息',exact:true}).click();
   const sent=page.getByRole('button',{name:'查看引用事项：合成精简事项'});
   await sent.waitFor();
-  assert.deepEqual(fixture.received.messages.at(-1)?.taskReference,{taskId:'task',version:1,title:task.title});
+  assert.deepEqual(fixture.received.messages.at(-1)?.taskReferences,[task,noWorkers].map(({id,title})=>({taskId:id,version:1,title})));
+  assert.equal('taskReference' in fixture.received.messages.at(-1),false);
   assert.equal(fixture.received.messages.at(-1)?.text,'补上缺少的验证结果。');
   await sent.click();
   const preview=page.locator('#canvas-panel');
@@ -165,6 +169,20 @@ try{
   await page.reload();await page.getByRole('button',{name:'拒绝本次操作',exact:true}).click();await page.getByText('你已拒绝本次操作',{exact:true}).waitFor();assert.equal(decisions.at(-1)?.text,'拒绝本次操作');
   await page.screenshot({path:join(destination,'message-approval-'+width+'.png')});
   const lead={...message,process:undefined,finalAnswers:undefined,status:'completed',text:'事项首条答复'};
+  const source={...quoted,taskReference:undefined,taskReferences:[task,noWorkers].map(({id,title})=>({taskId:id,version:1,title})),quotes:[]};
+  const outcome={...lead,id:'input-outcome:synthetic',source};
+  fixture.reset({...state,messages:[outcome],artifacts:[],interactions:[]});
+  await page.reload();
+  const request=page.locator('details').filter({hasText:'查看原请求'});
+  await request.locator('summary').click();
+  assert.equal(await page.locator('.user-message').count(),0);
+  assert.deepEqual(await request.locator('[data-task-reference]').evaluateAll(rows=>rows.map(row=>row.dataset.taskReference)),[task.id,noWorkers.id]);
+  await request.getByRole('button',{name:'查看引用事项：'+noWorkers.title}).click();
+  await preview.getByRole('tab',{name:noWorkers.title,exact:true}).waitFor();
+  await preview.getByRole('button',{name:'收起预览'}).click();
+  await preview.waitFor({state:'hidden'});
+  fixture.update({messages:[{...outcome,source:undefined}]});
+  await request.waitFor({state:'detached'});
   const tail={...lead,id:'same-task-tail',text:'同一事项的后一条答复',taskSourceUnresolved:true};
   fixture.reset({...state,messages:[lead,...silentDiagnostics,tail],artifacts:[],interactions:[]});
   await page.reload();

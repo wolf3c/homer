@@ -39,7 +39,7 @@ function taskMessages(db:DatabaseSync,reader:WebHistoryPages,thread:string,taskI
  for(const row of inputs){const key=String(row.requestId);byRequest.set(key,byRequest.has(key)?null:row);}
  function inputFor(m:DisplayMessage){return m.requestId?byRequest.get(m.requestId):undefined;}
  function referencesTask(input:typeof inputs[number]){
-  try{return typeof input.quote==='string'&&decodeConversationReferences(input.quote).taskReference?.taskId===taskId;}
+  try{return typeof input.quote==='string'&&decodeConversationReferences(input.quote).taskReferences?.some(ref=>ref.taskId===taskId)===true;}
   catch{return false;}
  }
  function userMatches(m:DisplayMessage){

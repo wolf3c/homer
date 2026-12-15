@@ -9,7 +9,7 @@ import {quoteContent} from './message-quote.js';
 import { recursiveHash } from './recursive-tasks.js';
 import {scheduleMessageBody} from './schedule-reference.js';
 import type {ScheduleDelivery} from './schedules.js';
-import { conversationInput, encodeConversationReferences, type ConversationHistory, type ConversationInput, type ConversationAcceptance, type ConversationReceipt, type ConversationMessage } from './web-history.js';
+import { matchesLegacyTaskHash, conversationInput, encodeConversationReferences, type ConversationHistory, type ConversationInput, type ConversationAcceptance, type ConversationReceipt, type ConversationMessage } from './web-history.js';
 // The canonical text already binds the schedule ID and label. The separate
 // display field must not change hashes that older hosts use to claim the queue.
 function withoutQuoteDisplay<T extends Pick<ConversationInput,'quote'|'quotes'>>(input:T){
@@ -221,7 +221,7 @@ export class MainInputs {
     message ??= this.history.inputs(row.threadId, [p.requestId]).get(p.requestId);
     if (!message) throw Error('queue_input_missing');
     const details = JSON.parse(row.detailsJson ?? '{}');
-    const input = conversationInput({ requestId: p.requestId, text: message.text,skills:message.skills,taskReference:message.taskReference,scheduleReference:message.scheduleReference,...(message.attachments?{attachments:message.attachments}:{}),...(message.resourceReference?{resourceReference:message.resourceReference}:{}),...(message.resourceReferences?{resourceReferences:message.resourceReferences}:{}), ...(message.quotes ? { quotes: message.quotes } : message.quote ? { quote: message.quote } : {}), ...(details.interactionId ? { interactionId: details.interactionId } : {}) });
+    const input = conversationInput({ requestId: p.requestId, text: message.text,skills:message.skills,taskReferences:message.taskReferences,scheduleReference:message.scheduleReference,...(message.attachments?{attachments:message.attachments}:{}),...(message.resourceReference?{resourceReference:message.resourceReference}:{}),...(message.resourceReferences?{resourceReferences:message.resourceReferences}:{}), ...(message.quotes ? { quotes: message.quotes } : message.quote ? { quote: message.quote } : {}), ...(details.interactionId ? { interactionId: details.interactionId } : {}) });
     return { origin:'user',messageId: row.id, seq: row.seq, revision: row.revision, inputRevision: p.inputRevision, input, replyId: row.replyId, source: p.source,...(p.pairedOffice?{pairedOffice:true as const}:{}),editable:this.rowEditable(row),...(row.receiptState==='pending'?{preparation:this.preparation(input,p.source)}:{}), state: p.terminal ?? (row.receiptState === 'pending' ? 'queued' : ['offered', 'received'].includes(row.receiptState) ? 'processing' : row.receiptState === 'uncertain' ? 'uncertain' : 'failed'), ...(row.offeredTurnId ? { generationId: row.offeredTurnId } : {}), ...(p.interruptState ? { interruptState: p.interruptState, interruptTarget: p.interrupt } : {}) };
   }
   list(): QueuedInput[] {
@@ -450,7 +450,7 @@ export class MainInputs {
     revision?: number;
   } {
     const input = conversationInput(value), thread = this.store.meta('mainThread');
-    if(input.taskReference&&(acceptance?.source!==undefined||!this.validateQuotes))throw Error('task_reference_scope_denied');
+    if(input.taskReferences&&(acceptance?.source!==undefined||!this.validateQuotes))throw Error('task_reference_scope_denied');
     if(input.scheduleReference&&(acceptance?.source!==undefined||!this.validateQuotes))throw Error('schedule_reference_unavailable');
     // Typed native answers belong to the live native callback, never this inbox.
     if(input.questionAnswers)throw Error('interaction_response_kind');
@@ -483,13 +483,13 @@ export class MainInputs {
     const row = this.row(input.requestId);
     return { ...receipt, ...(queueMessageId ? { queueMessageId, queueState: row ? this.current(row).state : 'uncertain', revision: row?.revision } : {}) };
   }
-  private mutate<T>(requestId: string, operationId: string, payload: unknown, fn: (row: Row, p: InputPayload) => T,byMessage=false): T {
+  private mutate<T>(requestId: string, operationId: string, payload: unknown, fn: (row: Row, p: InputPayload) => T,byMessage=false, legacyMatch?:(hash:string)=>boolean): T {
     if (!/^[\w:.-]{1,150}$/.test(operationId))
       throw Error('queue_operation_invalid');
     return this.store.transaction(() => {
       const existing = this.db.prepare('SELECT payloadHash,responseJson FROM operations WHERE actorAgentId=? AND scopeId=? AND operationId=?').get('user:' + this.agent, requestId, operationId);
       if (existing) {
-        if (existing.payloadHash !== recursiveHash(payload))
+        if (existing.payloadHash !== recursiveHash(payload) && !legacyMatch?.(String(existing.payloadHash)))
           throw Error('queue_operation_conflict');
         return JSON.parse(String(existing.responseJson));
       }
@@ -517,7 +517,8 @@ export class MainInputs {
     if(updated.questionAnswers)throw Error('interaction_response_kind');
     if (updated.requestId !== input.requestId)
       throw Error('queue_request_id_conflict');
-    return this.mutate(input.requestId, input.operationId, {...input,input:withoutQuoteDisplay(input.input)}, (row, p) => {
+    const payload={...input,input:withoutQuoteDisplay(updated)};
+    return this.mutate(input.requestId, input.operationId, payload, (row, p) => {
       this.scope(row,input);
       this.editable(row, input.expectedRevision);
       const previous=this.current(row).input;
@@ -527,9 +528,9 @@ export class MainInputs {
         if(updated.quote&&previous.quote?.whole)updated.quote={...updated.quote,whole:true};
         if(updated.quotes&&previous.quotes)updated.quotes=updated.quotes.map((quote,index)=>previous.quotes?.[index]?.whole?{...quote,whole:true}:quote);
       }
-      const taskReference=previous.taskReference;
-      if(updated.taskReference&&recursiveHash(updated.taskReference)!==recursiveHash(taskReference??null))throw Error('task_reference_changed');
-      if(taskReference)updated=conversationInput({...updated,taskReference});
+      const {taskReferences}=previous;
+      if(updated.taskReferences&&recursiveHash(updated.taskReferences)!==recursiveHash(taskReferences??null))throw Error('task_reference_changed');
+      if(taskReferences)updated=conversationInput({...updated,taskReferences});
       const scheduleReference=previous.scheduleReference;
       if(updated.scheduleReference&&recursiveHash(updated.scheduleReference)!==recursiveHash(scheduleReference??null))throw Error('invalid_schedule_reference');
       if(scheduleReference&&scheduleMessageBody(updated.text,scheduleReference)!==undefined)updated={...updated,scheduleReference};
@@ -537,7 +538,7 @@ export class MainInputs {
       if(updated.interactionId!==previous.interactionId)throw Error('queue_interaction_conflict');
       if((updated.resourceReference||updated.resourceReferences)&&JSON.stringify([updated.resourceReference,updated.resourceReferences])!==JSON.stringify([previous.resourceReference,previous.resourceReferences]))throw Error('queue_quote_validation_required');
       if (this.validateQuotes)
-        this.validateQuotes({...updated,taskReference:undefined,scheduleReference:undefined,resourceReference:undefined,resourceReferences:undefined});
+        this.validateQuotes({...updated,taskReferences:undefined,scheduleReference:undefined,resourceReference:undefined,resourceReferences:undefined});
       else if (updated.quotes?.length || updated.quote) {
         if (!sameQuotes)
           throw Error('queue_quote_validation_required');
@@ -557,13 +558,13 @@ export class MainInputs {
       if(updated.attachments?.length)this.db.prepare('INSERT INTO conversation_attachments VALUES(?,?)').run(String(userMessage.id),JSON.stringify(updated.attachments));
       const originals=this.history.validateQuotes(thread,updated);
       const user=this.db.prepare("UPDATE conversation_messages SET text=?,quote=?,scheduleReferenceJson=? WHERE requestId=? AND threadId=? AND role='user' RETURNING id").get(updated.text, encodeConversationReferences(updated), updated.scheduleReference?JSON.stringify(updated.scheduleReference):null,p.requestId, thread);
-      if(user)replaceConversationReferences(this.db,String(user.id),updated.taskReference?.taskId,originals);
+      if(user)replaceConversationReferences(this.db,String(user.id),updated.taskReferences,originals);
       this.db.prepare('UPDATE agent_messages SET payloadJson=? WHERE id=?').run(JSON.stringify({ ...p, inputHash: inputHash(updated), inputRevision: p.inputRevision + 1 }), row.id);
       this.db.prepare('UPDATE operations SET detailsJson=? WHERE id=(SELECT operationKey FROM agent_messages WHERE id=?)').run(JSON.stringify(updated.interactionId ? { interactionId: updated.interactionId } : {}), row.id);
       this.db.prepare('UPDATE agent_receipts SET revision=revision+1 WHERE messageId=? AND state=\'pending\'').run(row.id);
       this.lifecycle?.edited?.(updated,thread);
       return { requestId: p.requestId, state: 'queued', revision: row.revision + 1, inputRevision: p.inputRevision + 1 };
-    });
+    },false,hash=>matchesLegacyTaskHash(payload.input,hash,legacy=>recursiveHash({...payload,input:legacy})));
   }
   cancel(input: QueueScope & {
     requestId: string;
@@ -620,7 +621,7 @@ export class MainInputs {
       const preparation=current.preparation;
       if(preparation==='preparing')return;
       if(preparation==='failed')throw Error('media_preparation_failed');
-      if (inputHash(current.input) !== p.inputHash)
+      if (inputHash(current.input) !== p.inputHash && !matchesLegacyTaskHash(current.input,p.inputHash,inputHash))
         throw Error('queue_input_hash_conflict');
       const change = this.db.prepare("UPDATE agent_receipts SET state='offered',revision=revision+1 WHERE messageId=? AND state='pending' AND revision=?").run(row.id, row.revision);
       if (!change.changes)
