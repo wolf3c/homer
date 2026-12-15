@@ -17,9 +17,9 @@ const fixture=await composerFixture({webDir,beforeDir:webDir,branding:resolve('a
  const [,id,revision]=url.pathname.match(/^\/api\/media\/attachment-fixture\/([^/]+)\/(\d+)$/)??[];
  if(!id){res.writeHead(404);res.end();return;}
  if(id==='fetch-error'||revision!=='1'){res.writeHead(503);res.end('synthetic unavailable');return;}
- const data=images.get(id)??png;
+ const data=id==='document'?Buffer.from('synthetic file'):images.get(id)??png;
  res.writeHead(200,{'Content-Type':id==='document'?'text/plain':'image/png','X-Homer-Artifact-Hash':createHash('sha256').update(data).digest('hex')});
- res.end(id==='decode-error'?Buffer.from('synthetic invalid image bytes'):id==='document'?Buffer.from('synthetic file'):images.get(id)??png);
+ res.end(id==='decode-error'?Buffer.from('synthetic invalid image bytes'):data);
 }});
 // Keep this synthetic browser away from the user's credential store as well as their profile.
 const chrome=await openBrowser(destination,{mockKeychain:true}),checks=[],browserVersion=chrome.browser.version();
@@ -252,6 +252,27 @@ try{
    images.set(ids[0],original);
    checks.push({width,label:'HTML uses original note numbers, begins an independent session, and refuses changed bytes'});
    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+   const filename='合成附件名称与预览区域宽度验证'.repeat(4)+'.md';
+   const documentFile={...assets[1],filename,sha256:createHash('sha256').update('synthetic file').digest('hex')};
+   assert.deepEqual(fixture.received.denied,[]);
+   fixture.reset({features:{draftUpload:true,taskOverview:false},messages:[message([documentFile])]});
+   await page.addInitScript(()=>{window.homerBrowserPreview={list:async()=>[],onChanged:()=>()=>{},onShow:()=>()=>{},onAnnotation:()=>()=>{},present:async()=>{}};});
+   await page.reload();
+   const card=page.getByRole('button',{name:'预览 '+filename,exact:true});
+   await card.waitFor();
+   await check('one file button stays inside the bubble',()=>{
+    const row=document.querySelector('.message-attachment'),button=row.querySelector('button'),r=button.getBoundingClientRect(),bubble=row.closest('.user-message-bubble').getBoundingClientRect();
+    return r.left>=bubble.left&&r.right<=bubble.right&&r.height>=44&&!row.querySelector('a')&&button.scrollWidth<=button.clientWidth;
+   });
+   await page.screenshot({path:join(destination,'file-card-'+width+'.png')});
+   if(width<400)await card.tap();else await card.press('Enter');
+   await preview.locator('.canvas-markdown').getByText('synthetic file').waitFor();
+   await preview.getByRole('button',{name:'收起预览'}).click();
+   await page.waitForFunction(()=>document.activeElement?.matches('.message-attachment button'));
+   await card.press('Space');
+   await preview.locator('.canvas-markdown').getByText('synthetic file').waitFor();
+   assert.equal(await preview.getByRole('tab',{name:filename,exact:true}).count(),1);
+   checks.push({width,label:'attachment opens Markdown, restores focus and reuses its tab'});
    assert.deepEqual(errors,[]);assert.deepEqual(blocked,[]);assert.deepEqual(fixture.received.denied,[]);
   }catch(error){await page.screenshot({path:join(destination,'failure-'+width+'.png')});writeFileSync(join(destination,'failure-'+width+'.json'),JSON.stringify({error:error.stack,errors,dom:await page.locator('.user-message-bubble').evaluate(e=>e.outerHTML)},null,2));throw error;}
   finally{await context.close();}

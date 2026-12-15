@@ -1008,8 +1008,10 @@ function CanvasReader({annotationDraft,annotationFocus,headingFocus,artifact:tab
   const mobileShare=mobileView&&!!window.ReactNativeWebView;
   const fallbackName=localInfo?.filename??file?.name??local?.title??tabArtifact?.title;
   const fallbackSize=localInfo?.directory?undefined:localInfo?.size??file?.blob.size;
-  const fallbackHint=localFallbackReason(localInfo,localInfo?.platform,localInfo?.overLimit)||mediaError||localInfo&&!file&&'此文件暂不支持预览。'||
-    (local&&!artifact&&!moreItems.length&&(localInfo||!desktopMore)?'请在电脑的文件管理器中查看此文件。':'');
+  const currentOriginal=file?.identity?file.identity==='current':artifact?.localOriginal;
+  const fallbackSource=currentOriginal?'电脑原件':artifact&&!artifact.resource?'交付附件':local?'本地文件':'文件';
+  const fallbackHint=localFallbackReason(localInfo,localInfo?.platform,localInfo?.overLimit)||mediaError||
+    (local&&!artifact&&!moreItems.length&&(localInfo||!desktopMore)?'请在电脑的文件管理器中查看此文件。':'此文件暂不支持预览。');
   const onImageError=()=>{if(readerCurrent())setMediaError('此图片无法在当前预览中显示。');};
   const moreCommands:PreviewMenuCommand[]=[];
   if(directLocal||directAttachment)moreCommands.push({
@@ -1070,7 +1072,7 @@ function CanvasReader({annotationDraft,annotationFocus,headingFocus,artifact:tab
     {(referencesEnabled||historyTextNotes)&&source&&!webSource&&isText&&(!isHtml||showSource)&&(!isPatch||file?.sha256)&&<PreviewSelectionToolbar key={JSON.stringify([artifact?.id,file?.sha256])} body={body} source={source} annotations={textReference?.kind==='text'?textReference.annotations??[]:[]} diffFiles={diffFiles} onReference={async reference=>{(await onReference(reference))?.focus();}} onRemove={id=>annotationDraft.remove(referenceKey({kind:'text',source}),id)} onNotice={setNotice} focusAnnotation={focusId} focusRequest={annotationFocus?.nonce} editingEnabled={referencesEnabled} historyNotes={historyTextNotes}/>}
     {webSource?<><p className="canvas-note">{ready?'网页已接入批注器，可使用页面内工具栏选择元素。':'网站可能禁止嵌入；未接入批注器的网页只能预览。'}</p><WebPreview origin={webSource.url} loading={false} onReload={()=>{setReady(false);if(webFrame.current)webFrame.current.src=webSource.url;}} onOpenExternal={()=>window.open(webSource.url,'_blank','noopener,noreferrer')}><iframe ref={webFrame} key={webSource.url} title="网页预览" onLoad={()=>setFrameRevision(value=>value+1)} src={webSource.url} sandbox="allow-scripts allow-forms" referrerPolicy="no-referrer"/></WebPreview></>:
     loading?<p role="status">{local?'正在读取本地文件…':'正在读取成果…'}</p>:readError||fileFallback?<PreviewFileFallback
-      name={fallbackName} size={fallbackSize} source={artifact&&!artifact.resource?'交付附件':local?'本地文件':'文件'}
+      name={fallbackName} size={fallbackSize} source={fallbackSource}
       reason={readError?.message??fallbackHint} alert={!!(readError||mediaError)} notice={notice||undefined}
       actions={<>
         {pairedSave}

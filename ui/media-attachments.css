@@ -1,2 +1,4 @@
 .message-attachment>.homer-image-attachment[data-slot=image-root]{width:320px;max-width:100%}
 .homer-image-attachment .lazy-media{width:100%}
+.homer-media-file:has(>.message-file-action){padding:0}
+.message-file-action{display:flex;align-items:center;gap:inherit;width:100%;min-width:0;min-height:44px;padding:8px 12px;text-align:start;color:inherit;background:transparent}

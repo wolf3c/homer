@@ -37,6 +37,8 @@ test('bundled chat pairs, approves, sends, reconnects with one credential and re
   await page.addInitScript(()=>{window.__homerMobileNonce='synthetic';window.__qaMessages=[];window.ReactNativeWebView={postMessage:value=>{
     if(value.startsWith('homer-paired-file:')){
      const {action,id,nonce,filename,offset,size,data,mime,operation}=JSON.parse(value.slice('homer-paired-file:'.length));
+     // The first open exercises the older share-only app before the native bridge announces itself.
+     if(action==='hello'&&!sessionStorage.bridge)return;
      window.__qaSegments??=[];
      window.__qaSegments.push({action,filename,offset,size,data,mime,operation});
      setTimeout(()=>window.dispatchEvent(new CustomEvent('homer-paired-file',{detail:{action,id,nonce,document:'synthetic-document',ok:true,save:window.__qaSave===true}})),action==='write'?12:0);
@@ -71,23 +73,35 @@ test('bundled chat pairs, approves, sends, reconnects with one credential and re
   assert.equal(snapshot.messages.find(message=>message.source?.attachments?.length)?.source?.media?.length,1,'original request must expose its prepared attachment metadata');
   await page.getByText('合成主端回复',{exact:true}).nth(1).waitFor();
   await page.locator('details').filter({hasText:'synthetic.txt'}).locator('summary').first().click();
-  await page.getByRole('link',{name:'下载 synthetic.txt',exact:true}).click();
+  const fileCard=name=>page.locator('.message-attachment').getByRole('button',{name:'预览 '+name,exact:true}).first();
+  await fileCard('synthetic.txt').click();
+  const smallPreview=page.getByRole('dialog',{name:'预览：synthetic.txt'});
+  await smallPreview.getByRole('button',{name:'保存或分享',exact:true}).click();
   await page.waitForFunction(()=>window.__qaMessages.some(value=>value.type==='share-file'));
   assert.equal(await page.evaluate(()=>atob(window.__qaMessages.find(value=>value.type==='share-file').base64)),Buffer.from('合成附件正文').toString('latin1'));
-  await page.evaluate(()=>{
+  const enableSave=()=>page.evaluate(()=>{
+   sessionStorage.bridge='ready';
    window.__qaSave=true;
+   window.__qaSegments=[];
    window.dispatchEvent(new CustomEvent('homer-paired-file',{detail:{
     action:'hello',nonce:window.__homerMobileNonce,document:'synthetic-document',ok:true,save:true,
    }}));
   });
-  const smallActions=page.locator('.homer-media-file').filter({hasText:'synthetic.txt'}).first();
+  await enableSave();
   for(const [label,operation] of [['保存','save'],['分享','share']]){
-   await smallActions.getByRole('button',{name:label,exact:true}).click();
-   await page.waitForFunction(operation=>window.__qaSegments.some(part=>part.action==='small'&&part.operation===operation),operation);
-   const payload=await page.evaluate(operation=>window.__qaSegments.find(part=>part.action==='small'&&part.operation===operation),operation);
-   assert.equal(payload.filename,'synthetic.txt');
-   assert.equal(Buffer.from(payload.data,'base64').toString(),'合成附件正文');
+   await page.evaluate(()=>window.__qaSegments=[]);
+   await smallPreview.getByRole('button',{name:label,exact:true}).click();
+   await page.waitForFunction(op=>window.__qaSegments.some(part=>part.action===op),operation);
+   const [open,write]=await page.evaluate(()=>window.__qaSegments.filter(part=>['open','write'].includes(part.action)));
+   assert.equal(open.filename,'synthetic.txt');
+   assert.equal(Buffer.from(write.data,'base64').toString(),'合成附件正文');
   }
+  await smallPreview.getByRole('button',{name:'收起预览',exact:true}).click();
+  await page.evaluate(()=>window.dispatchEvent(new CustomEvent('homer-mobile-connect')));
+  await fileCard('synthetic.txt').waitFor({state:'hidden'});
+  assert.equal(await page.locator('.message-attachment button,.message-attachment a').count(),0);
+  await page.evaluate(binding=>window.dispatchEvent(new CustomEvent('homer-mobile-connect',{detail:binding})),{signalOrigin,routeId:binding.routeId,credential});
+  await fileCard('synthetic.txt').waitFor();
 
   await page.reload();await page.getByRole('textbox').first().waitFor();
   await page.evaluate(binding=>window.dispatchEvent(new CustomEvent('homer-mobile-connect',{detail:binding})),{signalOrigin,routeId:binding.routeId,credential});
@@ -131,9 +145,7 @@ test('bundled chat pairs, approves, sends, reconnects with one credential and re
   await page.getByRole('link',{name:'打开合成大文件',exact:true}).click();
   const preview=page.getByRole('dialog',{name:'预览：'+largeName});
   await preview.getByRole('button',{name:'保存或分享',exact:true}).waitFor();
-  await page.evaluate(()=>window.dispatchEvent(new CustomEvent('homer-paired-file',{detail:{
-   action:'hello',nonce:window.__homerMobileNonce,document:'synthetic-document',ok:true,save:true,
-  }})));
+  await enableSave();
   const begin=performance.now();
   await preview.getByRole('button',{name:'分享',exact:true}).waitFor();
   await preview.getByRole('button',{name:'保存',exact:true}).click();
@@ -143,21 +155,24 @@ test('bundled chat pairs, approves, sends, reconnects with one credential and re
   await page.waitForFunction(text=>document.body.textContent.includes(text),during);
   const stateDelay=performance.now()-pushed;
   assert.equal(await page.evaluate(()=>window.__qaSegments.some(part=>part.action==='save')),false);
-  await page.waitForFunction(()=>window.__qaSegments?.some(part=>part.action==='save'));
-  t.diagnostic(`Loopback transfer with 12 ms synthetic native write delay: ${Math.round(performance.now()-begin)} ms; concurrent state visible in ${Math.round(stateDelay)} ms`);
-  const segments=await page.evaluate(()=>window.__qaSegments.filter(part=>part.action==='open'||part.action==='write'));
-  assert.equal(segments[0].filename,largeName);
-  assert.equal(segments[0].size,large.length);
-  assert.equal(segments[0].mime,'application/octet-stream');
-  const hash=createHash('sha256');let received=0;
-  for(const part of segments.slice(1)){
-   assert.equal(part.offset,received);
-   const bytes=Buffer.from(part.data,'base64');assert.ok(bytes.length<=65536);
-   hash.update(bytes);received+=bytes.length;
+  async function verifySavedFile(){
+   await page.waitForFunction(()=>window.__qaSegments?.some(part=>part.action==='save'));
+   const segments=await page.evaluate(()=>window.__qaSegments.filter(part=>part.action==='open'||part.action==='write'));
+   assert.equal(segments[0].filename,largeName);
+   assert.equal(segments[0].size,large.length);
+   assert.equal(segments[0].mime,'application/octet-stream');
+   const hash=createHash('sha256');let received=0;
+   for(const part of segments.slice(1)){
+    assert.equal(part.offset,received);
+    const bytes=Buffer.from(part.data,'base64');assert.ok(bytes.length<=65536);
+    hash.update(bytes);received+=bytes.length;
+   }
+   assert.equal(received,large.length);
+   assert.equal(hash.digest('hex'),sha256);
+   await preview.getByRole('button',{name:'收起预览',exact:true}).click();
   }
-  assert.equal(received,large.length);
-  assert.equal(hash.digest('hex'),sha256);
-  await preview.getByRole('button',{name:'收起预览',exact:true}).click();
+  await verifySavedFile();
+  t.diagnostic(`Loopback transfer with 12 ms synthetic native write delay: ${Math.round(performance.now()-begin)} ms; concurrent state visible in ${Math.round(stateDelay)} ms`);
   holdUpload=true;
   await file.setInputFiles({name:largeName,mimeType:'application/octet-stream',buffer:large});
   let commitTimer;
@@ -174,6 +189,42 @@ test('bundled chat pairs, approves, sends, reconnects with one credential and re
   const finalRef=uploaded.attachments[0];
   const finalBytes=Buffer.from(host.app.readAttachment({messageId:uploaded.id,...finalRef}).data,'base64');
   assert.equal(createHash('sha256').update(finalBytes).digest('hex'),sha256);
+
+  const zip=join(host.app.config.workspace,'original.zip');
+  writeFileSync(zip,Buffer.from([80,75,3,4,0]));
+  const requestId='desktop-archive',attachments=host.app.selectLocalAttachments({threadId:'synthetic-mobile-main',requestId,paths:[zip]});
+  host.app.submitMessage({requestId,text:'电脑文件',attachments});
+  await host.app.idle();
+  host.publish();
+  await page.locator('details').filter({hasText:'original.zip'}).locator('summary').first().click();
+  await fileCard('original.zip').click();
+  const original=page.getByRole('dialog',{name:'预览：original.zip'});
+  await original.getByText(/电脑原件/).waitFor();
+  await original.getByText('此文件暂不支持预览。').waitFor();
+  await original.getByRole('button',{name:'收起预览',exact:true}).click();
+
+  // Reconnect with paired preview but no native bridge for chunked transfers.
+  await page.evaluate(()=>sessionStorage.removeItem('bridge'));
+  await page.reload();
+  await page.evaluate(binding=>window.dispatchEvent(new CustomEvent('homer-mobile-connect',{detail:binding})),{signalOrigin,routeId:binding.routeId,credential});
+  await page.locator('details').filter({hasText:largeName}).locator('summary').first().click();
+  const largeCard=fileCard(largeName);
+  await largeCard.click();
+  await preview.getByText('此交付版本超过手机传输上限，请在电脑端下载。').waitFor();
+  assert.equal(await preview.getByRole('button',{name:/保存|分享|下载/}).count(),0);
+  await preview.getByRole('button',{name:'收起预览',exact:true}).click();
+  await enableSave();
+  await largeCard.click();
+  await preview.getByText('文件超过手机即时预览上限。').waitFor();
+  await preview.getByRole('button',{name:'保存',exact:true}).click();
+  await verifySavedFile();
+  await page.evaluate(()=>window.__qaSegments=[]);
+  await largeCard.click();
+  await preview.getByRole('button',{name:'保存',exact:true}).click();
+  await page.waitForFunction(()=>window.__qaSegments.some(part=>part.action==='write'));
+  host.history.revokeMessage('synthetic-mobile-main',uploaded.id);
+  await page.waitForFunction(()=>window.__qaSegments.some(part=>part.action==='close'));
+  assert.equal(await page.evaluate(()=>window.__qaSegments.some(part=>part.action==='save')),false);
 
   await local('update',{id:state.pending.id,enabled:false});
   await page.waitForFunction(()=>window.__qaMessages.some(value=>value.type==='connection-status'&&value.code==='unavailable'));

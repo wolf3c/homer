@@ -254,13 +254,13 @@ function Markdown() {
     :[remarkGfm,remarkMath,remarkPreviewMath],[skills]);
   return <MarkdownTextPrimitive className="markdown" remarkPlugins={remarkPlugins} rehypePlugins={[rehypeKatex]} urlTransform={messageUrlTransform} components={{img:MessageMarkdownImage,CodeHeader,SyntaxHighlighter:Highlight,a:MessageMarkdownLink}} />;
 }
-function ResourceDownload({path,filename,mimeType,size,downloadInPreview}:{path:string;filename:string;mimeType:string;size?:number;downloadInPreview?:boolean}){
+function ResourceDownload({path,filename,mimeType,size}:{path:string;filename:string;mimeType:string;size?:number}){
  const [error,setError]=useState(''),[busy,setBusy]=useState(false);
  const pending=useRef<AbortController|undefined>(undefined);
  useEffect(()=>()=>pending.current?.abort(),[path]);
  const supportsSave=useSyncExternalStore(subscribePairedBridge,mobileFileSaveReady,()=>false);
  const unavailable=mobileDownloadNotice(size);
- if(unavailable)return downloadInPreview?null:<span role="status">{unavailable}</span>;
+ if(unavailable)return <span role="status">{unavailable}</span>;
  async function download(operation:MobileFileOperation='save'){
   if(pending.current)return;
   const controller=new AbortController(),connection=supportsSave?mobileTransferConnection():undefined;
@@ -284,13 +284,14 @@ function MediaAttachment({asset,messageId,index,history,openLocalImage,ratio='4:
  const labels:Record<string,string>={received:'等待下载',downloading:'准备中',retryable_failed:'等待重试',failed:'准备失败',expired:'已过期',deleted:'已清理',revoked:'已撤回'};
  const path='/api/media/'+messageId+'/'+asset.assetId+'/'+asset.revision;
  const previewPath=path;
- const {openHtmlAttachment:openHtml,openImageAttachment,pairedFile,pairedTransfer}=useContext(BrowserPreviewContext);
- const canOpenHtml=!!openHtml&&asset.kind!=='image'&&asset.state==='ready'&&(pairedFile||!!window.homerBrowserPreview&&(asset.mime?.startsWith('text/html')||/\.html?$/i.test(asset.filename)));
+ const {openFileAttachment,openImageAttachment,pairedFile,mobileOffline}=useContext(BrowserPreviewContext);
+ const ready=asset.state==='ready'&&!mobileOffline;
+ const canOpenFile=ready&&asset.kind!=='image'&&openFileAttachment&&(pairedFile||!!window.homerBrowserPreview&&!!asset.sha256);
  const localUnavailable=asset.local&&!window.homerDesktopFiles;
- const canOpenImage=!!openImageAttachment&&asset.kind==='image'&&asset.state==='ready'&&!!asset.sha256&&(!localUnavailable||pairedFile);
+ const canOpenImage=!!openImageAttachment&&asset.kind==='image'&&ready&&!!asset.sha256&&(!localUnavailable||pairedFile);
  const openImage=(trigger:HTMLElement)=>openLocalImage?openLocalImage(trigger):openImageAttachment?.(messageId,asset,trigger,history);
  const previewTarget=openLocalImage?{'data-preview-target':path,'data-preview-message':messageId}:undefined;
- const previewable=!localUnavailable&&asset.state==='ready'&&(asset.kind==='image'||asset.kind==='video'||asset.kind==='voice');
+ const previewable=!localUnavailable&&ready&&(asset.kind==='image'||asset.kind==='video'||asset.kind==='voice');
  const image=previewable&&asset.kind==='image';
  const [failedPath,setFailedPath]=useState(''),imageFailed=failedPath===previewPath;
  const previewError=useCallback(()=>setFailedPath(previewPath),[previewPath]);
@@ -301,14 +302,16 @@ function MediaAttachment({asset,messageId,index,history,openLocalImage,ratio='4:
     aria-controls="canvas-panel" {...previewTarget} onClick={event=>openImage(event.currentTarget)}>{picture}</button>:<ImageZoom src={url} alt={asset.filename}>{picture}</ImageZoom>;
  };
  const preview=previewable&&<LazyMedia key={previewPath} path={previewPath} kind={asset.kind as 'image'|'video'|'voice'} onError={image?previewError:undefined}>{url=>image?previewImage(url):asset.kind==='voice'?<audio controls preload="none" src={url} aria-label={'语音附件 '+(index+1)} onError={previewError}/>:<video controls preload="metadata" src={url} aria-label={'视频附件 '+(index+1)}/>}</LazyMedia>;
+ const details=<><FileIconDisplay mimeType={asset.mime??undefined}/><FileName title={asset.filename}>{asset.filename}</FileName>{asset.size>0&&<FileSize bytes={asset.size}/>}</>;
  return <ReferenceCard as="figure" className="message-attachment">
   {image?<ImageRoot className="homer-image-attachment">{preview}</ImageRoot>:preview}
   {asset.kind==='voice'&&imageFailed&&<span role="status">当前设备无法播放此音频</span>}
-  {(!image||imageFailed)&&<figcaption><FileRoot className="homer-media-file"><FileIconDisplay mimeType={asset.mime??undefined}/><FileName title={asset.filename}>{asset.filename}</FileName>{asset.size>0&&<FileSize bytes={asset.size}/>}
+  {(!image||imageFailed)&&<figcaption><FileRoot className="homer-media-file">
+   {canOpenFile?<button type="button" className="message-file-action" aria-label={'预览 '+asset.filename} aria-controls="canvas-panel"
+     data-preview-target={path} data-preview-message={messageId} onClick={event=>openFileAttachment(messageId,asset,event.currentTarget)}>{details}</button>:details}
    {canOpenImage&&(!image||openLocalImage&&imageFailed)&&<button type="button" {...previewTarget} onClick={event=>openImage(event.currentTarget)}>在预览中打开</button>}
-   {canOpenHtml&&<button type="button" data-preview-target={path} data-preview-message={messageId} onClick={event=>openHtml(messageId,asset,event.currentTarget)}>在预览中打开</button>}
-   {localUnavailable&&!pairedFile&&<span>在 Homer 桌面打开原件</span>}
-   {!localUnavailable&&asset.state==='ready'&&<ResourceDownload key={path} path={path} filename={asset.filename} size={asset.size} mimeType={asset.mime??'application/octet-stream'} downloadInPreview={pairedTransfer&&canOpenHtml}/>}</FileRoot>
+   {ready&&localUnavailable&&!pairedFile&&<span>在 Homer 桌面打开原件</span>}
+   {ready&&!canOpenFile&&!localUnavailable&&<ResourceDownload key={path} path={path} filename={asset.filename} size={asset.size} mimeType={asset.mime??'application/octet-stream'}/>}</FileRoot>
    {asset.state!=='ready'&&<span role="status"> · {labels[asset.state]??'暂不可用'}{asset.error?'（'+asset.error+'）':''}</span>}</figcaption>}
  </ReferenceCard>;
 }
@@ -4129,11 +4132,9 @@ function HomerApp() {
     openArtifact({id:JSON.stringify([messageId,asset.assetId,asset.revision]),messageId,assetId:asset.assetId,revision:asset.revision,
       sha256:asset.sha256,title:asset.filename,size:asset.size,imageHistory},trigger,undefined,true);
   }
-  function openHtmlAttachment(messageId:string,asset:MediaView,trigger:HTMLElement){
-    if(asset.sha256||pairedFile){
-      openArtifact({id:JSON.stringify([messageId,asset.assetId,asset.revision]),messageId,assetId:asset.assetId,revision:asset.revision,
-        sha256:asset.sha256??'',title:asset.filename,size:asset.size,localOriginal:asset.local},trigger);
-    }
+  function openFileAttachment(messageId:string,asset:MediaView,trigger:HTMLElement){
+    openArtifact({id:JSON.stringify([messageId,asset.assetId,asset.revision]),messageId,assetId:asset.assetId,revision:asset.revision,
+      sha256:asset.sha256??'',title:asset.filename,size:asset.size,localOriginal:asset.local},trigger);
   }
   function openBrowserLink(destination:string,trigger:HTMLAnchorElement,resources=artifacts){
     const returnTo=taskOrigin(trigger);
@@ -4356,7 +4357,7 @@ function HomerApp() {
     quoteNotice:message=>previewComposer.current?.quoteNotice(message),
     appendQuote:quote=>previewComposer.current?.appendQuote(quote),
   };
-  return <FavoritesProvider value={favorites}><BrowserPreviewContext.Provider value={{pairedFile,pairedTransfer,pairedOfficeReadEpoch,pairedHtmlAvailable:pairedFile&&nativeFileBridge&&state.features?.pairedHtml===1,pairedHtmlReadEpoch:pairedFile&&state.features?.pairedHtml===1?state.history?.readEpoch:undefined,openLink:openBrowserLink,openReference:openBrowserReference,openHtmlAttachment,openImageAttachment,openDraftImage:openImageTab,openLinkedImage,openInlineImage}}><QuoteNavigationContext.Provider value={quote=>locateMessage(quote.messageId,quote.whole===true&&!quote.annotation?.trim()?undefined:quote)}><ScheduleNavigationContext.Provider value={connected?openScheduleDetail:undefined}><ArtifactsContext.Provider value={{files:artifacts,selectedId:canvasOpen?canvasArtifact?.id:undefined,open:openArtifact}}><AssistantRuntimeProvider runtime={runtime}><MessageLinkNavigation.Provider value={state.features?.historyMessageLink?id=>void locateMessage(id,undefined,undefined,true):undefined}><PreviewActionsContext.Provider value={previewActions}>
+  return <FavoritesProvider value={favorites}><BrowserPreviewContext.Provider value={{mobileOffline:mobileView&&!connected,pairedFile,pairedTransfer,pairedOfficeReadEpoch,pairedHtmlAvailable:pairedFile&&nativeFileBridge&&state.features?.pairedHtml===1,pairedHtmlReadEpoch:pairedFile&&state.features?.pairedHtml===1?state.history?.readEpoch:undefined,openLink:openBrowserLink,openReference:openBrowserReference,openFileAttachment,openImageAttachment,openDraftImage:openImageTab,openLinkedImage,openInlineImage}}><QuoteNavigationContext.Provider value={quote=>locateMessage(quote.messageId,quote.whole===true&&!quote.annotation?.trim()?undefined:quote)}><ScheduleNavigationContext.Provider value={connected?openScheduleDetail:undefined}><ArtifactsContext.Provider value={{files:artifacts,selectedId:canvasOpen?canvasArtifact?.id:undefined,open:openArtifact}}><AssistantRuntimeProvider runtime={runtime}><MessageLinkNavigation.Provider value={state.features?.historyMessageLink?id=>void locateMessage(id,undefined,undefined,true):undefined}><PreviewActionsContext.Provider value={previewActions}>
     <div className={canvasOpen?"app-shell canvas-open":"app-shell"} data-preview-settings-open={settingsOpen||undefined} data-android-chat={mobileView&&/\bAndroid\b/.test(navigator.userAgent)||undefined} data-native-titlebar={nativeTitlebar||undefined} data-narrow-preview={narrowPreview||undefined}>
       {featureTour && <DesktopFeatureTour bridge={featureTour}
         ready={accountRequired || (connected && !!state.threadId && state.upgrade.phase === 'running')}

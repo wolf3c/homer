@@ -143,21 +143,48 @@ test('an open image zoom retains its source outside the viewport',async()=>{
 });
 
 
-test('mobile file cards direct large paired attachments to Preview and retain the legacy and small-file actions',async()=>{
- const {MediaAttachment:MobileAttachment,BrowserPreviewContext}=loadAttachment(true);
- const file={...image,kind:'file',mime:'application/octet-stream',filename:'synthetic-large.bin',size:13*1024*1024};
- const sizeNotice='文件超过手机保存上限（8 MiB）';
+test('Web only suggests opening a desktop original while it is ready',async()=>{
+ await fixture(async dom=>{
+  const file={...image,kind:'file',local:true,filename:'original.txt',mime:'text/plain'};
+  await dom.render(file);
+  assert.match(dom.container.textContent,/在 Homer 桌面打开原件/);
+  await dom.render({...file,state:'revoked'});
+  assert.match(dom.container.textContent,/已撤回/);
+  assert.doesNotMatch(dom.container.textContent,/在 Homer 桌面打开原件/);
+  assert.equal(dom.requests(),0);
+ });
+});
+
+test('file cards open one preview, keeping offline and legacy actions distinct',async()=>{
+ const {MediaAttachment:Card,BrowserPreviewContext}=loadAttachment(true);
+ const file={...image,kind:'file',mime:'application/octet-stream',filename:'synthetic.bin',size:13*1024*1024};
  await fixture(async dom=>{
   dom.doc.defaultView.ReactNativeWebView={};
-  const render=(asset,pairedTransfer)=>dom.renderElement(React.createElement(BrowserPreviewContext.Provider,
-   {value:{pairedFile:true,pairedTransfer,openHtmlAttachment(){}}},
-   React.createElement(MobileAttachment,{asset,messageId:'synthetic-message',index:0})));
-  await render(file,true);
-  assert.ok(dom.container.textContent.includes('在预览中打开'));
-  assert.ok(!dom.container.textContent.includes(sizeNotice),'paired Preview can save this attachment in segments');
-  await render(file,false);
-  assert.ok(dom.container.textContent.includes(sizeNotice),'legacy native bridge retains its whole-file limit');
-  await render({...file,size:1024},true);
-  assert.ok(slot(dom,'file-download'),'the existing small-file download is still available');
+  const opened=[];
+  const render=(asset,options={})=>dom.renderElement(React.createElement(BrowserPreviewContext.Provider,
+   {value:{pairedFile:true,openFileAttachment:(...args)=>opened.push(args),...options}},
+   React.createElement(Card,{asset,messageId:'synthetic-message',index:0})));
+  const button=()=>dom.find(n=>n.getAttribute?.('aria-controls')==='canvas-panel');
+  for(const asset of [file,{...file,size:1024},{...file,local:true},{...file,kind:'voice'},{...file,kind:'video'}]){
+   await render(asset);
+   assert.equal(button().getAttribute('data-preview-target'),'/api/media/synthetic-message/synthetic-image/1');
+   assert.equal(slot(dom,'file-download'),undefined);
+   assert.ok(!dom.container.textContent.includes('8 MiB'));
+   await dom.click(slot(dom,'file-name'));
+   assert.deepEqual(opened.pop(),['synthetic-message',asset,button()]);
+   assert.equal(opened.length,0);
+  }
+  await render(file,{pairedFile:false});
+  assert.match(dom.container.textContent,/文件超过手机保存上限/);
+  const small={...file,size:1024};
+  await render(small,{pairedFile:false});
+  assert.ok(slot(dom,'file-download'));
+  await render(small,{pairedFile:false,mobileOffline:true});
+  assert.ok(!button()&&!slot(dom,'file-download'));
+  await render(small);
+  assert.ok(button()&&!slot(dom,'file-download'));
+  await render({...small,state:'revoked'});
+  assert.ok(!button()&&!slot(dom,'file-download'));
+  assert.equal(dom.requests(),0);
  });
 });
