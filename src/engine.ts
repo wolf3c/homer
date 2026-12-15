@@ -1,5 +1,7 @@
 import {leaseOwnerGone,processIdentity,terminateLease,captureUnixChildren,terminateUnixChildren} from './processes.js';
-import {nativeHistoryBridge} from './native-history-bridge.js';
+import {bridgeLayout,customGeneration,customModelBridge} from './custom-model-bridge.js';
+import {nativeHistoryBridge,codexProxyEnvironment} from './native-history-bridge.js';
+export {codexProxyEnvironment};
 import {TurnExecution,executionCounters} from './execution-limits.js';
 import {INTERACTION_LIMITS} from './interaction-limits.js';
 import {verifiedDesktopResources} from './desktop-resources.js';
@@ -169,6 +171,9 @@ export class EngineRpcUnconfirmed extends Error {}
 export class ChatGPTSelectionUnavailable extends Error {
   constructor(code:'engine_model_catalog_unconfirmed'|'engine_model_unavailable'|'engine_account_status_unconfirmed'){super(code);}
 }
+export class CustomSelectionDeferred extends Error {
+  constructor(){super('custom_selection_deferred');}
+}
 export class MemberSelectionUnavailable extends Error {
   constructor(){super('engine_model_unavailable');}
 }
@@ -221,34 +226,6 @@ function toml(v: unknown): string {
       "}"
     );
   return JSON.stringify(v);
-}
-// Only networking settings reach the trusted Codex transport; no other
-// application environment or proxy configuration is exposed to model tools.
-export function codexProxyEnvironment(
-  source: NodeJS.ProcessEnv = process.env,
-  systemSettings?: string,
-): NodeJS.ProcessEnv {
-  const proxy: NodeJS.ProcessEnv = {};
-  for (const key of ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy"])
-    if (source[key]) proxy[key] = source[key];
-  if (["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"].some(key => proxy[key]))
-    return proxy;
-  if (systemSettings === undefined && process.platform === "darwin") {
-    try {
-      systemSettings = execFileSync("/usr/sbin/scutil", ["--proxy"], { encoding: "utf8", timeout: 2000 });
-    } catch {
-      // Without a configured system proxy, preserve normal direct transport.
-      return proxy;
-    }
-  }
-  const value = (key: string) => systemSettings?.match(new RegExp("^\\s*" + key + "\\s*:\\s*(\\S+)\\s*$", "m"))?.[1];
-  for (const kind of ["HTTP", "HTTPS"]) {
-    const host = value(kind + "Proxy");
-    const port = Number(value(kind + "Port"));
-    if (value(kind + "Enable") === "1" && host && /^[a-zA-Z0-9.:[\]-]+$/.test(host) && Number.isInteger(port) && port > 0 && port <= 65535)
-      proxy[kind + "_PROXY"] = `http://${host}:${port}`;
-  }
-  return proxy;
 }
 // Check the configured cwd and a regular Git root. Unresolved roots fall back
 // to read-only, including linked worktrees without an explicit cwd entry.
@@ -353,6 +330,7 @@ export class CodexEngine extends EventEmitter implements EngineLike {
     resolve: () => void;
     reject: (error: Error) => void;
   };
+  private customBridge?:Awaited<ReturnType<typeof customModelBridge>>;
   private historyBridge?:Awaited<ReturnType<typeof nativeHistoryBridge>>;
   private exited = false;
   private stdoutEnded = false;
@@ -371,7 +349,7 @@ export class CodexEngine extends EventEmitter implements EngineLike {
   private transport?:'http'|'websocket';
   private websocketSupported=false;
   private serverRequests=0;
-  private get membershipWebSocket(){return this.config.desktopModelSource==='website'&&this.config.dailyDeepSeek===true&&this.config.supportsWebSocket===true&&!this.options.controlOnly;}
+  private get membershipWebSocket(){return !this.customBridge&&this.config.desktopModelSource==='website'&&this.config.dailyDeepSeek===true&&this.config.supportsWebSocket===true&&!this.options.controlOnly;}
   get modelTransport(){return this.transport;}
   get supportsWebSocket(){return this.websocketSupported;}
   get canRestart(){return !!this.threadId&&this.resumable&&this.available&&!this.active&&!this.compaction&&!this.preparation&&!this.pending.size&&!this.serverRequests&&!this.nativeInteractionPending&&!this.backgroundCheck&&!this.nativeBusy;}
@@ -445,13 +423,18 @@ export class CodexEngine extends EventEmitter implements EngineLike {
     if(this.config.desktopModelSource==='website'&&this.config.keyEnv)this.websiteToken=process.env[this.config.keyEnv];
     this.nativeRequests = this.requestBridge();
   }
-  private async modelError(value:unknown,modelRequest=true):Promise<Error>{
+  private requestError(value:unknown){
     const error=rpcError(value);
+    return this.customBridge?.customRole&&['engine_authentication_failed','engine_quota_insufficient','engine_rate_limited','engine_model_unavailable','engine_rpc_failed'].includes(error.message)
+      ?Error('custom_model_request_failed'):error;
+  }
+  private async modelError(value:unknown,modelRequest=true):Promise<Error>{
+    const error=modelRequest?this.requestError(value):rpcError(value);
     if(modelRequest&&error.message==='engine_model_unavailable'&&this.options.chatgptModel)
       this.emit('chatgptModelUnavailable',this.chatgptAccountRevision);
-    if(modelRequest&&error.message==='engine_model_unavailable'&&this.config.desktopModelSource==='website'&&this.config.effort)
+    if(!this.customBridge?.customRole&&modelRequest&&error.message==='engine_model_unavailable'&&this.config.desktopModelSource==='website'&&this.config.effort)
       this.emit('memberModelUnavailable',{model:this.config.model,effort:this.config.effort});
-    if(error.message!=='engine_authentication_failed'||this.config.desktopModelSource!=='website'||!this.websiteToken||!this.config.baseUrl)return error;
+    if(this.customBridge?.customRole||error.message!=='engine_authentication_failed'||this.config.desktopModelSource!=='website'||!this.websiteToken||!this.config.baseUrl)return error;
     return Error(await queryHomerTokenFailure(this.websiteToken,{gatewayOrigin:new URL(this.config.baseUrl).origin},this.failureChecks.signal));
   }
   private get executionEnabled(){return this.config.executionLimits!==undefined||!!deepseekProfile(this.config);}
@@ -600,7 +583,14 @@ export class CodexEngine extends EventEmitter implements EngineLike {
     };
     const deepseekCatalogPath=deepseek?materializeDeepSeekCatalog(this.config.runtime):undefined;
     const membershipAutoReview=this.config.desktopModelSource==='website'&&this.config.dailyDeepSeek===true&&!this.options.controlOnly;
-    const membershipCatalogPath=membershipAutoReview&&this.config.desktopConnection?memberCatalogPath:undefined;
+    if(membershipAutoReview&&customGeneration(this.config,this.options.role??'main')){
+      if(!this.websiteToken)throw Error('engine_authentication_failed');
+      const bridge=await customModelBridge({...this.config},this.options.role??'main',this.websiteToken,proxy,()=>this.sourceConfig);
+      if(this.closing){await bridge.close();throw Error('engine_closed');}
+      this.customBridge=bridge;
+      Object.assign(settings,bridge.settings);
+    }
+    const membershipCatalogPath=this.customBridge?.catalogPath??(membershipAutoReview&&this.config.desktopConnection?memberCatalogPath:undefined);
     const webSearchMode=configuredWebSearchMode(this.config);
     if(webSearchMode)settings.web_search=webSearchMode;
     if(membershipCatalogPath)settings.model_catalog_json=membershipCatalogPath;
@@ -610,7 +600,7 @@ export class CodexEngine extends EventEmitter implements EngineLike {
       settings.model_provider = "homer";
       settings["model_providers.homer"] = {
         name: "Homer authorized connection",
-        base_url: this.config.baseUrl,
+        base_url: this.customBridge?.baseUrl??this.config.baseUrl,
         wire_api: "responses",
         supports_websockets: this.membershipWebSocket,
         request_max_retries: 0,
@@ -664,9 +654,9 @@ export class CodexEngine extends EventEmitter implements EngineLike {
       env.LOG_FORMAT='json';
       env.RUST_LOG='error,codex_otel.trace_safe=info'+(this.options.role==='worker'?'':',codex_core::session::turn[stream_request]=trace');
     }
-    if(this.historyBridge){env.NO_PROXY=[proxy.NO_PROXY??proxy.no_proxy,'127.0.0.1'].filter(Boolean).join(',');env.no_proxy=env.NO_PROXY;}
+    if(this.historyBridge||this.customBridge){env.NO_PROXY=[proxy.NO_PROXY??proxy.no_proxy,'127.0.0.1'].filter(Boolean).join(',');env.no_proxy=env.NO_PROXY;}
     if (this.config.keyEnv)
-      env[this.config.keyEnv] = this.config.desktopModelSource==='website'?this.websiteToken:process.env[this.config.keyEnv];
+      env[this.config.keyEnv] = this.customBridge?.token??(this.config.desktopModelSource==='website'?this.websiteToken:process.env[this.config.keyEnv]);
     mkdirSync(this.config.codexHome,{recursive:true,mode:0o700});
     let child: ChildProcessWithoutNullStreams;
     try {
@@ -775,6 +765,14 @@ export class CodexEngine extends EventEmitter implements EngineLike {
       cwd: this.options.cwd,
     });
     if(projectMarkers&&JSON.stringify(effective.config?.project_root_markers)!==JSON.stringify(projectMarkers))throw Error('worker_project_root_config_mismatch');
+    if(this.customBridge){
+      const provider=effective.config?.model_providers?.homer;
+      if(effective.config?.model_provider!=='homer'||provider?.base_url!==this.customBridge.baseUrl||
+        provider?.supports_websockets===true||provider?.env_key!==this.config.keyEnv||
+        effective.config?.memories?.extract_model!==this.customBridge.settings['memories.extract_model']||
+        effective.config?.memories?.consolidation_model!==this.customBridge.settings['memories.consolidation_model'])
+        throw Error('engine_model_catalog_mismatch');
+    }
     if(this.membershipWebSocket&&(effective.config?.model_provider!=='homer'||effective.config?.model_providers?.homer?.supports_websockets!==true))throw Error('engine_websocket_config_mismatch');
     if(this.config.context){
       const actual=effective.config;
@@ -1531,7 +1529,7 @@ export class CodexEngine extends EventEmitter implements EngineLike {
       };
       const stopReason=a.execution.snapshot.stopReason;
       if(!stopReason&&p.turn.error){
-        const nativeError=rpcError(p.turn.error).message;
+        const nativeError=this.requestError(p.turn.error).message;
         if(this.batchesInput&&!this.available)return finish(nativeError);
         if(this.batchesInput)a.finishAtEof=()=>finish(nativeError);
         return finish((await this.modelError(p.turn.error)).message);
@@ -1570,7 +1568,7 @@ export class CodexEngine extends EventEmitter implements EngineLike {
         }));
       }catch(error){
         if(engineError(error)==='engine_model_unavailable'&&!(error instanceof EngineRpcUnconfirmed)){
-          if(next.member&&next.effort)this.emit('memberModelUnavailable',{model:next.model,effort:next.effort});
+          if(!this.customBridge?.customRole&&next.member&&next.effort)this.emit('memberModelUnavailable',{model:next.model,effort:next.effort});
           if(model)throw new ChatGPTSelectionUnavailable('engine_model_unavailable');
         }
         throw error;
@@ -1598,21 +1596,31 @@ export class CodexEngine extends EventEmitter implements EngineLike {
     if (!this.threadId) throw new Error("engine_not_started");
     const operation={};this.preparation=operation;
     try{
-    if(options?.cwd&&resolve(options.cwd)!==resolve(this.options.cwd)){
+    const role=this.options.role??'main';
+    const next=effectiveModelConfig(this.sourceConfig,role);
+    const generation=customGeneration(next,role);
+    const changed=bridgeLayout(next,role)!==bridgeLayout(this.config,role);
+    if(changed||options?.cwd&&resolve(options.cwd)!==resolve(this.options.cwd)){
 
-        this.assertInteractionMcpBoundary(await this.prepared(operation,this.request('config/read',{includeLayers:true,cwd:options.cwd})));
+        const cwd=options?.cwd??this.options.cwd;
+        this.assertInteractionMcpBoundary(await this.prepared(operation,this.request('config/read',{includeLayers:true,cwd})));
         // 0.163.0 retains the startup project layers across settings updates
         // and MCP reload. Cold resume is the native way to load another CWD.
         // Empty threads have no resumable history; never silently use old MCP.
-        if(!this.resumable)throw Error('engine_project_switch_requires_history');
-        if(this.options.nativeTools){await this.prepared(operation,this.refreshBackground());if(this.nativeBusy)throw Error('capability_engine_busy');}
+        const replaceEmpty=changed&&!this.resumable&&this.options.nativeThreads?this.nativeThreadId:undefined;
+        if(!this.resumable&&!replaceEmpty)throw Error('engine_project_switch_requires_history');
+        if(this.options.nativeTools){await this.prepared(operation,this.refreshBackground());if(this.nativeBusy)throw changed?new CustomSelectionDeferred():Error('capability_engine_busy');}
         const threadId=this.threadId!;
+        if(this.customBridge)await this.prepared(operation,this.customBridge.drain());
         if(!await this.prepared(operation,this.closeProcess()))throw Error('engine_shutdown_unconfirmed');
-        this.options.cwd=options.cwd;this.options.threadId=threadId;
-        this.exited=false;this.closing=false;this.failure=undefined;this.nativeRequests=this.requestBridge();
-        if(await this.prepared(operation,this.start())!==threadId)throw Error('main_resume_thread_mismatch');
+        this.options.cwd=cwd;this.options.threadId=threadId;
+        if(changed)Object.assign(this.config,next);
+        if(replaceEmpty)this.emptyReplacement=replaceEmpty;
+        this.resetStoppedEmptyProcess();
+        if(await this.prepared(operation,this.start(replaceEmpty))!==threadId)throw Error('main_resume_thread_mismatch');
     }
     if(options?.cwd)this.options.cwd=options.cwd;
+    if(generation!==customGeneration(this.sourceConfig,role))throw new CustomSelectionDeferred();
     const checkModel=await this.applyTurnModel(operation);
     if(options?.images?.some(image=>'path' in image ? !isAbsolute(image.path)||image.path.includes('\0') : !/^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+=*$/.test(image.url)))throw Error('engine_image_input_denied');
     let resultResolve!: (r: TurnResult) => void,
@@ -1636,6 +1644,8 @@ export class CodexEngine extends EventEmitter implements EngineLike {
       this.assertInteractionMcpBoundary(await this.prepared(operation,this.request('config/read',{includeLayers:true,cwd:this.options.cwd})));
       if(this.active!==active)throw Error('engine_turn_no_longer_active');
       checkModel?.();
+      if(generation!==customGeneration(this.sourceConfig,role))throw new CustomSelectionDeferred();
+      this.customBridge?.beginTurn({...this.config});
       options?.beforeStart?.();
       const params = {
         cwd:this.options.cwd, runtimeWorkspaceRoots:[this.options.cwd],
@@ -1735,10 +1745,15 @@ export class CodexEngine extends EventEmitter implements EngineLike {
     const completed = new Promise<void>((res, rej) => { resolve = res; reject = rej; });
     completed.catch(() => {});
     const compact = { resolve, reject },operation={};
+    const role=this.options.role??'main',generation=customGeneration(this.config,role);
+    // Only turn preparation can replace or rebind a provider. An independent
+    // compaction must not apply new settings to an old connection.
+    if(generation!==customGeneration(this.sourceConfig,role))throw Error('engine_compact_not_applicable');
     this.preparation=operation;
     try {
       const checkModel=this.config.desktopModelSource==='website'||this.options.chatgptModel?await this.applyTurnModel(operation):undefined;
       checkModel?.();
+      if(generation!==customGeneration(this.sourceConfig,role))throw Error('engine_compact_not_applicable');
       this.compaction=compact;
       await this.request('thread/compact/start',{threadId:this.threadId});
       await completed;
@@ -1783,12 +1798,16 @@ export class CodexEngine extends EventEmitter implements EngineLike {
     // A preparation restart and an external stop can own the same child.
     return this.processClose??=this.closeProcessOwned().finally(()=>{this.processClose=undefined;});
   }
+  private async closeBridges(){
+    await this.historyBridge?.close();this.historyBridge=undefined;
+    await this.customBridge?.close();this.customBridge=undefined;
+  }
   private async closeProcessOwned(): Promise<boolean> {
     this.skillCatalog=undefined;
     this.closing = true;
     if(this.backgroundTimer){clearTimeout(this.backgroundTimer);this.backgroundTimer=undefined;}
     this.fail(new Error("engine_closed"));
-    if (!this.child){await this.historyBridge?.close();this.historyBridge=undefined;return true;}
+    if (!this.child){await this.closeBridges();return true;}
     // Process groups are used only for children created by this instance.
     const kill = (signal: NodeJS.Signals) => {
       try {
@@ -1807,7 +1826,7 @@ export class CodexEngine extends EventEmitter implements EngineLike {
     if(process.platform==='win32'){
       const drain=async()=>{if(!this.exited){this.child!.stdin?.end();if(!this.exited)await waitForExit(46000);}};
       const stopped=this.windowsLease?await terminateLease(this.windowsLease,drain):(await drain(),false);
-      if(this.exited){await this.historyBridge?.close();this.historyBridge=undefined;}
+      if(this.exited){await this.closeBridges();}
       return this.exited&&stopped;
     }
     const ownedChildren=!this.exited&&this.options.role==='worker'&&this.unixLease?captureUnixChildren(this.unixLease):undefined;
@@ -1823,7 +1842,7 @@ export class CodexEngine extends EventEmitter implements EngineLike {
     }
     if (this.options.role !== 'worker' || !this.exited) kill("SIGKILL");
     if (!this.exited) await waitForExit(1000);
-    if(this.exited){await this.historyBridge?.close();this.historyBridge=undefined;}
+    if(this.exited){await this.closeBridges();}
     if(!this.exited)return false;
     const pid=this.pid;if(pid===undefined||!Number.isSafeInteger(pid)||pid<=1)return false;
     if(ownedChildren&&!leaseOwnerGone(pid))await terminateUnixChildren(ownedChildren,this.config.stopGraceMs);

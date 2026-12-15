@@ -1,5 +1,6 @@
 import {decodePreviewText} from '../homer/dist/preview-text.js';
-import {app,BrowserWindow,Menu,dialog,shell,ipcMain,systemPreferences,globalShortcut,screen,desktopCapturer,powerSaveBlocker,powerMonitor,Notification,nativeTheme,contentTracing} from 'electron';
+import {customEditor,customVersions,unlockModels} from '../homer/dist/custom-models.js';
+import {safeStorage,app,BrowserWindow,Menu,dialog,shell,ipcMain,systemPreferences,globalShortcut,screen,desktopCapturer,powerSaveBlocker,powerMonitor,Notification,nativeTheme,contentTracing} from 'electron';
 import {readFileSync,existsSync,mkdirSync,createReadStream} from 'node:fs';
 import {lstat,writeFile} from 'node:fs/promises';
 import {isAbsolute,join,resolve,win32} from 'node:path';
@@ -13,7 +14,7 @@ import{registerPreviewScheme,createBrowserPreview}from'./preview-pages.mjs';
 import {createDesktopPerformanceTrace} from './performance-trace.mjs';
 registerPreviewScheme();
 // This entry is copied to Resources/app.asar/main.mjs by Forge.
-import {desktopMemberNotice,prepareDesktopProfile,recoverDesktopOwner,assertDesktopControlPaths,readDesktopModelSource,saveDesktopModelSource,readDesktopChatGPTConfig,readDesktopCaptureShortcut,saveDesktopCaptureShortcut,readDesktopPowerConfig,saveDesktopPowerConfig,readDesktopNotificationPreferences,saveDesktopNotificationPreferences,readMainComposerDraft,saveMainComposerDraft,readDesktopAppearance,saveDesktopAppearance,isDesktopOperationMode,readDesktopOperationMode,saveDesktopOperationMode} from '../homer/scripts/desktop-profile.mjs';
+import {desktopMemberNotice,readDesktopCustomModels,prepareDesktopProfile,recoverDesktopOwner,assertDesktopControlPaths,readDesktopModelSource,saveDesktopModelSource,readDesktopChatGPTConfig,readDesktopCaptureShortcut,saveDesktopCaptureShortcut,readDesktopPowerConfig,saveDesktopPowerConfig,readDesktopNotificationPreferences,saveDesktopNotificationPreferences,readMainComposerDraft,saveMainComposerDraft,readDesktopAppearance,saveDesktopAppearance,isDesktopOperationMode,readDesktopOperationMode,saveDesktopOperationMode} from '../homer/scripts/desktop-profile.mjs';
 import {DesktopPowerCoordinator,POWER_DEFAULTS,validatePowerPreferences} from '../homer/dist/desktop-power.js';
 import {createMacWakeAdapter} from '../homer/scripts/macos-power.mjs';
 import {createWindowsWakeAdapter} from '../homer/scripts/windows-power.mjs';
@@ -197,7 +198,43 @@ function accountChanged(reason){
   else frame.send('homer:account:changed');
  }
 }
+const readCustom=subject=>readDesktopCustomModels(desktopProfile,subject);
+const editor=customEditor(safeStorage,readCustom);
+let customSaving=false,pendingCustom;
+function confirmCustom(subject,settings){
+ const write=pendingCustom;
+ if(!write)return;
+ const versions=customVersions(settings.custom);
+ if(write.subject!==subject||!settings.custom||versions!==customVersions(readCustom(subject))||
+   versions!==write.next&&versions!==write.previous)throw Error('custom_model_pending');
+ pendingCustom=undefined;
+ return versions===write.next?'saved':'failed';
+}
+async function customModel(input,validCaller){
+ const revision=accountRevision;
+ const valid=()=>revision===accountRevision&&validCaller()&&memberSettingsActive();
+ if(input?.revision!==revision||!valid())throw Error('chatgpt_model_source_changed');
+ const subject=activeConnection.subject;
+ if(input.action==='cancel'){editor.cancel();return {};}
+ if(customSaving||pendingCustom)throw Error('custom_model_pending');
+ if(input.action==='test')return editor.test(subject,input,valid);
+ customSaving=true;
+ try{
+  const custom=editor.apply(subject,input);
+  if(!valid())throw Error('chatgpt_model_source_changed');
+  pendingCustom={subject,previous:custom.expected,next:customVersions(custom.rows)};
+  let settings;
+  try{settings=await nativeAccount('apply-member-model',{subject,custom});}
+  catch{settings=await nativeAccount('member-models',{subject});}
+  if(!valid())throw Error('chatgpt_model_source_changed');
+  if(confirmCustom(subject,settings)!=='saved')throw Error('chatgpt_model_save_failed');
+  return {settings:{...settings,revision}};
+ }catch(error){
+  throw Error(pendingCustom?'custom_model_pending':chatgptModelError(error?.message));
+ }finally{customSaving=false;}
+}
 function cancelConnection(){
+ editor.cancel();
  pendingConnection?.abort();pendingConnection=undefined;pendingLoginUrl=undefined;configAbort?.abort();accountRevision++;
 }
 async function loadWebsiteConnection(){
@@ -258,12 +295,14 @@ function registerDesktopAccount(){
    if(input?.revision!==accountRevision||input.notice!==WELCOME_NOTICE||Object.keys(input).length!==2||!visibleMemberNotice())throw Error('desktop_notice_unavailable');
    memberNotice.dismiss();accountChanged();
   },
+  customModel,
   memberModels:async()=>{
    if(!memberSettingsActive())throw Error('chatgpt_model_source_changed');
-   const revision=accountRevision;
-   const settings=await nativeAccount('member-models',{subject:activeConnection.subject});
+   const revision=accountRevision,write=pendingCustom,subject=activeConnection.subject;
+   const settings=await nativeAccount('member-models',{subject});
    if(revision!==accountRevision||!memberSettingsActive())throw Error('chatgpt_model_source_changed');
-   return {...settings,revision};
+   const customOutcome=write&&write===pendingCustom&&!customSaving?confirmCustom(subject,settings):undefined;
+   return {...settings,revision,...(customOutcome?{customOutcome}:{})};
   },
   applyMemberModel:async(input,validCaller=()=>true)=>{
    if(!memberSettingsActive()||input?.revision!==accountRevision||!validCaller())throw Error('chatgpt_model_source_changed');
@@ -320,7 +359,7 @@ function registerDesktopAccount(){
  };
  for(const [name,action]of Object.entries(actions))ipcMain.handle('homer:account:'+name,async(event,...args)=>{
   const frame=event.senderFrame,navigation=permissionNavigation;
-  if(args.length>(['applyCodex','applyMemberModel','dismissNotice'].includes(name)?1:0)||!permissionCaller(event,frame))throw Error('desktop_account_forbidden');
+  if(args.length>(['applyCodex','applyMemberModel','dismissNotice','customModel'].includes(name)?1:0)||!permissionCaller(event,frame))throw Error('desktop_account_forbidden');
   const result=dailyTokenFile?await action(args[0],()=>navigation===permissionNavigation&&permissionCaller(event,frame)):{supported:false};
   if(navigation!==permissionNavigation||!permissionCaller(event,frame))throw Error('desktop_account_forbidden');
   return result;
@@ -1424,7 +1463,7 @@ function createWindow(){
   }catch{} // Missing or detached request identity fails closed.
   callback({requestHeaders});
  });
- contents.on('did-start-navigation',details=>{if(details.isMainFrame){permissionNavigation++;confirmedElicitationLink=undefined;if(window?.webContents===contents){cancelDesktopCapture();if(!details.isSameDocument){captureSubscriber=undefined;settingsSubscriber=undefined;notificationPage=undefined;void nativeAccount('channel-manage',{action:'cancel',input:{}}).catch(()=>{});}}}});
+ contents.on('did-start-navigation',details=>{if(details.isMainFrame){permissionNavigation++;editor.cancel();confirmedElicitationLink=undefined;if(window?.webContents===contents){cancelDesktopCapture();if(!details.isSameDocument){captureSubscriber=undefined;settingsSubscriber=undefined;notificationPage=undefined;void nativeAccount('channel-manage',{action:'cancel',input:{}}).catch(()=>{});}}}});
  contents.setWindowOpenHandler(({url})=>{void external(url).catch(()=>showError('链接未能打开，请核对系统浏览器后重试。'));return {action:'deny'};});
  contents.on('will-navigate',event=>{if(!owned(event.url))event.preventDefault();});
  contents.on('will-redirect',event=>{if(!owned(event.url))event.preventDefault();});
@@ -1610,7 +1649,12 @@ try{
   if(dailyTokenFile){try{await loadWebsiteConnection();}catch(error){connectionError=accountCode(error);}activeConnection=connectionReady(connection)?connection:null;}
   if(daily&&modelSource==='website'&&activeConnection&&accountOrigins)void accountActions.refresh();
   const runtime=spawn(process.platform==='win32'?join(resources,'node.exe'):join(bundle,'Contents/MacOS/node'),['--disable-warning=ExperimentalWarning',join(resources,'homer/scripts/desktop-runtime.mjs'),'--profile',profile,...(test?['--test-profile']:[]),...(deepseek?['--deepseek-daily']:[])],{cwd:profile,env:{...(process.platform==='win32'?{SystemRoot:process.env.SystemRoot,LOCALAPPDATA:process.env.LOCALAPPDATA,APPDATA:app.getPath('appData'),USERPROFILE:userHome,TEMP:join(profile,'tmp'),TMP:join(profile,'tmp')}:{ }),PATH:process.platform==='win32'?resources+';'+join(process.env.SystemRoot,'System32'):join(bundle,'Contents/MacOS')+':/usr/bin:/bin:/usr/sbin:/sbin',HOME:userHome,TMPDIR:join(profile,'tmp'),LANG:'zh_CN.UTF-8'},stdio:['pipe','pipe','ignore',...(deepseek?['pipe']:[])]});
-  if(deepseek){runtime.stdio[3].on('error',()=>{});runtime.stdio[3].end(JSON.stringify(activeConnection));}
+  if(deepseek){runtime.stdio[3].on('error',()=>{});let payload=activeConnection;
+   if(modelSource==='website'&&activeConnection){
+    const subject=activeConnection.subject,stored=readCustom(subject);
+    if(Object.keys(stored).length)payload={...activeConnection,customModels:unlockModels(safeStorage,subject,stored)};
+   }
+   runtime.stdio[3].end(JSON.stringify(payload));}
   child=runtime;let buffer='';
   runtime.stdin.on('error',()=>{});
   runtime.stdout.on('data',bytes=>{

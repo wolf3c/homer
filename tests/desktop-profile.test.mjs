@@ -84,6 +84,22 @@ test('model source retains the existing profile and validates without changing c
  assert.throws(()=>saveDesktopModelSource(root,'other'),/desktop_model_source_invalid/);
  writeFileSync(marker+'.pending','retain',{mode:0o600});assert.throws(()=>saveDesktopModelSource(root,'codex'));assert.equal(readDesktopModelSource(root,'website'),'website');assert.equal(readFileSync(marker+'.pending','utf8'),'retain');
 });
+test('custom records are account-scoped and reset keeps membership overrides and other accounts',t=>{
+ const root=make();t.after(()=>rmSync(root,{recursive:true,force:true}));
+ prepareDesktopProfile(root,version,{initialize:true});
+ const {saveDesktopCustomModels:save,readDesktopCustomModels:read}=desktopProfile;
+ const membership={worker:{model:'gpt-6-luna',effort:'low'}};
+ desktopProfile.saveDesktopMemberConfig(root,'A',membership);
+ save(root,'A',{main:{sealed:'opaqueA',version:'one'}},()=>true);
+ assert.deepEqual(read(root,'B'),{});
+ save(root,'B',{review:{sealed:'opaqueB'}},()=>true);
+ assert.throws(()=>save(root,'A',{},prior=>prior.main.version==='old'),/source_changed/);
+ saveDesktopModelSource(root,'codex');assert.throws(()=>save(root,'A',{},()=>true),/source_changed/);
+ saveDesktopModelSource(root,'website');assert.equal(read(root,'A').main.sealed,'opaqueA');
+ save(root,'A',{},prior=>prior.main.version==='one');
+ assert.deepEqual(read(root,'A'),{});assert.equal(read(root,'B').review.sealed,'opaqueB');
+ assert.deepEqual(desktopProfile.readDesktopMemberConfig(root,'A'),membership);
+});
 test('capture shortcut is profile-local and restoring defaults removes its override',()=>{
  const root=make();prepareDesktopProfile(root,version,{initialize:true});
  const marker=join(root,'desktop-profile.json'),before=JSON.parse(readFileSync(marker));

@@ -775,7 +775,7 @@ for(const [name,changes,visible] of [
  await d.render(React.createElement(get().ModelFailureNotice,{onDismiss:()=>assert.fail('must not dismiss')}));
  assert.equal(!!row(d,'积分余额提醒'),visible);assert.deepEqual(calls,[]);
  if(visible){assert.match(d.container.textContent,new RegExp('剩余积分：'+current.wallet.available+' 积分'));assert.ok(button(d,'购买积分'));assert.ok(button(d,'刷新余额'));assert.ok(!d.find(n=>n.tagName==='BUTTON'&&n.getAttribute('aria-label')?.startsWith('关闭')));
-  if(current.wallet.available===0)assert.match(d.container.textContent,/新的模型请求将无法继续/);else assert.match(d.container.textContent,/积分用完后/);
+  if(current.wallet.available===0)assert.match(d.container.textContent,/新的会员服务请求将无法继续/);else assert.match(d.container.textContent,/积分用完后/);
  }
 }));
 

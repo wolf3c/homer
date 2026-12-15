@@ -556,3 +556,16 @@ button.schedule-source>span{text-decoration:underline;text-underline-offset:3px}
 .approval-switch button,.approval-receipt-check{padding:4px 8px;background:var(--soft);color:var(--ink)}
 .approval-receipt-check{margin-top:4px;font-size:13px}
 .task-approval-link{display:block;margin:0 auto 8px;padding:6px 10px;background:var(--soft);color:var(--ink)}
+
+.desktop-account-footer>span{margin-right:auto}
+.desktop-account-detail:has(.custom-model-editor)>:not(.custom-model-editor,[role=status]),.desktop-account:has(.custom-model-editor) .desktop-account-footer{display:none}
+.custom-model-editor label{display:block;margin:18px 0 6px;font-size:13px}
+.custom-model-editor input{display:block;box-sizing:border-box;width:100%;min-width:0;padding:11px 12px;font:inherit;color:var(--ink);background:var(--soft);border:1px solid var(--line);border-radius:9px}
+.custom-model-editor label input{margin-top:6px}
+.custom-model-editor .desktop-model-controls+.desktop-model-controls{margin-top:18px}
+.desktop-model-menu .custom-model-action{width:100%;padding:10px 12px;background:none;border:0;text-align:left;color:var(--ink);font-size:13px;cursor:pointer}
+.desktop-model-menu .custom-model-action:hover{background:var(--soft)}
+.desktop-chatgpt-models>.custom-model-group{margin-top:24px}
+.custom-model-group>div{display:flex;gap:12px;align-items:center;min-height:40px;font-size:13px}
+.custom-model-group strong{font-weight:500}
+.custom-model-group span{flex:1;min-width:0;text-align:right;color:var(--muted);overflow-wrap:anywhere}

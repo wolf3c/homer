@@ -25,7 +25,22 @@ export async function desktopModelSettingsBrowser(){
  const query=location.search,scenario=new URLSearchParams(query).get('scenario'),listeners=new Set();let accountReads=0;
  const account={supported:true,configured:scenario==='member',source:['member','website','cancel'].includes(scenario)?'website':'codex',connection:scenario==='member'?'website':'disconnected',active:scenario==='member'?'website':'disconnected',memberRevision:1,wallet:{available:0,used:0,unit:'积分'},pending:false,needsRestart:false,stale:false,native:{account:'chatgpt',connected:true,phase:'idle',pending:false}};
  const read=async path=>{const response=await fetch(path+query);if(!response.ok)throw Error('synthetic_bridge_failure');return response.json();};
- window.homerDesktopAccount={state:async()=>scenario==='account-error'&&accountReads++===1?{...account,native:undefined,nativeError:'Codex 登录状态未能确认，请重试。'}:account,onChange:fn=>{listeners.add(fn);return()=>listeners.delete(fn);},nativeModels:()=>read('/fixture/models'),memberModels:()=>read('/fixture/member'),applyMemberModel:async change=>{
+ let custom={},draft;window.modelTests=[];
+ window.homerDesktopAccount={state:async()=>scenario==='account-error'&&accountReads++===1?{...account,native:undefined,nativeError:'Codex 登录状态未能确认，请重试。'}:account,onChange:fn=>{listeners.add(fn);return()=>listeners.delete(fn);},nativeModels:()=>read('/fixture/models'),memberModels:async()=>({...await read('/fixture/member'),custom}),customModel:async input=>{
+  const {action,use,model,effort,url}=input;
+  if(action==='cancel')return {};
+  if(action==='test'){
+   window.modelTests.push({use,model,effort,url,reuse:input.source?.use});
+   const version=String(window.modelTests.length);
+   draft={model,effort,url,version,savedAt:Date.now()};
+   await new Promise(r=>setTimeout(r,250));
+   return input.key==='reject'?{error:'认证被拒'}:{version};
+  }
+  if(action==='save'&&draft?.version===input.version)custom[use]=draft;
+  if(action==='disable')custom[use]={...custom[use],disabled:true};
+  if(action==='reset')custom={};
+  return {settings:await window.homerDesktopAccount.memberModels()};
+ },applyMemberModel:async change=>{
   const response=await fetch('/fixture/member'+query,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(change)});
   if(!response.ok)throw Error('chatgpt_model_save_failed');
   return response.json();

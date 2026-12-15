@@ -6,6 +6,15 @@ export type ReasoningEffort = string;
 export const validReasoningEffort=(value:unknown):value is string=>typeof value==='string'&&/^[\x21-\x7e]{1,64}$/.test(value);
 export type ModelRole = "main" | "worker";
 export type ChatGPTModelConfig={model:string;effort:ReasoningEffort;serviceTier:string|null};
+export const auxiliaryDefaults={
+  extract:{model:'gpt-6-luna',effort:'low'},
+  consolidate:{model:'gpt-6.1-terra',effort:'medium'},
+  review:{model:'gpt-6-luna',effort:'low'},
+} as const;
+export const customUses=['main','worker','extract','consolidate','review'] as const;
+export type CustomUse=typeof customUses[number];
+export type CustomSelection={model:string;effort:string;url:string;version:string;savedAt:number;disabled?:true;unavailable?:true};
+export type CustomRows=Partial<Record<CustomUse,CustomSelection>>;
 export type ModelRowEdit={role:ModelRole;selection:ChatGPTModelConfig|null};
 export type ChatGPTModelOverrides=Partial<Record<ModelRole,ChatGPTModelConfig>>;
 export type ChatGPTModelApplication={revision:number;changes:Partial<Record<ModelRole,ChatGPTModelConfig|null>>};
@@ -15,8 +24,10 @@ export const CHATGPT_MODEL_DEFAULTS:Readonly<Record<ModelRole,Readonly<ChatGPTMo
   worker:Object.freeze({model:'gpt-6.1-sol',effort:'high',serviceTier:null}),
 });
 export type NativeModel={isDefault?:boolean;model:string;displayName:string;defaultReasoningEffort:string;supportedReasoningEfforts:{reasoningEffort:string}[];serviceTiers:{id:string;name:string}[]};
-export type NativeModelSettings={current:ChatGPTModelOverrides;defaults:ChatGPTModelOverrides;models?:NativeModel[];inherited?:Record<ModelRole,boolean>;unavailable?:ModelRole[];revision?:number;error?:string};
+export type NativeModelSettings={customOutcome?:'saved'|'failed';custom?:CustomRows;current:ChatGPTModelOverrides;defaults:ChatGPTModelOverrides;models?:NativeModel[];inherited?:Record<ModelRole,boolean>;unavailable?:ModelRole[];revision?:number;error?:string};
 export const CHATGPT_MODEL_ERRORS:Record<string,string>={
+  custom_storage_failed:'无法从安全存储读取密钥，原设置已保留。请检查后重试。',
+  custom_model_pending:'保存结果待核对，请重新读取设置。核对完成前不会再次测试或保存。',
   chatgpt_model_config_invalid:'模型参数无效，请重新选择。',
   chatgpt_model_selection_unavailable:'所选模型、思考深度或速度已不可用，请重新选择。',
   chatgpt_model_save_failed:'模型设置未能保存，原设置已保留，请检查磁盘后重试。',

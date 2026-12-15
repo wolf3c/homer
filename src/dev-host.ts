@@ -8,7 +8,8 @@ import { engineError, codexVersion } from "./engine.js";
 import { homerWebBridge, type TaskSourceDiagnostic } from "./web-homer.js";
 import {desktopManagementAllowed} from './desktop-management.js';
 import {configureDesktopImageDecoder} from './media-decode.js';
-import {saveDesktopMemberConfig,saveDesktopModelSource} from '../scripts/desktop-profile.mjs';
+import {customVersions} from './custom-models.js';
+import {saveDesktopCustomModels,saveDesktopMemberConfig,saveDesktopModelSource} from '../scripts/desktop-profile.mjs';
 import {dingtalkChannel} from './dingtalk-channel.js';
 import {telegramChannel} from './telegram-channel.js';
 import {wechatChannel} from './wechat-channel.js';
@@ -208,7 +209,7 @@ async function receive(raw: unknown) {
   } else if (m.kind === "init") {
     if (app) throw new Error("dev_already_initialized");
     desktop=m.desktop===true;
-    if(!desktop&&(m.config.pauseOldDesktopWork||m.config.dailyDeepSeek||m.config.desktopConnection||m.config.desktopModelSource||m.config.desktopProfile!==undefined||m.config.desktopAdopted||m.config.chatgpt||m.config.member||m.config.memberModelUnavailable||m.config.serviceTier!==undefined))throw Error('desktop_pause_scope_invalid');
+    if(!desktop&&(m.config.pauseOldDesktopWork||m.config.dailyDeepSeek||m.config.desktopConnection||m.config.desktopModelSource||m.config.desktopProfile!==undefined||m.config.desktopAdopted||m.config.chatgpt||m.config.member||m.config.customModels||m.config.memberModelUnavailable||m.config.serviceTier!==undefined))throw Error('desktop_pause_scope_invalid');
     if(desktop){
       if(!m.config.desktopResources)throw Error('desktop_resource_identity_required');
       const diagnostics=await import('./desktop-fault-log.js').catch(()=>undefined);
@@ -334,7 +335,11 @@ async function receive(raw: unknown) {
       if(m.method==='member-models'||m.method==='apply-member-model'){
         const {desktopProfile,member}=app.config;
         if(!desktopProfile||!member||m.input?.subject!==member.subject)throw Error('chatgpt_model_source_changed');
-        const value=m.method==='member-models'?app.memberModels():app.applyMemberModel(m.input.edit,overrides=>saveDesktopMemberConfig(desktopProfile,member.subject,overrides));
+        const change=m.input.custom;
+        const value=m.method==='member-models'?app.memberModels():change?
+          app.applyCustomModels(change.runtime,change.expected,()=>saveDesktopCustomModels(desktopProfile,member.subject,change.rows,prior=>customVersions(prior)===change.expected)):
+          app.applyMemberModel(m.input.edit,overrides=>saveDesktopMemberConfig(desktopProfile,member.subject,overrides));
+        if(change&&!chatReady)void startDesktopChat();
         await send({kind:'web_result',id:m.id,value});return;
       }
       if(m.method==='apply-models'){

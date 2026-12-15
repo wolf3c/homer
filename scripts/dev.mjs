@@ -147,8 +147,11 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
   }
   desktop?.bindAccount?.((action,input)=>new Promise((accept,reject)=>{
     if(!['state','connect','cancel','models','usage','apply-models','member-models','apply-member-model','channel-state','channel-manage'].includes(action)||!['running','management'].includes(phase)||!child?.connected||stopped)return reject(Error('desktop_account_unavailable'));
+    // A timed-out write is retained until the host reply or disconnection.
+    if((action==='member-models'||action==='apply-member-model')&&[...webRequests.values()].some(r=>r.customWrite))
+      return reject(Error('chatgpt_model_apply_unconfirmed'));
     const id=randomUUID(),timeout=setTimeout(()=>expireWebRequest(id,'desktop_account_unconfirmed'),15000);
-    webRequests.set(id,{accept,reject,timeout,method:action==='channel-state'?'channel-state':'desktop_account'});
+    webRequests.set(id,{accept,reject,timeout,customWrite:action==='apply-member-model'&&input?.custom?.runtime,method:action==='channel-state'?'channel-state':'desktop_account'});
     if(!send({kind:'desktop_account',id,method:action,...(input===undefined?{}:{input})})){clearTimeout(timeout);webRequests.delete(id);reject(Error('desktop_account_unconfirmed'));}
   }));
   desktop?.bindPower?.((action,input)=>{
@@ -404,6 +407,7 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
       else if (m.kind === "web_result") {
         refreshTimings?.received(m.id,m);
         const request = webRequests.get(m.id);
+        if(request?.customWrite&&!m.error)fixedBuild.config.customModels=request.customWrite;
         if(request?.refresh&&m.historyBoundary===true&&!m.error)request.refresh.historyBoundary=true;
         if (request) { clearTimeout(request.timeout); request.cleanup?.(); webRequests.delete(m.id); m.error ? request.reject(new Error(m.error)) : request.accept(m.value);prepareWhenDrained(); }
       }

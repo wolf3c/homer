@@ -33,6 +33,7 @@ import {INTERACTION_LIMITS,WORKER_APPROVAL_INSPECTION_BYTES} from './interaction
 import {attachmentRevealTarget,attachmentSourcePath} from './artifact-reveal.js';
 import {archiveSkillName,seedFirstLaunchSkills,shouldSeedFirstLaunchSkills} from './first-launch.js';
 import {NativeAccount,type NativeAccountState,type NativeUsageSnapshot} from './native-account.js';
+import {customVersions,publicModels,type RuntimeModels} from './custom-models.js';
 import {isMemberRoleSelection,memberModelSettings,sameMemberSelection,type MemberOverrides,type RoleSelection} from './member-models.js';
 import {applyChatGPTModelChanges,chatgptModelApplication,modelRowEdit,resolveChatGPTModels,type ChatGPTModelOverrides,type ModelRole,type NativeModel} from './model-config.js';
 import {annotateImage,ANNOTATE_IMAGE_TOOL,createMarkup,isMarkupTool} from './create-markup.js';
@@ -58,7 +59,7 @@ import { Store, type Run } from "./store.js";
 import { Files, canonicalDir } from "./files.js";
 import {
   CodexEngine,
-  EngineRpcUnconfirmed,ChatGPTSelectionUnavailable,MemberSelectionUnavailable,
+  EngineRpcUnconfirmed,ChatGPTSelectionUnavailable,CustomSelectionDeferred,MemberSelectionUnavailable,
   nativeExecutableRoots,
   engineError,
   type EngineLike,
@@ -195,7 +196,7 @@ type StateChangeReason='model-turn'|'user-input'|'native-account-changed'|'nativ
 const modelSelectionDeferred=Symbol('model-selection-deferred');
 
 class MainModelSelectionDeferred extends Error {
-  constructor(cause:ChatGPTSelectionUnavailable){super('main_model_selection_deferred',{cause});}
+  constructor(cause:ChatGPTSelectionUnavailable|CustomSelectionDeferred){super('main_model_selection_deferred',{cause});}
 }
 
 class ScheduledSourceDenied extends Error {
@@ -918,7 +919,16 @@ export class Homer {
   memberModels(){
     const {member,desktopConnection}=this.config;
     if(this.config.desktopModelSource!=='website'||!member||!desktopConnection)throw Error('chatgpt_model_source_changed');
-    return memberModelSettings(desktopConnection,member.overrides,this.memberUnavailable);
+    return {...memberModelSettings(desktopConnection,member.overrides,this.memberUnavailable),custom:publicModels(this.config.customModels??{})};
+  }
+  applyCustomModels(rows:RuntimeModels,expected:string,persist:()=>void){
+    if(this.closing||this.closed||customVersions(this.memberModels().custom)!==expected)throw Error('chatgpt_model_source_changed');
+    try{persist();}catch{throw Error('chatgpt_model_save_failed');}
+    this.config.customModels=rows;
+    this.invalidateState('member-models-changed');
+    this.scheduleInputs();
+    this.pump();
+    return this.memberModels();
   }
   applyMemberModel(value:unknown,persist:(overrides:MemberOverrides)=>void){
     const {member,desktopConnection}=this.config;
@@ -1325,7 +1335,7 @@ export class Homer {
         this.invalidateState('member-models-changed');
       }
     });
-    engine.on('powerActivity',()=>this.invalidateState());
+    engine.on('powerActivity',()=>{this.invalidateState();if(engine===this.main&&!engine.nativeBusy)this.scheduleInputs();});
     engine.on('interactionWaiting',()=>{if(!engine.nativeInteractionPending)this.desktopPowerResuming?.delete(engine);this.invalidateState();});
     engine.on('exit',()=>{
       if(!engine.pid||leaseOwnerGone(engine.pid)){this.desktopPowerUnconfirmed?.delete(engine);(this.desktopPowerStopped??=new WeakSet()).add(engine);}
@@ -2130,10 +2140,11 @@ export class Homer {
       if(code==='channel_input_preparing'&&context.nativeStartAttempted===undefined){
         this.inputs.deferClaim(queued);return;
       }
-      if(!interrupted&&code!=='main_recovery_unconfirmed'&&code!=='channel_binding_denied')this.modelFailure={messageId:replyId,code:code==='engine_quota_insufficient'||code==='engine_rate_limited'||code==='engine_authentication_failed'||code==='engine_account_status_unconfirmed'||code==='engine_model_unavailable'||code==='engine_model_catalog_unconfirmed'?code:'main_turn_failed',source:this.config.desktopModelSource};
+      if(!interrupted&&code!=='main_recovery_unconfirmed'&&code!=='channel_binding_denied')this.modelFailure={messageId:replyId,code:code==='custom_model_request_failed'||code==='engine_quota_insufficient'||code==='engine_rate_limited'||code==='engine_authentication_failed'||code==='engine_account_status_unconfirmed'||code==='engine_model_unavailable'||code==='engine_model_catalog_unconfirmed'?code:'main_turn_failed',source:this.config.desktopModelSource};
       const partial=this.history.message(replyId)?.text??'';
       const reasons:Record<string,string>={
         main_recovery_unconfirmed:'旧回执核对未确认，原记录已保留；发送消息可继续核对',
+        custom_model_request_failed:'自定义模型请求未能完成，请核对服务、密钥和模型设置',
         engine_quota_insufficient:'当前额度不足以继续本次请求，请查看账号与额度后重新发送消息',
         engine_rate_limited:'当前模型来源请求受到限流，请稍后手动重试',
         engine_authentication_failed:'当前模型服务未通过认证，请检查账号连接后重新发送消息',
@@ -2619,7 +2630,7 @@ export class Homer {
       if(context.explicitSent)return this.history.message(context.messageId??'')?.text??'';
       return result.text;
     } catch (e) {
-      if(prepared&&context.nativeStartAttempted===undefined&&e instanceof ChatGPTSelectionUnavailable)throw new MainModelSelectionDeferred(e);
+      if(prepared&&context.nativeStartAttempted===undefined&&(e instanceof ChatGPTSelectionUnavailable||e instanceof CustomSelectionDeferred))throw new MainModelSelectionDeferred(e);
       if(!context.nativeStartAttempted&&engineError(e)==='worker_compaction_notice_expired')throw e;
       const paused=this.mainPauseOwner===context;
       const shutdown=this.closing&&engineError(e)==='engine_closed';
@@ -4075,6 +4086,7 @@ export class Homer {
     for(const {id} of this.store.db.prepare("SELECT id FROM worker_interactions WHERE source='ask_main' AND state IN ('answered','denied') AND deliveredAt IS NULL").all()){
       void this.deliverQuestion(String(id)).catch(error=>{if(!this.closed)this.store.event(null,'question_delivery_failed',engineError(error));});
     }
+    if(this.config.desktopModelSource==='website'&&this.config.customModels?.worker&&!this.config.customModels.worker.disabled&&!this.config.customModels.worker.key)return;
     let run:TaskRun|undefined;
     while((run=this.tasks.claim(undefined,run=>this.workerToolMigration(run),this.deferredWorkerMigrations))){
       const execution=this.execute(run);this.executions.add(execution);
@@ -4548,11 +4560,12 @@ export class Homer {
         const closed=slot?await this.closeWorker(slot):true;
         if(this.closing)return;
         this.workers.delete(run.id);
-        if(migrationUnsent&&!waiting){
+        const changed=!turnPermitted&&error instanceof CustomSelectionDeferred;
+        if((migrationUnsent||changed)&&!waiting){
           if(!closed){this.store.event(run.id,'worker_migration_deferred','engine_stop_unconfirmed');return;}
           if(!slot)this.tasks.confirmWorkerExit(run.id,undefined);
-          if(this.tasks.requeueUnsentMigration(run.id,run.epoch,code)){
-            this.deferredWorkerMigrations.add(run.id);
+          if(this.tasks.requeueUnsent(run.id,run.epoch,code,changed)){
+            if(!changed)this.deferredWorkerMigrations.add(run.id);
             this.store.event(run.id,'worker_migration_deferred',code);
             return;
           }

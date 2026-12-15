@@ -16,7 +16,8 @@ import {useMediaQuery} from '@mantine/hooks';
 import {Settings,Bell,ExternalLink,Palette,X,ArrowLeft,ShieldCheck,UserRound,Smartphone,Link2,Scan,RotateCcw,Pause,Play,Info,ChevronRight,Zap,Check,Power,TriangleAlert} from 'lucide-react';
 import {Menu} from '@base-ui/react/menu';
 import {ModelSelectorRoot,ModelSelectorTrigger,ModelSelectorValue,ModelSelectorContent,ModelSelectorList,ModelSelectorEffort} from './vendor/assistant-ui/model-selector';
-import {CHATGPT_MODEL_ERRORS,chatgptModelError,supportsChatGPTModel,type ChatGPTModelApplication,type ChatGPTModelConfig,type ModelRole,type ModelRowEdit,type NativeModelSettings} from '../src/model-config';
+import {createPortal} from 'react-dom';
+import {auxiliaryDefaults,customUses,type CustomUse,CHATGPT_MODEL_ERRORS,chatgptModelError,supportsChatGPTModel,type ChatGPTModelApplication,type ChatGPTModelConfig,type ModelRole,type ModelRowEdit,type NativeModelSettings} from '../src/model-config';
 
 // Native account usage validates the decimal string before it reaches this formatter.
 const accountCreditFormat=new Intl.NumberFormat(undefined,{minimumFractionDigits:2,maximumFractionDigits:2});
@@ -436,8 +437,95 @@ function NativeSpeedControl({name,value,tiers,disabled,onChange}:{name:string;va
   </Menu.Popup></Menu.Positioner></Menu.Portal>
  </Menu.Root>;
 }
-function DesktopModelSettings({member=false,connected,unconfirmed,busy,different,apply}:{member?:boolean;connected:boolean;unconfirmed:boolean;busy:boolean;different:boolean;apply?:(value:ChatGPTModelApplication)=>Promise<AccountState|undefined>}){
+const customNames={...nativeRoleNames,extract:'记忆提取',consolidate:'记忆整理',review:'自动审批'};
+const auxiliaryUses=['extract','consolidate','review'] as const;
+const mediaModels=[['图片','Sunburst / Flare'],['视频','wan3.0-video'],['语音','homer-tts']];
+const customScope={
+ main:'新服务将接续当前对话，可能收到历史消息、附件和工具结果。',
+ worker:'各 Worker 将在续办时向新服务发送本线程的上下文和工具结果。',
+ extract:'新服务可能读取用于提取记忆的历史会话。',
+ consolidate:'新服务可能汇总多个会话的记忆。',
+ review:'自动审批时，新服务会收到操作与上下文，并可能直接决定是否执行本机操作。',
+};
+function modelOptions(settings:NativeModelSettings,recommended?:string){
+ return (settings.models??[]).map(model=>({id:model.model,name:model.displayName+(model.model===recommended?' · 推荐':''),
+  efforts:model.supportedReasoningEfforts.map(option=>({id:option.reasoningEffort,name:nativeEffortNames[option.reasoningEffort]??option.reasoningEffort}))}));
+}
+
+function CustomModelEditor({use,initial,effort,disabled,close,save,disable}:{
+ use:CustomUse;initial:NativeModelSettings;effort?:string;disabled:boolean;close:()=>void;
+ save:(version:string)=>Promise<void>;disable:()=>void;
+}){
  const bridge=window.homerDesktopAccount!;
+ const rows=initial.custom??{},own=rows[use];
+ const defaults=use==='main'||use==='worker'?initial.defaults[use]!:auxiliaryDefaults[use];
+ const preferred=own?use:customUses.filter(k=>rows[k]&&!rows[k]?.unavailable).sort((a,b)=>rows[b]!.savedAt-rows[a]!.savedAt)[0];
+ const from=preferred&&rows[preferred];
+ const [draft,setDraft]=useState({model:own?.model??defaults.model,effort:effort??own?.effort??defaults.effort,
+  url:from?.url??'',key:'',source:preferred&&from&&!from.unavailable?{use:preferred,version:from.version}:undefined});
+ const [testing,setTesting]=useState(false),[tested,setTested]=useState(''),[error,setError]=useState(''),[visible,setVisible]=useState(false);
+ const generation=useRef(0),revision=initial.revision!;
+ const cancel=useCallback(()=>{generation.current++;void bridge.customModel({revision,action:'cancel'}).catch(()=>{});},[bridge,revision]);
+ useEffect(()=>cancel,[cancel]);
+ function ready(next:typeof draft){
+  try{
+   const url=new URL(next.url);
+   return /^https:\/\//i.test(next.url)&&!/[\x00-\x20\x7f]/.test(next.url)&&url.protocol==='https:'&&!url.username&&!url.password&&!/[?#\\]/.test(next.url)&&
+    (!!next.source||/^[\x21-\x7e]{1,4096}$/.test(next.key))&&
+    initial.models?.some(m=>m.model===next.model&&m.supportedReasoningEfforts.some(e=>e.reasoningEffort===next.effort));
+  }catch{return false;}
+ }
+ async function test(next:typeof draft,submit:boolean){
+  if(disabled||!ready(next))return;
+  const id=++generation.current;
+  setTesting(true);setError('');
+  try{
+   const result=await bridge.customModel({revision,action:'test',use,version:own?.version,...next});
+   if(id!==generation.current)return;
+   if(!result.version){setError(result.error??'测试未通过。');return;}
+   if(submit)await save(result.version);
+   else setTested(result.version);
+  }catch{if(generation.current===id)setError('测试未能完成，请重试。');}
+  finally{if(generation.current===id)setTesting(false);}
+ }
+ function edit(change:Partial<typeof draft>){
+  if(testing||tested)cancel();
+  setTesting(false);setTested('');setError('');
+  const next={...draft,...change};setDraft(next);
+  if(next.model!==draft.model)void test(next,false);
+ }
+ function choose(model:string){
+  const entry=initial.models?.find(m=>m.model===model);if(!entry||model===draft.model)return;
+  edit({model,effort:entry.supportedReasoningEfforts.some(e=>e.reasoningEffort===draft.effort)?draft.effort:entry.defaultReasoningEffort});
+ }
+ return <div className="desktop-chatgpt-models custom-model-editor" onKeyDown={e=>{if(e.key==='Escape'&&!e.defaultPrevented){e.preventDefault();e.stopPropagation();if(!disabled)close();}}}>
+  <h3>{customNames[use]} · 自定义模型</h3>
+  <label>Base URL<input autoFocus autoComplete="off" spellCheck={false} disabled={disabled} value={draft.url}
+    onChange={e=>{edit({url:e.target.value,key:'',source:undefined});setVisible(false);}}/></label>
+  <label>API Key 或 Token</label>
+  <div className="desktop-model-controls"><input type={visible?'text':'password'} aria-label="API Key 或 Token" autoComplete="new-password" spellCheck={false}
+    placeholder={draft.source?'已保存 · '+customNames[draft.source.use]:undefined} disabled={disabled} value={draft.key} onChange={e=>edit({key:e.target.value,source:undefined})}/>
+    <Button disabled={!draft.key||disabled} onClick={()=>setVisible(!visible)}>{visible?'隐藏':'显示'}</Button>
+  </div>
+  <div className="desktop-model-controls">
+   <ModelSelectorRoot models={modelOptions(initial,defaults.model)} value={draft.model} effort={draft.effort} onValueChange={choose} onEffortChange={next=>{if(next!==draft.effort)edit({effort:next});}}>
+    <ModelSelectorTrigger aria-label={customNames[use]+' 自定义模型'} disabled={disabled}><ModelSelectorValue placeholder="选择模型"/></ModelSelectorTrigger>
+    <ModelSelectorContent searchable={false} className="desktop-model-menu"><ModelSelectorList/><ModelSelectorEffort label="思考深度"/></ModelSelectorContent>
+   </ModelSelectorRoot>
+  </div>
+  <p className="desktop-model-hint">切换模型会自动测试。测试和后续调用可能收费。请只使用可信服务。{customScope[use]}</p>
+  <p role="status">{error||(testing?'正在测试…':tested?'测试通过。':'')}</p>
+  <div className="desktop-permission-actions">
+   <Button className="primary-button" disabled={disabled||testing||!ready(draft)} onClick={()=>{if(tested){setTested('');void save(tested);}else void test(draft,true);}}>确认</Button>
+   <Button disabled={disabled} onClick={close}>取消</Button>
+   {own&&!own.disabled&&<Button disabled={disabled} onClick={disable}>改回会员模型</Button>}
+  </div>
+ </div>;
+}
+
+function DesktopModelSettings({member=false,connected,unconfirmed,busy,different,apply,footer}:{footer?:HTMLElement|null;member?:boolean;connected:boolean;unconfirmed:boolean;busy:boolean;different:boolean;apply?:(value:ChatGPTModelApplication)=>Promise<AccountState|undefined>}){
+ const bridge=window.homerDesktopAccount!;
+ const [editor,setEditor]=useState<{use:CustomUse;initial:NativeModelSettings;effort?:string}>();
  const [settings,setSettings]=useState<NativeModelSettings>(),[changes,setChanges]=useState<ChatGPTModelApplication['changes']>({});
  const [reading,setReading]=useState(true),[saving,setSaving]=useState(false),[retry,setRetry]=useState(0),[notice,setNotice]=useState('');
  const [pending,setPending]=useState<ModelRowEdit>();
@@ -455,6 +543,8 @@ function DesktopModelSettings({member=false,connected,unconfirmed,busy,different
    try{
     const next=await (member?bridge.memberModels():bridge.nativeModels());
     if(live&&id===request){
+     if(next.customOutcome==='saved'){setEditor(undefined);setNotice('已核对保存结果，下一轮生效。');}
+     if(next.customOutcome==='failed')setNotice(CHATGPT_MODEL_ERRORS.chatgpt_model_save_failed);
      setSettings(previous=>member?{...next,models:next.models??previous?.models}:next);
     }
    }catch{if(live&&id===request)setSettings(previous=>previous?{...previous,error:'native_models_unconfirmed'}:undefined);}
@@ -524,7 +614,33 @@ function DesktopModelSettings({member=false,connected,unconfirmed,busy,different
   }else void save({role,selection},adjusted);
  }
  if(!settings)return <div className="desktop-chatgpt-models"><p role="status">{reading?'正在读取模型列表…':'模型列表读取失败。'}</p>{!reading&&<Button onClick={()=>setRetry(value=>value+1)}>重试模型列表</Button>}</div>;
- const models=(settings.models??[]).map(model=>({id:model.model,name:model.displayName,efforts:model.supportedReasoningEfforts.map(option=>({id:option.reasoningEffort,name:nativeEffortNames[option.reasoningEffort]??option.reasoningEffort}))}));
+ const models=modelOptions(settings);
+ const custom=member&&typeof bridge.customModel==='function'?settings.custom:undefined;
+ const active=(use:CustomUse)=>custom?.[use]?.disabled?undefined:custom?.[use];
+ const showMedia=!!(active('main')||active('worker'));
+ const showAux=showMedia||auxiliaryUses.some(use=>!!custom?.[use]);
+ function open(use:CustomUse,effort?:string){if(settings&&!disabled){setNotice('');setEditor({use,initial:settings,effort});}}
+ function close(use:CustomUse){
+  setEditor(undefined);
+  window.requestAnimationFrame?.(()=>document.getElementById(rowId+'-'+use)?.focus());
+ }
+ async function update(action:'save'|'disable'|'reset',use?:CustomUse,version?:string){
+  if(!settings||disabled||submitting.current)return;
+  submitting.current=true;setSaving(true);setNotice('');
+  try{
+   const result=await bridge.customModel({revision:settings.revision!,action,use,version});
+   if(!result.settings)throw Error('chatgpt_model_apply_unconfirmed');
+   setSettings(result.settings);if(use)close(use);
+   setNotice(action==='reset'?'已删除全部自定义配置，会员偏好已保留。进行中的调用仍可能产生费用。':'已保存，当前回复继续使用原模型，下轮生效。');
+  }catch(error){
+   setNotice(CHATGPT_MODEL_ERRORS[chatgptModelError(error instanceof Error?error.message:'')]);
+   setRetry(x=>x+1);
+  }finally{submitting.current=false;setSaving(false);}
+ }
+ if(editor)return <><CustomModelEditor {...editor} disabled={disabled} close={()=>close(editor.use)}
+  save={version=>update('save',editor.use,version)} disable={()=>void update('disable',editor.use,editor.initial.custom?.[editor.use]?.version)}/>
+  {notice&&<p role="status">{notice}</p>}
+  {settings?.error&&<p role="status"><Button disabled={reading||saving} onClick={()=>setRetry(x=>x+1)}>重新读取设置</Button></p>}</>;
  const unsaved=pending&&!alreadySaved(pending,settings)?pending:undefined;
  const shownNotice=pending&&!unsaved&&!reading&&!saving&&!settings.error&&notice===CHATGPT_MODEL_ERRORS.chatgpt_model_apply_unconfirmed
   ?'已保存，下一轮生效。':notice;
@@ -532,11 +648,12 @@ function DesktopModelSettings({member=false,connected,unconfirmed,busy,different
  return <div className="desktop-chatgpt-models" aria-busy={reading||saving}>
   {(['main','worker'] as const).map(role=>{
    const edit=different?changes[role]:unsaved?.role===role?unsaved.selection:undefined;
-   const selected=edit===undefined?settings.current[role]:edit??settings.defaults[role];
+   const row=active(role);
+   const selected=row?{model:row.model,effort:row.effort,serviceTier:null}:edit===undefined?settings.current[role]:edit??settings.defaults[role];
    const model=settings.models?.find(model=>model.model===selected?.model);
    const defaultRow=edit===undefined?inherited(role):edit===null;
    const name=nativeRoleNames[role],restore='恢复 '+name+' 默认配置';
-   const unavailable=settings.unavailable?.includes(role)&&sameNativeModels(selected,settings.current[role]);
+   const unavailable=row?row.unavailable:settings.unavailable?.includes(role)&&sameNativeModels(selected,settings.current[role]);
    function chooseModel(id:string){
     const next=settings?.models?.find(entry=>entry.model===id);if(!next)return;
     const effort=selected&&next.supportedReasoningEfforts.some(option=>option.reasoningEffort===selected.effort)?selected.effort:next.defaultReasoningEffort;
@@ -544,16 +661,33 @@ function DesktopModelSettings({member=false,connected,unconfirmed,busy,different
     change(role,{model:id,effort,serviceTier},!!selected&&(effort!==selected.effort||serviceTier!==selected.serviceTier));
    }
    return <section key={role} aria-labelledby={rowId+'-label-'+role}>
-    <h3 id={rowId+'-label-'+role}>{name}{defaultRow?(selected&&<span>默认</span>):<Button className="desktop-model-restore" type="button" disabled={disabled||!settings.defaults[role]} aria-label={restore} title={restore} onClick={()=>change(role,null)}><RotateCcw size={14} aria-hidden="true"/></Button>}</h3>
-    <div className="desktop-model-controls"><ModelSelectorRoot models={models} value={selected?.model??''} effort={selected?.effort} onValueChange={chooseModel} onEffortChange={effort=>{if(selected)change(role,{...selected,effort});}}>
+    <h3 id={rowId+'-label-'+role}>{name}{row?<span>自定义</span>:defaultRow?(selected&&<span>默认</span>):<Button className="desktop-model-restore" type="button" disabled={disabled||!settings.defaults[role]} aria-label={restore} title={restore} onClick={()=>change(role,null)}><RotateCcw size={14} aria-hidden="true"/></Button>}</h3>
+    <div className="desktop-model-controls"><ModelSelectorRoot models={models} value={selected?.model??''} effort={selected?.effort} onValueChange={chooseModel} onEffortChange={effort=>{if(row)open(role,effort);else if(selected)change(role,{...selected,effort});}}>
      <ModelSelectorTrigger id={rowId+'-'+role} aria-label={name+' 模型'} disabled={disabled}><ModelSelectorValue placeholder={selected?.model??'选择模型'}/></ModelSelectorTrigger>
-     <ModelSelectorContent searchable={false} className="desktop-model-menu"><ModelSelectorList/><ModelSelectorEffort label="思考深度"/></ModelSelectorContent>
+     <ModelSelectorContent searchable={false} className="desktop-model-menu">
+      {custom&&<Button className="custom-model-action" onClick={()=>open(role)}>{row?'编辑自定义模型':'改用自定义模型'}</Button>}
+      {row?<Button className="custom-model-action" onClick={()=>void update('disable',role,row.version)}>改回会员模型</Button>:<ModelSelectorList/>}
+      <ModelSelectorEffort label="思考深度"/>
+     </ModelSelectorContent>
     </ModelSelectorRoot>{!member&&selected&&<NativeSpeedControl name={name} value={selected.serviceTier} tiers={model?.serviceTiers??[]} disabled={disabled||!model} onChange={serviceTier=>change(role,{...selected,serviceTier})}/>}</div>
     {!different&&settings.models&&!settings.error&&!reading&&(unavailable||!selected||!supportsChatGPTModel(selected,settings.models))&&<p role="status">{name} 的当前配置不可用，请重新选择。</p>}
    </section>;
   })}
   {settings.error&&<p role="status">模型列表暂时无法确认。<Button disabled={!connected||busy||saving||reading} onClick={()=>setRetry(value=>value+1)}>重试模型列表</Button></p>}
-  <p className="desktop-model-hint">分别配置，{different?'切换来源后生效':'下一轮生效，不打断当前任务'}。{member?'后续模型请求消耗会员积分。':'闪电调整速度，加速会消耗更多用量。'}</p>
+  <p className="desktop-model-hint">分别配置，{different?'切换来源后生效':'下一轮生效，不打断当前任务'}。{member?'会员服务消耗积分，自定义模型由所选服务计费。':'闪电调整速度，加速会消耗更多用量。'}</p>
+  {showAux&&<section className="custom-model-group"><h3>辅助模型</h3>
+   {auxiliaryUses.map(use=>{
+    const row=active(use),selected=row??auxiliaryDefaults[use];
+    return <div key={use}><strong>{customNames[use]}</strong>
+     <span>{row?.unavailable?'不可用':selected.model+' · '+(nativeEffortNames[selected.effort]??selected.effort)}</span>
+     <Button id={rowId+'-'+use} disabled={disabled} onClick={()=>open(use)}>{row?'编辑':'自定义'}</Button>
+    </div>;
+   })}
+  </section>}
+  {showMedia&&<section className="custom-model-group"><h3>会员媒体</h3>
+   {mediaModels.map(([title,model])=><div key={title}><strong>{title}</strong><span>{model}</span></div>)}
+  </section>}
+  {footer&&custom&&Object.keys(custom).length>0&&createPortal(<Button disabled={disabled} onClick={()=>void update('reset')}>恢复Homer默认，删除所有自定义模型配置</Button>,footer)}
   {(different||unsaved)&&<div className="desktop-permission-actions">
    {different?<Button type="button" className="primary-button" onClick={()=>{if(validDraft)void apply?.({revision:settings.revision!,changes});}} disabled={!validDraft}>应用并重启</Button>:
    unsaved&&<Button type="button" className="primary-button" onClick={()=>void save(unsaved)} disabled={!valid(unsaved)}>重试保存</Button>}
@@ -596,6 +730,7 @@ function DesktopCodexUsage(){
 export function DesktopAccount({onboarding=false}:{onboarding?:boolean}={}){
  const bridge=window.homerDesktopAccount;
  const {state,busy,notice,run}=useDesktopAccount();
+ const [footer,setFooter]=useState<HTMLSpanElement|null>(null);
  const [source,setSource]=useState<'chatgpt'|'website'>();
  const selectedSource=source??(!onboarding&&state?.source==='codex'?'chatgpt':'website');
  const error=(value?:string)=>value?(accountErrors[value]??'状态未能确认，请联系维护方。'):'';
@@ -636,12 +771,12 @@ export function DesktopAccount({onboarding=false}:{onboarding?:boolean}={}){
       {state&&!state.needsRestart&&(!connected&&!saved||expired)&&<div className="desktop-permission-actions"><Button className="primary-button" disabled={busy||!state.configured} onClick={()=>void run('connect')}>{expired||state.error&&state.error!=='CONNECTION_CANCELLED'?'重新登录':onboarding?'登录荷马':'登录'}</Button></div>}
       {state?.needsRestart&&!different&&<div className="desktop-permission-actions"><Button className="primary-button" disabled={busy} onClick={()=>void run('restart')}>重启并应用</Button></div>}
      </>}
-     {!onboarding&&connected&&!different&&typeof bridge.memberModels==='function'&&<DesktopModelSettings key={state?.memberRevision} member connected={!expired&&!state?.pending&&!state?.needsRestart} unconfirmed busy={busy} different={false}/>}
+     {!onboarding&&connected&&!different&&typeof bridge.memberModels==='function'&&<DesktopModelSettings key={state?.memberRevision} member footer={footer} connected={!expired&&!state?.pending&&!state?.needsRestart} unconfirmed busy={busy} different={false}/>}
      {!onboarding&&(connected||state?.source==='codex'&&saved)&&<section aria-label="可用积分">
       <div className="desktop-account-metrics"><p><span>可用积分</span><strong>{state?.wallet?`${accountCreditFormat.format(state.wallet.available)} ${state.wallet.unit}`:'未知'}</strong></p></div>
       {state?.updatedAt&&<p>{state.stale||state.walletError?'上次记录':'更新时间'}：{new Date(state.updatedAt).toLocaleString()}</p>}
       {state?.walletError&&<p role="status">{error(state.walletError)}</p>}
-      {walletKnown&&state?.wallet?.available===0&&<p role="status">购买积分后即可开始使用。</p>}
+      {walletKnown&&state?.wallet?.available===0&&<p role="status">购买积分后即可开始使用会员服务。</p>}
       {!walletKnown&&<p role="status">暂时无法确认可用积分，请重新检查。</p>}
       <div className="desktop-permission-actions">
        <Button className="primary-button" disabled={busy||!state?.configured} onClick={()=>void run('openWebsite')}>购买积分</Button>
@@ -655,7 +790,7 @@ export function DesktopAccount({onboarding=false}:{onboarding?:boolean}={}){
     </div>}
    </div>
    {onboarding&&<>{sourceEntry}<p className="desktop-account-hint">之后可以在设置中查看账号或切换服务。</p></>}
-   {!onboarding&&!viewingCodex&&(saved||connected)&&!state?.pending&&<div className="desktop-account-footer"><Button disabled={busy} onClick={()=>void run('disconnect')}>退出登录</Button></div>}
+   {!onboarding&&!viewingCodex&&(saved||connected)&&!state?.pending&&<div className="desktop-account-footer"><span ref={setFooter}/><Button disabled={busy} onClick={()=>void run('disconnect')}>退出登录</Button></div>}
   </>}
   {notice&&<p role="status">{notice}</p>}
   {onboarding&&notice&&<Button disabled={busy} onClick={()=>void run('state')}>重新检查账号</Button>}
@@ -688,12 +823,16 @@ export function ModelFailureNotice({failure,onAccount,onDismiss}:{failure?:NonNu
  const zero=wallet?.available===0;
  let title=quota?'额度不足':rate?'请求受到限流，本次未能继续':auth?'账号连接未通过验证':unconfirmed?'账号状态未能确认':unavailable?'该轮的模型配置不可用':catalog?'模型列表暂时无法确认':'本次请求未能完成';
  let description=quota?'当前额度不足以继续本次请求。':rate?'请稍后再发起请求。恢复时间暂未提供，荷马不会自动重试。':auth?'当前模型服务未通过认证，请检查账号连接后重新发送消息。':unconfirmed?'未能核实账号状态，请检查连接与额度后重新发送消息。':unavailable?'请在账号设置中重新选择模型、思考深度或速度，再发送消息。':catalog?'请在账号设置中重试读取模型列表，再发送消息。':'原因暂无法确认。请先核对已有结果，再决定下一步。';
+ if(current?.code==='custom_model_request_failed'){
+  title='自定义模型请求未能完成';
+  description='请核对自定义服务、密钥和模型设置。荷马没有改用会员模型重发。';
+ }
  if(website){
   title=zero?'积分已用完':current?'额度不足':wallet?'积分余额较低':'积分状态待确认';
   if(expired)description='登录凭据已失效，请查看账号与额度并重新登录。';
   else if(!wallet)description=current?'本次请求因额度不足未能完成，剩余积分暂时无法确认，请刷新余额。':'剩余积分暂时无法确认，请刷新余额或查看账号与额度。';
-  else if(zero)description='新的模型请求将无法继续；已保存的对话和成果仍可查看。购买积分后，请刷新余额再继续。';
-  else description=current?'当前额度不足以继续本次请求，请购买积分后重新发送。':'积分用完后，新的模型请求将无法继续。建议及时购买，避免工作中断。';
+  else if(zero)description='新的会员服务请求将无法继续；已保存的对话和成果仍可查看。购买积分后，请刷新余额再继续。';
+  else description=current?'当前额度不足以继续本次请求，请购买积分后重新发送。':'积分用完后，新的会员服务请求将无法继续。建议及时购买，避免工作中断。';
  }
  async function refresh(){
   const wallet=currentHomerWallet(await run('refresh'));

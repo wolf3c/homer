@@ -20,6 +20,7 @@ export type Config = {
   desktopConnection?: import('./homer-account.js').HomerRuntimeConfig;
   chatgpt?:ChatGPTModelOverrides;
   member?:{subject:string;overrides:MemberOverrides};
+  customModels?:import('./custom-models.js').RuntimeModels;
   memberModelUnavailable?:boolean;
   desktopAdopted?: boolean;
   pauseOldDesktopWork?: boolean;
@@ -120,13 +121,14 @@ export function effectiveModelConfig(config:Config,role:"main"|"worker"="main"):
   if(config.desktopModelSource==='codex'){
     if(!config.desktopResources||!config.pauseOldDesktopWork)throw Error('desktop_model_source_scope_invalid');
     const selected=chatgptModelConfig(config.chatgpt)[role];
-    return {...config,dailyDeepSeek:false,desktopConnection:undefined,context:undefined,webSearch:undefined,supportsWebSocket:undefined,...selected,fast:selected.serviceTier!==null,baseUrl:undefined,keyEnv:undefined,requiresOpenaiAuth:true};
+    return {...config,dailyDeepSeek:false,customModels:undefined,desktopConnection:undefined,context:undefined,webSearch:undefined,supportsWebSocket:undefined,...selected,fast:selected.serviceTier!==null,baseUrl:undefined,keyEnv:undefined,requiresOpenaiAuth:true};
   }
   if(config.dailyDeepSeek){
     if(!config.desktopResources||!config.pauseOldDesktopWork)throw Error('daily_deepseek_desktop_required');
     let selected=config.desktopConnection?.[role];
-    const override=config.member?.overrides[role];
-    let memberModelUnavailable=false;
+    const custom=config.member&&config.desktopModelSource==='website'?config.customModels?.[role]:undefined;
+    const override=custom&&!custom.disabled?{model:custom.model,effort:custom.effort}:config.member?.overrides[role];
+    let memberModelUnavailable=!!custom&&!custom.disabled&&!custom.key;
     if(selected&&override){
       try{
         if(isMemberRoleSelection(override))selected={...selected,...memberRoleConfig(override,selected.baseUrl)};

@@ -104,7 +104,7 @@ async function fixture({missingThread=false,managementCode}={}){
   child.emit('message',{kind:'chat_unavailable',code:managementCode});
  }else child.emit('message',{kind:'ready',thread:build.thread});
  await tick();
- return {done,events,sent,pending,children,locks,stop,account,power,input,child,deadlines,faults,cleanup:async()=>{input.write('/quit\n');child.emit('exit',0,null);await done;input.destroy();}};
+ return {build,done,events,sent,pending,children,locks,stop,account,power,input,child,deadlines,faults,cleanup:async()=>{input.write('/quit\n');child.emit('exit',0,null);await done;input.destroy();}};
 }
 if(!vm.SourceTextModule){
  test('desktop update stop contracts run with VM modules',()=>{
@@ -226,6 +226,22 @@ if(!vm.SourceTextModule){
    assert.equal(f.events.at(-1).kind,'update-busy');
    f.stop(true);await tick();
    assert.equal(f.sent.filter(message=>message.kind==='prepare'&&message.withoutThread).length,2);
+  }finally{await f.cleanup();}
+ });
+ test('custom model writes fence reads and reset after timeout until the original host response',async()=>{
+  const f=await fixture();
+  try{
+   const runtime={main:{version:'new'}};
+   const result=assert.rejects(f.account('apply-member-model',{custom:{runtime}}),/desktop_account_unconfirmed/);
+   const request=f.sent.at(-1);
+   f.deadlines.at(-1).fn();await result;
+   await assert.rejects(f.account('member-models',{}),/apply_unconfirmed/);
+   await assert.rejects(f.account('apply-member-model',{custom:{runtime:{}}}),/apply_unconfirmed/);
+   assert.equal(f.sent.at(-1),request);
+   f.child.emit('message',{kind:'web_result',id:request.id,value:true});await tick();
+   assert.equal(f.build.config.customModels,runtime);
+   const read=f.account('member-models',{});
+   f.child.emit('message',{kind:'web_result',id:f.sent.at(-1).id,value:true});await read;
   }finally{await f.cleanup();}
  });
  test('a timed-out write keeps blocking explicit update until the original result arrives',async()=>{

@@ -64,7 +64,7 @@ async function fixture(args=['Homer','--test-profile','/synthetic/profile'],open
  }
  const nativeTheme=new EventEmitter();
  Object.defineProperty(nativeTheme,'shouldUseDarkColors',{get:()=>native.systemDark===true});
- const electron={nativeTheme,Notification,autoUpdater:updater,app,BrowserWindow,screen:{getCursorScreenPoint:()=>({x:640,y:420}),getDisplayMatching:()=>display,getDisplayNearestPoint:()=>display},globalShortcut:{
+ const electron={safeStorage:native.safeStorage,nativeTheme,Notification,autoUpdater:updater,app,BrowserWindow,screen:{getCursorScreenPoint:()=>({x:640,y:420}),getDisplayMatching:()=>display,getDisplayNearestPoint:()=>display},globalShortcut:{
   register(key,callback){if((typeof native.shortcutConflict==='function'?native.shortcutConflict(key):native.shortcutConflict)||handlers.has('shortcut:'+key))return false;handlers.set('shortcut:'+key,callback);return true;},
   unregister:key=>handlers.delete('shortcut:'+key),
  },ipcMain:{handle:(name,cb)=>{assert.equal(handlers.has(name),false);handlers.set(name,cb);}},systemPreferences:{isTrustedAccessibilityClient:prompt=>{nativeCalls.push(['ax',prompt]);return native.ax?native.ax(prompt):false;},getMediaAccessStatus:kind=>{nativeCalls.push(['screen',kind]);return native.screen?native.screen(kind):'not-determined';}},Menu:{buildFromTemplate:value=>value,setApplicationMenu:value=>handlers.set('menu',value)},dialog:{showMessageBox:async(_window,options)=>{const o=options??_window;messages.push({...o,parent:options?_window:undefined});return {response:typeof native.response==='function'?await native.response(o):native.response??1};}},shell:{openExternal:url=>{nativeCalls.push(['external',url]);return native.external?native.external(url):openExternal(url);},openPath:path=>{nativeCalls.push(['open',path]);return native.open?native.open(path):Promise.resolve('');}}};
@@ -92,6 +92,7 @@ async function fixture(args=['Homer','--test-profile','/synthetic/profile'],open
   if(native.fileMissing)throw Object.assign(Error('private_update_missing'),{code:'ENOENT'});
   return {isFile:()=>!native.fileDirectory&&!native.fileSymlink,isSymbolicLink:()=>!!native.fileSymlink,size:(native.fileData??installerBytes).length,dev:1,ino:native.fileRevision??0,mtimeMs:1,ctimeMs:1};
  }};
+ modules['../homer/dist/custom-models.js']=await import('../src/custom-models.ts');
  modules['../homer/dist/preview-text.js']=await import('../src/preview-text.ts');
  modules['./office-preview.mjs']=await import('../packaging/electron/office-preview.mjs');
  modules['./performance-trace.mjs']=await import('../packaging/electron/performance-trace.mjs');
@@ -101,6 +102,7 @@ async function fixture(args=['Homer','--test-profile','/synthetic/profile'],open
  modules['./preview-pages.mjs']={registerPreviewScheme(){},createBrowserPreview(){return{close(){},expirePermissions(){},releaseAll(){},async execute(...args){if(native.previewExecute)return native.previewExecute(...args);throw Error('preview_unavailable');}};}};
  Object.assign(modules['../homer/scripts/desktop-profile.mjs'],{
   desktopMemberNotice:(_root,...args)=>native.noticeRoot?desktopMemberNotice(native.noticeRoot,...args):undefined,
+  readDesktopCustomModels:()=>structuredClone(native.customModels??{}),
   readMainComposerDraft:root=>native.mainDraft?.read(root),
   saveMainComposerDraft:(root,draft)=>native.mainDraft?.write(root,draft),
   readDesktopCaptureShortcut:()=>native.captureShortcut,
@@ -322,11 +324,48 @@ for(const mode of ['dead','runtime-live','gateway-live','runtime-unknown','lease
    assert.equal(options.fixedBuild.thread,'original-main');assert.equal(options.fixedBuild.config.desktopProfile,profile);assert.equal(options.fixedBuild.config.appData,join(profile,'legacy-app'));
    if(mode==='dead'){
     const roles={main:{model:'synthetic-model-main',effort:'high',serviceTier:'priority'},worker:{model:'synthetic-model-worker',effort:'low',serviceTier:null}};
-    options.desktop.bindAccount(async(action,input)=>{nativeModelCalls.push({action,input});return true;});
+    options.desktop.bindAccount(async(action,input)=>{
+     if(input?.custom){
+      desktop.saveDesktopCustomModels(profile,input.subject,input.custom.rows,()=>true);
+      return true;
+     }
+     nativeModelCalls.push({action,input});return true;
+    });
     let browserResult;options.desktop.bindBrowserReply(value=>{browserResult=value;});
     stdin.write(JSON.stringify({kind:'browser_result',id:'browser-5000',value:{content:'x'.repeat(5000)}})+'\n');await new Promise(resolve=>setImmediate(resolve));assert.equal(browserResult.value.content.length,5000);
     stdin.write(JSON.stringify({kind:'native_account',id:78,action:'apply-models',input:{text:'x'.repeat(5000)}})+'\n');await new Promise(resolve=>setImmediate(resolve));assert.equal(nativeModelCalls.length,0);
 
+    const {unlockModels,customVersions}=await import('../src/custom-models.ts');
+    const storage={isEncryptionAvailable:()=>true,decryptString:b=>b.toString()};
+    const subject='fixture_user',url='https://synthetic.invalid/v1',rows={};
+    let id=80;
+    async function writeRows(){
+     const previous=desktop.readDesktopCustomModels(profile,subject);
+     const custom={rows,runtime:unlockModels(storage,subject,rows),expected:customVersions(previous)};
+     const line=JSON.stringify({kind:'native_account',id:++id,action:'apply-member-model',input:{subject,custom}});
+     stdin.write(line+'\n');await new Promise(resolve=>setImmediate(resolve));
+     assert.ok(events.some(event=>event.id===id&&event.value===true));
+     const restored=desktop.readDesktopCustomModels(profile,subject);
+     assert.deepEqual(restored,rows);assert.deepEqual(unlockModels(storage,subject,restored),custom.runtime);
+     return line.length;
+    }
+    for(const use of ['main','worker','review','extract','consolidate']){
+     const sealed=Buffer.from(JSON.stringify({subject,use,url,key:'x'.repeat(164)})).toString('base64');
+     rows[use]={url,sealed,model:'gpt-6-luna',effort:'low',version:'12345678-1234-4321-abcd-'+String(id).padStart(12,'0'),savedAt:Date.now()};
+     const size=await writeRows();if(use==='consolidate')assert.ok(size>4096);
+    }
+    rows.worker.sealed=Buffer.from(JSON.stringify({subject,use:'worker',url,key:'x'.repeat(4096)})).toString('base64');
+    rows.worker.version='updated';assert.ok(await writeRows()>10000);
+    rows.review.disabled=true;rows.review.version='off';await writeRows();
+    const restored=desktop.readDesktopCustomModels(profile,subject);
+    const restarted=await accountFixture({modelSource:'website',safeStorage:storage,customModels:restored});
+    const payload=JSON.parse(restarted.credentials[0]).customModels;
+    assert.deepEqual(payload,JSON.parse(JSON.stringify(unlockModels(storage,subject,rows))));
+    assert.equal(payload.worker.key.length,4096);assert.equal(payload.review.key,undefined);
+    stdin.write(JSON.stringify({kind:'native_account',id:++id,action:'apply-member-model',input:{custom:{junk:'z'.repeat(262144)}}})+'\n');
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.ok(events.some(event=>event.id===id&&event.error==='chatgpt_model_config_invalid'));
+    assert.deepEqual(desktop.readDesktopCustomModels(profile,subject),rows);
     stdin.write(JSON.stringify({kind:'native_account',id:77,action:'apply-models',input:roles})+'\n');await new Promise(resolve=>setImmediate(resolve));
    }
    const releases=[];try{for(const path of [join(runtime,'gateway'),runtime]){lockAttempts++;releases.push(acquireLock(path));}return {noHostStarted:true};}catch(error){return {noHostStarted:true,startupError:error.message};}finally{for(const release of releases.reverse())release();}
@@ -2639,6 +2678,71 @@ test('native usage is a zero-argument read through the trusted desktop account b
  listeners.get(channel)({},reason);
  assert.deepEqual(changes,['native-account-changed']);
  dispose();assert.equal(listeners.size,0);
+});
+
+test('custom model IPC verifies only-key saves against disk and host after a lost reply',async t=>{
+ const {publicModels}=await import('../src/custom-models.ts');
+ const rows={},tests=[];
+ let available=true;
+ t.mock.method(globalThis,'fetch',async(url,options)=>{
+  tests.push([url,options.headers.authorization]);
+  const done={type:'response.completed',response:{status:'completed',output:[{type:'message',content:[{type:'output_text',text:'ok'}]}]}};
+  return new Response('data: '+JSON.stringify(done)+'\n\n',{headers:{'content-type':'text/event-stream'}});
+ });
+ const f=await accountFixture({modelSource:'website',customModels:rows,
+  safeStorage:{isEncryptionAvailable:()=>available,encryptString:s=>Buffer.from(s),decryptString:b=>b.toString()},
+  nativeAction:(action,input)=>{
+   if(action==='member-models')return {custom:publicModels(rows)};
+   if(action!=='apply-member-model')return nativeModelAction(action);
+   assert.equal(input.subject,'fixture_user');
+   for(const key of Object.keys(rows))delete rows[key];
+   Object.assign(rows,input.custom.rows);
+   throw Error('native_account_unconfirmed');
+  }});
+ const {revision}=await accountCall(f,'memberModels');
+ const perform=input=>accountCall(f,'customModel',{revision,use:'main',...input});
+ const url='https://synthetic.invalid/v1';
+ for(const key of ['first','second']){
+  const tested=await perform({action:'test',url,model:'gpt-6.1-terra',effort:'medium',key,version:rows.main?.version});
+  assert.ok(tested.version);assert.notEqual(tested.version,rows.main?.version);
+  const result=await perform({action:'save',version:tested.version});
+  assert.equal(result.settings.custom.main.version,tested.version);
+  assert.doesNotMatch(JSON.stringify(result),/sealed|first|second|fixture_user/);
+  await assert.rejects(perform({action:'save',version:tested.version}),/source_changed/);
+ }
+ assert.deepEqual(tests,[[url+'/responses','Bearer first'],[url+'/responses','Bearer second']]);
+ const before=structuredClone(rows);
+ const tested=await perform({action:'test',url,model:'gpt-6.1-terra',effort:'medium',key:'third',version:rows.main.version});
+ assert.ok(tested.version);available=false;
+ await assert.rejects(perform({action:'save',version:tested.version}),/custom_storage_failed/);
+ assert.deepEqual(rows,before);assert.equal(tests.length,3);
+ await perform({action:'reset'});assert.deepEqual(rows,{});
+});
+
+for(const committed of [false,true])test('unconfirmed custom change blocks paid tests and reset until host and disk agree '+committed,async t=>{
+ const rows={main:{version:'old',sealed:'opaque'}};
+ let host={main:{version:'old'}},failed=false,reads=0,writes=0,paid=0;
+ t.mock.method(globalThis,'fetch',async()=>{paid++;throw Error('must not test');});
+ const f=await accountFixture({modelSource:'website',customModels:rows,nativeAction:action=>{
+  if(action==='member-models'){
+   reads++;if(failed)throw Error('native_account_unconfirmed');
+   return {custom:host};
+  }
+  if(action!=='apply-member-model')return nativeModelAction(action);
+  writes++;failed=true;throw Error('native_account_unconfirmed');
+ }});
+ const {revision}=await accountCall(f,'memberModels');
+ const perform=action=>accountCall(f,'customModel',{revision,use:'main',action,url:'https://synthetic.invalid/v1',model:'gpt-6-luna',effort:'low',key:'only-test',version:'old'});
+ await assert.rejects(perform('reset'),/custom_model_pending/);assert.equal(reads,2);
+ await assert.rejects(perform('reset'),/custom_model_pending/);
+ failed=false;host={};
+ await assert.rejects(accountCall(f,'memberModels'),/custom_model_pending/);
+ await assert.rejects(perform('test'),/custom_model_pending/);
+ assert.equal(paid,0);assert.equal(writes,1);
+ if(committed)delete rows.main;else host={main:{version:'old'}};
+ assert.equal((await accountCall(f,'memberModels')).customOutcome,committed?'saved':'failed');
+ await assert.rejects(perform('reset'),/custom_model_pending/);
+ assert.equal(writes,2);
 });
 
 test('member settings reject a stale connection revision and never expose the bound subject',async()=>{

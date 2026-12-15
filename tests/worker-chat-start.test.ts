@@ -4,7 +4,39 @@ import assert from 'node:assert/strict';
 import {existsSync} from 'node:fs';
 import {join} from 'node:path';
 import {fixture,until} from './fixtures/worker-chat-host.js';
+import {CustomSelectionDeferred} from '../src/engine.js';
 import {WorkerInteractionMcp} from '../src/worker-interaction-mcp.js';
+
+test('custom model changes reoffer only unsent Main and Worker inputs',async()=>{
+ const f=fixture();
+ try{
+  const first=new Set(['main','worker']),factory=f.app['factory']!;
+  f.app['factory']=(options,handle)=>{
+   const engine=factory(options,handle),turn=engine.turn.bind(engine);
+   engine.turn=async(text,input)=>{
+    if(first.delete(options.role??'main')){
+     if(options.role!=='worker')f.app['scheduleInputs']();
+     throw new CustomSelectionDeferred();
+    }
+    return turn(text,input);
+   };
+   return engine;
+  };
+  let runId='';
+  f.setScript(async(main,text)=>{
+   if(text==='start')runId=(await openTaskWorker(main,'Keep original assignment.')).runId;
+   return {status:'completed',text:'done'};
+  });
+  await f.app.start();await f.app.message('start','custom-before-send');
+  const running=()=>f.engines.find(e=>e.options.role==='worker'&&e.finish);
+  await until(()=>!!running());
+  assert.equal(first.size,0);assert.match(running()!.input!,/Keep original assignment/);
+  running()!.finish!({status:'completed',text:'ok'});
+  await f.app.idle();
+  assert.equal(f.app.tasks.run(runId).status,'succeeded');
+  assert.equal(f.inputs.filter(text=>text==='start').length,1);
+ }finally{await f.close();}
+});
 
 test('a text-only Worker completes without creating a run output directory',async()=>{
   const f=fixture();let taskId='',runId='';

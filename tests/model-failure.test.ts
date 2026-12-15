@@ -6,6 +6,7 @@ import {join,resolve} from 'node:path';
 import {Homer} from '../src/service.js';
 
 for(const [code,copy] of [
+ ['custom_model_request_failed','自定义模型请求未能完成'],
  ['engine_quota_insufficient','当前额度不足以继续本次请求'],
  ['engine_authentication_failed','当前模型服务未通过认证'],
  ['engine_account_status_unconfirmed','未能核实账号状态'],

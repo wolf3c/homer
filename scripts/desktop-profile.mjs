@@ -59,6 +59,18 @@ export function desktopMemberNotice(root,site,subject,id){
   dismiss(){if(state==='pending')save('dismissed');},
  };
 }
+export function readDesktopCustomModels(root,subject){
+ return JSON.parse(privateFile(join(root,markerName))).customModels?.[hash(subject)]??{};
+}
+export function saveDesktopCustomModels(root,subject,rows,unchanged){
+ writeDesktopProfile(root,profile=>{
+  const customModels={...profile.customModels},key=hash(subject);
+  if((profile.modelSource??'website')!=='website'||!unchanged(customModels[key]??{}))throw Error('chatgpt_model_source_changed');
+  if(Object.keys(rows).length)customModels[key]=rows;
+  else delete customModels[key];
+  return {customModels:Object.keys(customModels).length?customModels:undefined};
+ });
+}
 export function readDesktopCaptureShortcut(root){
  return JSON.parse(privateFile(join(root,markerName))).captureShortcut;
 }

@@ -54,7 +54,9 @@ try{
    connection=JSON.parse(payload);
    if(connection!==null){
     const {readMemberRuntimeConnection}=await import(pathToFileURL(join(homer,'dist/homer-account.js')).href);
-    connection=readMemberRuntimeConnection(connection,{gatewayOrigin:manifest.account?.gatewayOrigin??'',allowSyntheticLoopback:test});
+    const {customModels,...credentials}=connection;
+    connection=readMemberRuntimeConnection(credentials,{gatewayOrigin:manifest.account?.gatewayOrigin??'',allowSyntheticLoopback:test});
+    connection.customModels=customModels;
    }
   }
   finally{closeSync(3);}
@@ -88,6 +90,7 @@ try{
    config={...config,dailyDeepSeek:true,pauseOldDesktopWork:true};
   if(modelSource==='website'&&connection?.token){
    config.desktopConnection=connection.config;
+   if(connection.customModels)config.customModels=connection.customModels;
    config.member={subject:connection.subject,overrides:readDesktopMemberConfig(profile,connection.subject)};
   }
   connection=undefined;
@@ -156,7 +159,12 @@ try{
   if(line.length>16*1024*1024)return;
   try{const value=JSON.parse(line);
    if(value.kind==='browser_result'){browserReply?.(value);return;}
-   if(line.length>4096)return;
+   // Five URL/key pairs travel both sealed and unlocked on this private RPC.
+   const customWrite=value.kind==='native_account'&&value.action==='apply-member-model'&&value.input?.custom;
+   if(line.length>(customWrite?256*1024:4096)){
+    if(customWrite&&Number.isSafeInteger(value.id))void send({kind:'native_account_result',id:value.id,error:'chatgpt_model_config_invalid'}).catch(()=>{});
+    return;
+   }
    if(value.kind==='browser_permission'){browserReply?.(value);return;}
    if(value.kind==='quit')quit();
    else if(value.kind==='performance_sample'&&Number.isSafeInteger(value.id)&&value.id>0&&['gateway','host'].includes(value.target)&&Number.isSafeInteger(value.requestedMs)){
@@ -168,7 +176,8 @@ try{
    }
    else if(value.kind==='update-stop'){if(!quitting&&updateStop)updateStop(value.stopWork===true);else void send({kind:'update-busy'});}
    else if(value.kind==='native_account'&&Number.isSafeInteger(value.id)&&value.id>0&&['state','connect','cancel','models','usage','apply-models','member-models','apply-member-model','channel-state','channel-manage'].includes(value.action)){
-    void (async()=>{try{if(quitting||!nativeAccount)throw Error('desktop_account_unavailable');await send({kind:'native_account_result',id:value.id,value:await nativeAccount(value.action,value.input)});}catch(error){await send({kind:'native_account_result',id:value.id,error:['apply-models','apply-member-model'].includes(value.action)?chatgptModelError(error?.message):'native_account_unconfirmed'});}})();
+    void (async()=>{try{if(quitting||!nativeAccount)throw Error('desktop_account_unavailable');const result=await nativeAccount(value.action,value.input);
+    await send({kind:'native_account_result',id:value.id,value:result});}catch(error){await send({kind:'native_account_result',id:value.id,error:['apply-models','apply-member-model'].includes(value.action)?chatgptModelError(error?.message):'native_account_unconfirmed'});}})();
    }
   }catch{}
  });

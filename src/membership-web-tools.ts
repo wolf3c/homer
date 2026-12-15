@@ -2,7 +2,7 @@ import {BlockList,isIP} from 'node:net';
 import {isAbsolute} from 'node:path';
 import type {VideoInput} from './membership-video.js';
 import {createHash} from 'node:crypto';
-import {effectiveModelConfig,type Config} from './config.js';
+import type {Config} from './config.js';
 import type {Tool} from './engine.js';
 import {queryHomerTokenFailure,readHomerJsonResponse,readHomerResponseBytes} from './homer-account.js';
 import {detectMedia,MEDIA_POLICY} from './media-policy.js';
@@ -40,12 +40,12 @@ function webUrl(value:unknown){
 
 export function createMembershipTools(config:Config){
   if(config.desktopModelSource!=='website'||!config.dailyDeepSeek||!config.desktopConnection)return;
-  const {baseUrl,keyEnv}=effectiveModelConfig(config);
-  const token=keyEnv&&process.env[keyEnv];
+  const {baseUrl}=config.desktopConnection.main;
+  const token=process.env.HOMER_DEEPSEEK_TOKEN;
   if(!baseUrl||!token)return;
   const gateway=new URL(baseUrl);
   const current=()=>config.desktopModelSource==='website'&&config.dailyDeepSeek===true&&!!config.desktopConnection&&
-    !!keyEnv&&process.env[keyEnv]===token&&effectiveModelConfig(config).baseUrl===baseUrl;
+    process.env.HOMER_DEEPSEEK_TOKEN===token&&config.desktopConnection.main.baseUrl===baseUrl;
   const requestGateway=(path:string,options:RequestInit&{duplex?:'half'})=>{
     if(!current())throw Error('tool_scope_denied');
     return fetch(baseUrl+path,{...options,headers:{Authorization:'Bearer '+token,...options.headers},redirect:'error'});

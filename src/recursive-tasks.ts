@@ -601,11 +601,11 @@ export class RecursiveTasks{
   this.guardStarting(runId,epoch);
   this.sql("UPDATE runs SET checkpointJson=json_set(checkpointJson,'$.workerMigration','dispatching') WHERE id=? AND json_extract(checkpointJson,'$.workerMigration')='preparing'",runId);
  }
- requeueUnsentMigration(runId:string,epoch:number,code:string){
+ requeueUnsent(runId:string,epoch:number,code:string,selectionChanged=false){
   return this.store.transaction(()=>{
    const run=this.run(runId),checkpoint=JSON.parse(run.checkpointJson??'{}');
    const neverOwned=this.migrationNeverOwned(run,checkpoint.workerMigration);
-   const exited=checkpoint.workerMigration==='preparing'&&checkpoint.workerExitConfirmed===1&&!this.store.meta('lease:'+run.id);
+   const exited=(checkpoint.workerMigration==='preparing'||selectionChanged&&run.phase==='starting'&&!run.turnId)&&checkpoint.workerExitConfirmed===1&&!this.store.meta('lease:'+run.id);
    if(run.epoch!==epoch||!['starting','uncertain'].includes(run.phase)||run.stopRequestedAt||!this.canStart(run)||
      !neverOwned&&!exited||this.lifecycle?.reviewExitConfirmed?.(run)===false)return false;
    this.sql("UPDATE runs SET status='queued',phase='ready',epoch=epoch+1,pid=NULL,startedAt=NULL,errorCode=?,stateRevision=stateRevision+1 WHERE id=?",code,runId);
@@ -690,7 +690,7 @@ export class RecursiveTasks{
    return;
   }
   if(preparing&&this.canStart(run)){
-   if(run.status==='running')this.requeueUnsentMigration(run.id,run.epoch,'worker_migration_interrupted');
+   if(run.status==='running')this.requeueUnsent(run.id,run.epoch,'worker_migration_interrupted');
    return;
   }
   const result=this.endSegment(run.id,run.epoch,checkpoint.workerTerminal??(preparing&&closed

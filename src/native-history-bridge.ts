@@ -1,3 +1,4 @@
+import {execFileSync} from 'node:child_process';
 import {createServer,STATUS_CODES,type IncomingMessage} from 'node:http';
 import {PassThrough,Transform} from 'node:stream';
 import {pipeline} from 'node:stream/promises';
@@ -35,13 +36,49 @@ export function nativeHistoryInput(input:any[]):any[]{
   return {type:'message',role:'assistant',content:content.map(part=>({type:'output_text',text:part.text}))};
  });
 }
-export async function nativeHistoryBridge(proxy:NodeJS.ProcessEnv,dispatcher?:Dispatcher){
- const proxyUrl=proxy.HTTPS_PROXY??proxy.https_proxy??proxy.HTTP_PROXY??proxy.http_proxy??proxy.ALL_PROXY??proxy.all_proxy;
+// Only networking settings reach the trusted Codex transport; no other
+// application environment or proxy configuration is exposed to model tools.
+export function codexProxyEnvironment(
+  source: NodeJS.ProcessEnv = process.env,
+  systemSettings?: string,
+): NodeJS.ProcessEnv {
+  const proxy: NodeJS.ProcessEnv = {};
+  for (const key of ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy"])
+    if (source[key]) proxy[key] = source[key];
+  if (["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"].some(key => proxy[key]))
+    return proxy;
+  if (systemSettings === undefined && process.platform === "darwin") {
+    try {
+      systemSettings = execFileSync("/usr/sbin/scutil", ["--proxy"], { encoding: "utf8", timeout: 2000 });
+    } catch {
+      // Without a configured system proxy, preserve normal direct transport.
+      return proxy;
+    }
+  }
+  const value = (key: string) => systemSettings?.match(new RegExp("^\\s*" + key + "\\s*:\\s*(\\S+)\\s*$", "m"))?.[1];
+  for (const kind of ["HTTP", "HTTPS"]) {
+    const host = value(kind + "Proxy");
+    const port = Number(value(kind + "Port"));
+    if (value(kind + "Enable") === "1" && host && /^[a-zA-Z0-9.:[\]-]+$/.test(host) && Number.isInteger(port) && port > 0 && port <= 65535)
+      proxy[kind + "_PROXY"] = `http://${host}:${port}`;
+  }
+  return proxy;
+}
+export function upstreamProxy(proxy:NodeJS.ProcessEnv,target:URL){
+ const proxyUrl=(target.protocol==='https:'?proxy.HTTPS_PROXY??proxy.https_proxy:undefined)??proxy.HTTP_PROXY??proxy.http_proxy??proxy.ALL_PROXY??proxy.all_proxy;
+ const port=target.port||(target.protocol==='https:'?'443':'80');
  const bypass=(proxy.NO_PROXY??proxy.no_proxy??'').split(/[,\s]+/).some(entry=>{
-  const match=entry.toLowerCase().match(/^(.+?)(?::(\d+))?$/);if(!match||match[2]&&match[2]!=='443')return false;
-  const host=match[1]!.replace(/^\*?\./,'');return host==='*'||host==='chatgpt.com'||'chatgpt.com'.endsWith('.'+host);
+  const match=entry.toLowerCase().match(/^(.+?)(?::(\d+))?$/);if(!match||match[2]&&match[2]!==port)return false;
+  const host=match[1]!.replace(/^\*?\./,'');return host==='*'||host===target.hostname||target.hostname.endsWith('.'+host);
  });
- const client=dispatcher??(bypass||!proxyUrl?new Agent():/^socks5?h?:/.test(proxyUrl)?new Socks5ProxyAgent(proxyUrl.replace(/^socks5h:/,'socks5:')):new ProxyAgent(proxyUrl));
+ return bypass?undefined:proxyUrl;
+}
+export function upstreamClient(proxyUrl?:string){
+ return !proxyUrl?new Agent():/^socks5?h?:/.test(proxyUrl)?new Socks5ProxyAgent(proxyUrl.replace(/^socks5h:/,'socks5:')):new ProxyAgent(proxyUrl);
+}
+export async function nativeHistoryBridge(proxy:NodeJS.ProcessEnv,dispatcher?:Dispatcher){
+ const proxyUrl=upstreamProxy(proxy,new URL(upstreamBase));
+ const client=dispatcher??upstreamClient(proxyUrl);
  const cleanup=new Set<()=>void>();let closing:Promise<void>|undefined,genericAccount:string|undefined;
  const socketOptions={perMessageDeflate:false,maxPayload:maxBytes,closeTimeout:1000};
  const sockets=new WebSocketServer({...socketOptions,noServer:true});
@@ -110,7 +147,7 @@ export async function nativeHistoryBridge(proxy:NodeJS.ProcessEnv,dispatcher?:Di
   if(failure||!target){reject(failure??404);socket.end(()=>socket.destroy());return;}
   const abort=new AbortController();
   // shortcut: pending SOCKS negotiation drains within the library's 30s limit; use a cancellable connector if immediate teardown is needed.
-  const agent=bypass||!proxyUrl?undefined:/^socks5?h?:/.test(proxyUrl)?new SocksProxyAgent(proxyUrl.replace(/^socks5:/,'socks5h:')):new HttpsProxyAgent(proxyUrl,{signal:abort.signal});
+  const agent=!proxyUrl?undefined:/^socks5?h?:/.test(proxyUrl)?new SocksProxyAgent(proxyUrl.replace(/^socks5:/,'socks5h:')):new HttpsProxyAgent(proxyUrl,{signal:abort.signal});
   let downstream:WebSocket|undefined,upstream:WebSocket|undefined,response:IncomingMessage|undefined,disposed=false;
   const dispose=()=>{
    if(disposed)return;disposed=true;clearTimeout(timer);abort.abort();response?.destroy();upstream?.terminate();downstream?.terminate();socket.destroy();agent?.destroy();cleanup.delete(dispose);
