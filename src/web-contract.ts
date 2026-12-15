@@ -102,8 +102,8 @@ export type WebState = {
   work: WebWork[]; interactions: WebInteraction[];
   upgrade: { reviewRequired?: boolean; phase: string; version?: string; uiVersion?: string; accepting?: boolean; code?: string };
 };
-export type MessageFileBytes={filename:string;mime:string;bytes:Buffer;sourceLine?:string;sha256?:string};
-export type PairedFileBytes=AttachmentBytes&{identity:'fixed'|'current';sourceLine?:string};
+export type MessageFileBytes={filename:string;mime:string;bytes:Buffer;sourceLine?:string;heading?:string;sha256?:string};
+export type PairedFileBytes=AttachmentBytes&{identity:'fixed'|'current';sourceLine?:string;heading?:string};
 export type AttachmentBytes={filename:string;mime:string;data:string;sha256?:string;hasOriginal?:boolean};
 export type WebPairedRequest={signal:AbortSignal;deviceId:string};
 export type WebBridge = {

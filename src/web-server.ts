@@ -222,6 +222,7 @@ export async function createWebServer({ bridge, port = 4780, uiDirectory, logoPa
         const read=path.endsWith('/agent-file')?bridge.readPreviewOriginal:bridge.readMessageFile;
         if(!read)return json(response,503,{error:'preview_unavailable'});
         const file=await read(await body(request));
+        if(file.heading)response.setHeader('X-Homer-Heading',encodeURIComponent(file.heading));
         if(file.sourceLine)response.setHeader('X-Homer-Source-Line',file.sourceLine);
         if(file.sha256)response.setHeader('X-Homer-Artifact-Hash',file.sha256);
         response.writeHead(200,{'Content-Type':file.mime,'Content-Disposition':`attachment; filename*=UTF-8''${encodeURIComponent(file.filename)}`});

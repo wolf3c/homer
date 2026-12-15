@@ -88,8 +88,8 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
     prepareWhenDrained();
   };
   const readPreviewFile=async(method,input)=>{
-    const {filename,mime,data,sourceLine,sha256,attachment,hasOriginal}=await invokeWeb(method,input);
-    return {filename,mime,bytes:Buffer.from(data,'base64'),sourceLine,sha256,attachment,hasOriginal};
+    const {filename,mime,data,sourceLine,heading,sha256,attachment,hasOriginal}=await invokeWeb(method,input);
+    return {filename,mime,bytes:Buffer.from(data,'base64'),sourceLine,heading,sha256,attachment,hasOriginal};
   };
   const prepareWhenDrained=()=>{
     if(drainingReads&&phase==='preparing'&&!webRequests.size){

@@ -30,7 +30,7 @@ test('desktop gateway authenticates Preview and privately supplies a fresh key o
   if(m.kind==='web'){
    let value={...state,credentialPassedToHost};
    if(['history.state','history.page','favorites.page'].includes(m.method))value.desktopHistory=m.desktopHistory===true;
-   if(m.method==='preview.messageFile')value={filename:'预览.md',mime:'text/markdown',data:Buffer.from('# Preview').toString('base64'),sourceLine:'37:5',sha256:'d'.repeat(64)};
+   if(m.method==='preview.messageFile')value={filename:'预览.md',mime:'text/markdown',data:Buffer.from('# Preview').toString('base64'),sourceLine:'37:5',heading:'标题%23',sha256:'d'.repeat(64)};
    if(m.method==='preview.readPreviewOriginal'){
     const {path,resource}=m.input;
     if(path!=='/outside-workspace/demo.html')return process.send({kind:'web_result',id:m.id,error:'artifact_missing'});
@@ -143,6 +143,7 @@ test('desktop gateway authenticates Preview and privately supplies a fresh key o
    const post=path=>fetch(event.url+path,{method:'POST',headers:{Connection:'close',Origin:event.url,'Content-Type':'application/json','X-Homer-Desktop-Access':event.desktopAccessToken},body:'{}'});
    const file=await post('/api/preview/message-file');
    assert.equal(file.status,200);assert.equal(file.headers.get('Content-Type'),'text/markdown');assert.match(file.headers.get('Content-Disposition'),/%E9%A2%84%E8%A7%88\.md/);assert.equal(await file.text(),'# Preview');
+   assert.equal(decodeURIComponent(file.headers.get('X-Homer-Heading')),'标题%23');
    assert.equal(file.headers.get('X-Homer-Source-Line'),'37:5');assert.equal(file.headers.get('X-Homer-Artifact-Hash'),'d'.repeat(64));
    for(const operation of ['info','reveal']){
     const result=await post('/api/preview/message-file/'+operation);

@@ -2,7 +2,7 @@ import {assertMobileDeviceEnabled} from './mobile-devices.js';
 import type {WebPairedRequest} from './web-contract.js';
 import {ComposerSkills} from './composer-skills.js';
 import {inheritRequestTaskRelations} from './conversation-message-tasks.js';
-import {previewFileMime,previewLocalTarget,previewSourceLine,readLocalFile,readLocalFileResource,resolvePreviewFileLink} from './preview-local-html.js';
+import {previewFileMime,previewLocalTarget,readLocalFile,readLocalFileResource,resolvePreviewFileLink} from './preview-local-html.js';
 import {PairedTransfers,openPairedFile,checkPairedFile,readPairedChunk,writePairedChunk,PAIRED_CHUNK_BYTES,type PairedTransferOwner} from './paired-transfer.js';
 import {PAIRED_UPLOAD_BYTES} from './paired-transfer-contract.js';
 import {MOBILE_PACKET_BYTES} from './mobile-channel.js';
@@ -18,7 +18,7 @@ import {officeValidationTimeoutMs,validateOfficeNotes,validatePdfNotes} from './
 import {isDraftImageReference,parseResourceReference,previewTextAnnotations,resourceReferenceText,referencesOf,referenceKey,type ResourceReference,type PreviewPdfPosition,type PreviewTextAnnotation} from './preview-reference.js';
 import {nativeAnswerItems} from './conversation-projection.js';
 import {previewQuoteText} from './message-quote.js';
-import {externalFileMessage,isMessageFileLink,matchesMessageWebLink,messageAttachmentDestination,messageFileDestination,messageFileDestinations,messageFileLineSuffix,messageImageDestinations,messageLinks,notificationPreviewText} from './message-links.js';
+import {externalFileMessage,isMessageFileLink,matchesMessageWebLink,messageAttachmentDestination,messageFileDestination,messageFileDestinations,messageImageDestinations,messageLinks,notificationPreviewText} from './message-links.js';
 import {inspectHistoryBody,searchHistory} from './history-search.js';
 import {recordInteractionTaskRelations,recordWorkerHistoryRelations,withInteractionResponses} from './web-homer.js';
 import {publicActivityName,type PublicActivity} from './activity-facts.js';
@@ -309,7 +309,8 @@ export class Homer {
       const base=attachmentSourcePath(this.store.db,root)??this.messageFilePath(href);
       if(!base)throw Error('artifact_source_unavailable');
       const resolved=resolvePreviewFileLink(base,href,[]);
-      const path=this.messageFilePath(resolved.destination);
+      const link=this.selectMessageTarget(resolved.destination);
+      const path=link.path;
       const fixed=path&&message.attachments?.find(ref=>{
         try{return attachmentSourcePath(this.store.db,this.media.asset(ref))===path;}
         catch{return false;}
@@ -319,9 +320,13 @@ export class Homer {
         const ref={...fixed,messageId:source.messageId};
         this.attachmentMessage(ref);
         const asset=this.media.asset(ref);
-        if(!asset.sourcePath&&asset.hash)target={kind:'attachment',...ref,title:asset.filename,sha256:asset.hash};
+        if(!asset.sourcePath){
+          if(!asset.hash)throw Error('preview_source_mismatch');
+          target={kind:'attachment',...ref,title:asset.filename,sha256:asset.hash};
+        }
       }
-      return {page:await this.browserTransport(actor,'open',{source:target,user:true,show:false})};
+      return {page:await this.browserTransport(actor,'open',{source:target,user:true,show:false}),
+        ...(target.kind==='attachment'&&link.heading?{heading:link.heading}:{})};
     }
     const background=a.show===false?{show:false}:{};
     if(source.kind==='attachment'){
@@ -2859,7 +2864,8 @@ export class Homer {
     const input=object(value),{threadId,requestId}=this.localDraftScope(input),source=parsePreviewSource(input.source);
     if(source.kind!=='message-file'||source.resource||!source.sha256)throw Error('preview_image_missing');
     const original=this.resolveMessageFile({threadId,...source},source.inlineImage===true);
-    return this.withMessageFilePath(original.path!,path=>this.store.transaction(()=>{
+    return this.withArtifactFileErrors(()=>this.store.transaction(()=>{
+      const path=original.path;
       const view=this.addLocalDraftFile(threadId,requestId,path),asset=this.media.asset(view);
       if(asset.kind!=='image'||asset.hash!==source.sha256)throw Error('preview_source_mismatch');
       return view;
@@ -3207,15 +3213,21 @@ export class Homer {
       if(raw)break;
     }
     if(!raw)throw Error('message_file_scope_denied');
+    const target=this.selectMessageTarget(raw);
+    return {path:target.path,target,threadId,destination:raw,messageId};
+  }
+  private selectMessageTarget(raw:string){
     const target=previewLocalTarget(raw);
-    const path=target?.path;
-    if(!path)throw Error('message_file_path_unsupported');
-    return {path,target,threadId,destination:raw,messageId};
+    if(!target)throw Error('message_file_path_unsupported');
+    const {literal}=target;
+    if(literal&&this.withArtifactFileErrors(()=>lstatSync(literal,{throwIfNoEntry:false})))
+      return {path:literal,heading:undefined,sourceLine:undefined};
+    return target;
   }
   private pairedFile(value:unknown):{
     stat:ReturnType<Homer['localAttachmentStat']>;
     fixed?:ReturnType<MediaStore['asset']>;
-    image?:boolean;png?:boolean;htmlResource?:boolean;sourceLine?:string;
+    image?:boolean;png?:boolean;htmlResource?:boolean;sourceLine?:string;heading?:string;
   }{
     const input=object(value),messageId=string(input.messageId,100);
     const resource=input.resource===undefined?undefined:string(input.resource,16000);
@@ -3245,14 +3257,16 @@ export class Homer {
     if(Object.keys(input).some(key=>!['threadId','messageId','destination','resource','inlineImage'].includes(key))||
       input.inlineImage!==undefined&&(!inlineImage||resource!==undefined))throw Error('media_request_invalid');
     const source=this.resolveMessageFile(input,inlineImage,true);
-    return this.withMessageFilePath(source.path!, (path,suffix)=>{
+    return this.withArtifactFileErrors(()=>{
+      const path=source.path;
       const stat=this.localAttachmentStat(path,true,true);
       if(resource!==undefined){
         if(this.isHtmlPreviewPath(stat.path))return {stat:this.localPreviewResource(stat.path,resource).stat,htmlResource:true};
         return {stat:this.markdownImageResource(stat.path,resource),image:true};
       }
       return {stat,image:inlineImage,png:this.nativeGeneratedImagePath(stat.path),
-        sourceLine:inlineImage?undefined:previewSourceLine(suffix??(process.platform==='win32'?source.target?.suffix:undefined))};
+        heading:inlineImage?undefined:source.target?.heading,
+        sourceLine:inlineImage?undefined:source.target?.sourceLine};
     });
   }
   private markdownImageResource(original:string,resource:string,markdown?:Buffer){
@@ -3277,7 +3291,7 @@ export class Homer {
     const filename=fixed?.filename??file.filename;
     const mime=detectMedia(file.bytes)==='application/zip'?officeMime(filename):undefined;
     return {filename,mime:mime??fixed?.mime??file.mime,data:file.bytes.toString('base64'),sha256,
-      identity:fixed?'fixed':'current',sourceLine:source.sourceLine};
+      identity:fixed?'fixed':'current',sourceLine:source.sourceLine,heading:source.heading};
   }
   private pairedTransfers=new PairedTransfers();
   closePairedTransfers(owner:PairedTransferOwner){this.pairedTransfers.close(owner);}
@@ -3403,20 +3417,21 @@ export class Homer {
     const input=object(value),inlineImage=input.inlineImage===true;
     const destination=input.destination;
     if(desktopFile&&!inlineImage&&input.resource!==undefined&&typeof destination==='string'&&isMessageFileLink(destination)){
-      const target=previewLocalTarget(destination);
-      if(!target)throw Error('message_file_path_unsupported');
+      const target=this.selectMessageTarget(destination);
       const resource=string(input.resource,16000);
-      return this.withMessageFilePath(target.path,path=>this.readLocalPreviewResource(this.localAttachmentStat(path,true,true).path,resource).file);
+      return this.withArtifactFileErrors(()=>this.readLocalPreviewResource(this.localAttachmentStat(target.path,true,true).path,resource).file);
     }
     const source=this.resolveMessageFile(value,inlineImage);
-    const result=this.withMessageFilePath(source.path!, (path,suffix)=>{
+    const result=this.withArtifactFileErrors(()=>{
+      const path=source.path;
       if(input.resource!==undefined){
         const original=this.localAttachmentStat(path,true,desktopFile).path;
         return this.readLocalPreviewResource(original,string(input.resource,16000),messageAttachmentDestination(source.destination??'')?'text/html':undefined).file;
       }
       const file=this.readLocalAttachment(path,true,inlineImage,desktopFile);
       return {...(messageAttachmentDestination(source.destination??'')&&file.mime==='text/plain'&&/^\s*(?:<!doctype\s+html\b|<html[\s>])/i.test(file.bytes.subarray(0,512).toString())?this.htmlOriginal(file):file),
-        sourceLine:inlineImage?undefined:previewSourceLine(suffix??(process.platform==='win32'?source.target?.suffix:undefined))};
+        heading:inlineImage?undefined:source.target?.heading,
+        sourceLine:inlineImage?undefined:source.target?.sourceLine};
     });
     if(inlineImage&&(!inlineImageMimes.has(result.mime)||this.nativeGeneratedImagePath(source.path!)&&result.mime!=='image/png'))throw Error('file_preview_unsupported');
     if(inlineImage||result.mime==='application/pdf'||result.mime===officeMime(result.filename)||isPatchFile(result.filename,result.mime.split(';')[0]!))
@@ -3429,8 +3444,8 @@ export class Homer {
     const input=object(value);
     if(operation&&input.attachment!==undefined)return this.actOnPreviewAttachment(input,operation);
     const source=this.resolveMessageFile(value);
-    const info=this.withMessageFilePath(source.path!,target=>{
-      const original=this.localAttachmentStat(target,true,true);
+    const info=this.withArtifactFileErrors(()=>{
+      const original=this.localAttachmentStat(source.path,true,true);
       const {path,expected}=input.resource===undefined?original:
         this.readLocalPreviewResource(original.path,string(input.resource,16000)).stat;
       return {path,size:expected.size,dev:expected.dev,ino:expected.ino};
@@ -3486,16 +3501,10 @@ export class Homer {
       throw error;
     }
   }
-  private withMessageFilePath<T>(path:string,operation:(target:string,suffix?:RegExpMatchArray)=>T):T{
-    const read=(target:string,suffix?:RegExpMatchArray)=>this.withArtifactFileErrors(()=>operation(target,suffix));
-    try{return read(path);}
-    catch(error){
-      const suffix=process.platform==='win32'?null:path.match(messageFileLineSuffix);
-      if(!(error instanceof Error)||error.message!=='artifact_missing'||!suffix||suffix[3]!==undefined&&!previewSourceLine(suffix))throw error;
-      return read(path.slice(0,suffix.index),suffix);
-    }
+  private messageFilePath(raw:string){
+    const target=previewLocalTarget(raw);
+    return target?.literal??target?.path;
   }
-  private messageFilePath(raw:string){return previewLocalTarget(raw)?.path;}
   revealAttachment(input:AttachmentRef&{messageId:string}){
     this.attachmentMessage(input);
     return attachmentRevealTarget(this.store.db,this.media.asset(input),path=>this.localAttachmentStat(path));

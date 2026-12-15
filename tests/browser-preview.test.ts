@@ -224,15 +224,21 @@ test('fixed Markdown keeps its image references and opens explicit ordinary file
   writeFileSync(ordinary,'// Ordinary');
   writeFileSync(join(f.dir,'saved.png'),pixel);
   writeFileSync(join(f.dir,'current.png'),pixel);
-  const ref=f.send([{path:f.original},{path:second}]),message=f.history.message(ref.messageId)!;
+  const report=join(dirname(f.original),'report.md');
+  writeFileSync(report,'## 说明');
+  const ref=f.send([{path:f.original},{path:second},{path:report}]),message=f.history.message(ref.messageId)!;
   const source={kind:'attachment',messageId:ref.messageId,assetId:ref.assetId,revision:ref.revision,title:'plan.md',sha256:ref.sha256};
-  f.app.bindBrowserPreview(async(_actor,_action,input)=>input);
+  f.app.bindBrowserPreview(async(_actor:unknown,_action:string,input:unknown)=>input);
   const open=(href:string)=>f.app.openBrowserPreview({threadId:f.threadId,source,href});
   writeFileSync(f.original,'![New image](../current.png)');
   assert.deepEqual(Buffer.from(f.app.readAttachment({...ref,resource:'../saved.png'}).data,'base64'),pixel);
   assert.throws(()=>f.app.readAttachment({...ref,resource:'../current.png'}),/artifact_path_denied/);
   for(const href of ['../ordinary.js',pathToFileURL(ordinary).href])
    assert.deepEqual(await open(href),{page:{source:{kind:'message-file',messageId:ref.messageId,destination:pathToFileURL(ordinary).href,title:'ordinary.js'},user:true,show:false}});
+  const snapshot=message.attachments![2]!;
+  writeFileSync(report,'changed');
+  assert.deepEqual(await open('report.md#说明'),{heading:'说明',page:{source:{kind:'attachment',messageId:ref.messageId,...snapshot,
+    title:'report.md',sha256:f.media.asset(snapshot).hash},user:true,show:false}});
   const secondRef=message.attachments![1]!,asset=f.media.asset(secondRef);
   assert.deepEqual(await open('fixed.html'),{page:{source:{kind:'attachment',messageId:ref.messageId,...secondRef,title:asset.filename,sha256:asset.hash},user:true,show:false}});
   f.store.db.prepare('UPDATE media_assets SET sourcePath=? WHERE id=?').run(second,secondRef.assetId);
@@ -240,6 +246,7 @@ test('fixed Markdown keeps its image references and opens explicit ordinary file
   assert.deepEqual(await open('fixed.html'),{page:{source:{kind:'message-file',messageId:ref.messageId,destination:pathToFileURL(second).href,title:'fixed.html'},user:true,show:false}});
   f.history.revokeMessage(f.threadId,ref.messageId);
   await assert.rejects(open('../ordinary.js'),/media_scope_denied/);
+  await assert.rejects(open('report.md#说明'),/media_scope_denied/);
  }finally{f.close();}
 });
 
@@ -257,6 +264,16 @@ test('desktop Markdown loads the images referenced by an ordinary original witho
   const source={threadId:f.app.store.meta('mainThread'),messageId:'no-source-registration',destination:pathToFileURL(markdown).href};
   assert.deepEqual(f.app.readMessageFile({...source,resource:'../pixel.png'},true).bytes,pixel);
   assert.throws(()=>f.app.readMessageFile({...source,resource:'../unlisted.png'},true),/artifact_path_denied/);
+  const anchored={...source,destination:markdown+'#说明',resource:'../pixel.png'};
+  assert.deepEqual(f.app.readMessageFile(anchored,true).bytes,pixel);
+  if(process.platform!=='win32'){
+    const nested=join(folder,'nested');
+    mkdirSync(nested);
+    const other=join(nested,'other.md');
+    writeFileSync(other,'![图](../pixel.png)');
+    symlinkSync(other,anchored.destination);
+    assert.throws(()=>f.app.readMessageFile(anchored,true),/artifact_missing/);
+  }
  }finally{await f.close();}
 });
 
@@ -521,7 +538,32 @@ test('desktop HTML reads the original and uses its directory for supported resou
     assert.equal(resolvePreviewFileLink(html,'notes.md',[pathToFileURL(notes).href+':2']).destination,pathToFileURL(notes).href+':2');
     assert.equal(resolvePreviewFileLink(html,pathToFileURL(notes).href+':27',
       [pathToFileURL(notes).href+':8',pathToFileURL(notes).href+':27']).destination,pathToFileURL(notes).href+':27');
-    assert.equal(resolvePreviewFileLink(html,'notes.md#heading',[pathToFileURL(notes).href]).destination,pathToFileURL(notes).href);
+    const noteUrl=pathToFileURL(notes).href;
+    for(const href of [notes+':0',notes+':0:0',noteUrl+':0']){
+      assert.equal(resolvePreviewFileLink(html,href,[noteUrl+':21']).destination,href);
+    }
+    if(process.platform!=='win32'){
+      await writeFile(notes+':0','Literal zero');
+      const link=resolvePreviewFileLink(html,notes+':0',[noteUrl,noteUrl+':21']);
+      assert.equal((await readLocalFile(link.destination)).bytes.toString(),'Literal zero');
+    }
+    for(const heading of ['heading','说明','foo:21','L21','a+b','%23']){
+      const link=resolvePreviewFileLink(html,'notes.md#'+encodeURIComponent(heading),[noteUrl,noteUrl+':21']);
+      const file=await readLocalFile(link.destination);
+      assert.equal(file.heading,heading);
+      assert.equal(file.sourceLine,undefined);
+      assert.equal(file.filename,'notes.md');
+    }
+    const literal=notes+'#说明';
+    await writeFile(literal,'Literal');
+    assert.equal((await readLocalFile(literal)).bytes.toString(),'Literal');
+    assert.equal((await readLocalFile(noteUrl+'#说明')).heading,'说明');
+    assert.equal((await readLocalFile(noteUrl+'%23说明')).heading,undefined);
+    await assert.rejects(readLocalFile(literal,()=>{throw Error('artifact_path_denied');}),/artifact_path_denied/);
+    await writeFile(join(folder,'a#b.md'),'# x');
+    const escaped=await readLocalFile(resolvePreviewFileLink(html,'a%23b.md#x',[]).destination);
+    assert.equal(escaped.filename,'a#b.md');
+    assert.equal(escaped.heading,'x');
     assert.equal(resolvePreviewFileLink(html,pathToFileURL(outside).href,[]).destination,pathToFileURL(outside).href);
     assert.equal(resolvePreviewFileLink(html,'../outside.css',[]).destination,pathToFileURL(join(dirname(dirname(html)),'outside.css')).href);
     assert.deepEqual(resolvePreviewFileLink(html,'base.css',[]),{destination:pathToFileURL(css).href,title:'base.css'});

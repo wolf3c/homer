@@ -27,6 +27,7 @@ test('desktop Preview opens explicit document links and preserves foreground own
 test('native HTML modal annotation preserves its draft and uses the real Composer', {timeout:60000},()=>runPreview('modal'));
 test('native webpage history displays a read-only annotation with the page still visible',{timeout:60000},()=>runPreview('history-view'));
 test('real Preview UI, service provenance, Worker MCP and native page content close the synthetic loop', {timeout:120000},()=>runPreview());
+test('desktop Preview navigates Markdown headings in originals and snapshots',{timeout:60000},()=>runPreview('headings'));
 test('desktop Preview locates linked source lines in Markdown and plain text', {timeout:60000},()=>runPreview('lines'));
 test('desktop Preview more actions follow the current document and real native viewport', {timeout:120000},()=>runPreview('more'));
 test('native Preview AI lock preserves page input and ordinary continuation', {timeout:60000},()=>runPreview('lock'));
@@ -38,7 +39,7 @@ async function choosePreviewAction(host,name){
 }
 async function runPreview(mode='.'){
  const linksOnly=mode==='links',modalOnly=mode==='modal',linesOnly=mode==='lines',moreOnly=mode==='more',lockOnly=mode==='lock';
- const historyOnly=mode==='history-view';
+ const historyOnly=mode==='history-view',headingsOnly=mode==='headings';
  const scratch=await mkdtemp('/private/tmp/homer-preview-product-'),out=resolve(evidence,mode);await mkdir(out,{recursive:true});
  const openFilesDirectory=join(scratch,'exports'),oldExport=join(openFilesDirectory,'snapshot-staled');
  if(moreOnly){await mkdir(oldExport,{recursive:true});await writeFile(join(oldExport,'Preview.md'),'external edits');await utimes(oldExport,1,1);}
@@ -73,14 +74,14 @@ async function runPreview(mode='.'){
   const bridge=name=>preload.match(new RegExp(" contextBridge\\.exposeInMainWorld\\('"+name+"',\\{[\\s\\S]*?\\n \\}\\);"))[0];
   const legacyBridge="const{contextBridge:nativeBridge,ipcRenderer,webUtils}=require('electron');\n"
    +"const contextBridge={exposeInMainWorld(name,api){delete api.file;delete api.fileLink;delete api.openWeb;nativeBridge.exposeInMainWorld(name,api);}};\n";
-  await writeFile(join(scratch,'preload.cjs'),legacyBridge+bridge('homerBrowserPreview')+(linksOnly?'\n'+bridge('homerDesktopFiles'):''));
+  await writeFile(join(scratch,'preload.cjs'),headingsOnly?preload:legacyBridge+bridge('homerBrowserPreview')+(linksOnly?'\n'+bridge('homerDesktopFiles'):''));
   await writeFile(join(scratch,'main.cjs'),`const{app,BrowserWindow,ipcMain,session,shell}=require('electron');app.setPath('userData',${JSON.stringify(join(scratch,'profile'))});
   globalThis.revealRequests=[];shell.showItemInFolder=path=>globalThis.revealRequests.push(path);
   globalThis.openRequests=[];globalThis.browserRequests=[];globalThis.failOpen=false;
   shell.openPath=async path=>{globalThis.openRequests.push(path);return globalThis.failOpen?'simulated system failure':'';};
   shell.openExternal=async url=>{globalThis.browserRequests.push(url);if(globalThis.failOpen)throw Error('simulated system failure');};
   (async()=>{const{registerPreviewScheme,createBrowserPreview}=await import(${JSON.stringify(pathToFileURL(resolve('packaging/electron/preview-pages.mjs')).href)});registerPreviewScheme();await app.whenReady();
-  const localReaders=${linksOnly||moreOnly}?await import(${JSON.stringify(pathToFileURL(resolve('dist/preview-local-html.js')).href)}):{};
+  const localReaders=${linksOnly||moreOnly||headingsOnly}?await import(${JSON.stringify(pathToFileURL(resolve('dist/preview-local-html.js')).href)}):{};
   const window=new BrowserWindow({width:1280,height:900,show:${!historyOnly},useContentSize:true,webPreferences:{preload:${JSON.stringify(join(scratch,'preload.cjs'))},contextIsolation:true,nodeIntegration:false,sandbox:true}});
   globalThis.previewPresentRevision=0;
   const register=ipcMain.handle.bind(ipcMain);
@@ -156,6 +157,21 @@ async function runPreview(mode='.'){
   const codeBytes=Buffer.from('\uFEFF'+codeSource);
   const denseSource=('1;'.repeat(50)+'\n').repeat(320)+'const dense = 1;';
   const largeSource='// '+'x'.repeat(300)+'\r\n';
+  if(headingsOnly){
+   const thread=f.app.store.meta('mainThread'),gap='段落。\n\n'.repeat(40);
+   const text='# 目录\n\n'+gap+'## 自定义**推理**模型\n\n[下一节](#重复-2)\n\n'+gap+
+    '## 重复-1\n\n## 重复\n\n'+gap+'## 重复\n\n[相对链接](other%23file.md#english-heading)\n\n'+gap;
+   await writeFile(localPath,text);
+   await writeFile(join(scratch,'other#file.md'),gap+'## English Heading\n\n[无此标题](#unknown)\n\n'+gap);
+   f.app.history.record('desktop-heading',thread,'[中文标题](<'+localPath+'#自定义推理模型>)');
+   const sent=commitSyntheticMessage(f.app,thread,'固定版本',[
+    {filename:'index.md',mime:'text/markdown',content:'[快照标题](report.md#自定义推理模型)'},
+    {filename:'report.md',mime:'text/markdown',content:text},
+   ]);
+   const key=f.app.media.asset(sent.attachments[0]).originOperationKey;
+   const inputs=['index.md','report.md'].map(name=>({path:join(scratch,name)}));
+   f.app.store.db.prepare('UPDATE operations SET detailsJson=? WHERE id=?').run(JSON.stringify({inputs,sources:[null,null]}),key);
+  }
   if(linesOnly){
    const documentPath=join(scratch,'source.md'),plainPath=join(scratch,'source.txt');
    const paragraphs=Array.from({length:16},(_,index)=>`第 ${index+1} 段上下文。\n\n`).join('');
@@ -1099,6 +1115,39 @@ async function runPreview(mode='.'){
    await electron.close();const exit=await electronExit;assert.deepEqual(exit,{code:0,signal:null});
    clearTimeout(watchdog);electronClosed=true;
    await writeFile(join(out,'modal-report.json'),JSON.stringify({checks,versions,errors,exit,watchdog:false},null,2));
+   return;
+  }
+  if(headingsOnly){
+   const panel=host.locator('#canvas-panel'),body=panel.locator('[data-slot=canvas-split-body]');
+   const click=name=>host.getByRole('link',{name,exact:true}).click({timeout:4000});
+   async function visible(text,index=0){
+    await host.waitForFunction(({text,index})=>{
+     const reader=document.querySelector('#canvas-panel [data-slot=canvas-split-body]');
+     const title=[...reader?.querySelectorAll('.canvas-markdown h2')??[]].filter(node=>node.textContent===text)[index];
+     return title&&reader.scrollTop>0&&Math.abs(title.getBoundingClientRect().top-reader.getBoundingClientRect().top-reader.clientHeight/4)<4;
+    },{text,index},{timeout:4000});
+   }
+   await click('中文标题');await visible('自定义推理模型');
+   const count=await panel.getByRole('tab').count();
+   await body.evaluate(node=>node.scrollTop=0);
+   await click('中文标题');await visible('自定义推理模型');
+   assert.equal(await panel.getByRole('tab').count(),count);
+   await click('下一节');await visible('重复',1);
+   await click('相对链接');await visible('English Heading');
+   await click('无此标题');await visible('English Heading');
+   await host.screenshot({path:join(out,'relative.png')});
+   for(let n=0;n<2;n++){
+    await host.getByRole('button',{name:'预览 index.md',exact:true}).click({timeout:4000});
+    await click('快照标题');await visible('自定义推理模型');
+    if(n===0)await host.screenshot({path:join(out,'snapshot.png')});
+    await body.evaluate(node=>node.scrollTop=0);
+   }
+   record('original, same-tab, duplicate, relative, unknown and fixed snapshot heading navigation');
+   assert.deepEqual(errors,[]);
+   await electron.close();
+   const exit=await electronExit;assert.deepEqual(exit,{code:0,signal:null});
+   clearTimeout(watchdog);electronClosed=true;
+   await writeFile(join(out,'heading-report.json'),JSON.stringify({checks,errors,exit,watchdog:false},null,2));
    return;
   }
   await host.getByRole('link',{name:'打开本地文档',exact:true}).click();

@@ -44,6 +44,16 @@ test('desktop message-file reads require a visible Markdown link and read its cu
  };
  try{
   await f.app.start();
+  const heading=destination+'#自定义推理模型';
+  f.app.history.record('heading',threadId,'[标题](<'+heading+'>)');
+  const located=await read('heading',encodeURI(heading));
+  assert.equal(await located.text(),'# 第一版');
+  assert.equal(decodeURIComponent(located.headers.get('X-Homer-Heading')!),'自定义推理模型');
+  const paired=f.app.readPairedFile({threadId,messageId:'heading',destination:encodeURI(heading)});
+  assert.equal(paired.heading,'自定义推理模型');
+  assert.equal(paired.identity,'current');
+  await expectError(await read('heading',destination+'#other'),409,'message_file_scope_denied');
+  await expectError(await read('heading',heading.replace('#','%23')),409,'message_file_scope_denied');
   f.app.history.record('existing',threadId,linked);
   f.app.history.record('internal',threadId,linked,'completed',null,'internal');
   f.app.history.record('foreign','other-thread',linked);

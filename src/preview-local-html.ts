@@ -7,7 +7,7 @@ import {lstat,open,realpath} from 'node:fs/promises';
 import {basename,dirname,isAbsolute,normalize,relative,sep} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {MEDIA_POLICY,detectMedia} from './media-policy.js';
-import {decodeMessageLink,isMessageFileLink,messageFileLineSuffix} from './message-links.js';
+import {decodeMessageLink,isMessageFileLink,markdownFragment,messageFileLineSuffix,sameFileLink} from './message-links.js';
 
 type LocalFileInfo={path:string;original:string;dev:number;ino:number;size:number;directory?:true};
 async function readOriginal(path:string,check:(path:string)=>void,signal?:AbortSignal,onInfo?:(info:LocalFileInfo)=>void,infoOnly=false,allowAliases=false,allowDirectory=false){
@@ -74,18 +74,26 @@ export function previewSourceLine(suffix:RegExpMatchArray|undefined|null){
 }
 
 export function previewLocalTarget(raw:string){
-  const explicit=/^file:/i.test(raw);
-  if(explicit&&(!/^file:\/\/\/(?![\\/])/i.test(raw)||/[?#]/.test(raw)))return;
-  let path=decodeMessageLink(explicit?raw.slice(7):raw);
+  const fragment=markdownFragment(raw);
+  const base=fragment?.base??raw;
+  const explicit=/^file:/i.test(base);
+  if(explicit&&(!/^file:\/\/\/(?![\\/])/i.test(raw)||/[?#]/.test(base)))return;
+  let path=decodeMessageLink(explicit?base.slice(7):base);
   if(!path||/[\x00-\x1f\x7f]/.test(path))return;
-  const matched=path.match(messageFileLineSuffix);
+  const matched=fragment?null:path.match(messageFileLineSuffix);
   const suffix=matched?.[3]!==undefined&&!previewSourceLine(matched)?null:matched;
   if(process.platform==='win32'){
     path=(suffix?path.slice(0,suffix.index):path).replace(/^\/(?=[a-z]:[\\/])/i,'');
     if(!/^[a-z]:[\\/]/i.test(path)||path.slice(2).includes(':'))return;
     path=normalize(path);
   }else if(!/^\/(?![\\/])/.test(path))return;
-  return {path,suffix,withoutLine:suffix?(process.platform==='win32'?path:path.slice(0,suffix.index)):undefined};
+  const heading=fragment?.heading;
+  if(heading&&/[\x00-\x1f\x7f]/.test(heading))return;
+  // Probe a possible literal name before selecting a heading or line.
+  const literal=suffix&&process.platform!=='win32'?path:
+    fragment&&!explicit&&!(process.platform==='win32'&&fragment.heading.includes(':'))?path+'#'+fragment.heading:undefined;
+  if(suffix&&process.platform!=='win32')path=path.slice(0,suffix.index);
+  return {path,literal,heading,hasLineSuffix:!!suffix,sourceLine:previewSourceLine(suffix)};
 }
 
 export function previewFileMime(bytes:Buffer,filename:string,messageLink=true){
@@ -103,13 +111,17 @@ export function previewFileMime(bytes:Buffer,filename:string,messageLink=true){
 export async function readLocalFile(destination:string,check:(path:string)=>void=()=>{},signal?:AbortSignal,onInfo?:(info:LocalFileInfo)=>void,infoOnly=false,allowDirectory=false){
   const target=isMessageFileLink(destination)&&previewLocalTarget(destination);
   if(!target)throw Error('message_file_path_unsupported');
-  let file,sourceLine=process.platform==='win32'?previewSourceLine(target.suffix):undefined;
-  try{file=await readOriginal(target.path,check,signal,onInfo,infoOnly,true,allowDirectory);}
-  catch(error){
-    if(process.platform==='win32'||!target.withoutLine||!(error instanceof Error)||error.message!=='artifact_missing')throw error;
-    file=await readOriginal(target.withoutLine,check,signal,onInfo,infoOnly,true,allowDirectory);
-    sourceLine=previewSourceLine(target.suffix);
+  let {path,heading,sourceLine}=target;
+  if(target.literal){
+    try{
+      await lstat(target.literal);
+      path=target.literal;
+      heading=sourceLine=undefined;
+    }catch(error){
+      if((error as NodeJS.ErrnoException).code!=='ENOENT')throw Error('artifact_path_denied');
+    }
   }
+  const file=await readOriginal(path,check,signal,onInfo,infoOnly,true,allowDirectory);
   let mime=previewFileMime(file.bytes,file.filename);
   if(mime.startsWith('text/html')||mime==='text/plain'&&!file.filename.includes('.')){
     const head=file.bytes.toString().trimStart().replace(/^(?:<!--[^]*?-->\s*)+/,'');
@@ -118,7 +130,7 @@ export async function readLocalFile(destination:string,check:(path:string)=>void
     else if(!markup&&mime.startsWith('text/html'))mime='text/plain';
   }
   if(!infoOnly&&(mime==='application/octet-stream'||mime==='application/zip'))throw Error('file_preview_unsupported');
-  return {...file,mime,sourceLine,sha256:!infoOnly&&(mime==='application/pdf'||mime===officeMime(file.filename)||isPatchFile(file.filename,mime))?createHash('sha256').update(file.bytes).digest('hex'):undefined};
+  return {...file,mime,sourceLine,heading,sha256:!infoOnly&&(mime==='application/pdf'||mime===officeMime(file.filename)||isPatchFile(file.filename,mime))?createHash('sha256').update(file.bytes).digest('hex'):undefined};
 }
 
 export async function readLocalFileResource(original:string,resource:string,check:(path:string)=>void=()=>{},signal?:AbortSignal,onInfo?:(info:LocalFileInfo)=>void,infoOnly=false){
@@ -143,21 +155,22 @@ export async function readLocalFileResource(original:string,resource:string,chec
 
 export function resolvePreviewFileLink(base:string,href:string,destinations:readonly string[]){
   const absolute=isMessageFileLink(href)?previewLocalTarget(href):undefined;
-  const exact=absolute&&destinations.find(destination=>decodeMessageLink(destination)===decodeMessageLink(href));
-  if(exact)return {destination:exact,title:basename(absolute.withoutLine??absolute.path)};
+  const exact=absolute&&destinations.find(destination=>sameFileLink(destination,href));
+  if(exact)return {destination:exact,title:basename(absolute.path)};
   let target=absolute?.path;
   if(!target){
     if(!href||/^(?:[a-z][a-z\d+.-]*:|[\\/]|[?#])/i.test(href))throw Error('artifact_path_denied');
     const url=new URL(href,pathToFileURL(base));
     if(url.search)throw Error('artifact_path_denied');
     target=fileURLToPath(url);
+    if(markdownFragment(href))return {destination:url.href,title:basename(target)};
   }
+  if(absolute?.heading!==undefined||absolute?.hasLineSuffix&&!absolute.sourceLine)return {destination:href,title:basename(target)};
   const named=destinations.find(destination=>{
     const linked=previewLocalTarget(destination);
-    if(!linked)return false;
-    if(absolute?.suffix)return (linked.withoutLine??linked.path)===(absolute.withoutLine??absolute.path)&&previewSourceLine(linked.suffix)===previewSourceLine(absolute.suffix);
-    return linked.path===target||linked.withoutLine===target;
+    if(!linked||linked.heading!==undefined)return false;
+    return linked.path===target&&(!absolute?.sourceLine||linked.sourceLine===absolute.sourceLine);
   });
   if(named)return {destination:named,title:basename(target)};
-  return {destination:absolute?href:pathToFileURL(target).href,title:basename(absolute?.withoutLine??target)};
+  return {destination:absolute?href:pathToFileURL(target).href,title:basename(target)};
 }

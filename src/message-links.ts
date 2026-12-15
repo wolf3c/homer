@@ -66,6 +66,24 @@ export function decodeMessageLink(destination:string){
   catch{return undefined;}
 }
 
+// A literal %23 belongs to the path. Split before decoding Markdown's href.
+export function markdownFragment(raw:string){
+  const index=raw.indexOf('#');
+  if(index<0)return;
+  const base=raw.slice(0,index);
+  if(!/\.(?:md|markdown)$/i.test(decodeMessageLink(base)??''))return;
+  const heading=decodeMessageLink(raw.slice(index+1));
+  if(heading===undefined)return;
+  if(!/^file:/i.test(raw)&&isMessageFileLink(raw)&&/[\\/]/.test(heading))return;
+  return {base,heading};
+}
+
+export function sameFileLink(left:string,right:string){
+  const a=markdownFragment(left),b=markdownFragment(right);
+  const path=decodeMessageLink(a?.base??left);
+  return path!==undefined&&path===decodeMessageLink(b?.base??right)&&a?.heading===b?.heading;
+}
+
 function fileLinks(root:Node,image=false,includeRelative=false){
   const definitions=new Map<string,Node>();
   walk(root,node=>{if(node.type==='definition'&&node.identifier&&!definitions.has(node.identifier))definitions.set(node.identifier,node);});
@@ -87,8 +105,7 @@ export function messageImageDestinations(markdown:string){
 }
 
 export function messageFileDestination(markdown:string,destination:string,image=false,includeRelative=false){
-  const decoded=decodeMessageLink(destination);
-  if(decoded!==undefined)return fileLinks(parse(markdown),image,includeRelative).find(link=>decodeMessageLink(link.destination)===decoded)?.destination;
+  return fileLinks(parse(markdown),image,includeRelative).find(link=>sameFileLink(link.destination,destination))?.destination;
 }
 
 type MarkdownEdits=Map<number,{end:number;text:string}>;

@@ -1,5 +1,7 @@
 # Homer 核心架构
 
+2026-12-15 [本地 Markdown 标题定位](preview-architecture.md#本地-markdown-标题定位)已在隔离源码候选通过读取、网关和 macOS Electron 定向验收。覆盖同名文件、跨文档与同页标题、固定快照和行号回归。独立代码复审、安装包、Windows 和配对真机待验。
+
 2026-12-14 [网页另存保护与当前页 PDF](preview-architecture.md#网页另存保护与当前页-pdf)已接入源码，通过 macOS 隔离 Electron、离线验证和独立复审。Preview 局部禁用本地文件句柄，保留普通上传下载和 OPFS。已验证网页与本地 HTML 的 PDF 成果，安装版待验。
 
 2026-12-14 [桌面网页新标签反馈](preview-architecture.md#桌面网页新标签反馈)已接入源码并通过独立代码复审。隔离 Chrome 和 macOS Electron 定向验证新页滑入、高亮、双侧停靠、极窄栏操作与异步关闭回焦。系统读屏与安装版待验。

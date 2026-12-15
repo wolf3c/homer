@@ -34,7 +34,7 @@ export async function mobileFetch(request:Request,call=mobileCall):Promise<Respo
    cancelled=()=>reject(request.signal.reason);request.signal.addEventListener('abort',cancelled,{once:true});
    void call(op,input).then(resolve,reject);
   }).finally(()=>request.signal.removeEventListener('abort',cancelled));
-  if(binary){const bytes=value.data?Uint8Array.from(atob(value.data),(c:string)=>c.charCodeAt(0)):new TextEncoder().encode(value.content??'');return new Response(bytes,{headers:{'Content-Type':value.mime??'text/markdown; charset=utf-8','Content-Disposition':"attachment; filename*=UTF-8''"+encodeURIComponent(value.filename??'preview'),'X-Homer-Artifact-Hash':value.sha256??'','X-Homer-Source-Line':value.sourceLine??'','X-Homer-File-Identity':value.identity??''}});}
+  if(binary){const bytes=value.data?Uint8Array.from(atob(value.data),(c:string)=>c.charCodeAt(0)):new TextEncoder().encode(value.content??'');return new Response(bytes,{headers:{'Content-Type':value.mime??'text/markdown; charset=utf-8','Content-Disposition':"attachment; filename*=UTF-8''"+encodeURIComponent(value.filename??'preview'),'X-Homer-Artifact-Hash':value.sha256??'','X-Homer-Source-Line':value.sourceLine??'','X-Homer-Heading':encodeURIComponent(value.heading??''),'X-Homer-File-Identity':value.identity??''}});}
   return Response.json(value??{},{status});
  }catch(error){if(request.signal.aborted)throw request.signal.reason;return Response.json({error:error instanceof Error?error.message:'mobile_request_failed'},{status:409});}
 }

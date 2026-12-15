@@ -412,8 +412,8 @@ async function receive(raw: unknown) {
       else if(desktop&&m.method==='preview.pdf-annotation')value=await bridge.savePdfReference!(m.input);
       else if(desktop&&(m.method==='preview.messageFile'||m.method==='preview.readPreviewOriginal')){
         const read=m.method==='preview.messageFile'?bridge.readMessageFile!:bridge.readPreviewOriginal!;
-        const {filename,mime,bytes,sourceLine,sha256}=await read(m.input);
-        value={filename,mime,data:bytes.toString('base64'),sourceLine,sha256};
+        const {filename,mime,bytes,sourceLine,heading,sha256}=await read(m.input);
+        value={filename,mime,data:bytes.toString('base64'),sourceLine,heading,sha256};
       }
       else if(m.method==='media.transfer')value=await bridge.pairedTransfer!(m.input.owner,m.input.input);
       else if(m.method==='media.transferClose')await bridge.closePairedTransfers!(m.input);

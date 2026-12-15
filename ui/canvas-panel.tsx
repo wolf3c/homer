@@ -27,8 +27,9 @@ import {mobileFetch} from './mobile-request.js';
 import {htmlPreviewKind} from './paired-html-session.js';
 import {PairedHtmlPreview} from './paired-html-preview.js';
 import {htmlPreviewShell} from '../src/html-preview';
+import GithubSlugger from 'github-slugger';
 import ReactMarkdown,{defaultUrlTransform,type Components} from 'react-markdown';
-import {isMessageFileLink,messageAttachmentDestination,messageFileLineSuffix} from '../src/message-links';
+import {decodeMessageLink,isMessageFileLink,messageAttachmentDestination,messageFileLineSuffix} from '../src/message-links';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
@@ -159,6 +160,21 @@ function fileLineRange(text:string,{start,end}:SourceLines){
     offset=breaks.lastIndex;
   }
 }
+function scrollToBlock(reader:HTMLElement,target:Element){
+  const offset=target.getBoundingClientRect().top-reader.getBoundingClientRect().top;
+  reader.scrollTop+=offset-reader.clientHeight/4;
+}
+
+function scrollToHeading(reader:HTMLElement,heading:string){
+  const slugger=new GithubSlugger();
+  for(const title of reader.querySelectorAll('.canvas-markdown :is(h1,h2,h3,h4,h5,h6)')){
+    if(slugger.slug(title.textContent.trim())===heading){
+      scrollToBlock(reader,title);
+      return;
+    }
+  }
+}
+
 const markdownComponents:Components={
  pre:({children,node})=><div data-preview-source-target={node?.properties['data-preview-source-target']===''?'':undefined}>{children}</div>,
  code:({className,children})=>{
@@ -166,9 +182,8 @@ const markdownComponents:Components={
   return language?<Highlight language={language} code={code}/>:String(children).includes('\n')?<pre><code>{children}</code></pre>:<code>{children}</code>;
  },
  img:LazyMarkdownImage,
- a:({href,children})=><a href={href} target="_blank" rel="noopener noreferrer">{children}</a>,
 };
-type CanvasPanelProps={annotationDraft:AnnotationDraft;annotationFocus?:{key:string;id:string;nonce:string;history?:PreviewRequest};artifact:CanvasArtifact|null;webSource?:WebPreviewSource;onClose:()=>void;onLocationApproval?:(id:string)=>void;onSourceView?:(page:BrowserPage)=>void;onNativeFile?:(page:BrowserPage)=>void;returnFocusTo?:HTMLElement|null|(()=>HTMLElement|false|null);onReference:SavePreviewReference;referencesEnabled?:boolean;pdfAnnotations?:boolean;threadId?:string;tabs?:readonly (PreviewTab&{returnTo?:string;returnMessageId?:string})[];activeId?:string|null;scheduleContent?:ReactNode;favoriteContent?:ReactNode;taskContent?:(tab:Extract<PreviewTab,{kind:'task'}>)=>ReactNode;onSelectArtifact?:(id:string)=>void;onCloseArtifact?:(id:string,onClosed?:(refocus:boolean)=>void)=>void;onOpenLink?:(source:PreviewSource,href?:string,sourceCurrent?:()=>Promise<boolean>)=>void;isCurrent?:PreviewImportGuard;captureImageDraft?:()=>PreviewImportGuard;draftImageHandoff?:(tab:DraftImageTab,returnTo?:string)=>PreviewSaveHandoff|undefined};
+type CanvasPanelProps={headingFocus?:{heading:string};annotationDraft:AnnotationDraft;annotationFocus?:{key:string;id:string;nonce:string;history?:PreviewRequest};artifact:CanvasArtifact|null;webSource?:WebPreviewSource;onClose:()=>void;onLocationApproval?:(id:string)=>void;onSourceView?:(page:BrowserPage)=>void;onNativeFile?:(page:BrowserPage)=>void;returnFocusTo?:HTMLElement|null|(()=>HTMLElement|false|null);onReference:SavePreviewReference;referencesEnabled?:boolean;pdfAnnotations?:boolean;threadId?:string;tabs?:readonly (PreviewTab&{returnTo?:string;returnMessageId?:string})[];activeId?:string|null;scheduleContent?:ReactNode;favoriteContent?:ReactNode;taskContent?:(tab:Extract<PreviewTab,{kind:'task'}>)=>ReactNode;onSelectArtifact?:(id:string)=>void;onCloseArtifact?:(id:string,onClosed?:(refocus:boolean)=>void)=>void;onOpenLink?:(source:PreviewSource,href?:string,sourceCurrent?:()=>Promise<boolean>)=>void;isCurrent?:PreviewImportGuard;captureImageDraft?:()=>PreviewImportGuard;draftImageHandoff?:(tab:DraftImageTab,returnTo?:string)=>PreviewSaveHandoff|undefined};
 
 type PreviewHomeActions={
   schedules?:(trigger:HTMLElement)=>void;
@@ -465,7 +480,7 @@ function DraftImageEditor({url,tab,actions,control,save}:{
  return <PreviewImageEditor url={url} title={tab.title} actions={actions} control={control} draft={draft} save={save}/>;
 }
 
-function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,local,webSource,threadId='',onClose,onReference:saveReference,onOpenLink,onNativeFile,referencesEnabled:referenceCapability=false,pdfAnnotations=false,isCurrent=()=>true,actions,moreActions,onSourceTransition,imageControl,captureImageDraft}:CanvasPanelProps&{local?:MessageFileTab;actions:HTMLElement|null;moreActions:HTMLElement|null;onSourceTransition:(pageId:string|undefined)=>void;imageControl:RefObject<ImagePreviewControl|null>}) {
+function CanvasReader({annotationDraft,annotationFocus,headingFocus,artifact:tabArtifact,local,webSource,threadId='',onClose,onReference:saveReference,onOpenLink,onNativeFile,referencesEnabled:referenceCapability=false,pdfAnnotations=false,isCurrent=()=>true,actions,moreActions,onSourceTransition,imageControl,captureImageDraft}:CanvasPanelProps&{local?:MessageFileTab;actions:HTMLElement|null;moreActions:HTMLElement|null;onSourceTransition:(pageId:string|undefined)=>void;imageControl:RefObject<ImagePreviewControl|null>}) {
   const draft=useAnnotationDraft(annotationDraft);
   const localDraft=local?.messageId==='local-preview'&&referencesOf(draft).some(({source})=>
     source.kind==='message-file'&&source.draftAttachment&&source.destination===local.destination);
@@ -485,7 +500,7 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
   const body=useRef<HTMLDivElement>(null),webFrame=useRef<HTMLIFrameElement>(null);
   const bridge=useRef({onReference});bridge.current={onReference};
   const [readError,setReadError]=useState<FileReadFailure>(),[retry,setRetry]=useState(0),[notice,setNotice]=useState('');
-  const [file,setFile]=useState<{url:string;mime:string;text:string;decoded?:string;name:string;blob:Blob;htmlConnection?:ReturnType<typeof mobileTransferConnection>;htmlReadEpoch?:string;sha256:string|null;identity?:string;sourceLines?:SourceLines;htmlPageId?:string}|null>(null),[loading,setLoading]=useState(false);
+  const [file,setFile]=useState<{url:string;mime:string;text:string;decoded?:string;name:string;blob:Blob;htmlConnection?:ReturnType<typeof mobileTransferConnection>;htmlReadEpoch?:string;sha256:string|null;identity?:string;sourceLines?:SourceLines;heading?:string;htmlPageId?:string}|null>(null),[loading,setLoading]=useState(false);
   const [sourceView,setSourceView]=useState<boolean>();
   const artifact=tabArtifact;
   const {pairedFile,pairedTransfer,pairedHtmlAvailable,pairedHtmlReadEpoch,pairedOfficeReadEpoch}=useContext(BrowserPreviewContext);
@@ -553,12 +568,16 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
         return <LazyMarkdownImage src="/api/preview/message-file" alt={alt} body={JSON.stringify({...pairedSelection,resource:src})}/>;
       return <LazyMarkdownImage src={relative?attachmentPath+'/resource/'+encodeURIComponent(src):src} alt={alt}/>;
     }} : {}),
-    ...(source&&canOpenLinks?{a:({href,children,node})=>{
+    a:({href,children,node})=>{
       const raw=node?.properties.href;
-      if(href?.startsWith('#'))return <a href={href}>{children}</a>;
-      if(typeof raw!=='string'||(!isMessageFileLink(raw)&&/^(?!https?:)[a-z][a-z\d+.-]*:/i.test(raw)))return <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>;
+      if(href?.startsWith('#'))return <a href={href} onClick={event=>{
+        event.preventDefault();
+        const heading=decodeMessageLink(href.slice(1));
+        if(heading&&body.current&&readerCurrent())scrollToHeading(body.current,heading);
+      }}>{children}</a>;
+      if(!source||!canOpenLinks||typeof raw!=='string'||(!isMessageFileLink(raw)&&/^(?!https?:)[a-z][a-z\d+.-]*:/i.test(raw)))return <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>;
       return <a {...previewTargetProps(source,raw)} href={isMessageFileLink(raw)?'#':href||'#'} onClick={event=>{event.preventDefault();if(event.isTrusted)openLink.current?.(source,raw);}}>{children}</a>;
-    }} : {}),
+    },
   }),[attachmentPath,source,canOpenLinks,local,threadId]);
   const renderAfterRead=useRef(false);
   function renderHtml(pageId:string){
@@ -616,6 +635,7 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
         response=new Response(result.bytes,{headers:{'Content-Type':result.mime??'application/octet-stream',
           'Content-Disposition':"attachment; filename*=UTF-8''"+encodeURIComponent(result.filename??local?.title??artifact!.title),
           ...(result.sha256?{'X-Homer-Artifact-Hash':result.sha256}:{}),
+          ...(result.heading?{'X-Homer-Heading':encodeURIComponent(result.heading)}:{}),
           ...(result.sourceLine?{'X-Homer-Source-Line':result.sourceLine}:{}),
         }});
       }else{
@@ -655,7 +675,8 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
       const sourceLines=coordinate?.index===0&&start>0&&end>=start&&Number.isSafeInteger(start)&&Number.isSafeInteger(end)?{start,end}:undefined;
       if((mime==='text/html'||mime===officeMime(name))&&connection&&!connection.current())
         throw new FileReadFailure('连接已变化，请重新读取 HTML。',true);
-      objectUrl=URL.createObjectURL(blob);setFile({url:objectUrl,mime,text,decoded,name,blob,sha256,identity,sourceLines,htmlPageId,htmlConnection:connection,htmlReadEpoch:pairedOfficeReadEpoch??pairedHtmlReadEpoch});
+      const heading=decodeURIComponent(response.headers.get('X-Homer-Heading')??'');
+      objectUrl=URL.createObjectURL(blob);setFile({url:objectUrl,mime,text,decoded,name,blob,sha256,identity,sourceLines,heading,htmlPageId,htmlConnection:connection,htmlReadEpoch:pairedOfficeReadEpoch??pairedHtmlReadEpoch});
     }catch(error){if(!controller.signal.aborted&&readerCurrent())setReadError(error instanceof FileReadFailure?error:new FileReadFailure('成果读取失败，请重试。',true));}
     finally{if(!controller.signal.aborted&&readerCurrent())setLoading(false);}})();
     return()=>{
@@ -834,6 +855,14 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
     addEventListener('message',receive);review();
     return()=>removeEventListener('message',receive);
   },[reviewingHtml,readRuntime,historyWebNote,token,htmlKey,webHistoryIndex,annotationFocus?.nonce]);
+  useLayoutEffect(()=>{
+    if(headingFocus)setSourceView(false);
+  },[headingFocus]);
+  useLayoutEffect(()=>{
+    const heading=headingFocus?.heading??file?.heading;
+    if(isMarkdown&&heading&&!annotationFocus&&!showSource&&body.current&&readerCurrent())
+      scrollToHeading(body.current,heading);
+  },[file,headingFocus,isMarkdown,annotationFocus,showSource]);
   const locationLabel=sourceLines&&(sourceLines.start===sourceLines.end?String(sourceLines.start):`${sourceLines.start}–${sourceLines.end}`);
   useLayoutEffect(()=>{
     const reader=body.current;
@@ -843,8 +872,7 @@ function CanvasReader({annotationDraft,annotationFocus,artifact:tabArtifact,loca
       if(isMarkdown&&sourceView===undefined&&!showSource)setSourceView(true);
       return;
     }
-    const offset=target.getBoundingClientRect().top-reader.getBoundingClientRect().top;
-    reader.scrollTop+=offset-reader.clientHeight/4;
+    scrollToBlock(reader,target);
   },[file,sourceRange,showSource,sourceView]);
   const rawText=file&&<SourceCodePreview name={file.name} code={file.text} size={file.blob.size} range={sourceRange}/>;
   const imagePreview=!!file&&file.mime.startsWith('image/');

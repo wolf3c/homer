@@ -580,7 +580,7 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
   return {filename:basename(path),size,dev,ino,...(directory?{directory:true}:{})};
  }
  function readerFile(file,info){
-  return {...(info?{info:publicFileInfo(info)}:{}),...(file?{filename:file.filename,mime:file.mime,sourceLine:file.sourceLine,
+  return {...(info?{info:publicFileInfo(info)}:{}),...(file?{filename:file.filename,mime:file.mime,sourceLine:file.sourceLine,heading:file.heading,
    bytes:new Uint8Array(file.bytes),sha256:file.sha256}: {})};
  }
  function directAddress(p){
@@ -610,6 +610,7 @@ export function createBrowserPreview({window,runtimeDirectory,preload,ipcMain,ui
   }
   return {filename:p.source.title,mime:response.headers.get('Content-Type')??'application/octet-stream',
    bytes:Buffer.from(await response.arrayBuffer()),sourceLine:response.headers.get('X-Homer-Source-Line')??undefined,
+   heading:decodeURIComponent(response.headers.get('X-Homer-Heading')??'')||undefined,
    sha256:response.headers.get('X-Homer-Artifact-Hash')??undefined};
  }
  function failDirectPage(p,code,info){
