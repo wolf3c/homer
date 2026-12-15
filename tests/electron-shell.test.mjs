@@ -1499,7 +1499,7 @@ test('capture shortcut validates the trusted frame, swaps registration and rolls
  const read=f.handlers.get(captureShortcutRead),write=f.handlers.get(captureShortcutWrite);
  assert.deepEqual(plain(await read(event)),{shortcut:defaultCaptureShortcut,defaultShortcut:defaultCaptureShortcut,active:true});
  await assert.rejects(async()=>write({...event,senderFrame:{...event.senderFrame}},'Control+Shift+D'),/desktop_capture_forbidden/);
- for(const invalid of ['Shift+A','Control+A','Command+1','Control+Control+1','Control+Shift+1+2','Alt+Shift+S'])
+ for(const invalid of ['Shift+A','Control+A','Command+1','Control+Control+1','Control+Shift+1+2','Alt+Shift+S','Alt+X'])
   assert.equal((await write(event,invalid)).error,'invalid');
  for(const reserved of ['Command+Shift+4','Control+Command+Q','Alt+Command+D','Command+Shift+S','Command+Shift+Z'])
   assert.equal((await write(event,reserved)).error,'reserved');
@@ -1537,13 +1537,14 @@ for(const [saved,blocked] of [[undefined,defaultCaptureShortcut],['Command+Shift
 const captureScope={threadId:'main',requestId:'request-1',epoch:1};
 const capturePng='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j2ioAAAAASUVORK5CYII=';
 const panelEvent=panel=>({sender:panel.webContents,senderFrame:panel.webContents.mainFrame});
-test('Windows capture shortcut defaults to Ctrl+Shift+F2 and retains the working key on failure',async()=>{
+test('Windows capture shortcut defaults to Alt+X and retains the working key on failure',async()=>{
  const native={shortcutConflict:key=>key==='Control+Shift+F3'},f=await windowsFixture(native),event=permissionEvent(f);
  const read=f.handlers.get(captureShortcutRead),write=f.handlers.get(captureShortcutWrite);
  assert.ok(read&&write,'Windows must register the screenshot shortcut settings');
- const defaultShortcut='Control+Shift+F2';
+ const defaultShortcut='Alt+X';
  assert.deepEqual(plain(await read(event)),{shortcut:defaultShortcut,defaultShortcut,active:true});
- for(const invalid of ['Control+1','Command+Shift+F2','Control+Shift+F12','Control+Alt+Shift+A'])
+ assert.equal(f.options.captureShortcut,undefined);
+ for(const invalid of ['Alt+Y','Alt+Shift+X','Control+1','Command+Shift+F2','Control+Shift+F12','Control+Alt+Shift+A'])
   assert.equal((await write(event,invalid)).error,'invalid');
  assert.equal((await write(event,'Control+Shift+F3')).error,'unavailable');
  assert.equal((await write(event,'Shift+Control+F11')).shortcut,'Control+Shift+F11');
@@ -1554,6 +1555,31 @@ test('Windows capture shortcut defaults to Ctrl+Shift+F2 and retains the working
  f.options.shortcutWriteError=false;
  assert.equal((await write(event,null)).shortcut,defaultShortcut);
  assert.ok(f.handlers.has('shortcut:'+defaultShortcut));
+});
+test('Windows capture preserves the explicit old key and restores Alt+X after a conflict',async()=>{
+ const old='Control+Shift+F2',f=await windowsFixture({captureShortcut:old,shortcutConflict:key=>key==='Alt+X'});
+ const event=permissionEvent(f),write=f.handlers.get(captureShortcutWrite);
+ assert.ok(f.handlers.has('shortcut:'+old));
+ assert.equal((await write(event,null)).error,'unavailable');
+ assert.equal(f.options.captureShortcut,old);
+ assert.ok(f.handlers.has('shortcut:'+old));
+ f.options.shortcutConflict=false;
+ assert.equal((await write(event,'Alt+X')).active,true);
+ assert.equal(f.options.captureShortcut,'Alt+X');
+ assert.ok(!f.handlers.has('shortcut:'+old));
+ const reopened=await windowsFixture({captureShortcut:f.options.captureShortcut});
+ assert.ok(reopened.handlers.has('shortcut:Alt+X'));
+ await reopened.handlers.get(captureShortcutWrite)(permissionEvent(reopened),null);
+ assert.equal(reopened.options.captureShortcut,undefined);
+ assert.ok(reopened.handlers.has('shortcut:Alt+X'));
+});
+test('Windows capture recovers from an unavailable default without falling back silently',async()=>{
+ const f=await windowsFixture({shortcutConflict:key=>key==='Alt+X'}),event=permissionEvent(f);
+ assert.deepEqual(plain(await f.handlers.get(captureShortcutRead)(event)),{shortcut:'Alt+X',defaultShortcut:'Alt+X',active:false});
+ assert.equal(await f.handlers.get(captureReady)(event,captureScope,true),false);
+ assert.equal((await f.handlers.get(captureShortcutWrite)(event,'Control+Shift+F2')).active,true);
+ assert.equal(await f.handlers.get(captureReady)(event,captureScope,true),true);
+ assert.ok(f.handlers.has('shortcut:Control+Shift+F2'));
 });
 const winTargetA={id:'window:123:0',name:'Synthetic A',thumbnail:'private'};
 const winTargetB={id:'window:456:0',name:'Synthetic B',thumbnail:'private'};
@@ -1572,7 +1598,7 @@ function requestCapture(f,panel,overrides={}){
 }
 async function windowsPanel(native={},useMenu=false){
  const f=await windowsFixture({captureSources:winGetSources,...native}),event=permissionEvent(f);
- const trigger=f.handlers.get('shortcut:Control+Shift+F2'),ready=f.handlers.get(captureReady);
+ const trigger=f.handlers.get('shortcut:Alt+X'),ready=f.handlers.get(captureReady);
  assert.ok(trigger&&ready,'Windows must register a global screenshot shortcut');
  trigger();assert.equal(f.windows.length,1);
  await ready(event,captureScope,true);

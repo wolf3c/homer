@@ -196,25 +196,28 @@ test('capture recording reports only its lifetime and clears on exit or unmount'
 
 test('Windows screenshot settings show the window or region flow and record function keys',async()=>withDom(async d=>{
  const changes=[];
- let state={shortcut:'Control+Shift+F2',defaultShortcut:'Control+Shift+F2',active:true};
+ let state={shortcut:'Alt+X',defaultShortcut:'Alt+X',active:true};
  window.homerDesktopCapture={platform:'win32',getShortcut:async()=>state,setShortcut:async value=>{
   changes.push(value);return state={...state,shortcut:value??state.defaultShortcut};
  }};
  await d.render(React.createElement(get().DesktopSettings));await d.click(button(d,'设置'));
  await d.click(d.find(n=>n.getAttribute('role')==='tab'&&n.textContent==='快捷批注'));
  const panel=d.find(n=>n.getAttribute('role')==='tabpanel'),key=()=>d.find(n=>n.tagName==='KBD');
- assert.equal(key().textContent,'Ctrl+Shift+F2');assert.match(panel.textContent,/从列表选择窗口/);
+ assert.equal(key().textContent,'Alt+X');assert.match(panel.textContent,/从列表选择窗口/);
  const edit=d.find(n=>n.tagName==='BUTTON'&&n.contains(key()));
- await d.click(edit);assert.match(panel.textContent,/F1–F11/);
- async function press(key,code=key){await act(async()=>{
-  const event={type:'keydown',target:edit,key,code,ctrlKey:true,shiftKey:true,preventDefault(){},stopPropagation(){}};
+ await d.click(edit);assert.match(panel.textContent,/Alt\+X.*F1–F11/);
+ async function press(key,code=key,mods={ctrlKey:true,shiftKey:true}){await act(async()=>{
+  const event={type:'keydown',target:edit,key,code,...mods,preventDefault(){},stopPropagation(){}};
   for(const listener of d.container.listeners.keydown??[])if(!listener.capture)listener.handler(event);
  });}
  await press('F12');assert.deepEqual(changes,[]);
  await press('F11');assert.equal(key().textContent,'Ctrl+Shift+F11');
  await d.click(edit);await press('!','Digit1');assert.equal(key().textContent,'Ctrl+Shift+1');
- await d.click(button(d,'恢复快捷批注默认快捷键'));assert.equal(key().textContent,'Ctrl+Shift+F2');
- assert.deepEqual(changes,['Control+Shift+F11','Control+Shift+1',null]);
+ await d.click(edit);await press('F2');assert.equal(key().textContent,'Ctrl+Shift+F2');
+ await d.click(edit);await press('y','KeyY',{altKey:true});await press('X','KeyX',{altKey:true,shiftKey:true});
+ await press('x','KeyX',{altKey:true});assert.equal(key().textContent,'Alt+X');
+ await d.click(button(d,'恢复快捷批注默认快捷键'));assert.equal(key().textContent,'Alt+X');
+ assert.deepEqual(changes,['Control+Shift+F11','Control+Shift+1','Control+Shift+F2','Alt+X',null]);
 }));
 
 test('screenshot settings reuse the tour GIF and show the static guide when motion is paused or reduced',async()=>withDom(async d=>{

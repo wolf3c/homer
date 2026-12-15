@@ -242,9 +242,9 @@ const shortcutErrors={
 };
 function DesktopCaptureSettings({onRecordingChange}:{onRecordingChange?:(recording:boolean)=>void}){
  const {getShortcut,setShortcut,platform}=window.homerDesktopCapture??{},windows=platform==='win32';
- const shortcutInstruction=windows?'按 Ctrl+Shift 加字母、数字或 F1–F11。'
-  :'按 Control 加数字，或用至少两枚修饰键（含 Control 或 Command）加字母或数字。';
  const [state,setState]=useState<CaptureShortcutState>(),[recording,setRecording]=useState(false);
+ const shortcutInstruction=windows?`按 ${state?.defaultShortcut}，或按 Ctrl+Shift 加字母、数字或 F1–F11。`
+  :'按 Control 加数字，或用至少两枚修饰键（含 Control 或 Command）加字母或数字。';
  useLayoutEffect(()=>{if(recording){onRecordingChange?.(true);return()=>onRecordingChange?.(false);}},[recording,onRecordingChange]);
  const [busy,setBusy]=useState(false),[notice,setNotice]=useState('');
  const motion=useMediaQuery('(prefers-reduced-motion: no-preference)');
@@ -275,9 +275,10 @@ function DesktopCaptureSettings({onRecordingChange}:{onRecordingChange?:(recordi
   const modifiers=[event.ctrlKey&&'Control',event.altKey&&'Alt',event.shiftKey&&'Shift',event.metaKey&&'Command'].filter(Boolean);
   if(!key)return;
   const controlDigit=modifiers.length===1&&event.ctrlKey&&/^[0-9]$/.test(key);
-  if(windows?modifiers.length!==2||!event.ctrlKey||!event.shiftKey
+  const shortcut=[...modifiers,key].join('+');
+  if(windows?shortcut!==state?.defaultShortcut&&(modifiers.length!==2||!event.ctrlKey||!event.shiftKey)
    :!controlDigit&&(modifiers.length<2||!event.ctrlKey&&!event.metaKey))return;
-  void save([...modifiers,key].join('+'));
+  void save(shortcut);
  }
  const hint=notice||(recording?`${shortcutInstruction} 按 Esc 取消。`:!state?'正在读取快捷键…':!state.active?'当前快捷键不可用，请更换。':'');
  return <div className="desktop-capture-settings">

@@ -26,7 +26,7 @@ public static class HomerCaptureFixture {
 [void][HomerCaptureFixture]::GetWindowThreadProcessId([HomerCaptureFixture]::GetForegroundWindow(), [ref]$foreground)
 if ($foreground -ne [uint32]$env:HOMER_FIXTURE_PID) { throw 'Synthetic window is not foreground' }
 [Windows.Forms.Cursor]::Position=[Drawing.Point]::new([int]$env:HOMER_FIXTURE_X,[int]$env:HOMER_FIXTURE_Y)
-[Windows.Forms.SendKeys]::SendWait('^+{F2}')
+[Windows.Forms.SendKeys]::SendWait('%x')
 `,{TMP:scratch,TEMP:scratch,HOMER_FIXTURE_PID:String(pid),HOMER_FIXTURE_X:String(cursor.x),HOMER_FIXTURE_Y:String(cursor.y)});
 }
 async function annotate(panel,note){
@@ -108,7 +108,7 @@ globalThis.fixture=app.whenReady().then(async()=>{
   await page.waitForURL(web.url+'/');
   await page.locator('[contenteditable=true]').waitFor();
   assert.deepEqual(await page.evaluate(()=>window.homerDesktopCapture.getShortcut()),{
-   shortcut:'Control+Shift+F2',defaultShortcut:'Control+Shift+F2',active:true,
+   shortcut:'Alt+X',defaultShortcut:'Alt+X',active:true,
   });
   const timings=[];
   for(const [mode,index] of [['window',1],['region',0]]){

@@ -57,7 +57,7 @@ function fixture({text='draft',draft,queueEditor,request,queueRead,collections=2
   const post=async(path,value)=>{const response=await fetch(path,{method:'POST',body:JSON.stringify(value)});const data=await response.json();if(!response.ok)throw Error(data.error);return data;};
   let attachmentRead=()=>({threadId:state.threadId,requestId:'initial',enabled:true,attachments:runtime.attachments,notice:()=>{}});
   let captureScope,captureResult;
-  const homerDesktopCapture=capture?{setReady:async scope=>{captureScope=scope;return true;},acceptDraft:acceptCapture,onResult:callback=>{captureResult=callback;return ()=>{captureResult=undefined;};}}:undefined;
+  const homerDesktopCapture=capture?{setReady:async scope=>{captureScope=scope;return true;},acceptDraft:acceptCapture,onResult:callback=>{captureResult=callback;return ()=>{captureResult=undefined;};},...capture}:undefined;
   const attachmentOwner=createHomerAttachmentAdapter(()=>attachmentRead(),fetch);
   composer.addAttachment=async file=>{const before=[...runtime.attachments];if(!(file instanceof File)){runtime.attachments.push(file);dirty=true;return;}for await(const value of attachmentOwner.add({file})){const at=runtime.attachments.findIndex(a=>a.id===value.id);if(at<0)runtime.attachments.push(value);else runtime.attachments[at]=value;dirty=true;}if(staleAttachmentSnapshot)previousAttachments=before;};
   composer.attachment=({id})=>({remove:async()=>{await attachmentOwner.remove(runtime.attachments.find(a=>a.id===id));runtime.attachments=runtime.attachments.filter(a=>a.id!==id);dirty=true;}});
@@ -81,7 +81,7 @@ function fixture({text='draft',draft,queueEditor,request,queueRead,collections=2
   const button=label=>find(node=>node.type==='button'&&(node.props['aria-label']===label||node.props.children===label));
   const editor=()=>find(node=>node.type==='editor');
   const form=()=>find(node=>node.type==='form');
-  render();return {state,props,runtime,cache,calls,sends,revoked,annotationDraft,capture(result){assert.ok(captureScope);captureResult(captureScope,result);render();},refreshQueue:()=>queueEvents.dispatchEvent(new Event('homer-queue-updated')),preview:()=>preview,startFeedback:close=>startFeedback?.(close),remove:name=>composer.attachment({id:runtime.attachments.find(a=>a.name===name).id}).remove(),render,find,button,editor,form,showAttachments(){presentAttachments=true;render();},get captureReady(){return !!captureScope;},get focuses(){return focuses;},close(){for(const hook of hooks)hook?.cleanup?.();}};
+  render();return {state,props,runtime,cache,calls,sends,revoked,annotationDraft,capture(result){assert.ok(captureScope);captureResult(captureScope,result);render();},refreshQueue:()=>queueEvents.dispatchEvent(new Event('homer-queue-updated')),preview:()=>preview,startFeedback:close=>startFeedback?.(close),remove:name=>composer.attachment({id:runtime.attachments.find(a=>a.name===name).id}).remove(),render,find,has:predicate=>nodes(tree).some(predicate),button,editor,form,showAttachments(){presentAttachments=true;render();},get captureReady(){return !!captureScope;},get focuses(){return focuses;},close(){for(const hook of hooks)hook?.cleanup?.();}};
 }
 function submit(f){f.form().props.onSubmit({preventDefault(){}});f.render();}
 const asset={assetId:'asset-synthetic',revision:1,filename:'image.png',size:24,state:'ready',kind:'image'};
@@ -775,6 +775,23 @@ test('feedback leaves an active answer in place and is unavailable while disconn
  }finally{ui.close();}
 });
 
+test('Windows shortcut notice clears on closing settings after a direct restore without restarting capture',async()=>{
+ let active=false,subscriptions=0;
+ const capture={platform:'win32',setReady:async()=>{subscriptions++;return active;},
+  getShortcut:async()=>({active}),setShortcut:async()=>{active=true;return {active};}};
+ const ui=fixture({capture});
+ const notice=node=>node.props?.className==='draft-notice'&&node.props.children[0].includes('截图快捷键不可用');
+ try{
+  await tick();ui.find(notice);
+  for(const restored of [false,true]){
+   ui.props.settingsOpen=true;ui.render();
+   if(restored)await capture.setShortcut(null);
+   ui.props.settingsOpen=false;ui.render();await tick();ui.render();
+   assert.equal(ui.has(notice),!restored);
+  }
+  assert.equal(subscriptions,1);
+ }finally{ui.close();}
+});
 test('capture recording alone pauses readiness and respects existing blockers on resume',()=>{
  const ui=fixture({capture:true});
  try{

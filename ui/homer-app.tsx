@@ -742,7 +742,7 @@ function DraftStorageNotice({store,draftKey}:{store:DesktopComposerDrafts;draftK
   </>;
 }
 
-function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connected, onSend,editDraft,attachmentOwner,composerRuntime,bindAttachments,approvalContent,queueContent,onQueueBusy,answerTarget,onAnswerTarget,interactionsVerified,onAccount,captureShortcutRecording,splitPreview,boundTask,scopeReceipts,submitScoped,bindScopedSend,onScopedReceipt,onTaskStale,taskUploads,desktopDraft,draftReadFailed,receiptRevision }: {
+function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connected, onSend,editDraft,attachmentOwner,composerRuntime,bindAttachments,approvalContent,queueContent,onQueueBusy,answerTarget,onAnswerTarget,interactionsVerified,onAccount,settingsOpen,captureShortcutRecording,splitPreview,boundTask,scopeReceipts,submitScoped,bindScopedSend,onScopedReceipt,onTaskStale,taskUploads,desktopDraft,draftReadFailed,receiptRevision }: {
   annotationDraft:AnnotationDraft;bindPreview:(value:PreviewComposer|null)=>void;state: WebState; connected: boolean;
   bindFeedback:(start:StartFeedback|null)=>void;
   editDraft?: {text:string;id:string;source?:'welcome'};
@@ -750,7 +750,7 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
   attachmentOwner:HomerAttachmentAdapter;composerRuntime:ThreadComposerRuntime;bindAttachments:(read:()=>DraftContext)=>void;
   onSend: (input: ConversationInput,target?:UnconfirmedInput['target'],scope?:WebSendScope,isCurrent?:()=>boolean,resume?:{pauseId:string;onResumed:()=>void}) => Promise<void>;
   desktopDraft?:DesktopComposerDrafts;draftReadFailed?:boolean;receiptRevision?:number;
-  approvalContent?:ReactNode;queueContent?:ReactNode;onQueueBusy?:(busy:boolean)=>void;onAccount?:()=>void;captureShortcutRecording?:boolean;splitPreview:boolean;boundTask?:TaskReference;
+  approvalContent?:ReactNode;queueContent?:ReactNode;onQueueBusy?:(busy:boolean)=>void;onAccount?:()=>void;settingsOpen?:boolean;captureShortcutRecording?:boolean;splitPreview:boolean;boundTask?:TaskReference;
   scopeReceipts?:ReadonlyMap<string,ScopedReceipt>;submitScoped?:SubmitScoped;bindScopedSend?:(send:SubmitScoped|null)=>void;
   onScopedReceipt?:(receipt:ScopedReceipt)=>void;onTaskStale?:()=>void;taskUploads?:TaskUploads;
 }) {
@@ -1438,6 +1438,15 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
       return unsubscribe;
     }
   },[boundTask?.taskId,scopedReceipt,savedTaskSnapshot,restoring,savingDraft]);
+  const shortcutNotice='截图快捷键不可用，可在设置 → 快捷批注中更换。';
+  // Restoring the default skips recording, so the capture subscription stays live.
+  useEffect(()=>{
+    const bridge=window.homerDesktopCapture;
+    if(settingsOpen||draftNotice!==shortcutNotice||bridge?.platform!=='win32')return;
+    void bridge.getShortcut?.().then(({active})=>{
+      if(active)setDraftNotice(current=>current===shortcutNotice?'':current);
+    }).catch(()=>{});
+  },[settingsOpen]);
   const latestSubmitDraft=useRef(submitDraft);
   latestSubmitDraft.current=submitDraft;
   const captureReady=!boundTask&&!!window.homerDesktopCapture&&!!state.threadId&&state.conversationView===CONVERSATION_VIEW&&!!state.features?.draftUpload&&state.upgrade.phase==='running'&&!blocked&&!uploading&&!answerEditing&&!quoteEditor&&!screenshot&&!captureShortcutRecording;
@@ -1469,7 +1478,7 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
         }
       });
     });
-    const notice=bridge.getShortcut&&bridge.setShortcut?'截图快捷键不可用，可在设置 → 快捷批注中更换。':'截图快捷键不可用，可用系统截图后粘贴。';
+    const notice=bridge.getShortcut&&bridge.setShortcut?shortcutNotice:'截图快捷键不可用，可用系统截图后粘贴。';
     const ready=bridge.acceptDraft?bridge.setReady(scope,true):bridge.setReady(scope);
     void ready.then(registered=>{if(active)setDraftNotice(current=>registered?current===notice?'':current:current||notice);}).catch(()=>{});
     return()=>{active=false;unsubscribe();void bridge.setReady(null).catch(()=>{});};
@@ -4401,7 +4410,7 @@ function HomerApp() {
             <span className="sr-only" role="status">AI 正在处理</span>
             <img ref={indicator.sprite} className="processing-sprite" data-docked={indicator.docked} src={homerProcessing} width={40} height={40} alt=""/>
           </>}
-          {draftReady&&<MainComposer desktopDraft={desktopDraft} draftReadFailed={draftReadFailed} receiptRevision={hostStateFrame.current} splitPreview={splitNativePreview} captureShortcutRecording={captureShortcutRecording} onAccount={!mobileView&&window.homerDesktopAccount?()=>accountSettings.current?.openAccount():undefined} annotationDraft={annotationDraft} bindPreview={value=>{previewComposer.current=value;}} bindFeedback={start=>{feedbackDraft.current=start;}} bindScopedSend={send=>{scopedSend.current=send;}}
+          {draftReady&&<MainComposer desktopDraft={desktopDraft} draftReadFailed={draftReadFailed} receiptRevision={hostStateFrame.current} splitPreview={splitNativePreview} settingsOpen={settingsOpen} captureShortcutRecording={captureShortcutRecording} onAccount={!mobileView&&window.homerDesktopAccount?()=>accountSettings.current?.openAccount():undefined} annotationDraft={annotationDraft} bindPreview={value=>{previewComposer.current=value;}} bindFeedback={start=>{feedbackDraft.current=start;}} bindScopedSend={send=>{scopedSend.current=send;}}
            onScopedReceipt={result=>setScopeReceipts(old=>{
             const previous=old.get(result.input.requestId);
             if(previous?.input===result.input&&previous.state===result.state&&previous.code===result.code)return old;

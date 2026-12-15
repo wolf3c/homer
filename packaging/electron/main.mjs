@@ -490,7 +490,9 @@ function captureDesktop(select=false){
  }).once('close',()=>{captureAbort=undefined;});
  if(target.panel)try{owner=prepareCapturePanel(target);}catch{capturePanel?.panel.destroy();}
 }
+const defaultShortcut=process.platform==='win32'?'Alt+X':'Control+1';
 function captureAccelerator(value){
+ if(value===defaultShortcut)return {shortcut:value};
  const order=['Control','Alt','Shift','Command'];
  if(typeof value!=='string'||value.length>32)return {error:'invalid'};
  const parts=value.split('+'),key=parts.pop(),mods=new Set(parts);
@@ -607,7 +609,6 @@ function registerDesktopCapture(profile){
   owner.handoff.settle(true);
   return true;
  });
- const defaultShortcut=windows?'Control+Shift+F2':'Control+1';
  let override,active;
  try{override=captureAccelerator(readDesktopCaptureShortcut(profile)).shortcut;}catch{}
  const status=error=>({shortcut:override??defaultShortcut,defaultShortcut,active:active!==undefined,...(error?{error}:{})});

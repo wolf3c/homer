@@ -10,6 +10,8 @@
 
 [桌面截屏批注方案](desktop-screenshot-annotation.md)已实现窗口／区域截图、图片批注及原主草稿接续。2026-11-13 源码移除 AX 预览和开关，采集成功的 AX 自动附带；实际组件效果已确认，审查后精确候选的 35 项定向回归及 UI 类型检查通过。Apple 芯片 Mac 原隔离签名候选通过采集、批注、发送和历史查看；Windows 原生探针及合成产品路径通过，Windows 11 安装包端到端、多显示器等边界仍按正文待验。
 
+2026-12-15 [Windows 快捷批注默认改用 Alt+X](desktop-screenshot-annotation.md#windows-默认改用-altx)已接入源码，保留显式自定义键，macOS 仍用 `⌃1`。定向离线回归 47/47 和 UI 类型检查通过，Windows 实机及安装包待验。
+
 [会话架构实施计划](superpowers/plans/2026-11-05-worker-chat-architecture.md)：已实现单一会话路径，普通回复直接回传，不保留旧库迁移与旧调用兼容。七个 chat 分工及独立审核，离线、桌面与实际 ChatGPT 验证分别记录；尚未部署到日常实例。
 
 [Homer 协作优化评审稿](main-worker-collaboration-optimization-proposal.md)汇总 Worker 分工标题、后台目标更新、暂停与恢复、跨事项联系及增派、聊天原文读取。第 25 版已接入源码，验收范围见[协作架构索引](architecture/README.md#协作优化与数据库升级)。
