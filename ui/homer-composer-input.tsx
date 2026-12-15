@@ -57,7 +57,13 @@ function HomerInputPlugin({ disabled = false, onKeyDown, onPaste, onDrop, onFile
   const [editor] = useLexicalComposerContext();
   const runtimeDisabled = useAuiState(s => !!(s.thread.isDisabled || s.composer.dictation?.inputDisabled));
   const blocked = disabled || runtimeDisabled;
-  useEffect(() => { editor.setEditable(!blocked); }, [editor, blocked]);
+  useEffect(() => {
+    const root = editor.getRootElement();
+    // Lexical renders contentEditable=false before tabIndex=-1. Set the latter
+    // first to avoid a transient blur. Lexical removes it when editing resumes.
+    if (blocked && root?.isContentEditable && root === root.ownerDocument.activeElement) root.tabIndex = -1;
+    editor.setEditable(!blocked);
+  }, [editor, blocked]);
   useEffect(() => mergeRegister(
     editor.registerCommand(KEY_DOWN_COMMAND, event => {
       if (blocked) return true;

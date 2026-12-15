@@ -1,7 +1,7 @@
 import {readFileSync,existsSync} from "node:fs";
 import {createRequire} from "node:module";
 import {dirname,join} from "node:path";
-import { defineConfig } from "vite";
+import { defineConfig, normalizePath } from "vite";
 
 const statusRequire=createRequire(import.meta.url);
 function taskStatusNotices(){
@@ -17,8 +17,25 @@ function taskStatusNotices(){
  }
  return notices.join('\n\n');
 }
+// react-lexical 0.2.19 always focuses on thread.runStart, even when autoFocus
+// is false. A queued turn must not take focus from an editor the user chose.
+const lexicalInput=normalizePath(join(dirname(statusRequire.resolve('@assistant-ui/react-lexical')),'LexicalComposerInput.js'));
+const runStartEffect=`useEffect(() => {
+		return aui.on("thread.runStart", () => {
+			editor.focus();
+		});
+	}, [editor, aui]);`;
 export default defineConfig({
-  plugins:[{name:'task-status-notices',apply:'build',generateBundle(){this.emitFile({type:'asset',fileName:'assets/task-status-NOTICES.txt',source:taskStatusNotices()});}}],
+  optimizeDeps:{exclude:['@assistant-ui/react-lexical']},
+  plugins:[{
+    name:'homer-composer-focus',
+    enforce:'pre',
+    transform(code,id){
+      if(id.split('?',1)[0]!==lexicalInput)return;
+      if(!code.includes(runStartEffect))throw Error('Review react-lexical runStart focus behavior');
+      return code.replace(runStartEffect,'');
+    },
+  },{name:'task-status-notices',apply:'build',generateBundle(){this.emitFile({type:'asset',fileName:'assets/task-status-NOTICES.txt',source:taskStatusNotices()});}}],
   build: { assetsInlineLimit: 0, outDir: "../dist/web", emptyOutDir: true, sourcemap: false,
     rolldownOptions: { onwarn(warning, forward) {
       // This SPA has no React Server Components boundary. Library directives

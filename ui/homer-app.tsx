@@ -1,5 +1,5 @@
 import {ComposerSkillPicker,SkillDraftSources,restoreSkillDraft} from './homer-skill-picker';
-import type {LexicalEditor} from 'lexical';
+import {SKIP_DOM_SELECTION_TAG,type LexicalEditor} from 'lexical';
 import type {MobileFileOperation} from '../src/paired-transfer-contract';
 import {mobileTransferConnection} from './mobile-connection';
 import type {BrowserCaptureRegion} from '../src/browser-preview';
@@ -1868,6 +1868,7 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
       htmlMetadata:resourceState.htmlMetadata,imageAssets:resourceState.imageAssets,contextOrder:contextOrder.current.snapshot()};
     submitting.current=true;
     const clearedRequestId=crypto.randomUUID();
+    const sendFocus=document.activeElement;
     const ready=(saved:boolean)=>{
       submitting.current=false;
       if(!composerMounted.current)return false;
@@ -1880,8 +1881,11 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
       }
       attachmentOwner.markSubmitted(draftAttachments);
       clearing.current={requestId:input.requestId,wait:aui.composer().clearAttachments()};
-      clearOrdinaryDraft(clearedRequestId,false);
-      focusInput();
+      // Disabling Send can leave focus on the body. If the user moved on,
+      // clearing the draft must not move the DOM selection back into Lexical.
+      const returnFocus=document.activeElement===sendFocus||document.activeElement===document.body;
+      clearOrdinaryDraft(clearedRequestId,false,!returnFocus);
+      if(returnFocus)focusInput();
       return true;
     };
     setDraftNotice('');
@@ -1915,10 +1919,14 @@ function MainComposer({ bindPreview,bindFeedback,annotationDraft,state, connecte
       });
     });
   }
-  function clearOrdinaryDraft(requestId:string,clearAttachments=true){
+  function clearOrdinaryDraft(requestId:string,clearAttachments=true,preserveFocus=false){
     if(clearAttachments)void aui.composer().clearAttachments();
     legacyMedia.current=undefined;
-    setScheduleContext(undefined);setTaskReference(undefined);aui.composer().setText('');aui.composer().setQuote(undefined);
+    setScheduleContext(undefined);setTaskReference(undefined);
+    const clearText=()=>aui.composer().setText('');
+    if(preserveFocus&&skillEditor.current)skillEditor.current.update(clearText,{tag:SKIP_DOM_SELECTION_TAG});
+    else clearText();
+    aui.composer().setQuote(undefined);
     replaceQuotes([]);annotationDraft.clear();contextOrder.current=new ContextOrder();draftRequest.current=requestId;writeDraft(undefined);
   }
   function canQuoteMessage(){

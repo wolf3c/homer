@@ -36,6 +36,7 @@ try{
   try{
    await page.navigate();
    await wait(()=>document.querySelectorAll('#message-long .markdown p').length===46&&!!document.querySelector('#message-long .message-favorite-status'));
+   if(width===1440)await wait(()=>document.activeElement.matches('.aui-lexical-input'));
    await center(8);await settle();
    const short=await select('short');await wait(()=>!!document.querySelector('[data-slot="selection-toolbar-quote"]'));
    if(width===1440){
@@ -78,7 +79,17 @@ try{
    assert.ok(await page.evaluate(()=>{const b=document.querySelector('.message-quote-editor textarea').getBoundingClientRect();return b.top>=0&&b.bottom<=innerHeight;}));
    const excerpt=await page.evaluate(()=>document.querySelector('.message-quote-editor blockquote').textContent);
    assert.equal(excerpt,paragraphs.join('\n').replaceAll('**',''));
-   await page.command('Input.insertText',{text:'合成批注'});
+   await page.command('Input.insertText',{text:'合成'});
+   if(width===1440){
+    // A queued turn may start while a new quote is being edited.
+    fixture.update({isRunning:true,activeMessageId:'tail'});
+    await wait(()=>!!document.querySelector('.send-button[aria-label="排队发送"]'));
+    await settle();
+    assert.ok(await page.evaluate(()=>document.activeElement.matches('.message-quote-editor textarea')));
+    fixture.update({isRunning:false,activeMessageId:null});
+    await wait(()=>!!document.querySelector('.send-button[aria-label="发送消息"]'));
+   }
+   await page.command('Input.insertText',{text:'批注'});
    await page.screenshot('quote-cross-screen-'+width+'.png');
    await page.evaluate(()=>document.querySelector('#message-tail').scrollIntoView({block:'end'}));await settle();
    assert.equal(await page.evaluate(()=>document.querySelector('.message-quote-editor textarea').value),'合成批注');
@@ -86,6 +97,19 @@ try{
    await center(23);await settle();
    await click('.message-quote-editor button[type="submit"]');
    await wait(()=>!!document.querySelector('.annotation-chip-open')&&document.activeElement.matches('.aui-lexical-input'));
+   if(width===1440){
+    await page.evaluate(()=>{
+     const input=document.activeElement;
+     window.focusProbe={input,blurs:0};
+     input.addEventListener('blur',()=>window.focusProbe.blurs++,{once:true});
+    });
+    fixture.unavailable();
+    await wait(()=>!window.focusProbe.input.isContentEditable);
+    fixture.update({});
+    await wait(()=>window.focusProbe.input.isContentEditable);
+    assert.ok(await page.evaluate(()=>window.focusProbe.blurs===0&&document.activeElement===window.focusProbe.input
+     &&!window.focusProbe.input.hasAttribute('tabindex')),'reconnecting preserves focus and normal tab order');
+   }
    await select('complete');await settle();
    await page.evaluate(()=>document.querySelector('[data-slot="selection-toolbar-quote"]').focus({preventScroll:true}));
    const activation=width===320?{key:' ',code:'Space',windowsVirtualKeyCode:32}:{key:'Enter',code:'Enter',windowsVirtualKeyCode:13};
@@ -147,6 +171,7 @@ try{
     await page.until('!document.querySelector(".annotation-chip-open")',6000);
     for(let attempt=0;attempt<100&&!fixture.received.messages.length;attempt++)await new Promise(done=>setTimeout(done,20));
     assert.equal(fixture.received.messages.length,1);
+    await wait(()=>document.activeElement.matches('.aui-lexical-input'));
     const [sent]=fixture.received.messages;
     assert.equal(sent.quotes[0].messageId,'long');
     assert.equal(sent.quotes[0].text,excerpt);
@@ -203,6 +228,38 @@ try{
    }
   }catch(error){console.error(page.errors);await page.screenshot('quote-failure-'+width+'.png');throw error;}finally{await page.close();}
  }
+ // Hold the desktop pending write so the user can move to another field
+ // before Lexical clears the sent draft and the next turn starts.
+ fixture.reset({messages:[]});
+ const page=await chrome.page(fixture.url,1440);
+ try{
+  await page.command('Page.addScriptToEvaluateOnNewDocument',{source:`
+   window.homerMainDraft={read:async()=>({}),write:async(_,changes)=>{
+    if(changes.some(([key,value])=>key==='pending'&&value?.length)&&!window.releaseWrite)
+     return new Promise(done=>{window.releaseWrite=()=>done(true)});
+    return true;
+   }};`});
+  await page.navigate();
+  await page.until('!!document.querySelector(".aui-lexical-input:focus")',6000);
+  await page.command('Input.insertText',{text:'待发送'});
+  await page.until('!!document.querySelector(".send-button:enabled")',6000);
+  await actualClick(page,await page.evaluate(()=>document.querySelector('.send-button').getBoundingClientRect().toJSON()));
+  await page.until('!!window.releaseWrite&&!document.querySelector(".aui-lexical-input").isContentEditable',6000);
+  assert.equal(fixture.received.messages.length,0);
+  await page.evaluate(()=>{
+   const other=window.otherInput=document.body.appendChild(document.createElement('input'));
+   other.addEventListener('blur',()=>{window.lostFocus=true;});
+   other.focus();
+   window.releaseWrite();
+  });
+  await page.until('document.querySelector(".aui-lexical-input").isContentEditable&&!document.querySelector(".aui-lexical-input").innerText.trim()&&!!document.querySelector("[data-conversation-message]")',6000);
+  assert.equal(fixture.received.messages.length,1);
+  fixture.update({isRunning:true,activeMessageId:'next'});
+  await page.until('!!document.querySelector(".send-button[aria-label=排队发送]")',6000);
+  await page.command('Input.insertText',{text:'续'});
+  assert.ok(await page.evaluate(()=>!window.lostFocus&&document.activeElement===window.otherInput&&window.otherInput.value==='续'));
+  assert.deepEqual(page.errors,[]);assert.deepEqual(page.blocked,[]);
+ }finally{await page.close();}
  console.log('Quote selection browser checks passed at 1440, 390 and 320 pixels');
 }finally{
  const exit=await chrome?.close();
