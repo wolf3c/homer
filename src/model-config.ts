@@ -15,6 +15,13 @@ export const customUses=['main','worker','extract','consolidate','review'] as co
 export type CustomUse=typeof customUses[number];
 export type CustomSelection={model:string;effort:string;url:string;version:string;savedAt:number;disabled?:true;unavailable?:true};
 export type CustomRows=Partial<Record<CustomUse,CustomSelection>>;
+export function customModelUrl(input:string){
+  if(typeof input!=='string'||!/^https?:\/\/[^/]/i.test(input)||/[\x00-\x20\x7f]/.test(input)||input.length>2048||/[?#\\]/.test(input))throw Error('custom_address_invalid');
+  const url=new URL(input);
+  if(url.username||url.password)throw Error('custom_address_invalid');
+  if(url.href.length>2048)throw Error('custom_address_invalid');
+  return url.href.replace(/\/+$/,'');
+}
 export type ModelRowEdit={role:ModelRole;selection:ChatGPTModelConfig|null};
 export type ChatGPTModelOverrides=Partial<Record<ModelRole,ChatGPTModelConfig>>;
 export type ChatGPTModelApplication={revision:number;changes:Partial<Record<ModelRole,ChatGPTModelConfig|null>>};

@@ -1,6 +1,6 @@
 # Homer 核心架构
 
-2026-12-15 [自定义推理模型](account-and-model-connection.md#自定义推理模型)已在源码接入五用途、按账号加密保存和统一重置。[候选验证](account-and-model-connection.md#隔离候选实施与验证)覆盖真实引擎与本地合成服务、原对话接续、辅助深度、同目录后台换代、密钥解密失效与恢复、双事项标记、回执迟到、混合错误归因、合成代理和账号页交互。[登录来源互切](account-and-model-connection.md#切换时是否需要重启)仍需重启应用，自定义切换在当前轮后按需内部恢复。[旧响应 ID 专项](account-and-model-connection.md#换服务是否依赖旧响应-id)与本轮切换均未观察到跨服务引用。Worker 归档及四项人工审批回归在基线同样失败。凭据失效与恢复已通过独立复核，安装包与真实上游待验。
+2026-12-15 [自定义推理模型](account-and-model-connection.md#自定义推理模型)已在源码接入五用途、按账号加密保存和统一重置。HTTP 与 HTTPS 地址校验、HTTP 明文提示已通过合成测试和隔离 Chrome 验证。[候选验证](account-and-model-connection.md#隔离候选实施与验证)覆盖真实引擎与本地合成服务、原对话接续、辅助深度、同目录后台换代、密钥解密失效与恢复、双事项标记、回执迟到、混合错误归因、合成代理和账号页交互。[登录来源互切](account-and-model-connection.md#切换时是否需要重启)仍需重启应用，自定义切换在当前轮后按需内部恢复。[旧响应 ID 专项](account-and-model-connection.md#换服务是否依赖旧响应-id)与本轮切换均未观察到跨服务引用。Worker 归档及四项人工审批回归在基线同样失败。凭据失效与恢复已通过独立复核，安装包与真实上游待验。
 
 2026-12-15 [本地 Markdown 标题定位](preview-architecture.md#本地-markdown-标题定位)已在隔离源码候选通过读取、网关和 macOS Electron 定向验收。覆盖同名文件、跨文档与同页标题、固定快照和行号回归。独立代码复审、安装包、Windows 和配对真机待验。
 

@@ -17,7 +17,7 @@ import {Settings,Bell,ExternalLink,Palette,X,ArrowLeft,ShieldCheck,UserRound,Sma
 import {Menu} from '@base-ui/react/menu';
 import {ModelSelectorRoot,ModelSelectorTrigger,ModelSelectorValue,ModelSelectorContent,ModelSelectorList,ModelSelectorEffort} from './vendor/assistant-ui/model-selector';
 import {createPortal} from 'react-dom';
-import {auxiliaryDefaults,customUses,type CustomUse,CHATGPT_MODEL_ERRORS,chatgptModelError,supportsChatGPTModel,type ChatGPTModelApplication,type ChatGPTModelConfig,type ModelRole,type ModelRowEdit,type NativeModelSettings} from '../src/model-config';
+import {auxiliaryDefaults,customModelUrl,customUses,type CustomUse,CHATGPT_MODEL_ERRORS,chatgptModelError,supportsChatGPTModel,type ChatGPTModelApplication,type ChatGPTModelConfig,type ModelRole,type ModelRowEdit,type NativeModelSettings} from '../src/model-config';
 
 // Native account usage validates the decimal string before it reaches this formatter.
 const accountCreditFormat=new Intl.NumberFormat(undefined,{minimumFractionDigits:2,maximumFractionDigits:2});
@@ -469,9 +469,8 @@ function CustomModelEditor({use,initial,effort,disabled,close,save,disable}:{
  useEffect(()=>cancel,[cancel]);
  function ready(next:typeof draft){
   try{
-   const url=new URL(next.url);
-   return /^https:\/\//i.test(next.url)&&!/[\x00-\x20\x7f]/.test(next.url)&&url.protocol==='https:'&&!url.username&&!url.password&&!/[?#\\]/.test(next.url)&&
-    (!!next.source||/^[\x21-\x7e]{1,4096}$/.test(next.key))&&
+   customModelUrl(next.url);
+   return (!!next.source||/^[\x21-\x7e]{1,4096}$/.test(next.key))&&
     initial.models?.some(m=>m.model===next.model&&m.supportedReasoningEfforts.some(e=>e.reasoningEffort===next.effort));
   }catch{return false;}
  }
@@ -502,6 +501,7 @@ function CustomModelEditor({use,initial,effort,disabled,close,save,disable}:{
   <h3>{customNames[use]} · 自定义模型</h3>
   <label>Base URL<input autoFocus autoComplete="off" spellCheck={false} disabled={disabled} value={draft.url}
     onChange={e=>{edit({url:e.target.value,key:'',source:undefined});setVisible(false);}}/></label>
+  {/^http:\/\//i.test(draft.url)&&<p className="desktop-model-hint" role="note">HTTP 会明文传输密钥和请求内容，建议使用 HTTPS。</p>}
   <label>API Key 或 Token</label>
   <div className="desktop-model-controls"><input type={visible?'text':'password'} aria-label="API Key 或 Token" autoComplete="new-password" spellCheck={false}
     placeholder={draft.source?'已保存 · '+customNames[draft.source.use]:undefined} disabled={disabled} value={draft.key} onChange={e=>edit({key:e.target.value,source:undefined})}/>

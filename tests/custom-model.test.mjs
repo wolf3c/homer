@@ -4,7 +4,8 @@ import {createServer} from 'node:http';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {customEditor,modelUrl,probeModel,publicModels,unlockModels} from '../src/custom-models.ts';
+import {customModelUrl} from '../src/model-config.ts';
+import {customEditor,probeModel,publicModels,unlockModels} from '../src/custom-models.ts';
 import {CodexEngine} from '../src/engine.ts';
 import {bridgeLayout,customGeneration,customModelBridge} from '../src/custom-model-bridge.ts';
 import {createMembershipTools} from '../src/membership-web-tools.ts';
@@ -35,7 +36,7 @@ test('only failures on the membership role trigger membership account or catalog
 
 test('one tested version authorizes one subject, purpose and destination only',async()=>{
  let rows={},count=0;
- const editor=customEditor(storage,()=>structuredClone(rows),false,async(url,options)=>{
+ const editor=customEditor(storage,()=>structuredClone(rows),async(url,options)=>{
   count++;
   assert.equal(url,draft.url+'/responses');assert.equal(options.redirect,'error');
   assert.equal(options.headers.authorization,'Bearer test-value');
@@ -66,12 +67,31 @@ test('one tested version authorizes one subject, purpose and destination only',a
  rows={};assert.throws(()=>save('review',pending));
  assert.deepEqual(editor.apply('A',{action:'reset'}).runtime,{});
 });
+test('HTTP and HTTPS roots retain their prefix and credentials stay bound to the tested scheme',async()=>{
+ assert.equal(customModelUrl('HTTP://Example.invalid:80/api/v1/'),'http://example.invalid/api/v1');
+ assert.equal(customModelUrl('http://192.168.1.2:8080/'),'http://192.168.1.2:8080');
+ assert.equal(customModelUrl('https://Example.invalid:443/v1/'),draft.url);
+ for(const url of ['ftp://example.invalid','http:///example.invalid','http://','http://x:y@example.invalid',
+  'https://user@example.invalid','http://example.invalid/?secret','https://example.invalid#abc',
+  'http://bad host','http://example.invalid\\path','http://example.invalid:65536','http://example.invalid/'+'a'.repeat(2048)])
+  assert.throws(()=>customModelUrl(url));
+ const url='http://example.invalid/v1';
+ let rows={},calls=0;
+ const editor=customEditor(storage,()=>rows,async target=>{
+  calls++;assert.equal(target,url+'/responses');return stream(completed);
+ });
+ const {version}=await editor.test('A',{...draft,url:url+'/'},()=>true);
+ rows=editor.apply('A',{action:'save',use:'main',version}).rows;
+ assert.equal(unlockModels(storage,'A',rows).main.key,draft.key);
+ assert.ok(unlockModels(storage,'A',{main:{...rows.main,url:draft.url}}).main.unavailable);
+ assert.ok((await editor.test('A',{...draft,use:'worker',source:{use:'main',version}},()=>true)).error);
+ assert.equal(calls,1);
+});
 test('probe ignores canceled success, rejects redirects, incomplete responses and spoofed errors',async()=>{
  const gate=Promise.withResolvers();
- const editor=customEditor(storage,()=>({}),false,()=>gate.promise);
+ const editor=customEditor(storage,()=>({}),()=>gate.promise);
  const tested=editor.test('A',draft,()=>true);
  editor.cancel();gate.resolve(stream(completed));assert.ok((await tested).error);
- for(const url of ['https://x:y@example.invalid','http://example.invalid','https://example.invalid/?secret','https://example.invalid#abc'])assert.throws(()=>modelUrl(url));
  for(const response of [stream(completed.trim()),stream('data: [DONE]\n\n'),stream('data: {"type":"response.failed"}\n\n'+completed),new Response('secret',{status:401}),new Response('secret',{status:302}),new Response(completed)]){
   const error=await probeModel(draft,'synthetic',new AbortController().signal,async()=>response);
   assert.ok(error);assert.doesNotMatch(error,/secret/);
@@ -109,7 +129,7 @@ for(const use of ['extract','consolidate'])test('memory bridge follows credentia
   let available=initial;
   const vault={...storage,isEncryptionAvailable:()=>available};
   const config={runtime,dailyDeepSeek:true,member:{subject:'A'},desktopModelSource:'website',
-   desktopConnection:{worker:{baseUrl:url}},customModels:unlockModels(vault,'A',stored,true)};
+   desktopConnection:{worker:{baseUrl:url}},customModels:unlockModels(vault,'A',stored)};
   let latest=config;
   const start=()=>customModelBridge(latest,'worker','member',{},()=>latest);
   const send=async bridge=>{
@@ -121,7 +141,7 @@ for(const use of ['extract','consolidate'])test('memory bridge follows credentia
   const old=await start();
   try{
    available=!initial;
-   const change=customEditor(vault,()=>structuredClone(stored),true).apply('A',{action:'disable',use:'main',version:'main'});
+   const change=customEditor(vault,()=>structuredClone(stored)).apply('A',{action:'disable',use:'main',version:'main'});
    latest={...config,customModels:change.runtime};
    assert.equal(latest.customModels[use].version,config.customModels[use].version);
    assert.equal(!!latest.customModels[use].key,available);
@@ -180,10 +200,12 @@ test('private bridge fences background key rotation, instance tokens, alias mism
  for(const env of [{},proxy])assert.equal(await probe(url,env),undefined);
  assert.deepEqual(seen.slice(2).map(r=>r.key),['Bearer test-value','Bearer test-value']);
  assert.deepEqual(attempts,[]);
- latest={...config,customModels:{main:{...draft,version:'v2'}}};
- bridge.beginTurn(latest);
- assert.equal((await send({...role,input:[{role:'user',content:'private history'}]})).status,502);
- assert.match(await probe(draft.url,proxy),/无法连接/);
- assert.deepEqual(attempts,[['example.invalid:443',undefined,0],['example.invalid:443',undefined,0]]);
+ for(const [endpoint,port] of [[draft.url,443],['http://example.invalid/v1',80]]){
+  latest={...config,customModels:{main:{...draft,url:endpoint,version:String(port)}}};
+  bridge.beginTurn(latest);
+  assert.equal((await send({...role,input:[{role:'user',content:'private history'}]})).status,502);
+  assert.match(await probe(endpoint,proxy),/无法连接/);
+  assert.deepEqual(attempts.splice(0),Array(2).fill(['example.invalid:'+port,undefined,0]));
+ }
  await bridge.drain();assert.equal((await send()).status,403);
 });

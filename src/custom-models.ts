@@ -1,19 +1,12 @@
 import {codexProxyEnvironment,upstreamClient,upstreamProxy} from './native-history-bridge.js';
 import {randomUUID} from 'node:crypto';
-import {customUses,type CustomUse,type CustomRows,type CustomSelection} from './model-config.js';
+import {customModelUrl,customUses,type CustomUse,type CustomRows,type CustomSelection} from './model-config.js';
 import {isMemberRoleSelection} from './member-models.js';
 import {readHomerResponseBytes} from './homer-account.js';
 
 export type RuntimeModels=Partial<Record<CustomUse,CustomSelection&{key?:string}>>;
 export type StoredModels=Partial<Record<CustomUse,CustomSelection&{sealed:string}>>;
 type Storage={isEncryptionAvailable():boolean; encryptString(value:string):Buffer; decryptString(value:Buffer):string};
-export function modelUrl(input:string,loopback=false){
-  if(typeof input!=='string'||!/^https?:\/\//i.test(input)||/[\x00-\x20\x7f]/.test(input)||input.length>2048||/[?#\\]/.test(input))throw Error('custom_address_invalid');
-  const url=new URL(input);
-  if(url.username||url.password||url.protocol!=='https:'&&!(loopback&&url.protocol==='http:'&&url.hostname==='127.0.0.1'))throw Error('custom_address_invalid');
-  if(url.href.length>2048)throw Error('custom_address_invalid');
-  return url.href.replace(/\/+$/,'');
-}
 const validKey=(key:unknown):key is string=>typeof key==='string'&&/^[\x21-\x7e]{1,4096}$/.test(key);
 function open(storage:Storage,subject:string,use:CustomUse,row:NonNullable<StoredModels[CustomUse]>){
   if(!storage.isEncryptionAvailable())throw Error('custom_storage_failed');
@@ -31,12 +24,12 @@ export function publicModels(rows:RuntimeModels):CustomRows{
   }
   return result;
 }
-export function unlockModels(storage:Storage,subject:string,stored:StoredModels,loopback=false){
+export function unlockModels(storage:Storage,subject:string,stored:StoredModels){
   const rows:RuntimeModels=publicModels(stored);
   for(const use of customUses){
     const row=rows[use];if(!row||row.disabled)continue;
     try{
-      if(modelUrl(row.url,loopback)!==row.url||!isMemberRoleSelection({model:row.model,effort:row.effort}))throw Error();
+      if(customModelUrl(row.url)!==row.url||!isMemberRoleSelection({model:row.model,effort:row.effort}))throw Error();
       row.key=open(storage,subject,use,stored[use]!);
     }catch{row.unavailable=true;}
   }
@@ -89,7 +82,7 @@ export async function probeModel(row:CustomSelection,key:string,signal:AbortSign
 
 // One desktop editor. A successful test authorizes exactly its sealed draft,
 // never a second payload supplied by the renderer at confirmation time.
-export function customEditor(storage:Storage,read:(subject:string)=>StoredModels,loopback=false,send=fetch){
+export function customEditor(storage:Storage,read:(subject:string)=>StoredModels,send=fetch){
   let pending:AbortController|undefined;
   let tested:{subject:string;use:CustomUse;row:NonNullable<StoredModels[CustomUse]>;valid:()=>boolean}|undefined;
   function cancel(){pending?.abort();pending=undefined;tested=undefined;}
@@ -98,7 +91,7 @@ export function customEditor(storage:Storage,read:(subject:string)=>StoredModels
     const {use,model,effort,source,version}=input;
     if(!customUses.includes(use)||!isMemberRoleSelection({model,effort}))return {error:'请重新选择模型和深度。'};
     let url:string;
-    try{url=modelUrl(input.url,loopback);}catch{return {error:'请输入有效的 HTTPS 服务地址。'};}
+    try{url=customModelUrl(input.url);}catch{return {error:'请输入有效的 HTTP 或 HTTPS 服务地址。'};}
     const draft={model,effort,url,version:randomUUID(),savedAt:0};
     const valid=()=>{
       if(!current())return false;
@@ -136,7 +129,7 @@ export function customEditor(storage:Storage,read:(subject:string)=>StoredModels
       if(input.action!=='save'||!saved||saved.subject!==subject||saved.use!==use||saved.row.version!==input.version||!saved.valid())throw Error('chatgpt_model_source_changed');
       rows[use]=saved.row;
     }
-    const runtime=unlockModels(storage,subject,rows,loopback);
+    const runtime=unlockModels(storage,subject,rows);
     if(input.action==='save'&&!runtime[use]?.key)throw Error('custom_storage_failed');
     return {expected,rows,runtime};
   }
