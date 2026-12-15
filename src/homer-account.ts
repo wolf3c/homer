@@ -12,7 +12,6 @@ import {isMemberSelection,memberRuntimeConfig,resolveMemberSelection,type Member
 export type HomerRuntimeConfig = ReturnType<typeof memberRuntimeConfig>;
 type HomerConnection = {subject:string;token?:string};
 export const WELCOME_NOTICE='welcome200-v1';
-const noticeHeaders={'X-Homer-Notice':'1'};
 type MemberConnection = {subject:string;token:string;selection:MemberSelection};
 
 export type HomerCredentialBoundary = {
@@ -338,22 +337,19 @@ export async function queryHomerMemberSelection(options:{websiteOrigin:string;al
   }catch{signal?.throwIfAborted();}
   return resolveMemberSelection(config);
 }
-export async function queryHomerWallet(connection:HomerConnection,boundary:HomerCredentialBoundary,signal?:AbortSignal):Promise<{wallet:HomerWallet&{expiresAt:number};notice?:typeof WELCOME_NOTICE}> {
+export async function queryHomerWallet(connection:HomerConnection,boundary:HomerCredentialBoundary,signal?:AbortSignal):Promise<HomerWallet&{expiresAt:number}> {
   allowedOrigin(boundary.gatewayOrigin,boundary.allowSyntheticLoopback);
   if(!connection.subject||!connection.token)throw Error('NOT_CONNECTED');
   const [usage,status]=await Promise.all([
-    jsonRequest(boundary.gatewayOrigin+'/api/usage/token/',{signal,cache:'no-store',headers:{Authorization:'Bearer '+connection.token,...noticeHeaders}},true),
+    jsonRequest(boundary.gatewayOrigin+'/api/usage/token/',{signal,cache:'no-store',headers:{Authorization:'Bearer '+connection.token}},true),
     jsonRequest(boundary.gatewayOrigin+'/api/status',{signal}).catch(()=>null),
   ]);
   if(usage.status!==200)throw Error(usage.status===401||usage.status===403?'TOKEN_UNAVAILABLE':'USAGE_UNAVAILABLE');
-  const data=record(record(usage.body).data),expires=data.expires_at;
+  const expires=record(record(usage.body).data).expires_at;
   if(!number(expires)||!Number.isSafeInteger(expires))throw Error('USAGE_UNAVAILABLE');
   if(expires!==0&&expires<=Date.now()/1000)throw Error('TOKEN_UNAVAILABLE');
-  try{
-    const wallet={...parseHomerWallet(usage.body,status?.status===200?status.body:null),expiresAt:expires};
-    const matched=data.homer_notice===WELCOME_NOTICE&&data.name==='homer-'+createHash('sha256').update(connection.subject).digest('hex').slice(0,40);
-    return {wallet,notice:matched?WELCOME_NOTICE:undefined};
-  }catch{throw Error('USAGE_UNAVAILABLE');}
+  try{return {...parseHomerWallet(usage.body,status?.status===200?status.body:null),expiresAt:expires};}
+  catch{throw Error('USAGE_UNAVAILABLE');}
 }
 
 export type HomerTokenFailure = 'engine_quota_insufficient'|'engine_authentication_failed'|'engine_account_status_unconfirmed';
@@ -407,7 +403,7 @@ export async function authorizeHomerConnection(options:HomerCredentialBoundary&{
     await Promise.race([options.openBrowser(attempt.authorizationUrl),callback.then(()=>{})]);
     const exchange=await callback;
     attempt.assertActive();signal.throwIfAborted();
-    const result=await jsonRequest(options.websiteOrigin+'/api/homer/v1/token',{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json',...homerConfigHeaders,...noticeHeaders},body:JSON.stringify(exchange),signal});
+    const result=await jsonRequest(options.websiteOrigin+'/api/homer/v1/token',{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json',...homerConfigHeaders,'X-Homer-Notice':'1'},body:JSON.stringify(exchange),signal});
     attempt.assertActive();signal.throwIfAborted();
     if(result.status!==200){
       let code='UNAVAILABLE';try{const error=record(record(result.body).error);if(['INVALID_REQUEST','UNAUTHORIZED','FORBIDDEN','ACCOUNT_UNAVAILABLE','CONFLICT','RATE_LIMITED','UNAVAILABLE'].includes(String(error.code)))code=String(error.code);}catch{}

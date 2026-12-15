@@ -231,21 +231,17 @@ test('real loopback performs exact exchange once; invalid callback cannot write,
 test('native queries use exact origin paths, send Token only to usage, and refuse redirects',async()=>{
  let redirect=false;const seen:string[]=[];
  const name='homer-'+createHash('sha256').update('user_a').digest('hex').slice(0,40);
- let extra:Record<string,unknown>={};
  const gateway=await localServer((req,res)=>{
   seen.push(req.url!);
   if(req.url==='/api/status'){assert.equal(req.headers['x-homer-notice'],undefined);assert.equal(req.headers.authorization,undefined);res.end(JSON.stringify({success:false}));return;}
-  assert.equal(req.url,'/api/usage/token/');assert.equal(req.headers['x-homer-notice'],'1');assert.equal(req.headers.authorization,'Bearer synthetic-key');
+  assert.equal(req.url,'/api/usage/token/');assert.equal(req.headers['x-homer-notice'],undefined);assert.equal(req.headers.authorization,'Bearer synthetic-key');
   if(redirect){res.writeHead(302,{Location:'/leak'});res.end();return;}
-  res.end(JSON.stringify({code:true,data:{total_available:10,total_used:2,unlimited_quota:false,expires_at:0,...extra}}));
+  res.end(JSON.stringify({code:true,data:{total_available:10,total_used:2,unlimited_quota:false,expires_at:0,name,homer_notice:'welcome200-v1'}}));
  });
  try{
   const b={gatewayOrigin:gateway.origin,allowSyntheticLoopback:true};
-  for(extra of [{},{name,homer_notice:'unknown'},{name,homer_notice:1},{homer_notice:'welcome200-v1'},{name:name+'0',homer_notice:'welcome200-v1'},{name,homer_notice:'welcome200-v1'}]){
-   const result=await api.queryHomerWallet({subject:'user_a',token:'synthetic-key'},b);
-   assert.deepEqual(result.wallet,{available:10,used:2,unit:'原生额度',expiresAt:0});
-   assert.equal(result.notice,extra.name===name&&extra.homer_notice==='welcome200-v1'?'welcome200-v1':undefined);
-  }
+  // Ignore even a legacy gateway marker with a matching account name.
+  assert.deepEqual(await account.queryHomerWallet({subject:'user_a',token:'synthetic-key'},b),{available:10,used:2,unit:'原生额度',expiresAt:0});
   redirect=true;await assert.rejects(api.queryHomerWallet({subject:'user_a',token:'synthetic-key'},b));assert.equal(seen.includes('/leak'),false);
  }finally{await gateway.close();}
 });
@@ -380,5 +376,5 @@ test('disconnecting an old alias connection removes Token and accountRef while r
 
 for(const [name,expires,expected] of [['no expiry',0,null],['future',4102444800,null],['expired',1,'TOKEN_UNAVAILABLE'],['missing',undefined,'USAGE_UNAVAILABLE'],['invalid',-1,'USAGE_UNAVAILABLE']] as const)test('wallet query verifies credential expiry before offering purchase: '+name,async()=>{
  const gateway=await localServer((req,res)=>res.end(JSON.stringify(req.url==='/api/status'?{success:false}:{code:true,data:{total_available:0,total_used:0,unlimited_quota:false,expires_at:expires}})));
- try{const result=api.queryHomerWallet({subject:'synthetic-user',token:'synthetic-key'},{gatewayOrigin:gateway.origin,allowSyntheticLoopback:true});if(expected)await assert.rejects(result,new RegExp(expected));else{const {wallet}=await result;assert.equal(wallet.available,0);assert.equal(wallet.expiresAt,expires);}}finally{await gateway.close();}
+ try{const result=api.queryHomerWallet({subject:'synthetic-user',token:'synthetic-key'},{gatewayOrigin:gateway.origin,allowSyntheticLoopback:true});if(expected)await assert.rejects(result,new RegExp(expected));else{const wallet=await result;assert.equal(wallet.available,0);assert.equal(wallet.expiresAt,expires);}}finally{await gateway.close();}
 });

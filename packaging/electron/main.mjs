@@ -338,8 +338,7 @@ function registerDesktopAccount(){
      const observed=walletRevision,value=await queryHomerWallet(credentials,accountBoundary());
      if(revision!==accountRevision)break;
      if(observed!==walletRevision)continue;
-     if(credentials.token===connection?.token&&credentials.subject===connection.subject)memberNotice?.receive(value.notice);
-     wallet=value.wallet;walletUpdatedAt=new Date().toISOString();walletError=undefined;walletDirty=false;break;
+     wallet=value;walletUpdatedAt=new Date().toISOString();walletError=undefined;walletDirty=false;break;
     }while(true);}
     catch(error){
      if(revision===accountRevision){
