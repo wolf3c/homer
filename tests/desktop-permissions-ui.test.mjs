@@ -1121,12 +1121,13 @@ test('unified inference account shows inline edits, five model selectors and a s
  for(const use of ['main','worker','extract','consolidate','review'])settings.custom[use]={model:settings.models[0].model,effort:'low',url,version:'a'};
  settings.custom.main.batch={available:[settings.models[0].model],compatible:[]};
  await d.remount();await d.render(React.createElement(get().DesktopAccount));
- assert.match(d.container.textContent,/下方模型统一使用/);
+ assert.match(d.container.textContent,/可用积分.*购买积分.*退出登录.*下方模型统一使用.*自动审批.*会员媒体.*homer-tts/);
+ assert.doesNotMatch(d.container.textContent,/下一轮生效/);
  for(const name of ['Homer','Worker','记忆提取','记忆整理','自动审批'])assert.ok(button(d,name+' 模型'));
  await d.click(button(d,'编辑'));assert.match(d.container.textContent,/HTTP 会明文/);
  await d.click(button(d,'取消'));await d.click(button(d,'刷新可用模型'));
  assert.equal(calls.at(-1).source,'main');assert.equal(calls.at(-1).key,undefined);
- assert.match(d.container.textContent,/上次结果/);assert.match(d.container.textContent,/本次无可用模型/);
+ assert.match(d.container.textContent,/上次结果.*本次无可用模型.*Homer/);
  assert.ok(button(d,'记忆提取 模型').hasAttribute('disabled'));
 }));
 
@@ -1135,6 +1136,9 @@ test('legacy custom service creation starts blank and never reuses unavailable c
  const settings={...nativeSettings(),revision:4,custom:{main:{url:'http://127.0.0.1:1234',unavailable:true,version:'old'}}};
  window.homerDesktopAccount={state:async()=>state,onChange:()=>()=>{},memberModels:async()=>settings,customModel:async()=>({})};
  await d.render(React.createElement(get().DesktopAccount));
+ assert.match(d.container.textContent,/Homer.*自定义服务不可用/);
+ assert.ok(!button(d,'Homer · '+settings.custom.main.url));
+ assert.ok(!button(d,'Homer 模型'));
  await d.click(button(d,'设置自定义服务'));
  assert.doesNotMatch(d.container.textContent,/保存后将切回会员服务/);
  assert.ok(button(d,'保存').hasAttribute('disabled'));

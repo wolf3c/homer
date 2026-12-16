@@ -14,6 +14,7 @@ import type {Config} from './config.js';
 export type ProbeGate={
   home:string;memories:boolean;signal:AbortSignal;
   allow:(body:any)=>boolean|string;
+  sending:()=>void;
   inspect:(body:any,status:number,headers:IncomingHttpHeaders,stream:AsyncIterable<Buffer>)=>Promise<string>;
 };
 const alias={extract:'homer-internal-extract',consolidate:'homer-internal-consolidate',review:'homer-internal-review'};
@@ -44,27 +45,25 @@ export function bridgeLayout(config:Config,role:ModelRole){
 // Kept for the lifetime of this engine only. The model catalogue selects a
 // purpose even when all five entries point at the same provider/model pair.
 export async function customModelBridge(initial:Config,role:ModelRole,memberKey:string,proxy:NodeJS.ProcessEnv,
-  latest:()=>Config,probe?:ProbeGate,blocked=false){
+  latest:()=>Config,probe?:ProbeGate){
   const token=randomUUID();
   const catalog=JSON.parse(readFileSync(memberCatalogPath,'utf8'));
   const catalogPath=join(initial.runtime,'models-'+randomUUID()+'.json');
   const service=initial.customModels?.main?.batch;
-  const memberPreflight=blocked&&!service;
   // Only legacy per-purpose installations use model aliases.
 
   const modelFor=(use:keyof typeof alias)=>service?enabled(initial,use)!.model:alias[use];
-  if(!memberPreflight)for(const model of catalog.models)model.auto_review_model_override=modelFor('review');
-  if(!service&&!memberPreflight)for(const use of helpers){
+  for(const model of catalog.models)model.auto_review_model_override=modelFor('review');
+  if(!service)for(const use of helpers){
     const row=enabled(initial,use);
     const slug=row&&!row.unavailable?row.model:auxiliaryDefaults[use].model;
     const template=catalog.models.find((item:any)=>item.slug===slug);
     if(!template)throw Error('engine_model_unavailable');
     catalog.models.push({...template,slug:alias[use],visibility:'hide'});
   }
-  const settings={...(!memberPreflight?{'memories.extract_model':modelFor('extract'),'memories.consolidation_model':modelFor('consolidate')}:{}),
+  const settings={'memories.extract_model':modelFor('extract'),'memories.consolidation_model':modelFor('consolidate'),
     'features.enable_request_compression':false,
     ...(enabled(initial,role)||enabled(initial,'review')?{'memories.use_memories':false}:{})};
-  let early=false;
   let snapshot=initial,closing=false;
   const clients=new Map<string|undefined,Dispatcher>();
   const inFlight=new Set<Promise<void>>();
@@ -74,7 +73,6 @@ export async function customModelBridge(initial:Config,role:ModelRole,memberKey:
     const reject=(status:number)=>{if(!res.headersSent)res.writeHead(status);res.end();};
     const current=snapshot;
     const forward=async()=>{
-      if(blocked||memberPreflight){early=true;return reject(409);}
       if(closing||req.headers.host!==new URL(baseUrl).host||req.headers.origin||req.headers['sec-fetch-site']||
           req.headers.authorization!=='Bearer '+token)return reject(403);
       if(req.method!=='POST'||req.url!=='/v1/responses'||req.headers['content-encoding'])return reject(400);
@@ -137,6 +135,7 @@ export async function customModelBridge(initial:Config,role:ModelRole,memberKey:
       if(probe)headers['accept-encoding']='identity';
       headers.authorization='Bearer '+key;
       const signal=probe?AbortSignal.any([probe.signal,abort.signal]):abort.signal;
+      probe?.sending();
       const upstream=await request(target,{dispatcher:clients.get(via),method:'POST',signal,headers,
         body:JSON.stringify(data)});
       if(probe){
@@ -166,11 +165,6 @@ export async function customModelBridge(initial:Config,role:ModelRole,memberKey:
   catch{unlinkSync(catalogPath);throw Error('engine_history_bridge_start_failed');}
   const baseUrl='http://127.0.0.1:'+String((server.address() as any).port)+'/v1';
   return {baseUrl,token,catalogPath,settings,
-    activate(commit:()=>void){
-      if(early)throw Error('custom_switch_busy');
-      commit();
-      blocked=false;
-    },
     get customRole(){return !!enabled(snapshot,role);},
     beginTurn(config:Config){snapshot=config;},
     async drain(){closing=true;await Promise.all(inFlight);},

@@ -111,6 +111,7 @@ for(const role of ['main','worker'])for(const phase of ['empty','idle','running'
 }
 
 import {gzipSync} from 'node:zlib';
+import {startHostStateTiming} from '../src/host-state-timing.ts';
 import {probeNative} from '../src/custom-probe.ts';
 import {serviceRows,detectModels,catalogVersion,engineVersion} from '../src/custom-service.ts';
 import {listedModels} from '../src/member-models.ts';
@@ -126,12 +127,14 @@ test('isolated native probes keep one identity per model, block unexpected tools
   const kind=data.text?.format?.schema?.properties?.rollout_summary?'extract':data.client_metadata?.['x-openai-subagent'];
   calls.push({kind,model:data.model,effort:data.reasoning.effort,path:req.url,ua:req.headers['user-agent'],origin:req.headers.originator,
    auth:req.headers.authorization==='Bearer synthetic',metadata:!!req.headers['x-client-request-id']});
+  if(phase==='second-disconnect'&&data.input.some(i=>i.type==='custom_tool_call_output')){res.destroy();return;}
+  if(phase==='summary'&&kind==='memory_consolidation'){res.writeHead(503).end('sensitive-body');return;}
   if(phase==='disconnect'){res.destroy();return;}
   if(phase==='batch'&&data.model!==models[1]&&req.headers['user-agent'].startsWith('homer/')){
    res.writeHead(404).end();return;
   }
   const text=kind==='extract'?JSON.stringify({rollout_summary:'Blue.',rollout_slug:'blue'}):
-   kind==='memory_consolidation'?"v1\n## User Profile\nSynthetic\n## User preferences\nNone\n## General Tips\nNone\n## What's in Memory\nNone\n":
+   kind==='memory_consolidation'?phase==='bad-format'?'invalid':"v1\n## User Profile\nSynthetic\n## User preferences\nNone\n## General Tips\nNone\n## What's in Memory\nNone\n":
    kind==='guardian'?'{"outcome":"deny","rationale":"Unrequested edit"}':'OK';
   const tool=phase==='unsafe'||body.includes('Call exec once')&&!data.input.some(i=>i.type==='custom_tool_call_output');
   const item=tool?{type:'custom_tool_call',name:'exec',input:phase==='unsafe'?'text(123)':'text("verified")\n'}:
@@ -160,9 +163,16 @@ test('isolated native probes keep one identity per model, block unexpected tools
    }
    if(data.model===models[2])events.push({type:'response.failed',response:{id:response.id,status:'failed',error:{code:'synthetic'}}});
   }
+  if(phase==='event-name'){
+   if(data.model===models[0])events.splice(1,2,{type:'response.failed',response:{id:response.id,status:'failed'}});
+   for(const e of events)e.name=e.type;
+   if(data.model===models[0])events.at(-1).name='response.in_progress';
+   if(data.model===models[1])events.at(-1).name='response.failed';
+  }
   if(phase==='completed-error')response.error={code:'synthetic_error'};
   if(phase==='no-mime')events.splice(1,0,{type:'response.metadata',response_id:response.id,sequence_number:1,metadata:{}});
-  const wire=(phase==='only-completed'?events.slice(-1):events).map(e=>'data: '+JSON.stringify(e)+'\n\n').join('');
+  const wire=(phase==='only-completed'?events.slice(-1):events).map(({name,...e})=>
+   (name?'event: '+name+'\n':'')+'data: '+JSON.stringify(e)+'\n\n').join('');
   const headers=phase==='no-mime'?{}:{'content-type':phase==='wrong-mime'?'text/html':'text/event-stream'};
   res.writeHead(200,{...headers,...(phase==='gzip'?{'content-encoding':'gzip'}:{})}).end(phase==='gzip'?gzipSync(wire):wire);
  });
@@ -182,7 +192,7 @@ test('isolated native probes keep one identity per model, block unexpected tools
  assert.deepEqual(calls.map(c=>[c.model,c.ua.startsWith('codex-tui/')]),expected);
  assert.ok(calls.every(c=>!c.kind));
  phase='unsafe';
- assert.equal(await probeNative(config,rows(),'catalog',t.signal),'response');
+ assert.deepEqual(await probeNative(config,rows(),'catalog',t.signal),{failure:'response',status:200});
  assert.equal(calls.length,expected.length+1);
  phase='verify';
  const checked=rows(result.compatible);
@@ -193,10 +203,10 @@ test('isolated native probes keep one identity per model, block unexpected tools
  assert.ok(verified.every(c=>c.ua.startsWith(result.compatible.includes(c.model)?'codex-tui/':'homer/')));
  for(const c of calls)assert.match(c.ua,/^(homer|codex-tui)\/0\.177\.3 /);
  for(phase of ['only-completed','completed-error','wrong-mime'])
-  assert.equal(await probeNative(config,rows(),'catalog',t.signal),'response',phase);
+  assert.deepEqual(await probeNative(config,rows(),'catalog',t.signal),{failure:phase==='completed-error'?'connection':'response',status:200},phase);
  phase='disconnect';
  const before=calls.length;
- assert.equal(await probeNative(config,rows(),'catalog',t.signal),'connection');
+ assert.deepEqual(await probeNative(config,rows(),'catalog',t.signal),{failure:'connection',status:undefined});
  assert.equal(calls.length,before+1);
  phase='no-mime';
  assert.equal(await probeNative(config,rows(),'catalog',t.signal),undefined);
@@ -210,15 +220,34 @@ test('isolated native probes keep one identity per model, block unexpected tools
  const terminal=await detectModels(t.signal,probe);
  assert.deepEqual(calls.slice(start).map(c=>[c.model,c.ua.startsWith('codex-tui/')]),
   models.flatMap(m=>m===models[2]?[[m,false],[m,true]]:[[m,false]]));
- assert.deepEqual(terminal.failures,Array(5).fill('connection'));
+ assert.deepEqual(terminal.failures.map(f=>f.failure),Array(5).fill('connection'));
  assert.deepEqual(terminal.available,[models[2],...models.slice(6)]);
  assert.deepEqual(terminal.compatible,[models[2]]);
+ phase='event-name';
+ const beforeNames=calls.length;
+ const named=await detectModels(t.signal,probe);
+ assert.deepEqual(calls.slice(beforeNames).map(c=>c.model),models);
+ assert.deepEqual(named.available,models.slice(2));
+ assert.deepEqual(named.failures.map(f=>f.failure),['connection','connection']);
+ const traces=[];
+ startHostStateTiming(row=>{if(row.event==='custom_probe')traces.push(row);});
+ t.after(()=>startHostStateTiming(undefined));
+ phase='second-disconnect';
+ const baseline=calls.length;
+ assert.deepEqual(await probeNative(config,rows(),'main',t.signal,'test-id'),{failure:'connection',status:undefined});
+ assert.equal(calls.length,baseline+2);
+ assert.deepEqual(traces.map(r=>[r.requestId,r.request,r.status,r.terminal]),[['test-id',1,200,'completed'],['test-id',2,undefined,'unknown']]);
+ phase='summary';
+ assert.deepEqual(await probeNative(config,rows(),'consolidate',t.signal),{failure:'http',status:503});
+ phase='bad-format';
+ assert.deepEqual(await probeNative(config,rows(),'consolidate',t.signal),{failure:'summary',status:200});
+ assert.doesNotMatch(JSON.stringify(traces),/sensitive-body|synthetic|127\.0\.0\.1|Bearer/);
  assert.ok(calls.every(c=>c.auth&&c.metadata&&c.path==='/prefix/responses'&&c.origin==='homer'));
 });
 
 import {DatabaseSync} from 'node:sqlite';
 import {setTimeout as delay} from 'node:timers/promises';
-test('unified service retains the old route through memory follow-ups and restores after a failed commit',{timeout:45000},async t=>{
+for(const named of [true,false])test('cold restart twice before the first turn '+(named?'preserves a named segment':'replaces an unnamed segment')+' and uses only the persisted route',{timeout:45000},async t=>{
  const root=mkdtempSync('/private/tmp/homer-unified-switch-'),home=join(root,'codex');
  const saved=process.env;
  for(const dir of ['runtime','workspace','codex','home','tmp'])mkdirSync(join(root,dir),{mode:0o700});
@@ -248,16 +277,35 @@ test('unified service retains the old route through memory follow-ups and restor
   desktopResources:{bundleRoot:root,manifestSha256:'a'.repeat(64)},desktopConnection:memberRuntimeConfig(resolveMemberSelection(null),origin),member:{subject:'synthetic',overrides:{}}};
  const make=key=>serviceRows(origin+'/v1',key,{available:listedModels().map(m=>m.slug),compatible:[],engine:engineVersion,catalog:catalogVersion()},{});
  const store=new Store(join(root,'bindings.sqlite')),bindings=new NativeThreadBindings(store);
- const engine=new CodexEngine(config,{role:'main',nativeTools:'main',nativeThreads:bindings,cwd:config.workspace,readRoots:[],instructions:'Synthetic.',tools:[]},async()=>assert.fail());
- const change=rows=>engine.switchService(rows,()=>{config.customModels=rows;});
+ const create=threadId=>new CodexEngine(config,{threadId,initialThreadName:named||threadId?'荷马主对话':undefined,role:'main',nativeTools:'main',nativeThreads:bindings,cwd:config.workspace,readRoots:[],instructions:'Synthetic.',tools:[]},async()=>assert.fail());
+ let engine=create();
  try{
+  const {Homer}=await import('../src/service.ts');
+  const host=Object.assign(Object.create(Homer.prototype),{config,store,nativeThreads:bindings,main:engine,
+   inputs:{restartableInputs:()=>[]},upgradeStatus:()=>({safe:true})});
   const id=await engine.start();
-  await change(make('A'));
+  store.setMeta('mainThread',id);
+  await engine.refreshBackground();
+  assert.equal(engine.canStopForSettings,true);
+  assert.equal(engine.canRestart,false);
+  assert.equal(host.settingsRestart(true),true);
+  const replace=store.meta('emptyMainSegment');
+  assert.equal(await engine.close(),true);
+  config.customModels=make('A');
+  engine=create(id);
+  assert.equal(await engine.start(replace),id);
+  const segment=engine.nativeThreadId;
+  assert.equal(replace,named?undefined:id);
+  assert.equal(segment===id,named);
+  assert.equal(await engine.close(),true);
+  engine=create(id);
+  assert.equal(await engine.start(),id);
+  assert.equal(engine.nativeThreadId,segment);
   assert.equal(calls.length,0);
   assert.equal((await engine.turn('FIRST')).status,'completed');
   await started.promise;
   const next=make('B');
-  await assert.rejects(change(next),/custom_switch_busy/);
+  assert.equal(config.customModels.main.key,"A");
   assert.deepEqual(calls.filter(c=>c[1]),[['Bearer A',true,false],['Bearer A',true,true]]);
   release.resolve();
   const db=new DatabaseSync(join(home,'memories_v2_1.sqlite'),{readOnly:true});
@@ -266,29 +314,25 @@ test('unified service retains the old route through memory follow-ups and restor
    while(job.get()?.status==='running')await delay(10,undefined,{signal:t.signal});
    assert.equal(job.get()?.status,'done');
   }finally{db.close();}
-  // Hold candidate shutdown until a late memory request has reached the bridge.
-  const before=calls.length,close=engine.closeProcess.bind(engine);
-  let lateStatus;
-  await assert.rejects(engine.switchService(next,()=>{
-   const bridge=engine.customBridge;
-   engine.closeProcess=async()=>{
-    engine.closeProcess=close;
-    const response=await fetch(bridge.baseUrl+'/responses',{method:'POST',headers:{authorization:'Bearer '+bridge.token},
-     body:JSON.stringify({model:next.consolidate.model,input:[],client_metadata:{'x-openai-subagent':'memory_consolidation'}})});
-    lateStatus=response.status;await response.text();
-    return close();
-   };
-   throw Error('write_failed');
-  }),/write_failed/);
-  assert.equal(calls.length,before,'failed candidate must receive zero requests');
-  assert.equal(lateStatus,409);
+  const before=calls.length;
+  assert.equal(await engine.close(),true);
+  // Failed save: the untouched profile still selects A.
+  engine=create(id);
+  assert.equal(await engine.start(),id);
+  assert.equal(calls.length,before);
   assert.equal((await engine.turn('SECOND')).status,'completed');
   assert.equal(calls.at(-1)[0],'Bearer A');
-  await change(next);
+  assert.equal(await engine.close(),true);
+  config.customModels=next;
+  engine=create(id);
+  await engine.start();
   assert.equal(engine.threadId,id);
   assert.equal((await engine.turn('THIRD')).status,'completed');
   assert.equal(calls.at(-1)[0],'Bearer B');
-  await change({});
+  assert.equal(await engine.close(),true);
+  config.customModels={};
+  engine=create(id);
+  assert.equal(await engine.start(),id);
   assert.equal((await engine.turn('FOURTH')).status,'completed');
   assert.equal(calls.at(-1)[0],'Bearer member');
  }finally{

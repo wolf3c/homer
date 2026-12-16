@@ -558,6 +558,12 @@ button.schedule-source>span{text-decoration:underline;text-underline-offset:3px}
 .task-approval-link{display:block;margin:0 auto 8px;padding:6px 10px;background:var(--soft);color:var(--ink)}
 
 .desktop-account-footer>span{margin-right:auto}
+.member-balance,.member-balance p,.custom-connection span,.member-media p{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+.member-balance p{margin:0}.member-balance strong{color:var(--ink);font-size:18px;font-variant-numeric:tabular-nums}
+.member-balance button{padding:7px 12px;border-radius:8px}.member-balance button:not(.primary-button){margin-left:auto}
+.custom-connection,.member-media p{justify-content:space-between}
+.custom-connection span:first-child{min-width:0;flex:1 1 250px}.custom-connection strong,.custom-legacy p,.member-media span{overflow-wrap:anywhere}
+.member-media span{color:var(--muted);font-size:12px}
 .desktop-chatgpt-models>.custom-service{font-size:13px;overflow-wrap:anywhere;margin-bottom:24px}
 .custom-service>div:not(.custom-model-editor){display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:6px}
 .custom-service button{display:inline-flex;align-items:center;padding:6px 10px;border-radius:8px}

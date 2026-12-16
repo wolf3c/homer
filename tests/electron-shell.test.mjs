@@ -102,10 +102,15 @@ async function fixture(args=['Homer','--test-profile','/synthetic/profile'],open
  modules['./preview-pages.mjs']={registerPreviewScheme(){},createBrowserPreview(){return{close(){},expirePermissions(){},releaseAll(){},async execute(...args){if(native.previewExecute)return native.previewExecute(...args);throw Error('preview_unavailable');}};}};
  Object.assign(modules['../homer/scripts/desktop-profile.mjs'],{
   desktopMemberNotice:(_root,...args)=>native.noticeRoot?desktopMemberNotice(native.noticeRoot,...args):undefined,
+  readDesktopMemberConfig:()=>structuredClone(native.memberOverrides??{}),
   readDesktopCustomModels:()=>structuredClone(native.customModels??{}),
   saveDesktopCustomModels:(_root,_subject,rows,unchanged)=>{
    if(!unchanged(native.customModels))throw Error('chatgpt_model_source_changed');
+   if(native.customSaveError==='before')throw Error('write_failed');
+   for(const key of Object.keys(native.customModels))delete native.customModels[key];
    Object.assign(native.customModels,structuredClone(rows));
+   nativeCalls.push(['custom-save']);
+   if(native.customSaveError==='after')throw Error('receipt_lost');
   },
   readMainComposerDraft:root=>native.mainDraft?.read(root),
   saveMainComposerDraft:(root,draft)=>native.mainDraft?.write(root,draft),
@@ -330,7 +335,7 @@ for(const mode of ['dead','runtime-live','gateway-live','runtime-unknown','lease
     const roles={main:{model:'synthetic-model-main',effort:'high',serviceTier:'priority'},worker:{model:'synthetic-model-worker',effort:'low',serviceTier:null}};
     options.desktop.bindAccount(async(action,input)=>{
      if(input?.custom){
-      desktop.saveDesktopCustomModels(profile,input.subject,input.custom.rows,()=>true);
+      assert.ok(input.custom.probe);assert.equal(input.custom.rows,undefined);
       return true;
      }
      nativeModelCalls.push({action,input});return true;
@@ -345,28 +350,29 @@ for(const mode of ['dead','runtime-live','gateway-live','runtime-unknown','lease
     let id=80;
     async function writeRows(){
      const previous=desktop.readDesktopCustomModels(profile,subject);
-     const custom={rows,runtime:unlockModels(storage,subject,rows),expected:customVersions(previous)};
+     desktop.saveDesktopCustomModels(profile,subject,rows,prior=>customVersions(prior)===customVersions(previous));
+     const custom={probe:{rows:unlockModels(storage,subject,rows),use:'main'}};
      const line=JSON.stringify({kind:'native_account',id:++id,action:'apply-member-model',input:{subject,custom}});
      stdin.write(line+'\n');await new Promise(resolve=>setImmediate(resolve));
      assert.ok(events.some(event=>event.id===id&&event.value===true));
      const restored=desktop.readDesktopCustomModels(profile,subject);
-     assert.deepEqual(restored,rows);assert.deepEqual(unlockModels(storage,subject,restored),custom.runtime);
+     assert.deepEqual(restored,rows);assert.deepEqual(unlockModels(storage,subject,restored),custom.probe.rows);
      return line.length;
     }
     for(const use of ['main','worker','review','extract','consolidate']){
      const sealed=Buffer.from(JSON.stringify({subject,use,url,key:'x'.repeat(164)})).toString('base64');
      rows[use]={url,sealed,model:'gpt-6-luna',effort:'low',version:'12345678-1234-4321-abcd-'+String(id).padStart(12,'0'),savedAt:Date.now()};
-     const size=await writeRows();if(use==='consolidate')assert.ok(size>4096);
+     const size=await writeRows();if(use==='consolidate')assert.ok(size>1024);
     }
     rows.worker.sealed=Buffer.from(JSON.stringify({subject,use:'worker',url,key:'x'.repeat(4096)})).toString('base64');
-    rows.worker.version='updated';assert.ok(await writeRows()>10000);
+    rows.worker.version='updated';assert.ok(await writeRows()>4096);
     rows.review.disabled=true;rows.review.version='off';await writeRows();
     const restored=desktop.readDesktopCustomModels(profile,subject);
     const restarted=await accountFixture({modelSource:'website',safeStorage:storage,customModels:restored});
     const payload=JSON.parse(restarted.credentials[0]).customModels;
     assert.deepEqual(payload,JSON.parse(JSON.stringify(unlockModels(storage,subject,rows))));
     assert.equal(payload.worker.key.length,4096);assert.equal(payload.review.key,undefined);
-    stdin.write(JSON.stringify({kind:'native_account',id:++id,action:'apply-member-model',input:{custom:{junk:'z'.repeat(262144)}}})+'\n');
+    stdin.write(JSON.stringify({kind:'native_account',id:++id,action:'apply-member-model',input:{custom:{probe:{junk:'z'.repeat(262144)}}}})+'\n');
     await new Promise(resolve=>setImmediate(resolve));
     assert.ok(events.some(event=>event.id===id&&event.error==='chatgpt_model_config_invalid'));
     assert.deepEqual(desktop.readDesktopCustomModels(profile,subject),rows);
@@ -2678,88 +2684,70 @@ test('native usage is a zero-argument read through the trusted desktop account b
  dispose();assert.equal(listeners.size,0);
 });
 
-test('commit phase rejects cancellation and returns final service state',async()=>{
- const {customVersions,publicModels}=await import('../src/custom-models.ts');
- const rows={},entered=Promise.withResolvers(),release=Promise.withResolvers();
- const f=await accountFixture({modelSource:'website',customModels:rows,
-  safeStorage:{isEncryptionAvailable:()=>true,encryptString:s=>Buffer.from(s),decryptString:b=>b.toString()},
-  nativeAction:async(action,input)=>{
-   if(action==='member-models')return {custom:publicModels(rows)};
+test('service probes use the account preference and refuse stale selections before saving',async()=>{
+ const {customVersions}=await import('../src/custom-models.ts');
+ const memberOverrides={main:{model:'gpt-6-luna',effort:'low'}};
+ let change=false;
+ const f=await accountFixture({modelSource:'website',memberOverrides,
+  safeStorage:{isEncryptionAvailable:()=>true},
+  nativeAction:(action,input)=>{
+   if(action==='member-models')return {custom:{}};
    if(action!=='apply-member-model')return nativeModelAction(action);
-   if(input.custom.probe)return {failure:null};
-   entered.resolve();await release.promise;
-   Object.assign(rows,input.custom.rows);
-   return {custom:publicModels(rows)};
+   const {use,rows}=input.custom.probe;
+   if(use==='main'){
+    assert.equal(rows.main.model,'gpt-6-luna');
+    if(change)memberOverrides.main.effort='medium';
+   }
+   return use==='consolidate'?{failure:'http',status:503}:{failure:null};
   }});
  const {revision}=await accountCall(f,'memberModels');
- const call=action=>accountCall(f,'customModel',{revision,expected:customVersions(rows),action,url:'https://synthetic.invalid',key:'synthetic'});
- const saved=call('save');await Promise.race([entered.promise,saved.then(()=>assert.fail())]);
- try{
-  assert.equal((await call('progress')).committing,true);
-  assert.equal((await call('cancel')).committing,true);
- }finally{release.resolve();}
- assert.equal((await saved).settings.custom.main.version,rows.main.version);
+ const save=()=>accountCall(f,'customModel',{revision,expected:customVersions(),action:'save',url:'https://synthetic.invalid',key:'synthetic'});
+ assert.match((await save()).error,/记忆整理.*HTTP 503.*未保存/);
+ change=true;
+ await assert.rejects(save(),/source_changed/);
 });
 
-test('custom model IPC verifies only-key saves against disk and host after a lost reply',async t=>{
- const {publicModels}=await import('../src/custom-models.ts');
- const rows={},tests=[];
- let available=true;
- const f=await accountFixture({modelSource:'website',customModels:rows,
-  safeStorage:{isEncryptionAvailable:()=>available,encryptString:s=>Buffer.from(s),decryptString:b=>b.toString()},
+for(const scenario of ['save','reset','version','busy','cancel','timeout','connection','write','lost','locked','signal','preferences','duplicate','ordinary'])test('custom settings restart '+scenario,async()=>{
+ const {customVersions,publicModels}=await import('../src/custom-models.ts');
+ const rows=scenario==='reset'?{main:{version:'old',unavailable:true}}:{};
+ let locked=false;
+ const memberOverrides={};
+ const connection={token:'synthetic-file-token',subject:'fixture_user'};
+ const f=await accountFixture({modelSource:'website',customModels:rows,memberOverrides,connection,
+  response:scenario==='cancel'?0:1,customSaveError:scenario==='write'?'before':scenario==='lost'?'after':undefined,
+  safeStorage:{isEncryptionAvailable:()=>!locked,encryptString:s=>Buffer.from(s),decryptString:b=>b.toString()},
   nativeAction:(action,input)=>{
    if(action==='member-models')return {custom:publicModels(rows)};
    if(action!=='apply-member-model')return nativeModelAction(action);
-   assert.equal(input.subject,'fixture_user');
-   if(input.custom.probe){tests.push([input.custom.probe.use,input.custom.probe.rows.main.key]);return {failure:null};}
-   for(const key of Object.keys(rows))delete rows[key];
-   Object.assign(rows,input.custom.rows);
-   throw Error('native_account_unconfirmed');
+   assert.ok(input.custom.probe);assert.equal(input.custom.rows,undefined);
+   return {failure:null};
   }});
  const {revision}=await accountCall(f,'memberModels');
- const {customVersions}=await import('../src/custom-models.ts');
- const perform=input=>accountCall(f,'customModel',{revision,expected:customVersions(rows),...input});
- const url='https://synthetic.invalid/v1';
- for(const key of ['first','second']){
-  const previous=rows.main?.version;
-  const result=await perform({action:'save',url,key});
-  assert.ok(result.settings.custom.main.version);
-  assert.notEqual(result.settings.custom.main.version,previous);
-  assert.doesNotMatch(JSON.stringify(result),/sealed|first|second|fixture_user/);
-  await assert.rejects(perform({action:'save',url,key,expected:'stale'}),/source_changed/);
-  assert.deepEqual(tests.filter(t=>t[1]===key).map(t=>t[0]),[...Array(8).fill('catalog'),'main','worker','extract','consolidate','review']);
+ const save=()=>accountCall(f,'customModel',{revision,expected:customVersions(rows),action:scenario==='reset'?'reset':'save',url:'https://synthetic.invalid',key:'synthetic'});
+ assert.equal((await save()).restarting,true);await f.tick();
+ const effects=()=>f.nativeCalls.map(c=>c[0]).filter(k=>['custom-save','relaunch','install-update'].includes(k));
+ assert.deepEqual(effects(),[]);
+ if(scenario==='cancel'){assert.equal(f.sent.length,0);return;}
+ assert.deepEqual(f.sent.map(line=>JSON.parse(line)),[{kind:'update-stop',settings:true}]);
+ if(scenario==='busy'){
+  f.event({kind:'update-busy'});await f.tick();
+  assert.equal(f.sent.length,1);assert.deepEqual(effects(),[]);await accountCall(f,'memberModels');return;
  }
- const before=structuredClone(rows);available=false;
- await assert.rejects(perform({action:'save',url,key:'third'}),/custom_storage_failed/);
- assert.deepEqual(rows,before);assert.equal(tests.length,26);
- await perform({action:'reset'});assert.deepEqual(rows,{});
-});
-
-for(const committed of [false,true])test('unconfirmed custom change blocks paid tests and reset until host and disk agree '+committed,async t=>{
- const rows={main:{version:'old',sealed:'opaque'}};
- let host={main:{version:'old'}},failed=false,reads=0,writes=0,paid=0;
- t.mock.method(globalThis,'fetch',async()=>{paid++;throw Error('must not test');});
- const f=await accountFixture({modelSource:'website',customModels:rows,nativeAction:action=>{
-  if(action==='member-models'){
-   reads++;if(failed)throw Error('native_account_unconfirmed');
-   return {custom:host};
-  }
-  if(action!=='apply-member-model')return nativeModelAction(action);
-  writes++;failed=true;throw Error('native_account_unconfirmed');
- }});
- const {revision}=await accountCall(f,'memberModels');
- const {customVersions}=await import('../src/custom-models.ts');
- const perform=action=>accountCall(f,'customModel',{revision,expected:customVersions(rows),use:'main',action,url:'https://synthetic.invalid/v1',model:'gpt-6-luna',effort:'low',key:'only-test',version:'old'});
- await assert.rejects(perform('reset'),/custom_model_pending/);assert.equal(reads,2);
- await assert.rejects(perform('reset'),/custom_model_pending/);
- failed=false;host={};
- await assert.rejects(accountCall(f,'memberModels'),/custom_model_pending/);
- await assert.rejects(perform('test'),/custom_model_pending/);
- assert.equal(paid,0);assert.equal(writes,1);
- if(committed)delete rows.main;else host={main:{version:'old'}};
- assert.equal((await accountCall(f,'memberModels')).customOutcome,committed?'saved':'failed');
- await assert.rejects(perform('reset'),/custom_model_pending/);
- assert.equal(writes,2);
+ if(scenario==='timeout'){f.timeout();await f.tick();}
+ if(scenario==='preferences')memberOverrides.main={model:'gpt-6-luna',effort:'low'};
+ if(scenario==='connection')connection.token='changed';
+ if(scenario==='version')rows.main={version:'other'};
+ if(scenario==='locked')locked=true;
+ f.event({kind:scenario==='ordinary'?'stopped':'update-stopped'});await f.tick();assert.deepEqual(effects(),[]);
+ f.child.emit('close',0,scenario==='signal'?'SIGTERM':null);await f.tick();
+ if(scenario==='duplicate'){f.event({kind:'update-stopped'});await f.tick();}
+ if(['timeout','signal','ordinary'].includes(scenario))assert.deepEqual(effects(),[]);
+ else if(['connection','preferences','locked','write','version'].includes(scenario))assert.deepEqual(effects(),['relaunch']);
+ else{
+  assert.deepEqual(effects(),['custom-save','relaunch']);
+  if(scenario==='reset')assert.deepEqual(rows,{});
+  else assert.ok(rows.main.sealed);
+ }
 });
 
 test('member settings reject a stale connection revision and never expose the bound subject',async()=>{

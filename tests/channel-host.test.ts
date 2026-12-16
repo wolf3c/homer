@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import {mcpCall} from './fixtures/host-mcp-call.js';
 import {commitSyntheticMessage} from './fixtures/synthetic-message.js';
 import test from 'node:test';
-import {fixture} from './fixtures/worker-chat-host.js';
+import {fixture,until} from './fixtures/worker-chat-host.js';
+import {NativeThreadBindings} from '../src/native-thread-bindings.js';
 
 test('Main history search is available to local input and keeps Markdown for channel rendering',async()=>{
  const f=fixture(),observed:string[]=[];
@@ -122,4 +123,68 @@ test('plugin tools accept a matched live Main call once and inject its real requ
     await f.app.message('later','another-input');
     assert.equal(writes,1);
   } finally { await f.close(); }
+});
+
+const address={adapterId:'dingtalk',accountKey:'synthetic',senderKey:'peer',conversationKey:'direct'};
+for(const state of ['sent','unknown'] as const)test('settings restart fences channel sends through '+state,async()=>{
+ let sends=0,finish!:()=>void;
+ const gate=new Promise<void>(resolve=>{finish=resolve;});
+ const f=fixture([{id:address.adapterId,async send(){sends++;await gate;return {state};}}]);
+ try{
+  f.app.config.desktopModelSource='website';
+  const channels=f.app.channels!,destinationId=channels.bind(address);
+  const request={destinationId,requestId:'test-send',text:'test',isCurrent:()=>true};
+  const sending=channels.sendDirect(request);
+  const check=(allowed:boolean)=>{
+   assert.equal(f.app.settingsRestart(),allowed);
+   assert.equal(f.app.settingsRestart(true),allowed);
+  };
+  check(false); // direct_pending
+  await until(()=>sends===1);
+  check(false); // sending
+  finish();
+  const receipt=await sending;
+  assert.equal(receipt.state,state);
+  check(true);
+  await channels.synchronize();
+  assert.deepEqual(await channels.sendDirect(request),receipt);
+  channels.revokeBinding(destinationId);
+  check(true);
+  await f.restart(()=>check(true));
+  await f.app.channels!.synchronize();
+  assert.deepEqual(await f.app.channels!.sendDirect(request),receipt);
+  assert.equal(sends,1);
+ }finally{finish();await f.close();}
+});
+
+for(const source of ['absent','missing','revoked','preparing','ready','lost-before-start'])test('desktop queued channel source '+source,async()=>{
+ const f=fixture(source==='absent'?[]:[{id:address.adapterId,async send(){return {state:'sent'};}}],async()=>{
+  if(source==='lost-before-start'){
+   const peer=f.engines.at(-1)!,turn=peer.turn.bind(peer);
+   peer.turn=(text,options)=>{
+    f.app.channels!.channelInputState=()=>undefined;
+    return turn(text,options);
+   };
+  }
+ });
+ try{
+  Object.assign(f.app.config,{desktopModelSource:'website',pauseOldDesktopWork:true,desktopResources:{bundleRoot:f.app.config.runtime,manifestSha256:'a'.repeat(64)}});
+  await f.app.start();
+  const threadId=f.app.store.meta('mainThread')!;
+  new NativeThreadBindings(f.app.store).publish(threadId,threadId,{nativeId:threadId,provider:'homer',parentNativeId:null},()=>true);
+  let probe=false,prepare=false;
+  await f.restart(app=>{
+   if(source==='absent'||source==='missing')app.inputs.accept({requestId:'missing',text:'external'},{source:'channel_plugin',persist:()=>{}});
+   else{
+    const channels=app.channels!,binding=channels.bind(address);
+    channels.receiveText({...address,eventId:'test',text:'external'});
+    if(source==='revoked')channels.revokeBinding(binding);
+    if(source==='preparing')channels.channelInputState=()=>'preparing';
+   }
+   probe=app.settingsRestart();prepare=app.settingsRestart(true);
+  });
+  await f.app.idle();
+  const allowed=source==='ready'||source==='lost-before-start';
+  assert.deepEqual([probe,prepare,f.inputs.length],[allowed,allowed,source==='ready'?1:0]);
+ }finally{await f.close();}
 });

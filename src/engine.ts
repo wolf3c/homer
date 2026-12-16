@@ -1,5 +1,4 @@
 import {leaseOwnerGone,processIdentity,terminateLease,captureUnixChildren,terminateUnixChildren} from './processes.js';
-import {retireInference} from './custom-switch.js';
 import {bridgeLayout,customGeneration,customModelBridge} from './custom-model-bridge.js';
 import {nativeHistoryBridge,codexProxyEnvironment} from './native-history-bridge.js';
 export {codexProxyEnvironment};
@@ -140,7 +139,7 @@ export type EngineLike = {
   workerRolloutPath?(nativeId:string):Promise<string|undefined>;
   turnId?: string;
   on(event: string, listener: (...args: any[]) => void): any;
-  start(): Promise<string>;
+  start(replaceEmpty?:string): Promise<string>;
   turn(
     text: string,
     options?: {
@@ -249,7 +248,6 @@ function desktopProjectTrust(cwd:string,projects:Record<string,{trust_level?:str
 
 export class CodexEngine extends EventEmitter implements EngineLike {
   private readonly sourceConfig:Config;
-  private stagingService=false;
   private chatgptAccountRevision?:number;
   private chatgptModelApplied=false;
   private imageSupported?:{model:string;supported:boolean};
@@ -355,7 +353,8 @@ export class CodexEngine extends EventEmitter implements EngineLike {
   private get membershipWebSocket(){return !this.customBridge&&this.config.desktopModelSource==='website'&&this.config.dailyDeepSeek===true&&this.config.supportsWebSocket===true&&!this.options.controlOnly;}
   get modelTransport(){return this.transport;}
   get supportsWebSocket(){return this.websocketSupported;}
-  get canRestart(){return !!this.threadId&&this.resumable&&this.available&&!this.active&&!this.compaction&&!this.preparation&&!this.pending.size&&!this.serverRequests&&!this.nativeInteractionPending&&!this.backgroundCheck&&!this.nativeBusy;}
+  get canRestart(){return this.resumable&&this.canStopForSettings;}
+  get canStopForSettings(){return !!this.threadId&&this.available&&!this.active&&!this.compaction&&!this.preparation&&!this.pending.size&&!this.serverRequests&&!this.nativeInteractionPending&&!this.backgroundCheck&&!this.nativeBusy;}
   private emitIdle(){try{if(this.canRestart)this.emit('idle');}catch{/* Recovery observation cannot fail a native request. */}}
   private observeTransport(child:ChildProcessWithoutNullStreams){
     this.transport=undefined;try{this.emit('modelTransport',undefined);}catch{/* Observation is optional. */}
@@ -392,7 +391,7 @@ export class CodexEngine extends EventEmitter implements EngineLike {
   get available(){return !this.failure&&!this.closing&&!this.exited&&!this.stdoutEnded&&!this.stdinFailed;}
   private get batchesInput(){return this.options.nativeTools==='main';}
   private backgroundActivity(busy:boolean){if(this.backgroundUnconfirmed!==busy){this.backgroundUnconfirmed=busy;this.emit('powerActivity');}}
-  private async refreshBackground(){
+  async refreshBackground(){
     if(!this.options.nativeTools||!this.threadId||this.closing||this.exited||this.stdoutEnded||this.stdinFailed)return;
     if(this.backgroundCheck)return this.backgroundCheck;
     if(this.backgroundTimer){clearTimeout(this.backgroundTimer);this.backgroundTimer=undefined;}
@@ -536,7 +535,7 @@ export class CodexEngine extends EventEmitter implements EngineLike {
     const sourceSnapshot=this.sourceSnapshot(this.config);
     const migration=this.migrationCommitted?undefined:this.options.threadMigration;
     const resume=!!this.options.threadId&&!migration&&!replaceEmpty;
-    const initialThreadName=!this.options.threadId&&!migration&&!replaceEmpty?this.options.initialThreadName:undefined;
+    const initialThreadName=!resume&&!migration?this.options.initialThreadName:undefined;
     const {model:initialModel,effort:initialEffort}=this.config;
     let forking=false;
     const isCurrent=()=>{
@@ -562,7 +561,7 @@ export class CodexEngine extends EventEmitter implements EngineLike {
     const context=this.config.context?validateContextTuning(this.config.context):deepseek;
     // This initializes new threads only. Resumes retain the native stored mode;
     // Workers and configuration-only connections never opt new threads in.
-    const generateMemories=!this.options.threadId&&this.options.role!=="worker";
+    const generateMemories=(!this.options.threadId||!!replaceEmpty)&&this.options.role!=="worker";
     const memorySettings={"features.memories":true,"memories.dedicated_tools":true,...(this.config.dailyDeepSeek?{"memories.generate_memories":generateMemories}:{})};
     const settings: Record<string, unknown> = {
       ...(projectMarkers?{project_root_markers:projectMarkers}:{}),
@@ -589,9 +588,9 @@ export class CodexEngine extends EventEmitter implements EngineLike {
     const deepseekCatalogPath=deepseek?materializeDeepSeekCatalog(this.config.runtime):undefined;
     const membershipAutoReview=this.config.desktopModelSource==='website'&&this.config.dailyDeepSeek===true&&!this.options.controlOnly;
     // A candidate (including a return to membership) cannot contact a provider before commit.
-    if(membershipAutoReview&&(this.stagingService||customGeneration(this.config,this.options.role??'main'))){
+    if(membershipAutoReview&&customGeneration(this.config,this.options.role??'main')){
       if(!this.websiteToken&&!probe)throw Error('engine_authentication_failed');
-      const bridge=await customModelBridge({...this.config},this.options.role??'main',this.websiteToken??'',proxy,()=>this.sourceConfig,probe,this.stagingService);
+      const bridge=await customModelBridge({...this.config},this.options.role??'main',this.websiteToken??'',proxy,()=>this.sourceConfig,probe);
       if(this.closing){await bridge.close();throw Error('engine_closed');}
       this.customBridge=bridge;
       Object.assign(settings,bridge.settings);
@@ -1588,45 +1587,6 @@ export class CodexEngine extends EventEmitter implements EngineLike {
     if(model)this.chatgptModelApplied=true;
     return checkModel;
   }
-  async switchService(rows:Config['customModels'],commit:()=>void){
-    await this.refreshBackground();
-    const thread=this.threadId;
-    if(!thread||!this.available||this.preparation||this.active||this.compaction||this.pending.size||
-      this.serverRequests||this.nativeInteractionPending||this.nativeBusy||!this.resumable&&!this.options.nativeThreads)
-      throw Error('custom_switch_busy');
-    const operation=this.preparation={};
-    let stopping=false,stopped=false;
-    const reopen=async(models:Config['customModels'])=>{
-      const replace=this.resumable?undefined:this.nativeThreadId;
-      Object.assign(this.config,effectiveModelConfig({...this.sourceConfig,customModels:models},this.options.role));
-      this.options.threadId=thread;
-      this.resetStoppedEmptyProcess();
-      if(await this.start(replace)!==thread)throw Error('main_resume_thread_mismatch');
-    };
-    try{
-      await retireInference(this.config.codexHome,async()=>{
-        stopping=true;
-        await this.customBridge?.drain();
-        return stopped=await this.closeProcess();
-      });
-      this.stagingService=true;
-      await reopen(rows);
-      if(this.preparation!==operation||!this.available||this.nativeBusy)throw Error('custom_switch_busy');
-      if(!this.customBridge)throw Error('engine_model_catalog_mismatch');
-      this.customBridge.activate(commit);
-    }catch(error){
-      if(stopping&&!stopped)throw Error('engine_shutdown_unconfirmed');
-      if(stopped){
-        this.stagingService=false;
-        if(!await this.closeProcess())throw Error('engine_shutdown_unconfirmed');
-        await reopen(this.sourceConfig.customModels);
-      }
-      throw error;
-    }finally{
-      this.stagingService=false;
-      if(this.preparation===operation)this.preparation=undefined;
-    }
-  }
   async turn(
     text: string,
     options?: {
@@ -1647,8 +1607,7 @@ export class CodexEngine extends EventEmitter implements EngineLike {
     const role=this.options.role??'main';
     const next=effectiveModelConfig(this.sourceConfig,role);
     const generation=customGeneration(next,role);
-    // Replace the membership preflight bridge with the normal native transport.
-    const changed=!!this.customBridge&&!generation||bridgeLayout(next,role)!==bridgeLayout(this.config,role);
+    const changed=bridgeLayout(next,role)!==bridgeLayout(this.config,role);
     if(changed||options?.cwd&&resolve(options.cwd)!==resolve(this.options.cwd)){
 
         const cwd=options?.cwd??this.options.cwd;

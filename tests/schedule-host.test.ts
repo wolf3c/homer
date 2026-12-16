@@ -831,3 +831,36 @@ test('selected schedule references are validated and durable without changing mo
   assert.equal(legacy?.scheduleReference,undefined);
  }finally{await f.close();}
 });
+
+for(const clear of [true,false])test('settings restart from unavailable management resumes the original scheduled and user receipts once, clear='+clear,async()=>{
+ const f=fixture(),calls:string[]=[];
+ const {NativeThreadBindings}=await import('../src/native-thread-bindings.js');
+ const {memberRuntimeConfig,resolveMemberSelection}=await import('../src/member-models.js');
+ const prior={url:'https://synthetic.invalid',model:'gpt-6.1-terra',effort:'medium',version:'old',savedAt:1,unavailable:true as const};
+ try{
+  Object.assign(f.app.config,{desktopModelSource:'website',pauseOldDesktopWork:true,dailyDeepSeek:true,
+    desktopResources:{bundleRoot:f.app.config.runtime,manifestSha256:'a'.repeat(64)},member:{subject:'test',overrides:{}},
+    desktopConnection:memberRuntimeConfig(resolveMemberSelection(null),'https://member.invalid'),customModels:{main:prior}});
+  f.setScript(async(_main,text)=>{calls.push(text.split('[定时消息正文]\n').at(-1)!);return {status:'completed',text:'OK'};});
+  await f.restart();
+  const threadId=f.app.store.meta('mainThread')!,instanceId=f.app.store.meta('mainAgentId')!;
+  new NativeThreadBindings(f.app.store).publish(threadId,threadId,{nativeId:threadId,provider:'homer',parentNativeId:null},()=>true);
+  const sourceRef=JSON.stringify({instanceId,threadId,creatorAgentId:instanceId});
+  const schedule=f.app.schedules.create({title:'Tick',text:'Tick',trigger:{cron:'0 9 * * *',timeZone:'UTC'},sourceRef});
+  const message=f.app.inputs.accept({requestId:'local',text:'Queued'});
+  const delivery={scheduleId:schedule.id,deliveryId:'tick',scheduledAt:Date.now(),text:'Tick',sourceRef};
+  const id=f.app.inputs.enqueueScheduled(delivery);
+  await f.app.idle();assert.deepEqual(calls,[]);
+  await f.restart(app=>{
+    assert.equal(app.upgradeStatus().safe,false);
+    assert.equal(app.settingsRestart(),true);
+    assert.equal(app.settingsRestart(true),true);
+    assert.equal(app.inputs.enqueueScheduled(delivery),id);
+    app.config.customModels=clear?{}:{main:{...prior,unavailable:undefined,key:'fixture',version:'new'}};
+  });
+  await f.app.idle();await f.restart();await f.app.idle();
+  assert.deepEqual(calls,['Tick','Queued']);
+  assert.equal(f.app.store.meta('mainThread'),threadId);
+  for(const key of [id,message.queueMessageId!])assert.equal(f.app.store.db.prepare('SELECT state FROM agent_receipts WHERE messageId=?').get(key)?.state,'received');
+ }finally{await f.close();}
+});

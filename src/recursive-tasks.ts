@@ -1038,13 +1038,13 @@ export class RecursiveTasks{
   return {task:{...target}};
  }
  // Membership media receipts survive upgrade and never replay a POST. The service fences live calls.
- safeToUpgrade(){
-  return storedWorkSafeToUpgrade(this.store.db);
+ safeToUpgrade(queued?:string[]){
+  return storedWorkSafeToUpgrade(this.store.db,false,queued);
  }
 }
 
-export function storedWorkSafeToUpgrade(db:DatabaseSync,legacy=false){
- const has=(sql:string)=>!!db.prepare(sql).get();
+export function storedWorkSafeToUpgrade(db:DatabaseSync,legacy=false,queued?:string[]){
+ const has=(sql:string,...params:string[])=>!!db.prepare(sql).get(...params);
  return !has("SELECT 1 FROM runs WHERE status IN ('queued','running') OR phase='uncertain'")
    && !has("SELECT 1 FROM operations WHERE state IN ('accepted','dispatching','uncertain') AND kind NOT IN ('membership_video','membership_audio')")
    && !has(`SELECT 1 FROM meta p WHERE p.key GLOB 'publicMainNode:v1:*' AND ${unconfirmedNativeEffectsSql()} LIMIT 1`)
@@ -1052,5 +1052,6 @@ export function storedWorkSafeToUpgrade(db:DatabaseSync,legacy=false){
    && !has(`SELECT 1 FROM agent_receipts r JOIN agent_messages m ON m.id=r.messageId
      WHERE (r.recipientAgentId<>(SELECT value FROM meta WHERE key='mainAgentId') AND r.state NOT IN ('processed','rejected'))
        OR (r.recipientAgentId=(SELECT value FROM meta WHERE key='mainAgentId') AND
-         (r.state NOT IN ('received','rejected') OR r.state='received' AND ${mainInputProcessingSql()}))`);
+         (r.state NOT IN ('received','rejected') OR r.state='received' AND ${mainInputProcessingSql()})
+         AND NOT (r.state='pending' AND m.id IN (SELECT value FROM json_each(?))))`,JSON.stringify(queued??[]));
 }

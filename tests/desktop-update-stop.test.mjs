@@ -89,7 +89,7 @@ async function fixture({missingThread=false,managementCode}={}){
  };
  const deadlines=[];
  const context=vm.createContext({process:proc,console,Buffer,setTimeout:(fn,ms)=>{
-  if(ms===15000){const timer={fn};deadlines.push(timer);return timer;}
+  if(ms===15000||ms===115000){const timer={fn};deadlines.push(timer);return timer;}
   return setTimeout(fn,ms);
  },clearTimeout,setInterval,clearInterval,performance});
  const synthetic=async exports=>{const m=new vm.SyntheticModule(Object.keys(exports),function(){for(const [k,v]of Object.entries(exports))this.setExport(k,v);},{context});await m.link(()=>{});await m.evaluate();return m;};
@@ -228,20 +228,17 @@ if(!vm.SourceTextModule){
    assert.equal(f.sent.filter(message=>message.kind==='prepare'&&message.withoutThread).length,2);
   }finally{await f.cleanup();}
  });
- test('custom model writes fence reads and reset after timeout until the original host response',async()=>{
+ test('a timed out probe blocks settings stop without changing the live route',async()=>{
   const f=await fixture();
   try{
-   const runtime={main:{version:'new'}};
-   const result=assert.rejects(f.account('apply-member-model',{custom:{runtime}}),/desktop_account_unconfirmed/);
+   const result=assert.rejects(f.account('apply-member-model',{custom:{probe:{use:'main'}}}),/desktop_account_unconfirmed/);
    const request=f.sent.at(-1);
    f.deadlines.at(-1).fn();await result;
-   await assert.rejects(f.account('member-models',{}),/apply_unconfirmed/);
-   await assert.rejects(f.account('apply-member-model',{custom:{runtime:{}}}),/apply_unconfirmed/);
+   f.stop(false,true);assert.equal(f.events.at(-1).kind,'update-busy');
    assert.equal(f.sent.at(-1),request);
    f.child.emit('message',{kind:'web_result',id:request.id,value:true});await tick();
-   assert.equal(f.build.config.customModels,runtime);
-   const read=f.account('member-models',{});
-   f.child.emit('message',{kind:'web_result',id:f.sent.at(-1).id,value:true});await read;
+   assert.equal(f.build.config.customModels,undefined);
+   f.stop(false,true);assert.equal(f.sent.at(-1).kind,'probe');
   }finally{await f.cleanup();}
  });
  test('a timed-out write keeps blocking explicit update until the original result arrives',async()=>{
@@ -268,6 +265,23 @@ if(!vm.SourceTextModule){
    assert.equal(f.events.at(-1).kind,'update-busy');
    assert.equal(f.sent.some(message=>message.kind==='prepare'),false);
    assert.deepEqual(f.pending,[input]);
+  }finally{await f.cleanup();}
+ });
+ for(const missingThread of [true,false])test('settings handoff restores management after busy and checks the original thread '+missingThread,async()=>{
+  const f=await fixture({missingThread,managementCode:'desktop_chat_unavailable'});
+  try{
+   for(const busy of [true,false]){
+    f.stop(false,true);
+    const probe=f.sent.at(-1);assert.equal(probe.kind,'probe');assert.equal(probe.settings,true);
+    assert.equal(probe.thread,f.build.thread);
+    f.child.emit('message',{kind:'upgrade_probe',id:probe.id,safe:true});await tick();
+    const prepare=f.sent.at(-1);assert.equal(prepare.kind,'prepare');assert.equal(prepare.settings,true);
+    assert.equal(prepare.thread,f.build.thread);assert.equal(prepare.stopWork,undefined);
+    if(busy){f.child.emit('message',{kind:'busy'});await tick();assert.equal(f.events.at(-1).kind,'update-busy');}
+   }
+   f.child.emit('message',{kind:'handoff',thread:f.build.thread??null});
+   f.child.emit('message',{kind:'desktop_stopped',confirmed:true});await tick();assert.deepEqual(f.locks,[]);
+   f.child.emit('exit',0,null);assert.equal((await f.done).updateStopped,true);
   }finally{await f.cleanup();}
  });
  test('safe desktop update freezes ingress and releases gateway only after confirmed host exit, without relaunch',async()=>{

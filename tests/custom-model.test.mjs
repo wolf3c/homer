@@ -18,7 +18,6 @@ import {checkedOutput} from '../src/custom-probe.ts';
 import {detectModels,classifyFailure,serviceRows} from '../src/custom-service.ts';
 import {customUses} from '../src/model-config.ts';
 import {listedModels} from '../src/member-models.ts';
-import {retireInference} from '../src/custom-switch.ts';
 import {DatabaseSync} from 'node:sqlite';
 test('only failures on the membership role trigger membership account or catalogue checks',async t=>{
  const engine=new CodexEngine({desktopModelSource:'website',baseUrl:'https://gateway.invalid/v1',model:draft.model,effort:draft.effort},{role:'main'});
@@ -48,7 +47,9 @@ test('one credential binds all five selections, subject, address and generation'
  const first=await save({});rows=first.rows;
  assert.deepEqual(calls,[...listedModels().map(()=>'catalog'),...customUses]);
  assert.equal(Object.values(rows).filter(r=>r.sealed).length,1);
- assert.ok(!JSON.stringify(publicModels(first.runtime)).includes(draft.key));
+ assert.equal(first.runtime,undefined);
+ assert.equal((await save({})).unchanged,true);
+ assert.equal((await save({})).rows.main.version,rows.main.version);
  assert.ok(!JSON.stringify(publicModels(rows)).includes('sealed'));
  assert.ok(unlockModels(storage,'B',rows).main.unavailable);
  assert.ok(unlockModels(storage,'A',{...rows,main:{...rows.main,url:draft.url+'/other'}}).worker.unavailable);
@@ -57,26 +58,26 @@ test('one credential binds all five selections, subject, address and generation'
  await assert.rejects(save({expected:'stale'}),/source_changed/);
  calls=[];const changed=await save({key:'',source:'main',edit:{use:'main',model:draft.model,effort:'high'}});
  assert.deepEqual(calls,['main']);assert.equal(changed.rows.main.effort,'high');
- assert.deepEqual((await save({action:'reset'})).runtime,{});
+ assert.deepEqual((await save({action:'reset'})).rows,{});
 });
 test('catalog probes fall back once per failed model, never on cancellation or an unconfirmed result',async t=>{
  const models=listedModels().map(m=>m.slug);
  const failures=[classifyFailure(404),classifyFailure(401),classifyFailure(403),classifyFailure(429),
   classifyFailure(400,'model_not_found'),classifyFailure(400,'unsupported_reasoning_effort'),classifyFailure(500),'connection'];
- assert.deepEqual(failures,['route','authentication','authentication','limit','model','effort','response','connection']);
+ assert.deepEqual(failures,['route','authentication','authentication','limit','model','effort','http','connection']);
  const calls=[];
  const result=await detectModels(t.signal,async({model},compatible,index)=>{
   calls.push([model,compatible]);
-  if(!compatible)return failures[index];
-  if(index===3)return 'limit';
+  if(!compatible)return {failure:failures[index]};
+  if(index===3)return {failure:'limit'};
  });
  assert.deepEqual(calls,models.flatMap((m,i)=>i===7?[[m,false]]:[[m,false],[m,true]]));
  assert.deepEqual(result.available,models.filter((_,i)=>i!==3&&i!==7));
  assert.deepEqual(result.compatible,result.available);
- assert.deepEqual(result.failures,['limit','connection']);
+ assert.deepEqual(result.failures.map(f=>f.failure),['limit','connection']);
  const controller=new AbortController();
  await assert.rejects(detectModels(controller.signal,async(_,compatible)=>{
-  assert.equal(compatible,false);controller.abort();return 'route';
+  assert.equal(compatible,false);controller.abort();return {failure:'route',status:404};
  }),{name:'AbortError'});
  const make=available=>serviceRows(draft.url,draft.key,{available},{main:{model:'removed',effort:'high'}});
  assert.throws(()=>make(['deepseek-flash']),/记忆整理/);
@@ -84,12 +85,60 @@ test('catalog probes fall back once per failed model, never on cancellation or a
  assert.equal(selected.main.model,'gpt-6.1-terra');assert.equal(selected.main.effort,'high');
  assert.equal(selected.review.effort,'low');assert.equal(selected.consolidate.effort,'medium');
 });
+test('first service uses enabled selections, then compatible explicit member preferences and reports fallback',async()=>{
+ const member={main:{model:'gpt-6-luna',effort:'high'},worker:{model:'gpt-6.1-sol',effort:'medium'}};
+ const stored={main:{...draft,disabled:true},worker:{...draft}};
+ const run=excluded=>customEditor(storage,()=>stored,async(rows,use)=>{
+  if(use==='catalog'&&rows.main.model===excluded)return {failure:'connection'};
+ }).prepare('A',{...draft,expected:customVersions(stored)},()=>true,member);
+ const first=await run();
+ assert.equal(first.rows.main.model,member.main.model);
+ assert.equal(first.rows.main.effort,member.main.effort);
+ assert.equal(first.rows.worker.model,draft.model);
+ const fallback=await run(draft.model);
+ assert.equal(fallback.rows.worker.model,member.worker.model);
+ assert.equal(fallback.rows.worker.effort,member.worker.effort);
+ assert.match(fallback.summary,/Worker.*gpt-6.1-sol/);
+ assert.ok(stored.main.disabled);
+ const old={main:{...draft,model:'gpt-6.1-sol',effort:'high'}};
+ const onlyTerra={available:[draft.model]};
+ const unavailable={main:{model:'gpt-6-luna',effort:'low'}};
+ const selected=serviceRows(draft.url,draft.key,onlyTerra,old,undefined,unavailable);
+ assert.equal(selected.main.model,draft.model);
+ assert.equal(selected.main.effort,'high');
+});
+test('one unknown catalog response is excluded without replay and the remaining seven can verify every purpose',async()=>{
+ const calls=[];
+ const editor=customEditor(storage,()=>({}),async(rows,use)=>{
+  calls.push(use);
+  if(use==='catalog'&&rows.main.model===draft.model)return {failure:'connection',status:200};
+ });
+ const result=await editor.prepare('A',{...draft,expected:customVersions()},()=>true);
+ assert.deepEqual(calls,[...Array(8).fill('catalog'),...customUses]);
+ assert.equal(result.rows.main.batch.available.length,7);
+ assert.ok(!result.rows.main.batch.available.includes(draft.model));
+ assert.match(result.summary,/响应流终态未确认/);
+});
+test('a final purpose failure stops verification and reports only the reason and status',async()=>{
+ for(const [failure,status,label] of [['http',503,'HTTP 503'],['summary',200,'摘要格式'],['length',200,'长度'],['write',200,'写入'],['job',200,'作业失败'],['timeout',undefined,'超时'],['connection',undefined,'未确认']]){
+  const calls=[];
+  const editor=customEditor(storage,()=>({}),async(_,use)=>{
+   calls.push(use);
+   if(use==='consolidate')return {failure,status,raw:'secret'};
+  });
+  const result=await editor.prepare('A',{...draft,expected:customVersions()},()=>true);
+  assert.equal(calls.at(-1),'consolidate');
+  assert.ok(result.error.includes('记忆整理核验失败')&&result.error.includes(label)&&result.error.includes('未保存'));
+  assert.equal(result.rows,undefined);
+  assert.ok(!result.error.includes('secret'));
+ }
+});
 test('editor persists model identities across restart, verifies edits once and refreshes Homer first',async()=>{
  let rows={},calls=[],needCodex=draft.model;
  const create=()=>customEditor(storage,()=>structuredClone(rows),async(runtime,use)=>{
   const {model}=runtime[use==='catalog'?'main':use],compat=runtime.main.batch.compatible.includes(model);
   calls.push([use,model,compat]);
-  if(use==='catalog'&&!compat&&model===needCodex)return 'route';
+  if(use==='catalog'&&!compat&&model===needCodex)return {failure:'route',status:404};
  });
  const save=input=>create().prepare('A',{...draft,expected:customVersions(rows),...input},()=>true);
  rows=(await save({})).rows;
@@ -107,22 +156,6 @@ test('editor persists model identities across restart, verifies edits once and r
    slug===needCodex?[['catalog',slug,false],['catalog',slug,true]]:[['catalog',slug,false]]));
   assert.deepEqual(rows.main.batch.compatible,[needCodex]);
  }
-});
-test('v1 and v2 memory jobs are frozen together until shutdown, errors and pending jobs block',async t=>{
- const root=mkdtempSync(join(tmpdir(),'homer-memory-gate-'));
- t.after(()=>rmSync(root,{recursive:true,force:true}));
- const dbs=['memories_1.sqlite','memories_v2_1.sqlite'].map(file=>new DatabaseSync(join(root,file)));
- t.after(()=>dbs.forEach(db=>db.close()));
- for(const db of dbs)db.exec("create table jobs(kind,status,finished_at,lease_until,retry_at); insert into jobs values('memory_stage1','done',1,null,null)");
- for(const db of dbs){
-  for(const status of ['pending','error','running','unknown']){
-   db.prepare('update jobs set status=?').run(status);
-   await assert.rejects(retireInference(root,()=>assert.fail()),/switch_busy/);
-  }
-  db.exec("update jobs set status='done'");
- }
- await retireInference(root,async()=>{for(const db of dbs)assert.throws(()=>db.exec('BEGIN IMMEDIATE'),/locked/);return true;});
- for(const db of dbs)db.exec('BEGIN IMMEDIATE;ROLLBACK');
 });
 test('HTTP and HTTPS roots retain their prefix and credentials stay bound to the tested scheme',async()=>{
  assert.equal(customModelUrl('HTTP://Example.invalid:80/api/v1/'),'http://example.invalid/api/v1');
@@ -166,6 +199,20 @@ test('probe rejects explicit errors and contradictions in otherwise complete str
  assert.equal(checkedOutput(wire()).text,'ok');
  for(const change of [{error:{code:'failed'}},{error:false},{id:'other'},{delta:'ops'},{text:'no'}])
   assert.throws(()=>checkedOutput(wire(change)),/invalid_probe_response/);
+});
+test('only a unique and consistent terminal permits an identity fallback',()=>{
+ const completed={type:'response.completed',response:{status:'completed',id:'r'}};
+ const failed={type:'response.failed',response:{status:'failed',id:'r',error:{}}};
+ for(const [expected,...events] of [
+  [true,completed],[true,failed],[false,completed,failed],[false,completed,completed],
+  [false,{type:'error'}],[false,{type:'error'},completed],[false,{type:'response.metadata',response_id:'other'},completed],
+  [false,{...completed,response:{status:'in_progress'}}],[false,{...failed,response:{status:'completed'}}],
+  [false,{...completed,response:{status:'completed',error:{}}}]]){
+  let terminal=false;
+  const bytes=Buffer.from(events.map(e=>'data: '+JSON.stringify(e)+'\n\n').join(''));
+  assert.throws(()=>checkedOutput(bytes,undefined,()=>{terminal=true;}));
+  assert.equal(terminal,expected);
+ }
 });
 test('probe accepts whitespace around the fixed tool expression only',()=>{
  const wire=input=>{
@@ -305,7 +352,7 @@ test('private bridge fences background key rotation, instance tokens, alias mism
 
 test('stale probe results survive editor restart and expired versions cannot drive inference',async()=>{
  let rows={},fail=false,count=0;
- const create=()=>customEditor(storage,()=>structuredClone(rows),async()=>{count++;if(fail)return 'route';},(_,next)=>{rows=next;});
+ const create=()=>customEditor(storage,()=>structuredClone(rows),async()=>{count++;if(fail)return {failure:'route',status:404};},(_,next)=>{rows=next;});
  const input=()=>({...draft,expected:customVersions(rows)});
  const editor=create();
  rows=(await editor.prepare('A',input(),()=>true)).rows;
@@ -331,7 +378,7 @@ test('stale probe results survive editor restart and expired versions cannot dri
   assert.ok(create().stale('A'));
   for(const row of Object.values(unlockModels(storage,'A',rows))){assert.ok(row.unavailable);assert.equal(row.key,undefined);}
   await assert.rejects(create().prepare('A',{...input(),edit},()=>true),/config_invalid/);
-  assert.ok((await create().prepare('A',{...input(),source:'main',key:''},()=>true)).runtime.worker.key);
+  assert.ok(unlockModels(storage,'A',(await create().prepare('A',{...input(),source:'main',key:''},()=>true)).rows).worker.key);
  }
 });
 
@@ -387,24 +434,35 @@ test('unified bridge refuses same-origin and cross-origin redirects without send
  assert.deepEqual(landed,[]);
 });
 
-test('service shutdown ambiguity rechecks ownership before recovery and fences dispatch',async t=>{
+test('settings restart checks owners and active work without locking native memory stores',async t=>{
  const {Homer}=await import('../src/service.ts');
- const home=mkdtempSync(join(tmpdir(),'homer-switch-'));
- t.after(()=>rmSync(home,{recursive:true,force:true}));
- const db=new DatabaseSync(join(home,'memories_1.sqlite'));
- db.exec('create table jobs(kind,status,finished_at,lease_until,retry_at)');db.close();
- for(const confirmed of [false,true]){
-  const order=[];
-  const engine=Object.assign(Object.create(CodexEngine.prototype),{config:{codexHome:home},threadId:'thread',
-    resumable:true,pending:new Map(),refreshBackground:async()=>{},customBridge:{drain:async()=>order.push('drain')},
-    closeProcess:async()=>{order.push('stop');engine.closing=true;return false;}});
-  Object.defineProperty(engine,'nativeInteractionPending',{value:false});
-  const host={main:engine,store:{db:{prepare:()=>({get:()=>null})}},workers:new Map(),executions:new Set(),
-   memberModels:()=>({custom:{}}),enqueue:fn=>fn(),retireMain:async()=>{order.push('confirm');host.mainBroken=!confirmed;},
-   recoverMain:async()=>order.push('restore'),scheduleInputs(){},pump(){}};
-  await assert.rejects(Homer.prototype.switchCustomService.call(host,{},customVersions(),()=>assert.fail()),
-   confirmed?/chatgpt_model_save_failed/:/custom_recovery_unconfirmed/);
-  assert.deepEqual(order,confirmed?['drain','stop','confirm','restore']:['drain','stop','confirm']);
-  assert.equal(host.customRecoveryBlocked,!confirmed);
+ const db=new DatabaseSync(':memory:');
+ t.after(()=>db.close());
+ db.exec('CREATE TABLE meta(key TEXT PRIMARY KEY,value TEXT);CREATE TABLE requests(id);CREATE TABLE conversation_inputs(id)');
+ const host=Object.assign(Object.create(Homer.prototype),{config:{desktopModelSource:'website'},store:{db,meta:key=>db.prepare('SELECT value FROM meta WHERE key=?').get(key)?.value},
+  inputs:{restartableInputs:()=>[]},tasks:{safeToUpgrade:queued=>Array.isArray(queued)},workers:new Map(),executions:new Set(),uploads:new Set(),paidMediaCalls:new Set(),mainJobs:0,nativeOperations:0});
+ const {NativeThreadBindings}=await import('../src/native-thread-bindings.ts');
+ host.nativeThreads=new NativeThreadBindings(host.store);
+ assert.equal(host.settingsRestart(),true);
+ db.prepare('INSERT INTO meta VALUES(?,?)').run('nativeWorkerEffect:v1:test',JSON.stringify({status:'pending'}));
+ assert.equal(host.settingsRestart(),false);
+ db.exec('DELETE FROM meta');
+ for(const key of ['mainContext','mainRecovery','startup','desktopStartOwnerUnconfirmed','workerMcpStopUnconfirmed','mainBroken','closing']){
+  host[key]=true;assert.equal(host.settingsRestart(),false,key);host[key]=false;
  }
+ db.exec("INSERT INTO meta VALUES('lease:main','orphan')");
+ assert.equal(host.settingsRestart(),false);
+ db.exec("DELETE FROM meta; INSERT INTO meta VALUES('mainThread','original')");
+ assert.equal(host.settingsRestart(),false);
+ host.store.transaction=fn=>fn();
+ host.store.setMeta=(key,value)=>db.prepare('INSERT INTO meta VALUES(?,?)').run(key,value);
+ host.nativeThreads.publish('original','original',{nativeId:'original',provider:'homer',parentNativeId:null},()=>true);
+ assert.equal(host.settingsRestart(),true);
+ const engine=host.main=Object.assign(Object.create(CodexEngine.prototype),{threadId:'original',nativeThreadId:'original',options:{},resumable:false,pending:new Map()});
+ Object.defineProperty(engine,'nativeInteractionPending',{value:false});
+ assert.equal(host.settingsRestart(true),true);
+ assert.equal(host.store.meta('emptyMainSegment'),'original');
+ engine.pending.set('rpc',{});assert.equal(host.settingsRestart(),false);engine.pending.clear();
+ db.exec("INSERT INTO requests VALUES('unknown')");
+ assert.equal(host.settingsRestart(),false);
 });

@@ -33,8 +33,7 @@ import {INTERACTION_LIMITS,WORKER_APPROVAL_INSPECTION_BYTES} from './interaction
 import {attachmentRevealTarget,attachmentSourcePath} from './artifact-reveal.js';
 import {archiveSkillName,seedFirstLaunchSkills,shouldSeedFirstLaunchSkills} from './first-launch.js';
 import {NativeAccount,type NativeAccountState,type NativeUsageSnapshot} from './native-account.js';
-import {retireInference} from './custom-switch.js';
-import {customVersions,publicModels,type RuntimeModels} from './custom-models.js';
+import {publicModels} from './custom-models.js';
 import {isMemberRoleSelection,memberModelSettings,sameMemberSelection,type MemberOverrides,type RoleSelection} from './member-models.js';
 import {applyChatGPTModelChanges,chatgptModelApplication,modelRowEdit,resolveChatGPTModels,type ChatGPTModelOverrides,type ModelRole,type NativeModel} from './model-config.js';
 import {annotateImage,ANNOTATE_IMAGE_TOOL,createMarkup,isMarkupTool} from './create-markup.js';
@@ -922,51 +921,6 @@ export class Homer {
     if(this.config.desktopModelSource!=='website'||!member||!desktopConnection)throw Error('chatgpt_model_source_changed');
     return {...memberModelSettings(desktopConnection,member.overrides,this.memberUnavailable),custom:publicModels(this.config.customModels??{})};
   }
-  private switchingService=false;
-  private customRecoveryBlocked=false;
-  async switchCustomService(rows:RuntimeModels,expected:string,persist:()=>void){
-    if(this.switchingService||this.closing||this.closed||this.startup||this.mainRecovery||this.mainJobs||
-       this.workers.size||this.executions.size||this.mainContext||this.nativeOperations||this.mainBroken||
-       this.store.db.prepare("SELECT 1 FROM meta WHERE key LIKE 'lease:%' AND key NOT IN ('lease:main','lease:native-control') LIMIT 1").get())
-      throw Error('custom_switch_busy');
-    if(customVersions(this.memberModels().custom)!==expected)throw Error('chatgpt_model_source_changed');
-    this.switchingService=true;
-    try{
-      await this.enqueue(async()=>{
-        const commit=()=>this.applyCustomModels(rows,expected,persist);
-        if(this.main instanceof CodexEngine){
-          try{await this.main.switchService(rows,commit);}
-          catch(error){
-            if(this.closing||this.closed||this.main.available&&engineError(error)!=='engine_shutdown_unconfirmed')throw error;
-            // Once shutdown starts a drained bridge cannot serve the old route.
-            // Reconfirm ownership using normal recovery before resuming dispatch.
-            await this.retireMain();
-            if(!this.mainBroken&&!this.closing){
-              try{await this.recoverMain();}catch{this.mainBroken=true;}
-            }
-            this.customRecoveryBlocked=this.mainBroken;
-            throw Error(this.mainBroken?'custom_recovery_unconfirmed':'chatgpt_model_save_failed');
-          }
-        }
-        else if(!this.main&&!this.store.meta('lease:main')){
-          await retireInference(this.config.codexHome,async()=>true);
-          if(this.main||this.startup)throw Error('custom_switch_busy');
-          commit();
-        }
-        else throw Error('custom_switch_busy');
-      });
-      return this.memberModels();
-    }finally{this.switchingService=false;if(!this.closed){this.scheduleInputs();this.pump();}}
-  }
-  applyCustomModels(rows:RuntimeModels,expected:string,persist:()=>void){
-    if(this.closing||this.closed||customVersions(this.memberModels().custom)!==expected)throw Error('chatgpt_model_source_changed');
-    try{persist();}catch{throw Error('chatgpt_model_save_failed');}
-    this.config.customModels=rows;
-    this.invalidateState('member-models-changed');
-    this.scheduleInputs();
-    this.pump();
-    return this.memberModels();
-  }
   applyMemberModel(value:unknown,persist:(overrides:MemberOverrides)=>void){
     const {member,desktopConnection}=this.config;
     if(this.closing||this.closed||this.config.desktopModelSource!=='website'||!member||!desktopConnection)throw Error('chatgpt_model_source_changed');
@@ -1288,7 +1242,7 @@ export class Homer {
         readiness:(input,source)=>source==='channel_plugin'&&this.channels?.channelInputState(input.requestId)==='preparing'
           ?'preparing':this.media.state(input.requestId,input.attachments),
         claim:(input,_thread,source)=>{
-          if(source==='channel_plugin'&&this.channels?.channelInputState(input.requestId)==='denied')throw Error('channel_binding_denied');
+          if(source==='channel_plugin')this.checkChannelInput(input.requestId);
           this.media.validate(input.requestId,input.attachments);
         },
         edited:input=>{this.media.retainRefs(input.requestId,input.attachments);},
@@ -1507,7 +1461,7 @@ export class Homer {
   private createMain(cwd:string,savedThread?:string,tools=savedThread?this.mainTools():MAIN_DYNAMIC_TOOLS):EngineLike{
     if(!tools)throw Error('main_tools_migration_required');
     const threadMigration=savedThread?this.threadMigration('mainToolsHash',savedThread):undefined;
-    const initialThreadName=!savedThread&&this.config.desktopModelSource==='website'?'荷马主对话':undefined;
+    const initialThreadName=this.config.desktopModelSource==='website'?'荷马主对话':undefined;
     let startupRevision=this.nativeRevision,lease:string|undefined;
     const engine = this.engine(
       {
@@ -1761,7 +1715,9 @@ export class Homer {
       this.main = this.createMain(cwd,savedThread,tools);
       attemptMain=this.main;
       const nativeRevision=this.nativeRevision;
-      const start = this.main.start();
+      const empty=this.store.meta('emptyMainSegment');
+      const replace=empty&&savedThread&&this.emptyMainSegment(savedThread,empty)?empty:undefined;
+      const start = this.main.start(replace);
       this.lease("main", this.main);
       const threadId = await start;
       if(this.closing)throw Error('application_closing');
@@ -1775,6 +1731,7 @@ export class Homer {
       if(this.closing)throw Error('application_closing');
       this.store.transaction(()=>{
         this.store.setMeta("mainThread", threadId);
+        if(empty)this.store.db.prepare("DELETE FROM meta WHERE key='emptyMainSegment'").run();
         if (!savedThread) this.store.setMeta("mainToolsHash", MAIN_TOOLS_HASH);
       });
       // The new process loaded native settings before accepting work.
@@ -2084,7 +2041,7 @@ export class Homer {
   }
   private scheduleInputs(){
     this.inputWakeRevision++;
-    if(this.switchingService||!this.main||this.startup||this.closing||this.mainBroken||this.mainPauseId()||this.inputScheduled)return;
+    if(!this.main||this.startup||this.closing||this.mainBroken||this.mainPauseId()||this.inputScheduled)return;
     const head=this.inputs.runnableHead('all');
     if(!head)return;
     this.receptionTimings?.mark('head',{requestId:head.origin==='user'?head.input.requestId:undefined,messageId:head.messageId,kind:head.origin==='user'?'user':'internal'});
@@ -2553,12 +2510,7 @@ export class Homer {
       }
       const channelSource=channelRequest&&this.channels?.readMessageSources([channelRequest],true).get(channelRequest);
       this.checkMainStop(context);
-      const checkChannel=()=>{
-        const state=channelRequest?this.channels?.channelInputState(channelRequest):undefined;
-        if(state==='preparing')throw Error('channel_input_preparing');
-        if(state&&state!=='ready')throw Error('channel_binding_denied');
-      };
-      checkChannel();
+      if(channelRequest)this.checkChannelInput(channelRequest);
       const images:{path:string}[]=[];
       const imageNumbers=new Map<string,number>();
       const submittedImages:SubmittedImage[]=[];
@@ -2599,7 +2551,7 @@ export class Homer {
       const work = acceptedBy.turn(text, {cwd:context.turnCwd, savedImagePathsOnly,
         ...(!context.event?{onTextBatch:(batch: MainTextBatch)=>this.commitMainText(context,acceptedBy,batch)}:{}), ...(skills.length?{skills}:{}), ...(images.length?{images}:{}),beforeStart:()=>{
         this.checkMainStop(context);
-        checkChannel();
+        if(channelRequest)this.checkChannelInput(channelRequest);
         if(context.workerInput?.kind==='worker_compaction_notice'&&!this.workerCompactionNoticeRun(context.workerInput))
           throw Error('worker_compaction_notice_expired');
         context.nativeStartAttempted=true;
@@ -2813,6 +2765,13 @@ export class Homer {
     this.scheduleInputs();return accepted;
   }
 
+  private checkChannelInput(requestId:string){
+    // Standalone adapters can own their own plugin. Desktop ingress always uses the host's binding.
+    if(!this.channels&&!this.config.desktopModelSource)return;
+    const state=this.channels?.channelInputState(requestId);
+    if(state==='preparing')throw Error('channel_input_preparing');
+    if(state!=='ready')throw Error('channel_binding_denied');
+  }
   telegramImageReady(requestId:string,bindingId:string,ref:AttachmentRef){
     if(!this.channels?.allowsTelegramImage(requestId,bindingId,ref))throw Error('channel_binding_denied');
     const row=this.store.db.prepare('SELECT requestId,bindingId,state FROM media_assets WHERE id=? AND revision=?').get(ref.assetId,ref.revision);
@@ -4121,7 +4080,7 @@ export class Homer {
   }
   private readonly deferredWorkerMigrations=new Set<string>();
   private pump() {
-    if(this.switchingService||this.closing||this.customRecoveryBlocked)return;
+    if(this.closing)return;
     for(const {id} of this.store.db.prepare("SELECT id FROM worker_interactions WHERE source='ask_main' AND state IN ('answered','denied') AND deliveredAt IS NULL").all()){
       void this.deliverQuestion(String(id)).catch(error=>{if(!this.closed)this.store.event(null,'question_delivery_failed',engineError(error));});
     }
@@ -5046,10 +5005,46 @@ export class Homer {
   // Synchronous: the IPC host freezes input before checking and calling close.
   // Include persisted work as well as in-process ownership; idle() alone does
   // not account for an output receipt that failed before markDelivered.
-  upgradeStatus() {
-    const safe = !this.closing && !this.closed && !this.mainBroken && !this.mainRecovery && this.main?.available !== false && this.main?.resumable !== false &&
+  private emptyMainSegment(thread:string,nativeId:string){
+    const binding=this.nativeThreads.current(thread);
+    this.nativeThreads.assertMigrationAllowed(thread);
+    return binding?.provider==='homer'&&binding.nativeId===nativeId&&
+      !this.store.db.prepare('SELECT 1 FROM requests LIMIT 1').get()&&
+      !this.store.db.prepare("SELECT 1 FROM meta WHERE key GLOB 'nativeThreadTurn:v1:*' AND json_extract(value,'$.logicalId')=? LIMIT 1").get(thread);
+  }
+  async refreshSettingsActivity(){
+    if(this.main instanceof CodexEngine)await this.main.refreshBackground();
+  }
+  settingsRestart(final=false){
+    if(this.startup||this.mainContext||this.interactionMcp?.pending||this.desktopStartOwnerUnconfirmed||this.workerMcpStopUnconfirmed||this.channels?.settingsRestartBlocked||
+       this.config.desktopModelSource!=='website')return false;
+    const {db}=this.store,thread=this.store.meta('mainThread'),engine=this.main;
+    if(db.prepare("SELECT 1 FROM meta WHERE key LIKE 'lease:%' AND key<>? AND key<>? LIMIT 1")
+       .get(engine?'lease:main':'',this.nativeControl?'lease:native-control':''))return false;
+    if(db.prepare("SELECT 1 FROM meta WHERE key GLOB 'nativeWorkerEffect:v1:*' AND json_extract(value,'$.status')='pending' LIMIT 1").get())return false;
+    const queued=this.inputs.restartableInputs(ref=>this.visibleScheduleSource(ref),id=>this.channels?.channelInputState(id)==='ready');
+    if(!this.upgradeStatus(queued).safe)return false;
+    if(thread)this.nativeThreads.assertMigrationAllowed(thread);
+    if(!engine){
+      if(thread)return !!this.nativeThreads.current(thread);
+      return !db.prepare("SELECT 1 FROM meta WHERE key GLOB 'nativeThreadHead:v1:*' OR key GLOB 'nativeThreadBinding:v1:*' OR key GLOB 'nativeThreadTurn:v1:*' UNION ALL SELECT 1 FROM requests UNION ALL SELECT 1 FROM conversation_inputs LIMIT 1").get();
+    }
+    if(!(engine instanceof CodexEngine)||engine.threadId!==thread||!thread||!engine.canStopForSettings)return false;
+    // A successful thread/name/set persisted the desktop segment before publication.
+    if(engine.resumable||engine.options.initialThreadName){
+      const binding=this.nativeThreads.current(thread);
+      return binding?.provider==='homer'&&binding.nativeId===engine.nativeThreadId;
+    }
+    // A never-started native segment has no rollout to resume after process exit.
+    const id=engine.nativeThreadId;
+    if(!id||!this.emptyMainSegment(thread,id))return false;
+    if(final)this.store.setMeta('emptyMainSegment',id);
+    return true;
+  }
+  upgradeStatus(queued?:string[]) {
+    const safe = !this.closing && !this.closed && !this.mainBroken && !this.mainRecovery && this.main?.available !== false && (queued!==undefined||this.main?.resumable !== false) &&
       this.nativeOperations === 0 && !this.accountManager?.pending && !this.main?.nativeBusy && this.mainJobs === 0 && this.workers.size === 0 && this.executions.size === 0 && this.uploads.size===0 && this.paidMediaCalls.size===0 &&
-      this.tasks.safeToUpgrade();
+      this.tasks.safeToUpgrade(queued);
     return { safe };
   }
   async close(options:{requireAllOwnersConfirmed?:boolean}={}) {

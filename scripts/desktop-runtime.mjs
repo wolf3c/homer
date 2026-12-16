@@ -159,10 +159,10 @@ try{
   if(line.length>16*1024*1024)return;
   try{const value=JSON.parse(line);
    if(value.kind==='browser_result'){browserReply?.(value);return;}
-   // Five URL/key pairs travel both sealed and unlocked on this private RPC.
-   const customWrite=value.kind==='native_account'&&value.action==='apply-member-model'&&value.input?.custom;
-   if(line.length>(customWrite?256*1024:4096)){
-    if(customWrite&&Number.isSafeInteger(value.id))void send({kind:'native_account_result',id:value.id,error:'chatgpt_model_config_invalid'}).catch(()=>{});
+   // Only isolated probes need the larger request budget.
+   const customProbe=value.kind==='native_account'&&value.action==='apply-member-model'&&value.input?.custom?.probe;
+   if(line.length>(customProbe?256*1024:4096)){
+    if(customProbe&&Number.isSafeInteger(value.id))void send({kind:'native_account_result',id:value.id,error:'chatgpt_model_config_invalid'}).catch(()=>{});
     return;
    }
    if(value.kind==='browser_permission'){browserReply?.(value);return;}
@@ -174,10 +174,10 @@ try{
    else if(value.kind==='power_resume'&&Number.isSafeInteger(value.id)&&value.id>0&&(value.afterSleep===undefined||typeof value.afterSleep==='boolean')){
     void (async()=>{try{if(quitting||!power)throw Error('power_recheck_unconfirmed');if(value.afterSleep===undefined)await power('resume');else await power('resume',{afterSleep:value.afterSleep});await send({kind:'power_result',id:value.id});}catch{await send({kind:'power_result',id:value.id,error:'power_recheck_unconfirmed'});}})();
    }
-   else if(value.kind==='update-stop'){if(!quitting&&updateStop)updateStop(value.stopWork===true);else void send({kind:'update-busy'});}
+   else if(value.kind==='update-stop'){if(!quitting&&updateStop)updateStop(value.stopWork===true,value.settings===true);else void send({kind:'update-busy'});}
    else if(value.kind==='native_account'&&Number.isSafeInteger(value.id)&&value.id>0&&['state','connect','cancel','models','usage','apply-models','member-models','apply-member-model','channel-state','channel-manage'].includes(value.action)){
     void (async()=>{try{if(quitting||!nativeAccount)throw Error('desktop_account_unavailable');const result=await nativeAccount(value.action,value.input);
-    await send({kind:'native_account_result',id:value.id,value:result});}catch(error){await send({kind:'native_account_result',id:value.id,error:['apply-models','apply-member-model'].includes(value.action)?chatgptModelError(error?.message):'native_account_unconfirmed'});}})();
+    await send({kind:'native_account_result',id:value.id,value:result});}catch(error){await send({kind:'native_account_result',id:value.id,error:['apply-models','apply-member-model','member-models'].includes(value.action)?chatgptModelError(error?.message):'native_account_unconfirmed'});}})();
    }
   }catch{}
  });

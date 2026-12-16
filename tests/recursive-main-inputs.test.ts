@@ -315,3 +315,33 @@ test('channel claim deferral rolls back atomically if removal of its empty reque
   assert.equal(f.inputs.list()[0]?.state,'processing');assert.equal(f.inputs.list()[0]?.revision,claimed.revision);assert.deepEqual(f.store.request('defer-rollback'),request);
  }finally{f.close();}
 });
+
+test('settings restart preserves only unattempted desktop inputs, including a deferred first turn',()=>{
+ const f=fixture();
+ try{
+  const safe=()=>f.tasks.safeToUpgrade(f.inputs.restartableInputs(ref=>ref==='fixture'));
+  const input={requestId:'restart',text:'local'};
+  f.inputs.accept(input);
+  const claimed=f.inputs.claim()!;
+  assert.equal(safe(),false);
+  if(claimed.origin!=='user')throw Error();
+  f.inputs.deferClaim(claimed,'model-selection');
+  const delivery={deliveryId:'tick',scheduleId:'one',title:'sample',text:'scheduled',scheduledAt:1,sourceRef:'fixture'};
+  const id=f.inputs.enqueueScheduled(delivery);
+  assert.equal(f.inputs.enqueueScheduled(delivery),id);
+  assert.equal(f.tasks.safeToUpgrade(),false);
+  assert.equal(safe(),true);
+  assert.equal(f.tasks.safeToUpgrade(f.inputs.restartableInputs(()=>false)),false);
+  const restored=new MainInputs(f.tasks,f.history);
+  restored.reconcile(true);
+  const scheduled=restored.claim([],'all')!;
+  assert.equal(scheduled.messageId,id);
+  assert.equal(safe(),false);
+  if(scheduled.origin!=='scheduled')throw Error();
+  restored.settleUnstartedInternal(scheduled,'rejected');
+  assert.equal(restored.claim()?.messageId,claimed.messageId);
+  restored.reconcile(true);
+  assert.equal(restored.claim(),undefined);
+  assert.equal(safe(),false);
+ }finally{f.close();}
+});

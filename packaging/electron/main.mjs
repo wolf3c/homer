@@ -14,7 +14,7 @@ import{registerPreviewScheme,createBrowserPreview}from'./preview-pages.mjs';
 import {createDesktopPerformanceTrace} from './performance-trace.mjs';
 registerPreviewScheme();
 // This entry is copied to Resources/app.asar/main.mjs by Forge.
-import {desktopMemberNotice,readDesktopCustomModels,saveDesktopCustomModels,prepareDesktopProfile,recoverDesktopOwner,assertDesktopControlPaths,readDesktopModelSource,saveDesktopModelSource,readDesktopChatGPTConfig,readDesktopCaptureShortcut,saveDesktopCaptureShortcut,readDesktopPowerConfig,saveDesktopPowerConfig,readDesktopNotificationPreferences,saveDesktopNotificationPreferences,readMainComposerDraft,saveMainComposerDraft,readDesktopAppearance,saveDesktopAppearance,isDesktopOperationMode,readDesktopOperationMode,saveDesktopOperationMode} from '../homer/scripts/desktop-profile.mjs';
+import {desktopMemberNotice,readDesktopMemberConfig,readDesktopCustomModels,saveDesktopCustomModels,prepareDesktopProfile,recoverDesktopOwner,assertDesktopControlPaths,readDesktopModelSource,saveDesktopModelSource,readDesktopChatGPTConfig,readDesktopCaptureShortcut,saveDesktopCaptureShortcut,readDesktopPowerConfig,saveDesktopPowerConfig,readDesktopNotificationPreferences,saveDesktopNotificationPreferences,readMainComposerDraft,saveMainComposerDraft,readDesktopAppearance,saveDesktopAppearance,isDesktopOperationMode,readDesktopOperationMode,saveDesktopOperationMode} from '../homer/scripts/desktop-profile.mjs';
 import {DesktopPowerCoordinator,POWER_DEFAULTS,validatePowerPreferences} from '../homer/dist/desktop-power.js';
 import {createMacWakeAdapter} from '../homer/scripts/macos-power.mjs';
 import {createWindowsWakeAdapter} from '../homer/scripts/windows-power.mjs';
@@ -123,7 +123,7 @@ async function preparePowerUpdate(){
 let desktopProfile,modelSource='codex',switchSource,nativeStatus,nativeError,nativeSequence=0,nativeAccountRevision=0,nativeRead;
 const nativeRequests=new Map();
 function nativeAccount(action,input,beforeSourceStop=false){
- if(!child||closed||quitPending&&!(action==='state'&&beforeSourceStop))return Promise.reject(Error('native_account_unconfirmed'));
+ if(!child||closed||quitPending&&!((action==='state'||action==='member-models')&&beforeSourceStop))return Promise.reject(Error('native_account_unconfirmed'));
  return new Promise((resolve,reject)=>{
   const id=++nativeSequence,timer=setTimeout(()=>{nativeRequests.delete(id);reject(Error('native_account_unconfirmed'));},input?.custom?.probe?120000:20000);
   nativeRequests.set(id,{resolve,reject,timer,action});
@@ -156,9 +156,10 @@ let accountRevision=0,walletRevision=0,walletDirty=true,walletRead,quitAction,pe
 const accountBoundary=()=>({gatewayOrigin:accountOrigins?.gatewayOrigin??'',allowSyntheticLoopback:accountSynthetic});
 const connectionKind=value=>value?.subject&&value.token?'website':'disconnected';
 const connectionReady=value=>!!value?.subject&&!!value.token&&!!value.selection;
-const memberSettingsActive=()=>modelSource==='website'&&connectionReady(activeConnection)&&connectionReady(connection)&&
+const memberIdentityActive=()=>modelSource==='website'&&connectionReady(activeConnection)&&connectionReady(connection)&&
  connection.subject===activeConnection.subject&&connection.token===activeConnection.token&&JSON.stringify(connection.selection)===JSON.stringify(activeConnection.selection)&&
- !pendingConnection&&!quitPending&&connectionError!=='TOKEN_UNAVAILABLE'&&walletError!=='TOKEN_UNAVAILABLE'&&(!wallet?.expiresAt||wallet.expiresAt>Date.now()/1000);
+ !pendingConnection&&connectionError!=='TOKEN_UNAVAILABLE'&&walletError!=='TOKEN_UNAVAILABLE'&&(!wallet?.expiresAt||wallet.expiresAt>Date.now()/1000);
+const memberSettingsActive=()=>!quitPending&&memberIdentityActive();
 const accountCode=error=>['INVALID_REQUEST','UNAUTHORIZED','FORBIDDEN','ACCOUNT_UNAVAILABLE','CONFLICT','RATE_LIMITED','UNAVAILABLE','ACCOUNT_MISMATCH','CONNECTION_FILE_INVALID','CONNECTION_WRITE_FAILED','CONNECTION_CANCELLED','MODEL_CONFIG_UNAVAILABLE','TOKEN_UNAVAILABLE','USAGE_UNAVAILABLE','NOT_CONNECTED'].includes(error?.message)?error.message:'UNAVAILABLE';
 const visibleMemberNotice=()=>memberNotice?.pending&&memberSettingsActive()?WELCOME_NOTICE:undefined;
 const accountState=()=>({memberNotice:visibleMemberNotice(),supported:!!dailyTokenFile,configured:!!accountOrigins,source:modelSource,memberRevision:accountRevision,websiteReady:connectionReady(connection),native:nativeStatus?{account:nativeStatus.account,connected:nativeStatus.connected,phase:nativeStatus.phase,pending:!!nativeStatus.loginId,canReopen:!!nativeStatus.authUrl}:undefined,nativeError,connection:connectionKind(connection),active:connectionKind(modelSource==='website'?activeConnection:null),pending:!!pendingConnection,canReopen:!!pendingConnection&&!!pendingLoginUrl,needsRestart:connectionReady(connection)&&JSON.stringify(connection)!==JSON.stringify(activeConnection),error:connectionError,...(wallet?{wallet,updatedAt:walletUpdatedAt}:{}),walletError,stale:walletDirty||!!wallet?.expiresAt&&wallet.expiresAt<=Date.now()/1000});
@@ -207,47 +208,62 @@ const editor=customEditor(safeStorage,readCustom,async(rows,use,signal)=>{
  try{
   const result=await send({rows,use});
   if(result?.failure===null)return;
-  if(typeof result?.failure==='string')return result.failure;
+  if(typeof result?.failure==='string')return result;
   throw Error('chatgpt_model_apply_unconfirmed');
  }finally{signal.removeEventListener('abort',cancel);}
 },(subject,rows)=>saveDesktopCustomModels(desktopProfile,subject,rows,prior=>customVersions(prior)===customVersions(rows)));
-let customSaving=false,pendingCustom;
-function confirmCustom(subject,settings){
- const write=pendingCustom;
- if(!write)return;
- const versions=customVersions(settings.custom);
- if(write.subject!==subject||!settings.custom||versions!==customVersions(readCustom(subject))||
-   versions!==write.next&&versions!==write.previous)throw Error('custom_model_pending');
- pendingCustom=undefined;
- return versions===write.next?'saved':'failed';
-}
+let customSaving=false,customCancelled=false;
 async function customModel(input,validCaller){
  const revision=accountRevision;
- const valid=()=>revision===accountRevision&&validCaller()&&memberSettingsActive();
- if(input?.revision!==revision||!valid())throw Error('chatgpt_model_source_changed');
- const subject=activeConnection.subject;
+ if(input?.revision!==revision||!validCaller()||!memberSettingsActive())throw Error('chatgpt_model_source_changed');
  if(input.action==='cancel'){
-  if(pendingCustom)return {committing:true};
-  editor.cancel();return {cancelled:true};
+  customCancelled=true;editor.cancel();return {cancelled:true};
  }
- if(input.action==='progress')return {progress:editor.progress,committing:!!pendingCustom};
- if(customSaving||pendingCustom)throw Error('custom_model_pending');
+ if(input.action==='progress')return {progress:editor.progress};
+ if(customSaving||updateStopUnconfirmed)throw Error('custom_model_pending');
  if(!['save','reset'].includes(input.action))throw Error('chatgpt_model_config_invalid');
- customSaving=true;
+ customSaving=true;customCancelled=false;
  try{
-  const custom=await editor.prepare(subject,input,valid);
+  const original=activeConnection,subject=original.subject,member=readDesktopMemberConfig(desktopProfile,subject),expected=input.expected;
+  const matches=()=>validCaller()&&memberIdentityActive()&&original===activeConnection&&
+   JSON.stringify(member)===JSON.stringify(readDesktopMemberConfig(desktopProfile,subject))&&
+   customVersions(readCustom(subject))===expected;
+  const current=()=>!customCancelled&&!quitPending&&revision===accountRevision&&matches();
+  const checkHost=()=>nativeAccount('member-models',{subject,preflight:true},true);
+  const settings=await checkHost();
+  if(!current()||customVersions(settings.custom)!==expected)throw Error('chatgpt_model_source_changed');
+  const custom=await editor.prepare(subject,input,current,member);
   if(custom.error)return custom;
-  if(!valid())throw Error('chatgpt_model_source_changed');
-  pendingCustom={subject,previous:custom.expected,next:customVersions(custom.rows)};
-  let settings,failure;
-  try{settings=await nativeAccount('apply-member-model',{subject,custom});}
-  catch(error){failure=error;settings=await nativeAccount('member-models',{subject});}
-  if(!valid())throw Error('chatgpt_model_source_changed');
-  if(confirmCustom(subject,settings)!=='saved')throw failure??Error('chatgpt_model_save_failed');
-  return {settings:{...settings,revision},summary:custom.summary};
- }catch(error){
-  throw Error(pendingCustom?'custom_model_pending':chatgptModelError(error?.message));
- }finally{customSaving=false;}
+  if(!current())throw Error('chatgpt_model_source_changed');
+  const confirmTarget=async()=>JSON.stringify(await checkHost())===JSON.stringify(settings)&&revision===accountRevision&&matches();
+  if(custom.unchanged&&!Object.values(settings.custom??{}).some(row=>row.unavailable)){
+   if(!await confirmTarget()||!current())throw Error('chatgpt_model_source_changed');
+   return {settings:{...settings,revision},summary:custom.summary||'检测通过，配置未变化。'};
+  }
+  switchSource={custom:{subject,rows:custom.rows,expected:custom.expected,summary:custom.summary},confirmTarget,
+   validCaller:()=>{
+    try{
+     const disk=readHomerConnection(dailyTokenFile,accountBoundary());
+     return matches()&&disk?.subject===subject&&disk.token===original.token&&readDesktopModelSource(desktopProfile,modelSource)==='website';
+    }catch{return false;}
+   }};
+  quitAction='restart';requestQuit();
+  return {restarting:true};
+ }catch(error){throw Error(chatgptModelError(error?.message));}
+ finally{customSaving=false;}
+}
+function commitCustom({subject,rows,expected}){
+ const usable=value=>!Object.keys(value).length||!!unlockModels(safeStorage,subject,value).main?.key;
+ if(!usable(rows))return '密钥无法解密。未保存，将按原配置重新打开。';
+ try{saveDesktopCustomModels(desktopProfile,subject,rows,prior=>customVersions(prior)===expected);}
+ catch{/* An atomic replace may have succeeded. Read the profile before reporting. */}
+ try{
+  const stored=readCustom(subject);
+  if(Object.keys(rows).length?customVersions(stored)===customVersions(rows):!Object.keys(stored).length)
+   return usable(stored)?'':'配置已保存，但密钥无法解密。请重新打开后修复或清空。';
+  if(customVersions(stored)===expected)return '未保存，将按原配置重新打开。';
+ }catch{}
+ return '无法确认保存结果或配置已被更改。请重新打开后核对。';
 }
 function cancelConnection(){
  editor.cancel();
@@ -314,12 +330,11 @@ function registerDesktopAccount(){
   customModel,
   memberModels:async()=>{
    if(!memberSettingsActive())throw Error('chatgpt_model_source_changed');
-   const revision=accountRevision,write=pendingCustom,subject=activeConnection.subject;
+   const revision=accountRevision,subject=activeConnection.subject;
    const settings=await nativeAccount('member-models',{subject});
    if(revision!==accountRevision||!memberSettingsActive())throw Error('chatgpt_model_source_changed');
-   const customOutcome=write&&write===pendingCustom&&!customSaving?confirmCustom(subject,settings):undefined;
    const stored=readCustom(subject);
-   return {...settings,revision,customStale:editor.stale(subject,stored),customExpired:expiredBatch(stored),...(customOutcome?{customOutcome}:{})};
+   return {...settings,revision,customStale:editor.stale(subject,stored),customExpired:expiredBatch(stored)};
   },
   applyMemberModel:async(input,validCaller=()=>true)=>{
    if(!memberSettingsActive()||input?.revision!==accountRevision||!validCaller())throw Error('chatgpt_model_source_changed');
@@ -1200,7 +1215,10 @@ async function restartAfterSettingsSwitch(transaction){
  const operationMode=transaction.operationMode;
  const relaunch=()=>{if(relaunchDesktop()===false)throw Error('desktop_relaunch_failed');};
  try{
-  if(!transaction.validCaller()){
+  if(transaction.custom){
+   const message=transaction.validCaller()?commitCustom(transaction.custom):'页面、账号或配置已变化。未保存，将按磁盘配置重新打开。';
+   if(message)await showError(message);
+  }else if(!transaction.validCaller()){
    await showError(operationMode!==undefined?'原设置页面已变化。荷马将按原操作权限重新打开。':'目标账号或页面已变化。荷马将按已保存的来源重新打开。');
   }else{
    try{
@@ -1213,7 +1231,7 @@ async function restartAfterSettingsSwitch(transaction){
   catch{
    let persisted;
    try{persisted=readDesktopModelSource(desktopProfile,modelSource);}catch{}
-   const saved=operationMode!==undefined?'重新打开荷马后，将读取已保存的操作权限。':persisted==='codex'?'已保存的来源为 ChatGPT 套餐。':persisted==='website'?'已保存的来源为荷马会员。':'当前落盘来源未能确认。';
+   const saved=transaction.custom?'重新打开后，请核对已保存的模型服务。':operationMode!==undefined?'重新打开荷马后，将读取已保存的操作权限。':persisted==='codex'?'已保存的来源为 ChatGPT 套餐。':persisted==='website'?'已保存的来源为荷马会员。':'当前落盘来源未能确认。';
    const options={type:'error',title:'荷马',message:'荷马未能重新打开',detail:saved+'后台已停止。',buttons:['保留窗口','重试打开'],defaultId:0,cancelId:0};
    const {response}=await dialog.showMessageBox(options);
    if(response!==1)return;
@@ -1225,7 +1243,7 @@ async function restartAfterSettingsSwitch(transaction){
 }
 function finishQuit(){
  if(allowQuit||!quitPending||!quitAuthorized)return;
- if(updateStopping?!updateConfirmed():!confirmed()&&!updateConfirmed())return;
+ if((updateStopping||switchSource?.custom)?!updateConfirmed():!confirmed()&&!updateConfirmed())return;
  clearTimeout(stopTimer);
  if(windowsUpdater&&updateStopping&&updateState?.status==='error'){windowsUpdateFailed();return;}
  if(!powerExitReady){
@@ -1243,7 +1261,7 @@ function finishQuit(){
  if(quitPending){
   cancelConnection();
   if(switchSource?.confirmTarget||switchSource?.operationMode!==undefined){
-   if(acknowledged&&exitCode===0&&!exitSignal)void restartAfterSettingsSwitch(switchSource);
+   if(switchSource.custom?updateConfirmed():acknowledged&&exitCode===0&&!exitSignal)void restartAfterSettingsSwitch(switchSource);
    else{
     quitPending=false;quitAction=undefined;switchSource=undefined;
     void showError('后台停止尚未确认。原资料暂不能交接给新进程。');
@@ -1341,6 +1359,11 @@ app.on('before-quit',event=>{
  }
  const disconnecting=quitAction==='disconnect',restarting=quitAction==='restart';
  const options={type:'question',title:'荷马',message:disconnecting?'退出本机登录？':restarting?'重启荷马？':'退出荷马？',detail:(disconnecting?'将先停止当前回复和后台工作，请先保存草稿。退出仅清除本机登录凭据，保留历史对话、任务和文件；不会注销网站账号。':restarting?'将先停止当前回复和后台工作，请先保存草稿。重启后应用已保存的配置，保留历史对话、任务和文件。':'退出会停止当前回复和后台工作。请先核对并保存草稿。'),buttons:['取消，继续使用',disconnecting?'退出登录并重启':restarting?'重启并应用':'退出并停止工作'],defaultId:0,cancelId:0};
+ if(switchSource?.custom){
+  const {rows,summary}=switchSource.custom;
+  options.message=rows.main?'保存模型服务并重启荷马？':'切回会员服务并重启荷马？';
+  options.detail=[summary,'请先保存草稿。仍有工作进行时不会切换。重启后，待发送消息和符合条件的记忆作业将使用新服务，可能传送历史内容并产生推理费用。'].filter(Boolean).join('\n');
+ }
  if(switchSource?.operationMode!==undefined)options.detail='重启后将应用「'+operationModeNames[switchSource.operationMode]+'」。'+options.detail;
  void (window&&!window.isDestroyed()?dialog.showMessageBox(window,options):dialog.showMessageBox(options)).then(async({response})=>{
   if(!quitPending)return;
@@ -1348,7 +1371,8 @@ app.on('before-quit',event=>{
   const targetValid=response===1&&(!target||target.validCaller()&&(!target.confirmTarget||await target.confirmTarget().catch(()=>false)));
   if(!quitPending||target!==switchSource)return;
   if(!targetValid){
-   if(response===1&&target?.confirmTarget)void showError('ChatGPT 目标账号或工作区未能确认，请重新应用。');
+   if(response===1&&target?.custom)void showError('账号、模型设置或工作状态已变化。未保存，请重新核对。');
+   else if(response===1&&target?.confirmTarget)void showError('ChatGPT 目标账号或工作区未能确认，请重新应用。');
    quitPending=false;quitAction=undefined;switchSource=undefined;
    if(updateState)refreshMenu();
    armUpdateCheck();
@@ -1356,11 +1380,19 @@ app.on('before-quit',event=>{
   }
   quitAuthorized=true;
   cancelConnection();
-  if(confirmed()||updateConfirmed()){finishQuit();return;}
-  requestOrdinaryStop();
+  if(target?.custom){
+   updateAcknowledged=false;
+   target.stopping=true;
+   try{child.stdin.write('{"kind":"update-stop","settings":true}\n',error=>{if(error&&target===switchSource)void reportUnconfirmed();});}
+   catch{void reportUnconfirmed();return;}
+  }else{
+   if(confirmed()||updateConfirmed()){finishQuit();return;}
+   requestOrdinaryStop();
+  }
   const wait=()=>{stopTimer=setTimeout(reportUnconfirmed,20000);};
   async function reportUnconfirmed(){
-   if(!quitPending||allowQuit||confirmed()||updateConfirmed())return;
+   if(!quitPending||allowQuit||updateConfirmed()||!target?.custom&&confirmed())return;
+   if(target?.custom)updateStopUnconfirmed=true;
    if(quitAction){quitPending=false;quitAction=undefined;switchSource=undefined;void showError('后台停止尚未确认。原资料暂不能交接给新进程。');return;}
    const buttons=closed?['保留窗口','仍然退出']:['继续等待','仍然退出'];
    const options={type:'warning',title:'荷马',message:'后台停止尚未确认',detail:'仍可退出荷马。下次启动需核对原后台进程，原操作回执会保留。',buttons,defaultId:0,cancelId:0};
@@ -1685,7 +1717,7 @@ try{
      void showDesktopNotification(value.notice).catch(()=>{});
     }
     else if(value.kind==='native_account_result'){
-     const pending=nativeRequests.get(value.id);if(pending){clearTimeout(pending.timer);nativeRequests.delete(value.id);value.error?pending.reject(Error(['apply-models','apply-member-model'].includes(pending.action)?chatgptModelError(value.error):'native_account_unconfirmed')):pending.resolve(value.value);}
+     const pending=nativeRequests.get(value.id);if(pending){clearTimeout(pending.timer);nativeRequests.delete(value.id);value.error?pending.reject(Error(['apply-models','apply-member-model','member-models'].includes(pending.action)?chatgptModelError(value.error):'native_account_unconfirmed')):pending.resolve(value.value);}
     }
     else if(value.kind==='power_result'){
      const pending=powerRequests.get(value.id);if(pending){clearTimeout(pending.timer);powerRequests.delete(value.id);value.error?pending.reject(Error('power_recheck_unconfirmed')):pending.resolve();}
@@ -1705,6 +1737,13 @@ try{
     }
     else if(value.kind==='member-models-changed')accountChanged(value.kind);
     else if(value.kind==='account_usage_dirty'){walletRevision++;walletDirty=true;accountChanged();}
+    else if(value.kind==='update-busy'&&switchSource?.custom&&switchSource.stopping){
+     clearTimeout(stopTimer);quitPending=false;quitAuthorized=false;quitAction=undefined;switchSource=undefined;
+     accountChanged();armUpdateCheck();void showError('仍有工作或回执待确认。未保存，已保留原配置。');
+    }
+    else if(value.kind==='update-stopped'&&switchSource?.custom&&switchSource.stopping){
+     updateAcknowledged=true;finishQuit();
+    }
     else if(value.kind==='update-busy'&&(updateStopping||updateStopUnconfirmed)){
      updateStopUnconfirmed=false;
      if(!updateStopping&&quitPending&&quitAction!=='update'){
@@ -1743,6 +1782,7 @@ try{
    for(const pending of powerRequests.values()){clearTimeout(pending.timer);pending.reject(Error('power_recheck_unconfirmed'));}powerRequests.clear();
    void closeDesktopPower();
    cancelDesktopCapture();
+   if(switchSource?.custom&&switchSource.stopping&&status===0&&!signal){finishQuit();return;}
    if(updateStopping&&status===0&&!signal&&!updateAcknowledged)return;
    if(reconcileLateUpdateStop())return;
    if(updateStopping?updateConfirmed():confirmed())finishQuit();

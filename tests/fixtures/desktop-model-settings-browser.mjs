@@ -25,20 +25,25 @@ export async function desktopModelSettingsBrowser(){
  const query=location.search,scenario=new URLSearchParams(query).get('scenario'),listeners=new Set();let accountReads=0;
  const account={supported:true,configured:scenario==='member',source:['member','website','cancel'].includes(scenario)?'website':'codex',connection:scenario==='member'?'website':'disconnected',active:scenario==='member'?'website':'disconnected',memberRevision:1,wallet:{available:0,used:0,unit:'积分'},pending:false,needsRestart:false,stale:false,native:{account:'chatgpt',connected:true,phase:'idle',pending:false}};
  const read=async path=>{const response=await fetch(path+query);if(!response.ok)throw Error('synthetic_bridge_failure');return response.json();};
- let custom={},draft;window.modelTests=[];
+ let custom={};window.modelTests=[];
  window.homerDesktopAccount={state:async()=>scenario==='account-error'&&accountReads++===1?{...account,native:undefined,nativeError:'Codex 登录状态未能确认，请重试。'}:account,onChange:fn=>{listeners.add(fn);return()=>listeners.delete(fn);},nativeModels:()=>read('/fixture/models'),memberModels:async()=>({...await read('/fixture/member'),custom}),customModel:async input=>{
-  const {action,use,model,effort,url}=input;
-  if(action==='cancel')return {};
-  if(action==='test'){
-   window.modelTests.push({use,model,effort,url,reuse:input.source?.use});
-   const version=String(window.modelTests.length);
-   draft={model,effort,url,version,savedAt:Date.now()};
-   await new Promise(r=>setTimeout(r,250));
-   return input.key==='reject'?{error:'认证被拒'}:{version};
-  }
-  if(action==='save'&&draft?.version===input.version)custom[use]=draft;
-  if(action==='disable')custom[use]={...custom[use],disabled:true};
+  const {action,url,edit}=input;
+  if(action==='cancel')return {cancelled:true};
+  if(action==='progress')return {progress:'正在核验记忆整理'};
   if(action==='reset')custom={};
+  if(action==='save'){
+   window.modelTests.push({url,reuse:input.source,edit});
+   await new Promise(r=>setTimeout(r,600));
+   if(input.key==='reject')return {error:'认证被拒。未保存，已保留原配置。'};
+   const {models}=await read('/fixture/member'),version=String(window.modelTests.length);
+   const available=models.map(m=>m.model);
+   for(const use of ['main','worker','extract','consolidate','review']){
+    const model=use==='worker'?'gpt-6.1-sol':['review','extract'].includes(use)?'gpt-6-luna':'gpt-6.1-terra';
+    const effort=use==='worker'?'high':['review','extract'].includes(use)?'low':'medium';
+    custom[use]={model,effort,...custom[use],...(edit?.use===use?edit:{}),url,version,savedAt:Date.now()};
+   }
+   custom.main.batch={available,compatible:[]};
+  }
   return {settings:await window.homerDesktopAccount.memberModels()};
  },applyMemberModel:async change=>{
   const response=await fetch('/fixture/member'+query,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(change)});

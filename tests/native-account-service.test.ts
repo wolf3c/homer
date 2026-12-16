@@ -1,4 +1,3 @@
-import {customVersions} from '../src/custom-models.js';
 import test from 'node:test';import assert from 'node:assert/strict';import {EventEmitter}from'node:events';import{mkdtempSync,mkdirSync,rmSync}from'node:fs';import{join,resolve}from'node:path';import{tmpdir}from'node:os';import{Homer}from'../src/service.js';import{ChatGPTSelectionUnavailable,CodexEngine,type EngineOptions}from'../src/engine.js';import{NativeAccount}from'../src/native-account.js';
 import {memberRuntimeConfig,resolveMemberSelection,type MemberOverrides} from '../src/member-models.js';
 const scratch=resolve('.codex/scratch/native-account-browser-login');mkdirSync(scratch,{recursive:true});
@@ -384,14 +383,13 @@ test('member row repair preserves unrelated overrides and publishes only after s
   assert.deepEqual(result.current.main,snapshot.defaults.main);
   const saved=c.member.overrides;
   const main={model:'gpt-6-luna',effort:'low',version:'v1',key:'synthetic-secret',url:'https://custom.invalid',savedAt:1};
-  const version=customVersions();
-  assert.throws(()=>app!.applyCustomModels({main},version,()=>{throw Error('no write');}),/save_failed/);
   assert.equal(app.modelConfig.model,defaults.main.model);
-  const active=app.applyCustomModels({main},version,()=>{});
+  await app.close({requireAllOwnersConfirmed:true});
+  app=new Homer({...c,customModels:{main}},async()=>{});
   assert.equal(app.modelConfig.model,main.model);
-  assert.ok(!JSON.stringify(active).includes(main.key));
-  assert.throws(()=>app!.applyCustomModels({},version,()=>assert.fail()),/source_changed/);
-  app.applyCustomModels({},customVersions(active.custom),()=>{});
+  assert.ok(!JSON.stringify(app.memberModels()).includes(main.key));
+  await app.close({requireAllOwnersConfirmed:true});
+  app=new Homer(c,async()=>{});
   assert.equal(app.modelConfig.model,defaults.main.model);assert.equal(c.member.overrides,saved);
  }finally{await app?.close();rmSync(c.appData,{recursive:true,force:true});}
 });

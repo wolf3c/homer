@@ -28,7 +28,7 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
   const stateTraceIds=new WeakMap();
   const cachedHistoryStates=new Map();
   let web, webHistoryProtocol=0, finishing = false, desktopStoppedConfirmed=false,desktopChatError,desktopHostStarted=false,desktopStartupError;
-  let review, approvedSourceHash, acceptedSnapshot, pendingUi, drainingReads=false, updateStopId, updateStopWork=false, updateStopWithoutThread=false, updateStopped=false;
+  let review, approvedSourceHash, acceptedSnapshot, pendingUi, drainingReads=false, updateStopId, updateStopWork=false, updateStopWithoutThread=false, settingsPhase, updateStopped=false;
   let recoveryCode;
   let journal, unlockGateway, uiCurrent, observedHash, rejectedUiHash;
   const uiBuilds = new Map(), ingressSending = new Set(), ingressWaiters = new Map(), ownedBuilds = new Set();
@@ -94,7 +94,7 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
   const prepareWhenDrained=()=>{
     if(drainingReads&&phase==='preparing'&&!webRequests.size){
       drainingReads=false;
-      send({kind:'prepare',...(updateStopWork?{stopWork:true}:{}),...(updateStopWithoutThread?{withoutThread:true}:{})});
+      send({kind:'prepare',...settingsStop(),...(updateStopWork?{stopWork:true}:{}),...(updateStopWithoutThread?{withoutThread:true}:{})});
     }
   };
   const invokeWeb = async (method, request = {}, pinnedChild, refresh, paired, desktopHistory=false) => {
@@ -147,11 +147,8 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
   }
   desktop?.bindAccount?.((action,input)=>new Promise((accept,reject)=>{
     if(!['state','connect','cancel','models','usage','apply-models','member-models','apply-member-model','channel-state','channel-manage'].includes(action)||!['running','management'].includes(phase)||!child?.connected||stopped)return reject(Error('desktop_account_unavailable'));
-    // A timed-out write is retained until the host reply or disconnection.
-    if((action==='member-models'||action==='apply-member-model')&&[...webRequests.values()].some(r=>r.customWrite))
-      return reject(Error('chatgpt_model_apply_unconfirmed'));
     const id=randomUUID(),timeout=setTimeout(()=>expireWebRequest(id,'desktop_account_unconfirmed'),input?.custom?.probe?115000:15000);
-    webRequests.set(id,{accept,reject,timeout,customWrite:action==='apply-member-model'&&input?.custom?.runtime,method:action==='channel-state'?'channel-state':'desktop_account'});
+    webRequests.set(id,{accept,reject,timeout,method:action==='channel-state'?'channel-state':'desktop_account'});
     if(!send({kind:'desktop_account',id,method:action,...(input===undefined?{}:{input})})){clearTimeout(timeout);webRequests.delete(id);reject(Error('desktop_account_unconfirmed'));}
   }));
   desktop?.bindPower?.((action,input)=>{
@@ -167,15 +164,18 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
   // UI adoption keeps the same executor and transport. Read-only refreshes
   // cannot starve it; mutations must settle before adopting trusted assets.
   const canStopForUpdate=(withoutThread=false)=>!stopped&&(phase==='running'||withoutThread)&&!!journal&&!inFlight.size&&!hasWebMutation()&&!queue.length&&!journal.pending().length;
-  const updateBusy=()=>{updateStopId=undefined;updateStopWork=false;updateStopWithoutThread=false;upgradeProbe=false;desktop?.onEvent?.({kind:'update-busy'});};
-  desktop?.bindUpdateStop?.((stopWork=false)=>{
+  const settingsStop=()=>settingsPhase?{settings:true,thread:expectedThread}:{};
+  const updateBusy=()=>{settingsPhase=undefined;updateStopId=undefined;updateStopWork=false;updateStopWithoutThread=false;upgradeProbe=false;desktop?.onEvent?.({kind:'update-busy'});};
+  desktop?.bindUpdateStop?.((stopWork=false,settings=false)=>{
     if(updateStopId)return;
-    const withoutThread=stopWork===true&&phase==='management'&&desktopChatError==='desktop_account_required'&&expectedThread===undefined;
-    if(!canStopForUpdate(withoutThread)||upgradeProbe||!child?.connected){updateBusy();return;}
+    if(settings&&!stopWork)settingsPhase=phase;
+    const management=settingsPhase==='management';
+    const withoutThread=(management||stopWork===true&&phase==='management'&&desktopChatError==='desktop_account_required')&&expectedThread===undefined;
+    if(!canStopForUpdate(management||withoutThread)||upgradeProbe||!child?.connected){updateBusy();return;}
     updateStopId=randomUUID();updateStopWork=stopWork===true;updateStopWithoutThread=withoutThread;
     if(updateStopWork){phase='preparing';publish();drainingReads=true;prepareWhenDrained();return;}
     upgradeProbe=true;
-    if(!send({kind:'probe',id:updateStopId}))updateBusy();
+    if(!send({kind:'probe',id:updateStopId,...settingsStop()}))updateBusy();
   });
   const acceptInput = input => {
     if (stopped || !journal) throw Error("service_not_ready");
@@ -407,7 +407,6 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
       else if (m.kind === "web_result") {
         refreshTimings?.received(m.id,m);
         const request = webRequests.get(m.id);
-        if(request?.customWrite&&!m.error)fixedBuild.config.customModels=request.customWrite;
         if(request?.refresh&&m.historyBoundary===true&&!m.error)request.refresh.historyBoundary=true;
         if (request) { clearTimeout(request.timeout); request.cleanup?.(); webRequests.delete(m.id); m.error ? request.reject(new Error(m.error)) : request.accept(m.value);prepareWhenDrained(); }
       }
@@ -442,7 +441,7 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
       } else if (m.kind === "upgrade_probe") {
         upgradeProbe = false;
         if(updateStopId&&m.id===updateStopId){
-          if(m.safe&&canStopForUpdate()){phase='preparing';publish();drainingReads=true;prepareWhenDrained();}
+          if(m.safe&&(!settingsPhase||phase===settingsPhase)&&canStopForUpdate(settingsPhase==='management')){phase='preparing';publish();drainingReads=true;prepareWhenDrained();}
           else updateBusy();
           return;
         }
@@ -452,7 +451,7 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
           phase = "preparing";publish();drainingReads=true;prepareWhenDrained();
         }
       } else if (m.kind === "busy") {
-        phase=updateStopWithoutThread?'management':'running';
+        phase=settingsPhase??(updateStopWithoutThread?'management':'running');
         if(updateStopId)updateBusy();
         publish();
         flush();

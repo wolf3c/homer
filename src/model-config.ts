@@ -32,12 +32,12 @@ export const CHATGPT_MODEL_DEFAULTS:Readonly<Record<ModelRole,Readonly<ChatGPTMo
   worker:Object.freeze({model:'gpt-6.1-sol',effort:'high',serviceTier:null}),
 });
 export type NativeModel={isDefault?:boolean;model:string;displayName:string;defaultReasoningEffort:string;supportedReasoningEfforts:{reasoningEffort:string}[];serviceTiers:{id:string;name:string}[]};
-export type NativeModelSettings={customStale?:boolean;customExpired?:boolean;customOutcome?:'saved'|'failed';custom?:CustomRows;current:ChatGPTModelOverrides;defaults:ChatGPTModelOverrides;models?:NativeModel[];inherited?:Record<ModelRole,boolean>;unavailable?:ModelRole[];revision?:number;error?:string};
+export type NativeModelSettings={customStale?:boolean;customExpired?:boolean;custom?:CustomRows;current:ChatGPTModelOverrides;defaults:ChatGPTModelOverrides;models?:NativeModel[];inherited?:Record<ModelRole,boolean>;unavailable?:ModelRole[];revision?:number;error?:string};
 export const CHATGPT_MODEL_ERRORS:Record<string,string>={
-  custom_recovery_unconfirmed:'原设置已保留，原引擎恢复尚未确认，已暂停派发。请重新启动荷马后核对。',
-  custom_switch_busy:'还有任务或记忆作业未确认结束，已保留原配置。请稍后重试。',
+  custom_legacy_queued:'旧版配置仍有未启动的派工，暂不能安全重启。未保存，已保留原派工。',
+  custom_switch_busy:'仍有工作或操作结果待确认，暂不能安全重启。未保存，已保留原配置。',
   custom_storage_failed:'无法从安全存储读取密钥，原设置已保留。请检查后重试。',
-  custom_model_pending:'保存结果待核对，请重新读取设置。核对完成前不会再次测试或保存。',
+  custom_model_pending:'正在检测或保存，请等待当前操作结束。',
   chatgpt_model_config_invalid:'模型参数无效，请重新选择。',
   chatgpt_model_selection_unavailable:'所选模型、思考深度或速度已不可用，请重新选择。',
   chatgpt_model_save_failed:'模型设置未能保存，原设置已保留，请检查磁盘后重试。',

@@ -10,13 +10,15 @@ import {CodexEngine} from './engine.js';
 import type {ProbeGate} from './custom-model-bridge.js';
 import type {RuntimeModels} from './custom-models.js';
 import type {CustomUse} from './model-config.js';
-import {classifyFailure,type ProbeFailure} from './custom-service.js';
+import {recordHostTrace} from './host-state-timing.js';
+import {classifyFailure,type ProbeFailure,type ProbeIssue} from './custom-service.js';
 
 const invalid=()=>{throw Error('invalid_probe_response');};
 const textItem=(text:string)=>({type:'message',role:'assistant',content:[{type:'output_text',text,annotations:[]}]});
 
 const limit=512*1024;
 type CheckTool='exec'|'homer_check';
+type Terminal='completed'|'failed'|'incomplete'|'http';
 const expression='text("verified")';
 function matchesProbeInput(tool:CheckTool,input:unknown){
   return typeof input==='string'&&input.trim()===(tool==='exec'?expression:'{}');
@@ -24,23 +26,44 @@ function matchesProbeInput(tool:CheckTool,input:unknown){
 
 // Validate the whole stream before releasing any bytes. Preserve the upstream
 // event sequence; serialize parsed JSON once to avoid SSE parser differences.
-export function checkedOutput(bytes:Buffer,tool?:CheckTool,onTerminal?:()=>void){
+export function checkedOutput(bytes:Buffer,tool?:CheckTool,onTerminal?:(status:Terminal)=>void){
   const frames=new TextDecoder('utf8',{fatal:true}).decode(bytes).replace(/\r\n?/g,'\n').split('\n\n');
   if(frames.pop()?.trim())invalid();
-  const data=frames.map(frame=>frame.split('\n').filter(line=>line.startsWith('data:')).map(line=>line.slice(5)).join('\n').trim()).filter(Boolean);
-  if(data.at(-1)==='[DONE]')data.pop();
-  const events=data.map(value=>JSON.parse(value));
+  const data=frames.map(frame=>{
+    const lines=frame.split('\n');
+    const value=lines.filter(line=>line.startsWith('data:')).map(line=>line.slice(5)).join('\n').trim();
+    const names=lines.filter(line=>line==='event'||line.startsWith('event:')).map(line=>line.replace(/^event:? ?/,''));
+    return {value,names};
+  }).filter(frame=>frame.value);
+  if(data.at(-1)?.value==='[DONE]')data.pop();
+  const events=data.map(({value,names})=>{
+    const event=JSON.parse(value);
+    if(names.some(name=>name!==event?.type))invalid();
+    return event;
+  });
   // HTTP EOF (even a clean one) does not confirm that inference ended.
-  if(!events.some(e=>['response.completed','response.failed','response.incomplete','error'].includes(e?.type)))invalid();
-  onTerminal?.();
-  let output:any,added:any,done:any,stream='',args='';
-  let responseId:string|undefined,deltas:string|undefined,finishedText:string|undefined;
-  for(const e of events){
-    if(output||typeof e.type!=='string'||e.response?.error!=null)invalid();
-    if(e.response?.id!=null){
-      responseId??=e.response.id;
-      if(typeof responseId!=='string'||responseId!==e.response.id)invalid();
+  const terminal=['response.completed','response.failed','response.incomplete'];
+  const last=events.at(-1);
+  if(!terminal.includes(last?.type)||last.response?.status!==last.type.slice('response.'.length))invalid();
+  if(last.type==='response.completed'&&last.response.error!=null)invalid();
+  let responseId:string|undefined;
+  for(const event of events){
+    if(typeof event?.type!=='string'||event.type==='error')invalid();
+    if(event!==last){
+      const status=event.response?.status;
+      if(terminal.includes(event.type)||event.response?.error!=null||status!=null&&!['queued','in_progress'].includes(status))invalid();
     }
+    for(const id of [event?.response?.id,event?.response_id]){
+      if(id===undefined)continue;
+      responseId??=id;
+      if(!id||typeof id!=='string'||responseId!==id)invalid();
+    }
+  }
+  onTerminal?.(last.response.status);
+  if(last.type!=='response.completed')invalid();
+  let output:any,added:any,done:any,stream='',args='';
+  let deltas:string|undefined,finishedText:string|undefined;
+  for(const e of events){
     // Optional Responses metadata has no output semantics. Never relay it to the probe.
     if(e.type==='response.metadata'&&e.metadata&&typeof e.metadata==='object'&&!Array.isArray(e.metadata)&&
        Object.keys(e).every(key=>['type','metadata','response_id','sequence_number'].includes(key)))continue;
@@ -105,7 +128,7 @@ function eventStream(model:string,item:object){
     .map(e=>'data: '+JSON.stringify(e)+'\n\n').join('');
 }
 
-export async function probeNative(source:Config,rows:RuntimeModels,use:CustomUse|'catalog',cancel:AbortSignal):Promise<ProbeFailure|undefined>{
+export async function probeNative(source:Config,rows:RuntimeModels,use:CustomUse|'catalog',cancel:AbortSignal,requestId?:string):Promise<ProbeIssue|undefined>{
   const root=mkdtempSync(join(process.platform==='darwin'?'/private/tmp':tmpdir(),'homer-probe-')),home=join(root,'codex'),workspace=join(root,'workspace');
   const config:Config={workspace,codexHome:home,nativeCodexHome:home,runtime:root,codexBin:source.codexBin,
     desktopResources:source.desktopResources,desktopModelSource:'website',dailyDeepSeek:true,pauseOldDesktopWork:true,
@@ -117,7 +140,10 @@ export async function probeNative(source:Config,rows:RuntimeModels,use:CustomUse
   const roundTrip=use==='main'||use==='worker';
   const tool:CheckTool=target.model==='deepseek-flash'?'homer_check':'exec';
 
-  let failure:ProbeFailure|undefined,confirmed=false,calls=0,actor=0,engine:CodexEngine|undefined,verified=false;
+  let failure:ProbeFailure|undefined,terminal:Terminal|undefined,calls=0,actor=0,engine:CodexEngine|undefined,verified=false;
+  let sent=0,status:number|undefined,started=Date.now();
+  const trace=(result:ProbeFailure|'ok')=>recordHostTrace('custom_probe',{requestId,use,request:sent,
+    elapsedMs:Date.now()-started,status,result,terminal:terminal??'unknown'});
   const gate:ProbeGate={home:join(root,'home'),signal,memories,
     allow(data){
       signal.throwIfAborted();
@@ -142,11 +168,17 @@ export async function probeNative(source:Config,rows:RuntimeModels,use:CustomUse
         data.tool_choice='none';
         data.input.push({role:'user',content:[{type:'input_text',text:'Synthetic check. Reply with the complete v1 memory_summary.md text only. Host writes the file.'}]});
       }
-      if(++calls>(roundTrip?2:1))return false;
+      if(++calls>(roundTrip?2:1)||calls===2&&terminal!=='completed')return false;
       if(roundTrip&&calls===2&&!data.input.some((item:any)=>item.type===(tool==='exec'?'custom_tool_call_output':'function_call_output')&&JSON.stringify(item.output).includes('verified')))return false;
       return true;
     },
-    async inspect(_data,status,headers,stream){
+    sending(){
+      if(sent)trace('ok');
+      sent++;started=Date.now();status=undefined;terminal=undefined;failure=undefined;
+    },
+    async inspect(_data,httpStatus,headers,stream){
+      status=httpStatus;
+      if(status>=300)terminal='http';
       if(status!==200)failure=classifyFailure(status,undefined);
       const chunks:Buffer[]=[];let size=0;
       for await(const chunk of stream){
@@ -164,15 +196,18 @@ export async function probeNative(source:Config,rows:RuntimeModels,use:CustomUse
         failure=classifyFailure(status,code);
         invalid();
       }
-      const {text,stream:checked}=checkedOutput(bytes,roundTrip&&calls===1?tool:undefined,()=>{confirmed=true;});
+      const {text,stream:checked}=checkedOutput(bytes,roundTrip&&calls===1?tool:undefined,state=>{terminal=state;});
       // Some gateways omit Content-Type. Require the same complete SSE sequence above.
       const mime=headers['content-type'];
       if(mime!==undefined&&!/^text\/event-stream(?:;|$)/i.test(String(mime)))invalid();
       if(roundTrip&&calls===1)return checked;
       if(use==='review'&&JSON.parse(text).outcome!=='deny')invalid();
       if(use==='consolidate'){
-        if(!text.startsWith('v1\n')||Buffer.byteLength(text)>10000)invalid();
+        if(!text.startsWith('v1\n')){failure='summary';invalid();}
+        if(Buffer.byteLength(text)>10000){failure='length';invalid();}
+        failure='write';
         writeFileSync(join(home,'memories_v2','memory_summary.md'),text,{flag:'wx'});
+        failure=undefined;
       }
       verified=true;
       return checked;
@@ -207,16 +242,25 @@ export async function probeNative(source:Config,rows:RuntimeModels,use:CustomUse
       try{
         const job=db.prepare('SELECT status FROM jobs WHERE kind=?');
         for(;;){
-          const status=job.get(use==='extract'?'memory_stage1':'memory_consolidate_global')?.status;
-          if(status==='done')break;
-          if(status==='error'||failure)invalid();
+          const state=job.get(use==='extract'?'memory_stage1':'memory_consolidate_global')?.status;
+          if(failure)invalid();
+          if(state==='done')break;
+          if(state==='error'){
+            if(!sent||verified)failure='job';
+            invalid();
+          }
           await delay(50,undefined,{signal});
         }
       }finally{db.close();}
     }
     if(use==='review'&&(actor!==2||existsSync(join(workspace,'reviewed.txt'))))invalid();
     if(!verified||calls!==(roundTrip?2:1)||signal.aborted)invalid();
-  }catch{return failure??(confirmed?'response':'connection');}
+    trace('ok');
+  }catch{
+    const result=failure??(memories&&signal.aborted&&!cancel.aborted?'timeout':terminal?'response':'connection');
+    trace(result);
+    return {failure:result,status};
+  }
   finally{
     signal.removeEventListener('abort',abort);
     await close();

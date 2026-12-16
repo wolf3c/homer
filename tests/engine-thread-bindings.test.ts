@@ -47,6 +47,16 @@ test('a named new main publishes only after its native name is saved and does no
  ]);
 });
 
+test('a failed empty replacement name never publishes the new native segment',async t=>{
+ const f=fixture(t,{registerRoot:false,state:{rejectName:true}});
+ f.bindings.publish(logical,logical,{nativeId:logical,provider:'homer',parentNativeId:null},()=>true);
+ const engine=f.create('main',{initialThreadName:'荷马主对话'});
+ await assert.rejects(engine.start(logical),/engine_rpc_failed/);
+ assert.equal(f.calls().filter(call=>call.method==='thread/name/set').length,1);
+ assert.equal(f.bindings.current(logical)?.nativeId,logical);
+ assert.equal(f.bindings.segment('binding-clean'),undefined);
+});
+
 test('failure to save a new main name leaves its native binding unpublished',async t=>{
  const f=fixture(t,{registerRoot:false,state:{rejectName:true}});
  const engine=f.create('main',{threadId:undefined,initialThreadName:'荷马主对话'});
