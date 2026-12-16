@@ -2875,7 +2875,7 @@ function HomerApp() {
   const taskViews=useRef(new Map<string,TaskConversationWindow>());
   const [previewLayout,setPreviewLayout]=useState<HTMLDivElement|null>(null);
   const [narrowPreview,setNarrowPreview]=useState(()=>window.innerWidth<700);
-  const [statusPinned,setStatusPinned]=useState(true);
+  const [statusPinned,setStatusPinned]=useState(false);
   const [compactStatus,setCompactStatus]=useState(false);
   const desktopSplit=canvasOpen&&!narrowPreview&&!mobileView;
   const statusBoundary=statusContainer?.closest('.preview-main-panel');

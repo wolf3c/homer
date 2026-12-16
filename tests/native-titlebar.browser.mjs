@@ -69,7 +69,7 @@ try{
  const runtime=await native(({app,screen,BrowserWindow})=>({pid:process.pid,versions:process.versions,platform:process.platform,arch:process.arch,executable:process.execPath,profile:app.getPath('userData'),display:screen.getPrimaryDisplay(),windowId:BrowserWindow.getAllWindows()[0].getNativeWindowHandle().toString('hex')}));
  writeFileSync(join(root,mode+'-runtime.json'),JSON.stringify(runtime,null,2));
  const first=await measure('startup-no-preview');assert.equal(first.capability,!baseline,'actual WCO startup must identify native layout');
- if(!baseline){assert.equal(first.headerPadding,'88px');await resize(1440);await page.waitForFunction(()=>document.querySelector('.status-aside-slot').childElementCount===1);const status=await measure('1440-status');assert.equal(status.header.height,44);assert.equal(status.aside.width,320);}
+ if(!baseline){assert.equal(first.headerPadding,'88px');await resize(1440);await page.locator('#task-status-trigger').click();await page.waitForFunction(()=>document.querySelector('.status-aside-slot').childElementCount===1);const status=await measure('1440-status');assert.equal(status.header.height,44);assert.equal(status.aside.width,320);}
  await open(0);
  for(const width of [1440,1080,801,800,799,380]){
   await resize(width,width===380?420:780);const m=await measure('preview-'+width),h=width<=800?52:44;

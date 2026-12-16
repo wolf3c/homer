@@ -2287,6 +2287,7 @@ async function runPreview(mode='.'){
   const wideY=wideDivider.y+wideDivider.height/2;
   await host.mouse.move(wideDivider.x+wideDivider.width/2,wideY);
   await host.mouse.down();await host.mouse.move(670,wideY,{steps:8});await host.mouse.up();
+  await statusTrigger.click();
   await verifyStatus(quotePage,'product-task-status-three-columns.png');
   await verifyQuote(quotePage,false);
   assert.equal(await quotePage.getByLabel('任务输入').inputValue(),'保留网页输入');

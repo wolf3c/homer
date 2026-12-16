@@ -70,7 +70,7 @@ async function statusScroll(page,{destination,ok}){
    const label=`${viewport.width}x${viewport.height}`,narrow=viewport.width<700;
    await page.setViewportSize(viewport);await page.reload();
    const trigger=page.locator('#task-status-trigger'),panel=page.locator('#task-status-panel'),view=page.locator('.thread-viewport');
-   await trigger.waitFor();if(narrow)await trigger.click();await panel.waitFor();
+   await trigger.click();await panel.waitFor();
    await panel.getByText('事项滚动检查 0',{exact:true}).waitFor();
    const list=panel.locator('.status-list');
    ok(await list.evaluate(el=>el.scrollHeight>el.clientHeight),label+'：事项列表确实超出可见高度');
@@ -90,7 +90,7 @@ async function statusScroll(page,{destination,ok}){
    ok(moved.messageTop<messageBefore,label+'：消息区仍能独立向上滚动');
   }
  }finally{await page.unroute('**/api/tasks');}
- await page.setViewportSize({width:1440,height:1000});await page.reload();await page.locator('#task-status-panel').waitFor();
+ await page.setViewportSize({width:1440,height:1000});await page.reload();
  return metrics;
 }
 
@@ -100,9 +100,11 @@ export default async function pinnedStatus(page,{destination}={}){
  const trigger=page.locator('#task-status-trigger'),panel=page.locator('#task-status-panel');
  const ready=()=>trigger.waitFor();
  const shot=async name=>{if(destination)await page.screenshot({path:destination+'/'+name+'.png',animations:'disabled'});};
- await trigger.waitFor();await page.getByRole('complementary',{name:'工作状态卡片'}).waitFor();await ready();
+ await ready();
+ ok(await trigger.getAttribute('aria-expanded')==='false'&&await panel.count()===0,'1440px 启动时默认收起');
  metrics.push(...await statusScroll(page,{destination,ok}));await ready();
- ok(await trigger.getAttribute('aria-expanded')==='true','1440px 初次常驻');
+ await trigger.click();await page.getByRole('complementary',{name:'工作状态卡片'}).waitFor();
+ ok(await trigger.getAttribute('aria-expanded')==='true','1440px 手动展开后常驻');
  ok(await panel.getByRole('heading',{name:'工作状态'}).count()===0&&await panel.getByRole('button',{name:'收起工作状态'}).count()===0,'状态摘要不显示标题与关闭按钮');
  await trigger.evaluate(el=>Promise.allSettled(el.getAnimations().map(animation=>animation.finished)));
  const icon=trigger.locator('.status-entry-icon');
@@ -173,8 +175,10 @@ export async function pinnedPreviewLayout(page,{destination}={}){
  const checks=[],ok=(value,name)=>{assert.ok(value,name);checks.push(name);};
  const trigger=page.locator('#task-status-trigger'),panel=page.locator('#task-status-panel');
  const shot=async name=>{if(destination)await page.screenshot({path:destination+'/'+name+'.png',animations:'disabled'});};
+ await page.setViewportSize({width:700,height:800});
  await trigger.waitFor();
- await page.setViewportSize({width:700,height:800});await panel.waitFor();
+ ok(await trigger.getAttribute('aria-expanded')==='false'&&await panel.count()===0,'700px 默认收起');
+ await trigger.click();await panel.waitFor();
  ok(await panel.evaluate(el=>el.getBoundingClientRect().width===300),'700px 工作状态固定300px');
  const composer=page.locator('.composer [contenteditable="true"]');
  await composer.fill('保留分栏草稿');
@@ -264,7 +268,7 @@ export async function pinnedPreviewLayout(page,{destination}={}){
 export async function pinnedData(page,{destination}={}){
  const checks=[],ok=(value,name)=>{assert.ok(value,name);checks.push(name);};
  const trigger=page.locator('#task-status-trigger'),panel=page.locator('#task-status-panel');
- await panel.waitFor();const original=await page.evaluate(async()=>await(await fetch('/api/tasks')).json());
+ await trigger.click();await panel.waitFor();const original=await page.evaluate(async()=>await(await fetch('/api/tasks')).json());
  await panel.getByText('采购选型方案',{exact:true}).waitFor();
  await page.route('**/api/tasks',route=>route.fulfill({status:503,body:'synthetic_overview_failure'}));
  await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));const failure=panel.getByRole('region',{name:'当前事项'}).getByText('显示上次记录。',{exact:true});await failure.waitFor();
@@ -287,7 +291,7 @@ export async function pinnedData(page,{destination}={}){
  ok(await panel.locator('[data-todo-id]').count()===35,'滚动加载剩余事项并保留已有行');
  await page.keyboard.press('Escape');
  await page.setViewportSize({width:1440,height:520});
- await first.waitFor();
+ await trigger.click();await first.waitFor();
  const view=page.locator('.thread-viewport'),top=await view.evaluate(el=>el.scrollTop);
  await panel.locator('.status-list').evaluate(el=>el.scrollTop=200);
  ok(await panel.locator('.status-list').evaluate(el=>el.scrollHeight>el.clientHeight&&el.scrollTop===200)&&await view.evaluate(el=>el.scrollTop)===top,'常驻列表独立滚动');
@@ -318,7 +322,7 @@ export async function pinnedConnection(page){
  });
  await page.reload();const trigger=page.locator('#task-status-trigger'),panel=page.locator('#task-status-panel');
  const purchase=panel.getByText('采购选型方案',{exact:true});
- await purchase.waitFor();
+ await trigger.click();await purchase.waitFor();
  await page.evaluate(()=>window.__breakStatusStream());
  ok(await purchase.isVisible()&&await panel.getByRole('button',{name:'重试',exact:true}).count()===0,'断线保留上次事项且不显示错误重试');
  const previous=await purchase.elementHandle();
@@ -342,7 +346,7 @@ export async function pinnedOrdering(page,{destination}={}){
  for(const width of [1440,390,320]){
   tasks=active;
   await page.setViewportSize({width,height:900});await page.reload();await trigger.waitFor();
-  if(width<700)await trigger.click();
+  await trigger.click();
   await rows.first().waitFor();
   assert.deepEqual(await rows.evaluateAll(elements=>elements.map(el=>el.dataset.todoId)),active.map(t=>t.id));
   const reading=await panel.locator('.status-list').evaluate(list=>{

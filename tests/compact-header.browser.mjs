@@ -30,6 +30,7 @@ try{
   const assertLayout=m=>{const h=m.viewport<=800?52:44;assert.equal(m.header.height,h);assert.equal(m.overflow,0);assert.equal(m.outerRange,0);if(m.panel){assert.equal(m.bar.height,h);assert.equal(m.panel.top,m.viewport<=800?0:m.header.top);assert.equal(m.body.top-m.panel.top,h);assert.equal(m.oldHeader,undefined);}};
   try{
    await p.navigate();await until(()=>!!document.querySelector('[contenteditable=true]')&&!!document.querySelector('#task-status-trigger'));
+   if(!baseline&&width===1440)await click('#task-status-trigger');
    await until(()=>document.querySelector('.status-aside-slot').childElementCount>0||innerWidth<1120);
    const initial=await measure('no-preview');
    if(!baseline)assertLayout(initial);

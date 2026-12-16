@@ -67,7 +67,9 @@ try{
    await ev(()=>{const viewport=document.querySelector('.thread-viewport');viewport.scrollTop=100;window.__readingTop=viewport.scrollTop;});await toggle(true);await toggle(false);
    assert.ok(await ev(()=>{const v=document.querySelector('.thread-viewport');return Math.abs(v.scrollTop-window.__readingTop)<2&&v.scrollHeight-v.clientHeight-v.scrollTop>200;}));checks.push('history reading stays above bottom after toggles below the reading anchor');
    assert.equal(await ev(()=>document.documentElement.scrollWidth>innerWidth),false);
-   if(width===1440){await until(()=>!!document.querySelector('.status-aside'));await p.screenshot('summary-'+width+'.png');checks.push('existing desktop status summary remains in layout');}
+   if(width===1440){
+    await ev(()=>document.querySelector('#task-status-trigger').click());
+    await until(()=>!!document.querySelector('.status-aside'));await p.screenshot('summary-'+width+'.png');checks.push('existing desktop status summary remains in layout');}
    await ev(()=>{const b=[...document.querySelectorAll('.file-list-open')].find(b=>b.getAttribute('aria-label')==='预览 Synthetic.txt');b.scrollIntoView({block:'center'});b.click();});await until(()=>document.querySelector('[data-preview-text]')?.textContent==='合成预览正文。');
    assert.equal(await ev(()=>document.documentElement.scrollWidth>innerWidth),false);assert.ok(await ev(()=>window.__cards.every(c=>c.isConnected)&&window.__removedCards===0));await p.screenshot('preview-'+width+'.png');
    await ev(()=>document.querySelector('.canvas-collapse, .conversation-header [aria-controls=canvas-panel][aria-expanded=true]:not([aria-hidden=true] *)').click());await until(()=>!document.querySelector('#canvas-panel'));checks.push('preview opens and closes without remounting cards or horizontal overflow');
