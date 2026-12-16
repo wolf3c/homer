@@ -1429,7 +1429,7 @@ HOMER_COMPONENT_BUILD=/private/tmp/homer-process-slim-web HOMER_BROWSER_EVIDENCE
 
 普通离线回归：`node --import tsx --test tests/membership-auto-review.test.ts tests/deepseek-model.test.ts tests/desktop-deepseek-engine.test.mjs`，30/30 通过。新单测覆盖隐藏 Luna、父模型保全及同名去重；现有协议夹具补充原生审批响应字段。当前公共配置接口的 main／worker 均有 context 与 capabilities；没有读取凭据或调用真实模型，也未为旧配置补兼容。
 
-自定义模型专项使用同一固定引擎和两个隔离回环服务。设置 `HOMER_TEST_CODEX_BIN` 和 `HOMER_OFFLINE_CODEX_BIN` 指向 0.177.3，使用临时 HOME、CODEX_HOME，不带真实账号或服务凭据。执行 `node --import ./tests/fixtures/core-system-proxy.mjs --import tsx --test --test-concurrency=1 tests/custom-model.engine.test.mjs tests/native-membership-auto-review.engine.test.mjs tests/native-memory-defaults-offline.test.mjs`，覆盖两角色空线程、空闲和运行中接续、只换 Key、改回会员、辅助模型的服务和深度、自动审批拒绝及双事项标记。整理专项在同一合成资料目录延迟第二次请求，换 Key 或统一重置后，等待进程退出再提前测试库的重试时间，检查新执行者及目标服务。不代表自然重试或后台作业连续完成。仅验证合成 HTTP Responses，不能据此认定真实供应商兼容或确认账单。
+统一服务新增用例在原有 `tests/custom-model.engine.test.mjs`，可用 `--test-name-pattern='isolated native probes|unified service'` 定向检查逐模型 UA 回退、五用途合成样本、记忆作业阻塞和切换回滚。自定义模型专项使用同一固定引擎和两个隔离回环服务。设置 `HOMER_TEST_CODEX_BIN` 和 `HOMER_OFFLINE_CODEX_BIN` 指向 0.177.3，使用临时 HOME、CODEX_HOME，不带真实账号或服务凭据。执行 `node --import ./tests/fixtures/core-system-proxy.mjs --import tsx --test --test-concurrency=1 tests/custom-model.engine.test.mjs tests/native-membership-auto-review.engine.test.mjs tests/native-memory-defaults-offline.test.mjs`，覆盖两角色空线程、空闲和运行中接续、只换 Key、改回会员、辅助模型的服务和深度、自动审批拒绝及双事项标记。整理专项在同一合成资料目录延迟第二次请求，换 Key 或统一重置后，等待进程退出再提前测试库的重试时间，检查新执行者及目标服务。不代表自然重试或后台作业连续完成。仅验证合成 HTTP Responses，不能据此认定真实供应商兼容或确认账单。
 
 显式引擎专项（登记在 `scripts/test.mjs` 的 engine 清单，但本次没有运行整个 engine 清单）：
 

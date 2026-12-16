@@ -1,5 +1,5 @@
 import {decodePreviewText} from '../homer/dist/preview-text.js';
-import {customEditor,customVersions,unlockModels} from '../homer/dist/custom-models.js';
+import {customEditor,customVersions,unlockModels,expiredBatch} from '../homer/dist/custom-models.js';
 import {safeStorage,app,BrowserWindow,Menu,dialog,shell,ipcMain,systemPreferences,globalShortcut,screen,desktopCapturer,powerSaveBlocker,powerMonitor,Notification,nativeTheme,contentTracing} from 'electron';
 import {readFileSync,existsSync,mkdirSync,createReadStream} from 'node:fs';
 import {lstat,writeFile} from 'node:fs/promises';
@@ -14,7 +14,7 @@ import{registerPreviewScheme,createBrowserPreview}from'./preview-pages.mjs';
 import {createDesktopPerformanceTrace} from './performance-trace.mjs';
 registerPreviewScheme();
 // This entry is copied to Resources/app.asar/main.mjs by Forge.
-import {desktopMemberNotice,readDesktopCustomModels,prepareDesktopProfile,recoverDesktopOwner,assertDesktopControlPaths,readDesktopModelSource,saveDesktopModelSource,readDesktopChatGPTConfig,readDesktopCaptureShortcut,saveDesktopCaptureShortcut,readDesktopPowerConfig,saveDesktopPowerConfig,readDesktopNotificationPreferences,saveDesktopNotificationPreferences,readMainComposerDraft,saveMainComposerDraft,readDesktopAppearance,saveDesktopAppearance,isDesktopOperationMode,readDesktopOperationMode,saveDesktopOperationMode} from '../homer/scripts/desktop-profile.mjs';
+import {desktopMemberNotice,readDesktopCustomModels,saveDesktopCustomModels,prepareDesktopProfile,recoverDesktopOwner,assertDesktopControlPaths,readDesktopModelSource,saveDesktopModelSource,readDesktopChatGPTConfig,readDesktopCaptureShortcut,saveDesktopCaptureShortcut,readDesktopPowerConfig,saveDesktopPowerConfig,readDesktopNotificationPreferences,saveDesktopNotificationPreferences,readMainComposerDraft,saveMainComposerDraft,readDesktopAppearance,saveDesktopAppearance,isDesktopOperationMode,readDesktopOperationMode,saveDesktopOperationMode} from '../homer/scripts/desktop-profile.mjs';
 import {DesktopPowerCoordinator,POWER_DEFAULTS,validatePowerPreferences} from '../homer/dist/desktop-power.js';
 import {createMacWakeAdapter} from '../homer/scripts/macos-power.mjs';
 import {createWindowsWakeAdapter} from '../homer/scripts/windows-power.mjs';
@@ -125,7 +125,7 @@ const nativeRequests=new Map();
 function nativeAccount(action,input,beforeSourceStop=false){
  if(!child||closed||quitPending&&!(action==='state'&&beforeSourceStop))return Promise.reject(Error('native_account_unconfirmed'));
  return new Promise((resolve,reject)=>{
-  const id=++nativeSequence,timer=setTimeout(()=>{nativeRequests.delete(id);reject(Error('native_account_unconfirmed'));},20000);
+  const id=++nativeSequence,timer=setTimeout(()=>{nativeRequests.delete(id);reject(Error('native_account_unconfirmed'));},input?.custom?.probe?120000:20000);
   nativeRequests.set(id,{resolve,reject,timer,action});
   child.stdin.write(JSON.stringify({kind:'native_account',id,action,...(input===undefined?{}:{input})})+'\n',error=>{if(error){clearTimeout(timer);nativeRequests.delete(id);reject(Error('native_account_unconfirmed'));}});
  });
@@ -199,7 +199,18 @@ function accountChanged(reason){
  }
 }
 const readCustom=subject=>readDesktopCustomModels(desktopProfile,subject);
-const editor=customEditor(safeStorage,readCustom);
+const editor=customEditor(safeStorage,readCustom,async(rows,use,signal)=>{
+ const subject=activeConnection.subject;
+ const send=probe=>nativeAccount('apply-member-model',{subject,custom:{probe}});
+ const cancel=()=>void send({cancel:true}).catch(()=>{});
+ signal.addEventListener('abort',cancel,{once:true});
+ try{
+  const result=await send({rows,use});
+  if(result?.failure===null)return;
+  if(typeof result?.failure==='string')return result.failure;
+  throw Error('chatgpt_model_apply_unconfirmed');
+ }finally{signal.removeEventListener('abort',cancel);}
+},(subject,rows)=>saveDesktopCustomModels(desktopProfile,subject,rows,prior=>customVersions(prior)===customVersions(rows)));
 let customSaving=false,pendingCustom;
 function confirmCustom(subject,settings){
  const write=pendingCustom;
@@ -215,20 +226,25 @@ async function customModel(input,validCaller){
  const valid=()=>revision===accountRevision&&validCaller()&&memberSettingsActive();
  if(input?.revision!==revision||!valid())throw Error('chatgpt_model_source_changed');
  const subject=activeConnection.subject;
- if(input.action==='cancel'){editor.cancel();return {};}
+ if(input.action==='cancel'){
+  if(pendingCustom)return {committing:true};
+  editor.cancel();return {cancelled:true};
+ }
+ if(input.action==='progress')return {progress:editor.progress,committing:!!pendingCustom};
  if(customSaving||pendingCustom)throw Error('custom_model_pending');
- if(input.action==='test')return editor.test(subject,input,valid);
+ if(!['save','reset'].includes(input.action))throw Error('chatgpt_model_config_invalid');
  customSaving=true;
  try{
-  const custom=editor.apply(subject,input);
+  const custom=await editor.prepare(subject,input,valid);
+  if(custom.error)return custom;
   if(!valid())throw Error('chatgpt_model_source_changed');
   pendingCustom={subject,previous:custom.expected,next:customVersions(custom.rows)};
-  let settings;
+  let settings,failure;
   try{settings=await nativeAccount('apply-member-model',{subject,custom});}
-  catch{settings=await nativeAccount('member-models',{subject});}
+  catch(error){failure=error;settings=await nativeAccount('member-models',{subject});}
   if(!valid())throw Error('chatgpt_model_source_changed');
-  if(confirmCustom(subject,settings)!=='saved')throw Error('chatgpt_model_save_failed');
-  return {settings:{...settings,revision}};
+  if(confirmCustom(subject,settings)!=='saved')throw failure??Error('chatgpt_model_save_failed');
+  return {settings:{...settings,revision},summary:custom.summary};
  }catch(error){
   throw Error(pendingCustom?'custom_model_pending':chatgptModelError(error?.message));
  }finally{customSaving=false;}
@@ -302,7 +318,8 @@ function registerDesktopAccount(){
    const settings=await nativeAccount('member-models',{subject});
    if(revision!==accountRevision||!memberSettingsActive())throw Error('chatgpt_model_source_changed');
    const customOutcome=write&&write===pendingCustom&&!customSaving?confirmCustom(subject,settings):undefined;
-   return {...settings,revision,...(customOutcome?{customOutcome}:{})};
+   const stored=readCustom(subject);
+   return {...settings,revision,customStale:editor.stale(subject,stored),customExpired:expiredBatch(stored),...(customOutcome?{customOutcome}:{})};
   },
   applyMemberModel:async(input,validCaller=()=>true)=>{
    if(!memberSettingsActive()||input?.revision!==accountRevision||!validCaller())throw Error('chatgpt_model_source_changed');

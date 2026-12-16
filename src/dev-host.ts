@@ -8,6 +8,7 @@ import { engineError, codexVersion } from "./engine.js";
 import { homerWebBridge, type TaskSourceDiagnostic } from "./web-homer.js";
 import {desktopManagementAllowed} from './desktop-management.js';
 import {configureDesktopImageDecoder} from './media-decode.js';
+import {probeNative} from './custom-probe.js';
 import {customVersions} from './custom-models.js';
 import {saveDesktopCustomModels,saveDesktopMemberConfig,saveDesktopModelSource} from '../scripts/desktop-profile.mjs';
 import {dingtalkChannel} from './dingtalk-channel.js';
@@ -24,6 +25,7 @@ const send = (value: unknown) => new Promise<void>((resolve, reject) => {
   process.send(value, error => error ? reject(error) : resolve());
 });
 let app: Homer | undefined;
+let modelProbe:AbortController|undefined;
 let desktopChannels:DesktopChannels|undefined;
 let performanceTrace:import('./diagnostic-log.js').DiagnosticBatch|undefined;
 let reportTaskSource:TaskSourceDiagnostic|undefined;
@@ -336,8 +338,18 @@ async function receive(raw: unknown) {
         const {desktopProfile,member}=app.config;
         if(!desktopProfile||!member||m.input?.subject!==member.subject)throw Error('chatgpt_model_source_changed');
         const change=m.input.custom;
+        if(change?.probe){
+          if(change.probe.cancel){modelProbe?.abort();await send({kind:'web_result',id:m.id,value:{}});return;}
+          if(modelProbe)throw Error('custom_model_pending');
+          const controller=modelProbe=new AbortController();
+          try{
+            const failure=await probeNative(app.config,change.probe.rows,change.probe.use,controller.signal);
+            await send({kind:'web_result',id:m.id,value:{failure:failure??null}});
+          }finally{modelProbe=undefined;}
+          return;
+        }
         const value=m.method==='member-models'?app.memberModels():change?
-          app.applyCustomModels(change.runtime,change.expected,()=>saveDesktopCustomModels(desktopProfile,member.subject,change.rows,prior=>customVersions(prior)===change.expected)):
+          await app.switchCustomService(change.runtime,change.expected,()=>saveDesktopCustomModels(desktopProfile,member.subject,change.rows,prior=>customVersions(prior)===change.expected)):
           app.applyMemberModel(m.input.edit,overrides=>saveDesktopMemberConfig(desktopProfile,member.subject,overrides));
         if(change&&!chatReady)void startDesktopChat();
         await send({kind:'web_result',id:m.id,value});return;

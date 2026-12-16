@@ -20,7 +20,7 @@ export const memberCatalogPath = fileURLToPath(new URL('../assets/membership/mod
 const defaultsUrl = new URL('../assets/membership/member-model-defaults.json', import.meta.url);
 let catalog:CatalogEntry[] | undefined;
 
-function listedModels() {
+export function listedModels() {
   catalog ??= (JSON.parse(readFileSync(memberCatalogPath, 'utf8')).models as CatalogEntry[]).filter(entry => entry.visibility === 'list');
   return catalog;
 }

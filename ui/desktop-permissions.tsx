@@ -13,10 +13,9 @@ import {Dialog} from '@base-ui/react/dialog';
 import {Tabs} from '@base-ui/react/tabs';
 import {Button} from '@base-ui/react/button';
 import {useMediaQuery} from '@mantine/hooks';
-import {Settings,Bell,ExternalLink,Palette,X,ArrowLeft,ShieldCheck,UserRound,Smartphone,Link2,Scan,RotateCcw,Pause,Play,Info,ChevronRight,Zap,Check,Power,TriangleAlert} from 'lucide-react';
+import {Settings,Bell,ExternalLink,Palette,X,ArrowLeft,ShieldCheck,UserRound,Smartphone,Link2,Scan,RotateCcw,RefreshCw,Pause,Play,Info,ChevronRight,Zap,Check,Power,TriangleAlert} from 'lucide-react';
 import {Menu} from '@base-ui/react/menu';
 import {ModelSelectorRoot,ModelSelectorTrigger,ModelSelectorValue,ModelSelectorContent,ModelSelectorList,ModelSelectorEffort} from './vendor/assistant-ui/model-selector';
-import {createPortal} from 'react-dom';
 import {auxiliaryDefaults,customModelUrl,customUses,type CustomUse,CHATGPT_MODEL_ERRORS,chatgptModelError,supportsChatGPTModel,type ChatGPTModelApplication,type ChatGPTModelConfig,type ModelRole,type ModelRowEdit,type NativeModelSettings} from '../src/model-config';
 
 // Native account usage validates the decimal string before it reaches this formatter.
@@ -438,94 +437,102 @@ function NativeSpeedControl({name,value,tiers,disabled,onChange}:{name:string;va
  </Menu.Root>;
 }
 const customNames={...nativeRoleNames,extract:'记忆提取',consolidate:'记忆整理',review:'自动审批'};
-const auxiliaryUses=['extract','consolidate','review'] as const;
-const mediaModels=[['图片','Sunburst / Flare'],['视频','wan3.0-video'],['语音','homer-tts']];
-const customScope={
- main:'新服务将接续当前对话，可能收到历史消息、附件和工具结果。',
- worker:'各 Worker 将在续办时向新服务发送本线程的上下文和工具结果。',
- extract:'新服务可能读取用于提取记忆的历史会话。',
- consolidate:'新服务可能汇总多个会话的记忆。',
- review:'自动审批时，新服务会收到操作与上下文，并可能直接决定是否执行本机操作。',
-};
 function modelOptions(settings:NativeModelSettings,recommended?:string){
  return (settings.models??[]).map(model=>({id:model.model,name:model.displayName+(model.model===recommended?' · 推荐':''),
   efforts:model.supportedReasoningEfforts.map(option=>({id:option.reasoningEffort,name:nativeEffortNames[option.reasoningEffort]??option.reasoningEffort}))}));
 }
 
-function CustomModelEditor({use,initial,effort,disabled,close,save,disable}:{
- use:CustomUse;initial:NativeModelSettings;effort?:string;disabled:boolean;close:()=>void;
- save:(version:string)=>Promise<void>;disable:()=>void;
+function CustomService({settings,disabled,onSaved,report,reload}:{
+ settings:NativeModelSettings;disabled:boolean;onSaved:(value:NativeModelSettings)=>void;report:(text:string)=>void;reload:()=>void;
 }){
- const bridge=window.homerDesktopAccount!;
- const rows=initial.custom??{},own=rows[use];
- const defaults=use==='main'||use==='worker'?initial.defaults[use]!:auxiliaryDefaults[use];
- const preferred=own?use:customUses.filter(k=>rows[k]&&!rows[k]?.unavailable).sort((a,b)=>rows[b]!.savedAt-rows[a]!.savedAt)[0];
- const from=preferred&&rows[preferred];
- const [draft,setDraft]=useState({model:own?.model??defaults.model,effort:effort??own?.effort??defaults.effort,
-  url:from?.url??'',key:'',source:preferred&&from&&!from.unavailable?{use:preferred,version:from.version}:undefined});
- const [testing,setTesting]=useState(false),[tested,setTested]=useState(''),[error,setError]=useState(''),[visible,setVisible]=useState(false);
- const generation=useRef(0),revision=initial.revision!;
- const cancel=useCallback(()=>{generation.current++;void bridge.customModel({revision,action:'cancel'}).catch(()=>{});},[bridge,revision]);
- useEffect(()=>cancel,[cancel]);
- function ready(next:typeof draft){
-  try{
-   customModelUrl(next.url);
-   return (!!next.source||/^[\x21-\x7e]{1,4096}$/.test(next.key))&&
-    initial.models?.some(m=>m.model===next.model&&m.supportedReasoningEfforts.some(e=>e.reasoningEffort===next.effort));
-  }catch{return false;}
+ const bridge=window.homerDesktopAccount!,revision=settings.revision!,rows=settings.custom!;
+ const main=rows.main,batch=main?.batch,active=batch?main:undefined;
+ const [draft,setDraft]=useState<{url:string;key:string;source?:CustomUse;editing?:boolean}>(),[progress,setProgress]=useState('');
+ const [failed,setFailed]=useState<string>(),generation=useRef(0);
+ const [committing,setCommitting]=useState(false);
+ const stale=settings.customStale||!!active&&failed===active.version;
+ const busy=!!progress,expected=JSON.stringify(customUses.map(use=>rows[use]?.version));
+ async function cancel(){
+  if(committing)return;
+  if(busy){
+   const id=generation.current;
+   const reply=await bridge.customModel({revision,action:'cancel'}).catch(()=>undefined);
+   if(id!==generation.current||!reply?.cancelled){
+    if(id===generation.current&&reply?.committing)setCommitting(true);
+    return;
+   }
+  }
+  generation.current++;setDraft(undefined);setProgress('');
  }
- async function test(next:typeof draft,submit:boolean){
-  if(disabled||!ready(next))return;
+ useEffect(()=>()=>{generation.current++;void bridge.customModel({revision,action:'cancel'}).catch(()=>{});},[bridge,revision]);
+ const legacy=customUses.filter(use=>rows[use]&&!rows[use]?.disabled);
+ const reset=!!draft?.editing&&!draft.url;
+ let url='';
+ try{if(draft?.url)url=customModelUrl(draft.url);}catch{}
+ async function submit(edit?:{use:CustomUse;model:string;effort:string}){
+  if(disabled||busy)return;
   const id=++generation.current;
-  setTesting(true);setError('');
+  setCommitting(reset);setProgress(reset?'正在切换…':'正在检测…');report('');
+  const timer=setInterval(()=>void bridge.customModel({revision,action:'progress'}).then(r=>{
+    if(id!==generation.current)return;
+    if(r.committing)setCommitting(true);
+    if(r.progress)setProgress(r.progress);
+  }).catch(()=>{}),500);
   try{
-   const result=await bridge.customModel({revision,action:'test',use,version:own?.version,...next});
+   const result=await bridge.customModel({revision,expected,action:reset?'reset':'save',edit,
+    ...(!edit&&draft?draft:{url:active?.url,source:'main'})});
    if(id!==generation.current)return;
-   if(!result.version){setError(result.error??'测试未通过。');return;}
-   if(submit)await save(result.version);
-   else setTested(result.version);
-  }catch{if(generation.current===id)setError('测试未能完成，请重试。');}
-  finally{if(generation.current===id)setTesting(false);}
+   setDraft(undefined);
+   if(result.error){if(result.stale)setFailed(active?.version);report(result.error);return;}
+   if(!result.settings)throw Error('chatgpt_model_apply_unconfirmed');
+   setFailed(undefined);onSaved(result.settings);report(result.summary??'');
+  }catch(error){
+   if(id!==generation.current)return;
+   setDraft(undefined);report(CHATGPT_MODEL_ERRORS[chatgptModelError(error instanceof Error?error.message:'')]);reload();
+  }finally{clearInterval(timer);if(id===generation.current){generation.current++;setProgress('');setCommitting(false);}}
  }
- function edit(change:Partial<typeof draft>){
-  if(testing||tested)cancel();
-  setTesting(false);setTested('');setError('');
-  const next={...draft,...change};setDraft(next);
-  if(next.model!==draft.model)void test(next,false);
- }
- function choose(model:string){
-  const entry=initial.models?.find(m=>m.model===model);if(!entry||model===draft.model)return;
-  edit({model,effort:entry.supportedReasoningEfforts.some(e=>e.reasoningEffort===draft.effort)?draft.effort:entry.defaultReasoningEffort});
- }
- return <div className="desktop-chatgpt-models custom-model-editor" onKeyDown={e=>{if(e.key==='Escape'&&!e.defaultPrevented){e.preventDefault();e.stopPropagation();if(!disabled)close();}}}>
-  <h3>{customNames[use]} · 自定义模型</h3>
-  <label>Base URL<input autoFocus autoComplete="off" spellCheck={false} disabled={disabled} value={draft.url}
-    onChange={e=>{edit({url:e.target.value,key:'',source:undefined});setVisible(false);}}/></label>
-  {/^http:\/\//i.test(draft.url)&&<p className="desktop-model-hint" role="note">HTTP 会明文传输密钥和请求内容，建议使用 HTTPS。</p>}
-  <label>API Key 或 Token</label>
-  <div className="desktop-model-controls"><input type={visible?'text':'password'} aria-label="API Key 或 Token" autoComplete="new-password" spellCheck={false}
-    placeholder={draft.source?'已保存 · '+customNames[draft.source.use]:undefined} disabled={disabled} value={draft.key} onChange={e=>edit({key:e.target.value,source:undefined})}/>
-    <Button disabled={!draft.key||disabled} onClick={()=>setVisible(!visible)}>{visible?'隐藏':'显示'}</Button>
-  </div>
-  <div className="desktop-model-controls">
-   <ModelSelectorRoot models={modelOptions(initial,defaults.model)} value={draft.model} effort={draft.effort} onValueChange={choose} onEffortChange={next=>{if(next!==draft.effort)edit({effort:next});}}>
-    <ModelSelectorTrigger aria-label={customNames[use]+' 自定义模型'} disabled={disabled}><ModelSelectorValue placeholder="选择模型"/></ModelSelectorTrigger>
-    <ModelSelectorContent searchable={false} className="desktop-model-menu"><ModelSelectorList/><ModelSelectorEffort label="思考深度"/></ModelSelectorContent>
-   </ModelSelectorRoot>
-  </div>
-  <p className="desktop-model-hint">切换模型会自动测试。测试和后续调用可能收费。请只使用可信服务。{customScope[use]}</p>
-  <p role="status">{error||(testing?'正在测试…':tested?'测试通过。':'')}</p>
-  <div className="desktop-permission-actions">
-   <Button className="primary-button" disabled={disabled||testing||!ready(draft)} onClick={()=>{if(tested){setTested('');void save(tested);}else void test(draft,true);}}>确认</Button>
-   <Button disabled={disabled} onClick={close}>取消</Button>
-   {own&&!own.disabled&&<Button disabled={disabled} onClick={disable}>改回会员模型</Button>}
-  </div>
- </div>;
+ return <>
+  <section className="custom-service">
+   {active?<><div>下方模型统一使用 <strong>{active.url}</strong>
+    {!draft&&<Button disabled={disabled||busy} onClick={()=>setDraft({url:active.url,key:'',editing:true,source:active.unavailable&&!settings.customExpired?undefined:'main'})}>编辑</Button>}</div>
+    <div>{stale?'上次结果 · ':''}可用模型 {batch!.available.length}/{settings.models?.length}
+     <Button aria-label="刷新可用模型" disabled={disabled||busy||!!draft||active.unavailable&&!settings.customExpired} onClick={()=>void submit()}><RefreshCw size={15}/></Button>
+    </div></>:!draft&&<Button disabled={disabled||busy} onClick={()=>setDraft({url:'',key:''})}>设置自定义服务</Button>}
+   {!active&&legacy.length>0&&<p>原有配置仍按用途生效。请选择要统一使用的服务。
+    {legacy.map(use=><Button key={use} disabled={disabled||busy} onClick={()=>setDraft({url:rows[use]!.url,key:'',editing:true,source:rows[use]!.unavailable?undefined:use})}>{customNames[use]} · {rows[use]!.url}</Button>)}</p>}
+   {draft&&<div className="custom-model-editor">
+    <p className="desktop-model-hint">服务可能收到历史消息、附件、工具结果、记忆和待审批操作。请只使用可信服务。</p>
+    <label>API 地址<input value={draft.url} disabled={busy} onChange={e=>setDraft({url:e.target.value,key:'',editing:draft.editing})}/></label>
+    {reset?<p>保存后将切回会员服务</p>:<>
+     {url.startsWith('http:')&&<p>HTTP 会明文传输密钥和内容。</p>}
+     <label>API Key<input type="password" autoComplete="off" placeholder={draft.source?'已保存，留空沿用':undefined}
+      value={draft.key} disabled={busy} onChange={e=>setDraft({...draft,key:e.target.value})}/></label>
+    </>}
+    <div className="desktop-permission-actions"><Button className="primary-button" disabled={disabled||busy||!reset&&(!url||!draft.key&&!draft.source)} onClick={()=>void submit()}>保存</Button>
+     {!committing&&<Button onClick={cancel}>取消</Button>}</div>
+   </div>}
+   {busy&&<div role="status">{committing?'正在切换服务…':progress}{!draft&&!committing&&<Button onClick={cancel}>取消</Button>}</div>}
+  </section>
+  {active&&customUses.map(use=>{
+   const row=rows[use]!,fixed=use==='main'||use==='worker'?undefined:auxiliaryDefaults[use].effort;
+   const choices=modelOptions(settings).filter(m=>batch!.available.includes(m.id)&&(!fixed||m.efforts.some(e=>e.id===fixed)));
+   const select=(model:string,effort?:string)=>{
+    const entry=settings.models?.find(m=>m.model===model);if(!entry)return;
+    const next=effort??(entry.supportedReasoningEfforts.some(e=>e.reasoningEffort===row.effort)?row.effort:entry.defaultReasoningEffort);
+    if(model!==row.model||next!==row.effort)void submit({use,model,effort:next});
+   };
+   return <section key={use}><h3>{customNames[use]}</h3><div className="desktop-model-controls">
+    <ModelSelectorRoot models={choices} value={row.model} effort={row.effort} onValueChange={id=>select(id)} onEffortChange={fixed?undefined:effort=>select(row.model,effort)}>
+     <ModelSelectorTrigger aria-label={customNames[use]+' 模型'} disabled={disabled||busy||!!draft||stale||row.unavailable}><ModelSelectorValue placeholder={row.model}/></ModelSelectorTrigger>
+     <ModelSelectorContent searchable={false} className="desktop-model-menu"><ModelSelectorList/>{!fixed&&<ModelSelectorEffort label="思考深度"/>}</ModelSelectorContent>
+    </ModelSelectorRoot>
+   </div></section>;
+  })}
+ </>;
 }
 
-function DesktopModelSettings({member=false,connected,unconfirmed,busy,different,apply,footer}:{footer?:HTMLElement|null;member?:boolean;connected:boolean;unconfirmed:boolean;busy:boolean;different:boolean;apply?:(value:ChatGPTModelApplication)=>Promise<AccountState|undefined>}){
+function DesktopModelSettings({member=false,connected,unconfirmed,busy,different,apply}:{member?:boolean;connected:boolean;unconfirmed:boolean;busy:boolean;different:boolean;apply?:(value:ChatGPTModelApplication)=>Promise<AccountState|undefined>}){
  const bridge=window.homerDesktopAccount!;
- const [editor,setEditor]=useState<{use:CustomUse;initial:NativeModelSettings;effort?:string}>();
  const [settings,setSettings]=useState<NativeModelSettings>(),[changes,setChanges]=useState<ChatGPTModelApplication['changes']>({});
  const [reading,setReading]=useState(true),[saving,setSaving]=useState(false),[retry,setRetry]=useState(0),[notice,setNotice]=useState('');
  const [pending,setPending]=useState<ModelRowEdit>();
@@ -543,7 +550,7 @@ function DesktopModelSettings({member=false,connected,unconfirmed,busy,different
    try{
     const next=await (member?bridge.memberModels():bridge.nativeModels());
     if(live&&id===request){
-     if(next.customOutcome==='saved'){setEditor(undefined);setNotice('已核对保存结果，下一轮生效。');}
+     if(next.customOutcome==='saved'){setNotice('已核对保存结果，下一轮生效。');}
      if(next.customOutcome==='failed')setNotice(CHATGPT_MODEL_ERRORS.chatgpt_model_save_failed);
      setSettings(previous=>member?{...next,models:next.models??previous?.models}:next);
     }
@@ -616,44 +623,20 @@ function DesktopModelSettings({member=false,connected,unconfirmed,busy,different
  if(!settings)return <div className="desktop-chatgpt-models"><p role="status">{reading?'正在读取模型列表…':'模型列表读取失败。'}</p>{!reading&&<Button onClick={()=>setRetry(value=>value+1)}>重试模型列表</Button>}</div>;
  const models=modelOptions(settings);
  const custom=member&&typeof bridge.customModel==='function'?settings.custom:undefined;
- const active=(use:CustomUse)=>custom?.[use]?.disabled?undefined:custom?.[use];
- const showMedia=!!(active('main')||active('worker'));
- const showAux=showMedia||auxiliaryUses.some(use=>!!custom?.[use]);
- function open(use:CustomUse,effort?:string){if(settings&&!disabled){setNotice('');setEditor({use,initial:settings,effort});}}
- function close(use:CustomUse){
-  setEditor(undefined);
-  window.requestAnimationFrame?.(()=>document.getElementById(rowId+'-'+use)?.focus());
- }
- async function update(action:'save'|'disable'|'reset',use?:CustomUse,version?:string){
-  if(!settings||disabled||submitting.current)return;
-  submitting.current=true;setSaving(true);setNotice('');
-  try{
-   const result=await bridge.customModel({revision:settings.revision!,action,use,version});
-   if(!result.settings)throw Error('chatgpt_model_apply_unconfirmed');
-   setSettings(result.settings);if(use)close(use);
-   setNotice(action==='reset'?'已删除全部自定义配置，会员偏好已保留。进行中的调用仍可能产生费用。':'已保存，当前回复继续使用原模型，下轮生效。');
-  }catch(error){
-   setNotice(CHATGPT_MODEL_ERRORS[chatgptModelError(error instanceof Error?error.message:'')]);
-   setRetry(x=>x+1);
-  }finally{submitting.current=false;setSaving(false);}
- }
- if(editor)return <><CustomModelEditor {...editor} disabled={disabled} close={()=>close(editor.use)}
-  save={version=>update('save',editor.use,version)} disable={()=>void update('disable',editor.use,editor.initial.custom?.[editor.use]?.version)}/>
-  {notice&&<p role="status">{notice}</p>}
-  {settings?.error&&<p role="status"><Button disabled={reading||saving} onClick={()=>setRetry(x=>x+1)}>重新读取设置</Button></p>}</>;
  const unsaved=pending&&!alreadySaved(pending,settings)?pending:undefined;
  const shownNotice=pending&&!unsaved&&!reading&&!saving&&!settings.error&&notice===CHATGPT_MODEL_ERRORS.chatgpt_model_apply_unconfirmed
   ?'已保存，下一轮生效。':notice;
  const validDraft=different&&settings.revision!==undefined&&!!settings.models?.length&&!disabled;
  return <div className="desktop-chatgpt-models" aria-busy={reading||saving}>
-  {(['main','worker'] as const).map(role=>{
+  {custom&&<CustomService settings={settings} disabled={disabled} report={setNotice} onSaved={setSettings} reload={()=>setRetry(x=>x+1)}/>}
+  {!custom?.main?.batch&&(['main','worker'] as const).map(role=>{
    const edit=different?changes[role]:unsaved?.role===role?unsaved.selection:undefined;
-   const row=active(role);
-   const selected=row?{model:row.model,effort:row.effort,serviceTier:null}:edit===undefined?settings.current[role]:edit??settings.defaults[role];
+
+   const selected=edit===undefined?settings.current[role]:edit??settings.defaults[role];
    const model=settings.models?.find(model=>model.model===selected?.model);
    const defaultRow=edit===undefined?inherited(role):edit===null;
    const name=nativeRoleNames[role],restore='恢复 '+name+' 默认配置';
-   const unavailable=row?row.unavailable:settings.unavailable?.includes(role)&&sameNativeModels(selected,settings.current[role]);
+   const unavailable=settings.unavailable?.includes(role)&&sameNativeModels(selected,settings.current[role]);
    function chooseModel(id:string){
     const next=settings?.models?.find(entry=>entry.model===id);if(!next)return;
     const effort=selected&&next.supportedReasoningEfforts.some(option=>option.reasoningEffort===selected.effort)?selected.effort:next.defaultReasoningEffort;
@@ -661,12 +644,11 @@ function DesktopModelSettings({member=false,connected,unconfirmed,busy,different
     change(role,{model:id,effort,serviceTier},!!selected&&(effort!==selected.effort||serviceTier!==selected.serviceTier));
    }
    return <section key={role} aria-labelledby={rowId+'-label-'+role}>
-    <h3 id={rowId+'-label-'+role}>{name}{row?<span>自定义</span>:defaultRow?(selected&&<span>默认</span>):<Button className="desktop-model-restore" type="button" disabled={disabled||!settings.defaults[role]} aria-label={restore} title={restore} onClick={()=>change(role,null)}><RotateCcw size={14} aria-hidden="true"/></Button>}</h3>
-    <div className="desktop-model-controls"><ModelSelectorRoot models={models} value={selected?.model??''} effort={selected?.effort} onValueChange={chooseModel} onEffortChange={effort=>{if(row)open(role,effort);else if(selected)change(role,{...selected,effort});}}>
+    <h3 id={rowId+'-label-'+role}>{name}{defaultRow?(selected&&<span>默认</span>):<Button className="desktop-model-restore" type="button" disabled={disabled||!settings.defaults[role]} aria-label={restore} title={restore} onClick={()=>change(role,null)}><RotateCcw size={14} aria-hidden="true"/></Button>}</h3>
+    <div className="desktop-model-controls"><ModelSelectorRoot models={models} value={selected?.model??''} effort={selected?.effort} onValueChange={chooseModel} onEffortChange={effort=>{if(selected)change(role,{...selected,effort});}}>
      <ModelSelectorTrigger id={rowId+'-'+role} aria-label={name+' 模型'} disabled={disabled}><ModelSelectorValue placeholder={selected?.model??'选择模型'}/></ModelSelectorTrigger>
      <ModelSelectorContent searchable={false} className="desktop-model-menu">
-      {custom&&<Button className="custom-model-action" onClick={()=>open(role)}>{row?'编辑自定义模型':'改用自定义模型'}</Button>}
-      {row?<Button className="custom-model-action" onClick={()=>void update('disable',role,row.version)}>改回会员模型</Button>:<ModelSelectorList/>}
+      <ModelSelectorList/>
       <ModelSelectorEffort label="思考深度"/>
      </ModelSelectorContent>
     </ModelSelectorRoot>{!member&&selected&&<NativeSpeedControl name={name} value={selected.serviceTier} tiers={model?.serviceTiers??[]} disabled={disabled||!model} onChange={serviceTier=>change(role,{...selected,serviceTier})}/>}</div>
@@ -675,19 +657,6 @@ function DesktopModelSettings({member=false,connected,unconfirmed,busy,different
   })}
   {settings.error&&<p role="status">模型列表暂时无法确认。<Button disabled={!connected||busy||saving||reading} onClick={()=>setRetry(value=>value+1)}>重试模型列表</Button></p>}
   <p className="desktop-model-hint">分别配置，{different?'切换来源后生效':'下一轮生效，不打断当前任务'}。{member?'会员服务消耗积分，自定义模型由所选服务计费。':'闪电调整速度，加速会消耗更多用量。'}</p>
-  {showAux&&<section className="custom-model-group"><h3>辅助模型</h3>
-   {auxiliaryUses.map(use=>{
-    const row=active(use),selected=row??auxiliaryDefaults[use];
-    return <div key={use}><strong>{customNames[use]}</strong>
-     <span>{row?.unavailable?'不可用':selected.model+' · '+(nativeEffortNames[selected.effort]??selected.effort)}</span>
-     <Button id={rowId+'-'+use} disabled={disabled} onClick={()=>open(use)}>{row?'编辑':'自定义'}</Button>
-    </div>;
-   })}
-  </section>}
-  {showMedia&&<section className="custom-model-group"><h3>会员媒体</h3>
-   {mediaModels.map(([title,model])=><div key={title}><strong>{title}</strong><span>{model}</span></div>)}
-  </section>}
-  {footer&&custom&&Object.keys(custom).length>0&&createPortal(<Button disabled={disabled} onClick={()=>void update('reset')}>恢复Homer默认，删除所有自定义模型配置</Button>,footer)}
   {(different||unsaved)&&<div className="desktop-permission-actions">
    {different?<Button type="button" className="primary-button" onClick={()=>{if(validDraft)void apply?.({revision:settings.revision!,changes});}} disabled={!validDraft}>应用并重启</Button>:
    unsaved&&<Button type="button" className="primary-button" onClick={()=>void save(unsaved)} disabled={!valid(unsaved)}>重试保存</Button>}
@@ -730,7 +699,7 @@ function DesktopCodexUsage(){
 export function DesktopAccount({onboarding=false}:{onboarding?:boolean}={}){
  const bridge=window.homerDesktopAccount;
  const {state,busy,notice,run}=useDesktopAccount();
- const [footer,setFooter]=useState<HTMLSpanElement|null>(null);
+
  const [source,setSource]=useState<'chatgpt'|'website'>();
  const selectedSource=source??(!onboarding&&state?.source==='codex'?'chatgpt':'website');
  const error=(value?:string)=>value?(accountErrors[value]??'状态未能确认，请联系维护方。'):'';
@@ -771,7 +740,7 @@ export function DesktopAccount({onboarding=false}:{onboarding?:boolean}={}){
       {state&&!state.needsRestart&&(!connected&&!saved||expired)&&<div className="desktop-permission-actions"><Button className="primary-button" disabled={busy||!state.configured} onClick={()=>void run('connect')}>{expired||state.error&&state.error!=='CONNECTION_CANCELLED'?'重新登录':onboarding?'登录荷马':'登录'}</Button></div>}
       {state?.needsRestart&&!different&&<div className="desktop-permission-actions"><Button className="primary-button" disabled={busy} onClick={()=>void run('restart')}>重启并应用</Button></div>}
      </>}
-     {!onboarding&&connected&&!different&&typeof bridge.memberModels==='function'&&<DesktopModelSettings key={state?.memberRevision} member footer={footer} connected={!expired&&!state?.pending&&!state?.needsRestart} unconfirmed busy={busy} different={false}/>}
+     {!onboarding&&connected&&!different&&typeof bridge.memberModels==='function'&&<DesktopModelSettings key={state?.memberRevision} member connected={!expired&&!state?.pending&&!state?.needsRestart} unconfirmed busy={busy} different={false}/>}
      {!onboarding&&(connected||state?.source==='codex'&&saved)&&<section aria-label="可用积分">
       <div className="desktop-account-metrics"><p><span>可用积分</span><strong>{state?.wallet?`${accountCreditFormat.format(state.wallet.available)} ${state.wallet.unit}`:'未知'}</strong></p></div>
       {state?.updatedAt&&<p>{state.stale||state.walletError?'上次记录':'更新时间'}：{new Date(state.updatedAt).toLocaleString()}</p>}
@@ -790,7 +759,7 @@ export function DesktopAccount({onboarding=false}:{onboarding?:boolean}={}){
     </div>}
    </div>
    {onboarding&&<>{sourceEntry}<p className="desktop-account-hint">之后可以在设置中查看账号或切换服务。</p></>}
-   {!onboarding&&!viewingCodex&&(saved||connected)&&!state?.pending&&<div className="desktop-account-footer"><span ref={setFooter}/><Button disabled={busy} onClick={()=>void run('disconnect')}>退出登录</Button></div>}
+   {!onboarding&&!viewingCodex&&(saved||connected)&&!state?.pending&&<div className="desktop-account-footer"><Button disabled={busy} onClick={()=>void run('disconnect')}>退出登录</Button></div>}
   </>}
   {notice&&<p role="status">{notice}</p>}
   {onboarding&&notice&&<Button disabled={busy} onClick={()=>void run('state')}>重新检查账号</Button>}
@@ -825,7 +794,7 @@ export function ModelFailureNotice({failure,onAccount,onDismiss}:{failure?:NonNu
  let description=quota?'当前额度不足以继续本次请求。':rate?'请稍后再发起请求。恢复时间暂未提供，荷马不会自动重试。':auth?'当前模型服务未通过认证，请检查账号连接后重新发送消息。':unconfirmed?'未能核实账号状态，请检查连接与额度后重新发送消息。':unavailable?'请在账号设置中重新选择模型、思考深度或速度，再发送消息。':catalog?'请在账号设置中重试读取模型列表，再发送消息。':'原因暂无法确认。请先核对已有结果，再决定下一步。';
  if(current?.code==='custom_model_request_failed'){
   title='自定义模型请求未能完成';
-  description='请核对自定义服务、密钥和模型设置。荷马没有改用会员模型重发。';
+  description='请核对自定义服务和密钥，刷新可用模型。荷马没有改用会员模型重发。';
  }
  if(website){
   title=zero?'积分已用完':current?'额度不足':wallet?'积分余额较低':'积分状态待确认';

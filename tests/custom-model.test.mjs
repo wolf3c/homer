@@ -5,7 +5,7 @@ import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {customModelUrl} from '../src/model-config.ts';
-import {customEditor,probeModel,publicModels,unlockModels} from '../src/custom-models.ts';
+import {customEditor,customVersions,publicModels,unlockModels} from '../src/custom-models.ts';
 import {CodexEngine} from '../src/engine.ts';
 import {bridgeLayout,customGeneration,customModelBridge} from '../src/custom-model-bridge.ts';
 import {createMembershipTools} from '../src/membership-web-tools.ts';
@@ -14,7 +14,12 @@ import {upstreamProxy} from '../src/native-history-bridge.ts';
 const draft={use:'main',url:'https://example.invalid/v1',model:'gpt-6.1-terra',effort:'medium',key:'test-value'};
 const storage={isEncryptionAvailable:()=>true,encryptString:s=>Buffer.from(s),decryptString:b=>b.toString()};
 const completed='data: '+JSON.stringify({type:'response.completed',response:{status:'completed',output:[{type:'message',content:[{type:'output_text',text:'ok'}]}]}})+'\n\n';
-const stream=body=>new Response(body,{headers:{'content-type':'text/event-stream'}});
+import {checkedOutput} from '../src/custom-probe.ts';
+import {detectModels,classifyFailure,serviceRows} from '../src/custom-service.ts';
+import {customUses} from '../src/model-config.ts';
+import {listedModels} from '../src/member-models.ts';
+import {retireInference} from '../src/custom-switch.ts';
+import {DatabaseSync} from 'node:sqlite';
 test('only failures on the membership role trigger membership account or catalogue checks',async t=>{
  const engine=new CodexEngine({desktopModelSource:'website',baseUrl:'https://gateway.invalid/v1',model:draft.model,effort:draft.effort},{role:'main'});
  engine.websiteToken='synthetic-member';
@@ -34,38 +39,90 @@ test('only failures on the membership role trigger membership account or catalog
  }
 });
 
-test('one tested version authorizes one subject, purpose and destination only',async()=>{
- let rows={},count=0;
- const editor=customEditor(storage,()=>structuredClone(rows),async(url,options)=>{
-  count++;
-  assert.equal(url,draft.url+'/responses');assert.equal(options.redirect,'error');
-  assert.equal(options.headers.authorization,'Bearer test-value');
-  const body=await new Response(options.body).json();assert.equal(body.store,false);assert.equal(body.stream,true);
-  assert.equal(body.input.length,1);assert.equal(body.reasoning.effort,'medium');
-  return stream(completed);
+test('one credential binds all five selections, subject, address and generation',async()=>{
+ let rows={},calls=[];
+ const editor=customEditor(storage,()=>structuredClone(rows),async(runtime,use)=>{
+  calls.push(use);assert.equal(runtime.main.url,draft.url);assert.equal(runtime.main.key,draft.key);
  });
- const test=input=>editor.test('A',input,()=>true);
- const save=(use,{version})=>editor.apply('A',{action:'save',use,version});
- const tested=await test(draft);assert.ok(tested.version);
- assert.throws(()=>editor.apply('B',{action:'save',use:'main',...tested}));
- const ticket=await test(draft),first=save('main',ticket);
- assert.throws(()=>save('main',ticket));
- rows=first.rows;
- assert.equal(first.runtime.main.key,draft.key);
+ const save=input=>editor.prepare('A',{...draft,expected:customVersions(rows),...input},()=>true);
+ const first=await save({});rows=first.rows;
+ assert.deepEqual(calls,[...listedModels().map(()=>'catalog'),...customUses]);
+ assert.equal(Object.values(rows).filter(r=>r.sealed).length,1);
  assert.ok(!JSON.stringify(publicModels(first.runtime)).includes(draft.key));
  assert.ok(!JSON.stringify(publicModels(rows)).includes('sealed'));
  assert.ok(unlockModels(storage,'B',rows).main.unavailable);
- assert.ok(unlockModels(storage,'A',{worker:rows.main}).worker.unavailable);
- assert.ok(unlockModels(storage,'A',{main:{...rows.main,url:draft.url+'/other'}}).main.unavailable);
- rows=editor.apply('A',{action:'disable',use:'main',version:ticket.version}).rows;
- const reused={...draft,use:'worker',key:'',source:{use:'main',version:rows.main.version}};
- assert.ok((await test({...reused,url:draft.url+'/other'})).error);assert.equal(count,2);
- const other=save('worker',await test(reused));rows=other.rows;
- assert.equal(other.runtime.worker.key,draft.key);assert.equal(other.runtime.main.key,undefined);
- assert.notEqual(rows.main.sealed,rows.worker.sealed);
- const pending=await test({...reused,use:'review'});
- rows={};assert.throws(()=>save('review',pending));
- assert.deepEqual(editor.apply('A',{action:'reset'}).runtime,{});
+ assert.ok(unlockModels(storage,'A',{...rows,main:{...rows.main,url:draft.url+'/other'}}).worker.unavailable);
+ assert.equal(unlockModels(storage,'A',JSON.parse(JSON.stringify(rows))).review.key,draft.key);
+ assert.ok((await save({key:'',source:'main',url:draft.url+'/other'})).error);
+ await assert.rejects(save({expected:'stale'}),/source_changed/);
+ calls=[];const changed=await save({key:'',source:'main',edit:{use:'main',model:draft.model,effort:'high'}});
+ assert.deepEqual(calls,['main']);assert.equal(changed.rows.main.effort,'high');
+ assert.deepEqual((await save({action:'reset'})).runtime,{});
+});
+test('catalog probes fall back once per failed model, never on cancellation or an unconfirmed result',async t=>{
+ const models=listedModels().map(m=>m.slug);
+ const failures=[classifyFailure(404),classifyFailure(401),classifyFailure(403),classifyFailure(429),
+  classifyFailure(400,'model_not_found'),classifyFailure(400,'unsupported_reasoning_effort'),classifyFailure(500),'connection'];
+ assert.deepEqual(failures,['route','authentication','authentication','limit','model','effort','response','connection']);
+ const calls=[];
+ const result=await detectModels(t.signal,async({model},compatible,index)=>{
+  calls.push([model,compatible]);
+  if(!compatible)return failures[index];
+  if(index===3)return 'limit';
+ });
+ assert.deepEqual(calls,models.flatMap((m,i)=>i===7?[[m,false]]:[[m,false],[m,true]]));
+ assert.deepEqual(result.available,models.filter((_,i)=>i!==3&&i!==7));
+ assert.deepEqual(result.compatible,result.available);
+ assert.deepEqual(result.failures,['limit','connection']);
+ const controller=new AbortController();
+ await assert.rejects(detectModels(controller.signal,async(_,compatible)=>{
+  assert.equal(compatible,false);controller.abort();return 'route';
+ }),{name:'AbortError'});
+ const make=available=>serviceRows(draft.url,draft.key,{available},{main:{model:'removed',effort:'high'}});
+ assert.throws(()=>make(['deepseek-flash']),/记忆整理/);
+ const selected=make(listedModels().map(m=>m.slug).reverse());
+ assert.equal(selected.main.model,'gpt-6.1-terra');assert.equal(selected.main.effort,'high');
+ assert.equal(selected.review.effort,'low');assert.equal(selected.consolidate.effort,'medium');
+});
+test('editor persists model identities across restart, verifies edits once and refreshes Homer first',async()=>{
+ let rows={},calls=[],needCodex=draft.model;
+ const create=()=>customEditor(storage,()=>structuredClone(rows),async(runtime,use)=>{
+  const {model}=runtime[use==='catalog'?'main':use],compat=runtime.main.batch.compatible.includes(model);
+  calls.push([use,model,compat]);
+  if(use==='catalog'&&!compat&&model===needCodex)return 'route';
+ });
+ const save=input=>create().prepare('A',{...draft,expected:customVersions(rows),...input},()=>true);
+ rows=(await save({})).rows;
+ assert.deepEqual(unlockModels(storage,'A',rows).main.batch.compatible,[draft.model]);
+ assert.deepEqual(calls.filter(([u])=>u!=='catalog'),customUses.map(u=>[u,rows[u].model,rows[u].model===draft.model]));
+ const altered=structuredClone(rows);altered.main.batch.compatible=[];
+ assert.ok(unlockModels(storage,'A',altered).main.unavailable);
+ calls=[];
+ rows=(await save({source:'main',key:'',edit:{use:'worker',model:draft.model,effort:'high'}})).rows;
+ assert.deepEqual(calls,[['worker',draft.model,true]]);
+ for(const input of [{source:'main',key:''},{key:'new'},{url:draft.url+'/moved'}]){
+  calls=[];needCodex=rows.extract.model;
+  rows=(await save(input)).rows;
+  assert.deepEqual(calls.filter(([u])=>u==='catalog'),listedModels().flatMap(({slug})=>
+   slug===needCodex?[['catalog',slug,false],['catalog',slug,true]]:[['catalog',slug,false]]));
+  assert.deepEqual(rows.main.batch.compatible,[needCodex]);
+ }
+});
+test('v1 and v2 memory jobs are frozen together until shutdown, errors and pending jobs block',async t=>{
+ const root=mkdtempSync(join(tmpdir(),'homer-memory-gate-'));
+ t.after(()=>rmSync(root,{recursive:true,force:true}));
+ const dbs=['memories_1.sqlite','memories_v2_1.sqlite'].map(file=>new DatabaseSync(join(root,file)));
+ t.after(()=>dbs.forEach(db=>db.close()));
+ for(const db of dbs)db.exec("create table jobs(kind,status,finished_at,lease_until,retry_at); insert into jobs values('memory_stage1','done',1,null,null)");
+ for(const db of dbs){
+  for(const status of ['pending','error','running','unknown']){
+   db.prepare('update jobs set status=?').run(status);
+   await assert.rejects(retireInference(root,()=>assert.fail()),/switch_busy/);
+  }
+  db.exec("update jobs set status='done'");
+ }
+ await retireInference(root,async()=>{for(const db of dbs)assert.throws(()=>db.exec('BEGIN IMMEDIATE'),/locked/);return true;});
+ for(const db of dbs)db.exec('BEGIN IMMEDIATE;ROLLBACK');
 });
 test('HTTP and HTTPS roots retain their prefix and credentials stay bound to the tested scheme',async()=>{
  assert.equal(customModelUrl('HTTP://Example.invalid:80/api/v1/'),'http://example.invalid/api/v1');
@@ -76,26 +133,56 @@ test('HTTP and HTTPS roots retain their prefix and credentials stay bound to the
   'http://bad host','http://example.invalid\\path','http://example.invalid:65536','http://example.invalid/'+'a'.repeat(2048)])
   assert.throws(()=>customModelUrl(url));
  const url='http://example.invalid/v1';
- let rows={},calls=0;
- const editor=customEditor(storage,()=>rows,async target=>{
-  calls++;assert.equal(target,url+'/responses');return stream(completed);
- });
- const {version}=await editor.test('A',{...draft,url:url+'/'},()=>true);
- rows=editor.apply('A',{action:'save',use:'main',version}).rows;
+ const editor=customEditor(storage,()=>({}),async runtime=>{assert.equal(runtime.main.url,url);});
+ const {rows}=await editor.prepare('A',{...draft,url:url+'/',expected:customVersions()},()=>true);
  assert.equal(unlockModels(storage,'A',rows).main.key,draft.key);
  assert.ok(unlockModels(storage,'A',{main:{...rows.main,url:draft.url}}).main.unavailable);
- assert.ok((await editor.test('A',{...draft,use:'worker',source:{use:'main',version}},()=>true)).error);
- assert.equal(calls,1);
 });
-test('probe ignores canceled success, rejects redirects, incomplete responses and spoofed errors',async()=>{
+test('probe ignores canceled success, rejects tools, incomplete responses and spoofed errors',async()=>{
  const gate=Promise.withResolvers();
  const editor=customEditor(storage,()=>({}),()=>gate.promise);
- const tested=editor.test('A',draft,()=>true);
- editor.cancel();gate.resolve(stream(completed));assert.ok((await tested).error);
- for(const response of [stream(completed.trim()),stream('data: [DONE]\n\n'),stream('data: {"type":"response.failed"}\n\n'+completed),new Response('secret',{status:401}),new Response('secret',{status:302}),new Response(completed)]){
-  const error=await probeModel(draft,'synthetic',new AbortController().signal,async()=>response);
-  assert.ok(error);assert.doesNotMatch(error,/secret/);
- }
+ const tested=editor.prepare('A',{...draft,expected:customVersions()},()=>true);
+ editor.cancel();gate.resolve();await assert.rejects(tested);
+ const last=completed.replace('"type":"message"', '"type":"message","role":"assistant"');
+ assert.throws(()=>checkedOutput(Buffer.from(last)));
+ const ok='data: '+JSON.stringify({type:'response.output_item.done',item:JSON.parse(last.slice(5)).response.output[0]})+'\n\n'+last;
+ assert.equal(checkedOutput(Buffer.from(ok)).text,'ok');
+ for(const data of [ok.trim(),'data: [DONE]\n\n','data: {"type":"response.failed"}\n\n'+ok,
+   'data: {"type":"response.metadata","metadata":{},"item":{"type":"function_call"}}\n\n'+ok,
+   'data: {"type":"response.unknown","metadata":{}}\n\n'+ok,
+   'data: {"type":"response.metadata","metadata":{}}\n\n'+last,
+   'data: {"type":"response.output_item.done","item":{"type":"function_call"}}\n\n'+ok,ok+ok,'secret'])
+  assert.throws(()=>checkedOutput(Buffer.from(data)));
+});
+test('probe rejects explicit errors and contradictions in otherwise complete streams',()=>{
+ const item={id:'m',type:'message',role:'assistant',content:[{type:'output_text',text:'ok'}]};
+ const wire=({error=null,id='r',delta='k',text='ok'}={})=>Buffer.from([
+  {type:'response.created',response:{id:'r',status:'in_progress'}},
+  {type:'response.output_item.added',item:{...item,content:[]}},
+  {type:'response.output_text.delta',delta:'o'},{type:'response.output_text.delta',delta},
+  {type:'response.output_text.done',text},{type:'response.output_item.done',item},
+  {type:'response.completed',response:{id,status:'completed',error,output:[item]}}
+ ].map(e=>'data: '+JSON.stringify(e)+'\n\n').join(''));
+ assert.equal(checkedOutput(wire()).text,'ok');
+ for(const change of [{error:{code:'failed'}},{error:false},{id:'other'},{delta:'ops'},{text:'no'}])
+  assert.throws(()=>checkedOutput(wire(change)),/invalid_probe_response/);
+});
+test('probe accepts whitespace around the fixed tool expression only',()=>{
+ const wire=input=>{
+  const item={type:'custom_tool_call',name:'exec',call_id:'test',input};
+  return Buffer.from([{type:'response.custom_tool_call_input.delta',delta:input},
+   {type:'response.custom_tool_call_input.done',input},{type:'response.output_item.done',item},
+   {type:'response.completed',response:{status:'completed',output:[item]}}]
+   .map(e=>'data: '+JSON.stringify(e)+'\n\n').join(''));
+ };
+ assert.equal(checkedOutput(wire('text("verified")\n'),'exec').text,'');
+ const added='data: '+JSON.stringify({type:'response.output_item.added',item:{type:'custom_tool_call',name:'exec',call_id:'test',input:''}})+'\n\n';
+ const valid=wire('text("verified")');
+ assert.equal(checkedOutput(Buffer.from(added+valid),'exec').text,'');
+ for(const prefix of [added+added,added.replace('test','other')])
+  assert.throws(()=>checkedOutput(Buffer.from(prefix+valid),'exec'),/invalid_probe_response/);
+ for(const input of ['text("verified");text(1)','text("verified")\ntext(2)','text(123)'])
+  assert.throws(()=>checkedOutput(wire(input),'exec'));
 });
 test('custom inference never supplies the credentials for membership tools',async t=>{
  const saved=process.env;
@@ -141,8 +228,7 @@ for(const use of ['extract','consolidate'])test('memory bridge follows credentia
   const old=await start();
   try{
    available=!initial;
-   const change=customEditor(vault,()=>structuredClone(stored)).apply('A',{action:'disable',use:'main',version:'main'});
-   latest={...config,customModels:change.runtime};
+   latest={...config,customModels:unlockModels(vault,'A',{...stored,main:{...stored.main,disabled:true}})};
    assert.equal(latest.customModels[use].version,config.customModels[use].version);
    assert.equal(!!latest.customModels[use].key,available);
    assert.equal(await send(old),409);assert.equal(seen.length,0);
@@ -196,16 +282,129 @@ test('private bridge fences background key rotation, instance tokens, alias mism
  assert.equal((await send()).status,409,'memory routes remain pinned to their original process');
  const role={input:[],model:draft.model};
  assert.equal((await send(role)).status,200);assert.equal(seen[1].key,'Bearer member');
- const probe=(url,env)=>probeModel({...draft,url},draft.key,new AbortController().signal,fetch,env);
- for(const env of [{},proxy])assert.equal(await probe(url,env),undefined);
+ const probe=async(url,env)=>{
+  const rows=serviceRows(url,draft.key,{available:listedModels().map(m=>m.slug),compatible:[]},{});
+  const probeBridge=await customModelBridge({...config,customModels:rows},'main','member',env,()=>config);
+  try{
+   const response=await fetch(probeBridge.baseUrl+'/responses',{method:'POST',headers:{authorization:'Bearer '+probeBridge.token},body:JSON.stringify(role)});
+   await response.text();return response.status;
+  }finally{await probeBridge.close();}
+ };
+ for(const env of [{},proxy])assert.equal(await probe(url,env),200);
  assert.deepEqual(seen.slice(2).map(r=>r.key),['Bearer test-value','Bearer test-value']);
  assert.deepEqual(attempts,[]);
  for(const [endpoint,port] of [[draft.url,443],['http://example.invalid/v1',80]]){
   latest={...config,customModels:{main:{...draft,url:endpoint,version:String(port)}}};
   bridge.beginTurn(latest);
   assert.equal((await send({...role,input:[{role:'user',content:'private history'}]})).status,502);
-  assert.match(await probe(endpoint,proxy),/无法连接/);
+  assert.equal(await probe(endpoint,proxy),502);
   assert.deepEqual(attempts.splice(0),Array(2).fill(['example.invalid:'+port,undefined,0]));
  }
  await bridge.drain();assert.equal((await send()).status,403);
+});
+
+test('stale probe results survive editor restart and expired versions cannot drive inference',async()=>{
+ let rows={},fail=false,count=0;
+ const create=()=>customEditor(storage,()=>structuredClone(rows),async()=>{count++;if(fail)return 'route';},(_,next)=>{rows=next;});
+ const input=()=>({...draft,expected:customVersions(rows)});
+ const editor=create();
+ rows=(await editor.prepare('A',input(),()=>true)).rows;
+ const original=structuredClone(rows);
+ fail=true;
+ assert.equal((await editor.prepare('A',input(),()=>true)).stale,true);
+ assert.ok(create().stale('A'));
+ assert.equal(unlockModels(storage,'A',rows).main.key,draft.key);
+ const edit={use:'main',model:draft.model,effort:'high'};
+ count=0;fail=false;
+ await assert.rejects(create().prepare('A',{...input(),edit},()=>true),/config_invalid/);
+ assert.equal(count,0);
+ rows=(await create().prepare('A',input(),()=>true)).rows;
+ assert.equal(create().stale('A'),false);
+ for(const key of ['catalog','engine','compatible']){
+  rows=structuredClone(original);
+  const payload=JSON.parse(Buffer.from(rows.main.sealed,'base64'));
+  if(key==='compatible'){
+   delete payload.rows.main.batch.compatible;delete rows.main.batch.compatible;
+   payload.rows.main.batch.mode=rows.main.batch.mode='native';
+  }else payload.rows.main.batch[key]=rows.main.batch[key]='expired';
+  rows.main.sealed=Buffer.from(JSON.stringify(payload)).toString('base64');
+  assert.ok(create().stale('A'));
+  for(const row of Object.values(unlockModels(storage,'A',rows))){assert.ok(row.unavailable);assert.equal(row.key,undefined);}
+  await assert.rejects(create().prepare('A',{...input(),edit},()=>true),/config_invalid/);
+  assert.ok((await create().prepare('A',{...input(),source:'main',key:''},()=>true)).runtime.worker.key);
+ }
+});
+
+test('business requests use the saved model identity at any effort and never replay failures',async t=>{
+ const runtime=mkdtempSync(join(tmpdir(),'homer-ua-')),seen=[];
+ const server=createServer(async(req,res)=>{
+  let body='';for await(const b of req)body+=b;
+  const {model,reasoning}=JSON.parse(body);
+  seen.push([model,reasoning.effort,req.headers['user-agent'],req.headers.originator]);
+  res.writeHead(404).end();
+ });
+ await new Promise(r=>server.listen(0,'127.0.0.1',r));
+ const url='http://127.0.0.1:'+server.address().port;
+ const rows=serviceRows(url,draft.key,{available:listedModels().map(m=>m.slug),compatible:[draft.model]},{});
+ const config={runtime,model:draft.model,customModels:rows};
+ const bridge=await customModelBridge(config,'main','member',{},()=>config);
+ t.after(async()=>{await bridge.close();server.close();rmSync(runtime,{recursive:true,force:true});});
+ const native='homer/0.177.3 (Test OS; arm64) unknown (homer; 0.1.0)';
+ const codex='codex-tui/0.177.3 (Test OS; arm64) xterm-256color (codex-tui; 0.177.3)';
+ const send=async(model,effort)=>{
+  const result=await fetch(bridge.baseUrl+'/responses',{method:'POST',
+   headers:{authorization:'Bearer '+bridge.token,'user-agent':native,originator:'homer'},
+   body:JSON.stringify({input:[],model,reasoning:{effort}})});
+  await result.text();return result.status;
+ };
+ assert.equal(await send(draft.model,'medium'),404);
+ assert.equal(await send(draft.model,'high'),404);
+ assert.equal(await send(rows.extract.model,'low'),404);
+ assert.equal(await send('unverified','low'),403);
+ assert.deepEqual(seen,[[draft.model,'medium',codex,'homer'],[draft.model,'high',codex,'homer'],[rows.extract.model,'low',native,'homer']]);
+});
+
+test('unified bridge refuses same-origin and cross-origin redirects without sending credentials or body',async t=>{
+ const runtime=mkdtempSync(join(tmpdir(),'homer-redirection-')),landed=[];
+ const second=createServer((req,res)=>{landed.push(req.url);res.writeHead(403).end();});
+ const first=createServer((req,res)=>{
+  if(req.url==='/land'){landed.push(req.url);res.writeHead(403).end();return;}
+  res.writeHead(307,{location:req.url.startsWith('/same/')?'/land':'http://127.0.0.1:'+second.address().port+'/land'}).end();
+ });
+ for(const server of [first,second])await new Promise(r=>server.listen(0,'127.0.0.1',r));
+ t.after(()=>{for(const server of [first,second])server.close();rmSync(runtime,{recursive:true,force:true});});
+ for(const prefix of ['same','cross']){
+  const url='http://127.0.0.1:'+first.address().port+'/'+prefix;
+  const rows=serviceRows(url,draft.key,{available:listedModels().map(m=>m.slug),compatible:[]},{});
+  const config={runtime,model:draft.model,customModels:rows};
+  const bridge=await customModelBridge(config,'main','member',{},()=>config);
+  try{
+   const result=await fetch(bridge.baseUrl+'/responses',{method:'POST',headers:{authorization:'Bearer '+bridge.token},
+    body:JSON.stringify({model:draft.model,input:[{role:'user',content:'private'}]})});
+   assert.equal(result.status,502);assert.equal(result.headers.get('location'),null);await result.text();
+  }finally{await bridge.close();}
+ }
+ assert.deepEqual(landed,[]);
+});
+
+test('service shutdown ambiguity rechecks ownership before recovery and fences dispatch',async t=>{
+ const {Homer}=await import('../src/service.ts');
+ const home=mkdtempSync(join(tmpdir(),'homer-switch-'));
+ t.after(()=>rmSync(home,{recursive:true,force:true}));
+ const db=new DatabaseSync(join(home,'memories_1.sqlite'));
+ db.exec('create table jobs(kind,status,finished_at,lease_until,retry_at)');db.close();
+ for(const confirmed of [false,true]){
+  const order=[];
+  const engine=Object.assign(Object.create(CodexEngine.prototype),{config:{codexHome:home},threadId:'thread',
+    resumable:true,pending:new Map(),refreshBackground:async()=>{},customBridge:{drain:async()=>order.push('drain')},
+    closeProcess:async()=>{order.push('stop');engine.closing=true;return false;}});
+  Object.defineProperty(engine,'nativeInteractionPending',{value:false});
+  const host={main:engine,store:{db:{prepare:()=>({get:()=>null})}},workers:new Map(),executions:new Set(),
+   memberModels:()=>({custom:{}}),enqueue:fn=>fn(),retireMain:async()=>{order.push('confirm');host.mainBroken=!confirmed;},
+   recoverMain:async()=>order.push('restore'),scheduleInputs(){},pump(){}};
+  await assert.rejects(Homer.prototype.switchCustomService.call(host,{},customVersions(),()=>assert.fail()),
+   confirmed?/chatgpt_model_save_failed/:/custom_recovery_unconfirmed/);
+  assert.deepEqual(order,confirmed?['drain','stop','confirm','restore']:['drain','stop','confirm']);
+  assert.equal(host.customRecoveryBlocked,!confirmed);
+ }
 });

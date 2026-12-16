@@ -1,4 +1,5 @@
 import {leaseOwnerGone,processIdentity,terminateLease,captureUnixChildren,terminateUnixChildren} from './processes.js';
+import {retireInference} from './custom-switch.js';
 import {bridgeLayout,customGeneration,customModelBridge} from './custom-model-bridge.js';
 import {nativeHistoryBridge,codexProxyEnvironment} from './native-history-bridge.js';
 export {codexProxyEnvironment};
@@ -95,6 +96,7 @@ function safeNativeProcess(threadId:string,turnId:string,item:any,completed:bool
   return {threadId,turnId,itemId:item.id,category,status,completed,...(tool?{toolName:tool,label:'调用外部工具：'+tool}:{}),observedAtMs:Date.now(),...(fileCount!==undefined?{fileCount}:{}),...(finiteTime(item.startedAtMs)?{startedAtMs:item.startedAtMs}:{}),...(finiteTime(item.completedAtMs)?{endedAtMs:item.completedAtMs}:{}),...(finiteTime(item.durationMs)?{durationMs:item.durationMs}:{})};
 }
 export type EngineOptions = {
+  probe?:import('./custom-model-bridge.js').ProbeGate;
   cwd: string;
   readRoots: string[];
   instructions: string;
@@ -247,6 +249,7 @@ function desktopProjectTrust(cwd:string,projects:Record<string,{trust_level?:str
 
 export class CodexEngine extends EventEmitter implements EngineLike {
   private readonly sourceConfig:Config;
+  private stagingService=false;
   private chatgptAccountRevision?:number;
   private chatgptModelApplied=false;
   private imageSupported?:{model:string;supported:boolean};
@@ -518,7 +521,8 @@ export class CodexEngine extends EventEmitter implements EngineLike {
     this.websocketSupported=false;
     if(this.failureChecks.signal.aborted)this.failureChecks=new AbortController();
     if (!usesHomerNativeHome(this.config)) throw Error("engine_native_tools_home_required");
-    const userHome=process.env.HOME;
+    const probe=this.options.probe;
+    const userHome=probe?.home??process.env.HOME;
     try{if(!userHome||!isAbsolute(userHome)||!statSync(userHome).isDirectory())throw Error();}
     catch{throw Error('engine_home_unavailable');}
     const preparationSignal=this.failureChecks.signal;
@@ -570,7 +574,8 @@ export class CodexEngine extends EventEmitter implements EngineLike {
       ...(this.options.controlOnly || this.config.keyEnv ? {"shell_environment_policy.inherit": "none"} : {}),
       ...(this.options.nativeTools?{"features.multi_agent":this.options.nativeTools==="worker","features.multi_agent_v2":this.options.nativeTools==="worker","agents.enabled":this.options.nativeTools==="worker"}:{}),
       "features.code_mode_host": true,
-      ...(this.options.controlOnly?{"features.memories":false}:memorySettings),
+      ...(this.options.controlOnly||probe&&!probe.memories?{"features.memories":false}:memorySettings),
+      ...(probe?{"features.plugins":false,"features.apps":false,"features.multi_agent":false,"agents.enabled":false}:{}),
       "features.unbounded_connection_retries": false,
       "analytics.enabled": false,
       "feedback.enabled": false,
@@ -583,9 +588,10 @@ export class CodexEngine extends EventEmitter implements EngineLike {
     };
     const deepseekCatalogPath=deepseek?materializeDeepSeekCatalog(this.config.runtime):undefined;
     const membershipAutoReview=this.config.desktopModelSource==='website'&&this.config.dailyDeepSeek===true&&!this.options.controlOnly;
-    if(membershipAutoReview&&customGeneration(this.config,this.options.role??'main')){
-      if(!this.websiteToken)throw Error('engine_authentication_failed');
-      const bridge=await customModelBridge({...this.config},this.options.role??'main',this.websiteToken,proxy,()=>this.sourceConfig);
+    // A candidate (including a return to membership) cannot contact a provider before commit.
+    if(membershipAutoReview&&(this.stagingService||customGeneration(this.config,this.options.role??'main'))){
+      if(!this.websiteToken&&!probe)throw Error('engine_authentication_failed');
+      const bridge=await customModelBridge({...this.config},this.options.role??'main',this.websiteToken??'',proxy,()=>this.sourceConfig,probe,this.stagingService);
       if(this.closing){await bridge.close();throw Error('engine_closed');}
       this.customBridge=bridge;
       Object.assign(settings,bridge.settings);
@@ -769,8 +775,8 @@ export class CodexEngine extends EventEmitter implements EngineLike {
       const provider=effective.config?.model_providers?.homer;
       if(effective.config?.model_provider!=='homer'||provider?.base_url!==this.customBridge.baseUrl||
         provider?.supports_websockets===true||provider?.env_key!==this.config.keyEnv||
-        effective.config?.memories?.extract_model!==this.customBridge.settings['memories.extract_model']||
-        effective.config?.memories?.consolidation_model!==this.customBridge.settings['memories.consolidation_model'])
+        (effective.config?.memories?.extract_model??undefined)!==this.customBridge.settings['memories.extract_model']||
+        (effective.config?.memories?.consolidation_model??undefined)!==this.customBridge.settings['memories.consolidation_model'])
         throw Error('engine_model_catalog_mismatch');
     }
     if(this.membershipWebSocket&&(effective.config?.model_provider!=='homer'||effective.config?.model_providers?.homer?.supports_websockets!==true))throw Error('engine_websocket_config_mismatch');
@@ -787,7 +793,9 @@ export class CodexEngine extends EventEmitter implements EngineLike {
       const model=models.data?.find((m:any)=>m.model===this.config.model||m.id===this.config.model);
       if(!model||model.defaultReasoningEffort!=='high'||!['low','high','max'].every(e=>model.supportedReasoningEfforts?.some((r:any)=>r.reasoningEffort===e)))throw Error('engine_deepseek_catalog_mismatch');
     }
-    if(!this.options.controlOnly){
+    if(probe&&!probe.memories){
+      if(effective.config?.features?.memories!==false)throw Error('engine_probe_isolation_failed');
+    }else if(!this.options.controlOnly){
       if(effective.config?.features?.memories!==true||effective.config?.memories?.dedicated_tools!==true)throw Error("engine_native_memory_tools_unavailable");
       if(this.config.dailyDeepSeek&&effective.config?.memories?.generate_memories!==generateMemories)throw Error("engine_memory_generation_mismatch");
     }
@@ -848,11 +856,12 @@ export class CodexEngine extends EventEmitter implements EngineLike {
       // Omit fresh cwd: fixed native start otherwise implicitly trusts writable unknown projects.
       ...(resume?{cwd:this.options.cwd}:{}),
       runtimeWorkspaceRoots: [this.options.cwd],
+      ...(probe&&!probe.memories?{ephemeral:true}:{}),
       developerInstructions: this.options.instructions,
       environments: this.options.nativeTools?[{environmentId:"local",cwd:this.options.cwd,runtimeWorkspaceRoots:[this.options.cwd,...(this.options.nativeTools==="main"?[this.config.workspace]:[])]}]:[],
       config: { ...(workspaceBaseUrl?{openai_base_url:workspaceBaseUrl}:{}),"skills.config": effective.config?.skills?.config??[], mcp_servers: {
         ...(interactionMcp ? { homer_interactions: interactionMcp } : {}),
-      }, ...memorySettings,
+      }, ...(probe&&!probe.memories?{"features.memories":false}:memorySettings),
         ...(enableAsyncCompaction?{
           'features.async_compaction':{enabled:true},
           ...(rootOnly===undefined&&requiredRootOnly===undefined?{'features.async_compaction_root_only':true}:{}),
@@ -1579,6 +1588,45 @@ export class CodexEngine extends EventEmitter implements EngineLike {
     if(model)this.chatgptModelApplied=true;
     return checkModel;
   }
+  async switchService(rows:Config['customModels'],commit:()=>void){
+    await this.refreshBackground();
+    const thread=this.threadId;
+    if(!thread||!this.available||this.preparation||this.active||this.compaction||this.pending.size||
+      this.serverRequests||this.nativeInteractionPending||this.nativeBusy||!this.resumable&&!this.options.nativeThreads)
+      throw Error('custom_switch_busy');
+    const operation=this.preparation={};
+    let stopping=false,stopped=false;
+    const reopen=async(models:Config['customModels'])=>{
+      const replace=this.resumable?undefined:this.nativeThreadId;
+      Object.assign(this.config,effectiveModelConfig({...this.sourceConfig,customModels:models},this.options.role));
+      this.options.threadId=thread;
+      this.resetStoppedEmptyProcess();
+      if(await this.start(replace)!==thread)throw Error('main_resume_thread_mismatch');
+    };
+    try{
+      await retireInference(this.config.codexHome,async()=>{
+        stopping=true;
+        await this.customBridge?.drain();
+        return stopped=await this.closeProcess();
+      });
+      this.stagingService=true;
+      await reopen(rows);
+      if(this.preparation!==operation||!this.available||this.nativeBusy)throw Error('custom_switch_busy');
+      if(!this.customBridge)throw Error('engine_model_catalog_mismatch');
+      this.customBridge.activate(commit);
+    }catch(error){
+      if(stopping&&!stopped)throw Error('engine_shutdown_unconfirmed');
+      if(stopped){
+        this.stagingService=false;
+        if(!await this.closeProcess())throw Error('engine_shutdown_unconfirmed');
+        await reopen(this.sourceConfig.customModels);
+      }
+      throw error;
+    }finally{
+      this.stagingService=false;
+      if(this.preparation===operation)this.preparation=undefined;
+    }
+  }
   async turn(
     text: string,
     options?: {
@@ -1599,7 +1647,8 @@ export class CodexEngine extends EventEmitter implements EngineLike {
     const role=this.options.role??'main';
     const next=effectiveModelConfig(this.sourceConfig,role);
     const generation=customGeneration(next,role);
-    const changed=bridgeLayout(next,role)!==bridgeLayout(this.config,role);
+    // Replace the membership preflight bridge with the normal native transport.
+    const changed=!!this.customBridge&&!generation||bridgeLayout(next,role)!==bridgeLayout(this.config,role);
     if(changed||options?.cwd&&resolve(options.cwd)!==resolve(this.options.cwd)){
 
         const cwd=options?.cwd??this.options.cwd;

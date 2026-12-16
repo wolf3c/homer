@@ -1101,6 +1101,49 @@ test('Codex credits distinguish unlimited, no credits, unknown and a failed snap
  assert.equal(usage(),'暂时无法读取额度');
 }));
 
+test('unified inference account shows inline edits, five model selectors and a stale refresh result',async()=>withDom(async d=>{
+ const state={supported:true,configured:true,source:'website',active:'website',connection:'website',pending:false,needsRestart:false,stale:false,memberRevision:4,wallet:{available:3,used:12,unit:'积分'}};
+ const settings={...nativeSettings(),revision:4,custom:{}};
+ const calls=[];
+ window.homerDesktopAccount={state:async()=>state,onChange:()=>()=>{},memberModels:async()=>settings,customModel:async input=>{
+  calls.push(input);
+  if(input.action==='save')return {error:'本次无可用模型。',stale:true};
+  return {};
+ }};
+ await d.render(React.createElement(get().DesktopAccount));
+ await d.click(button(d,'设置自定义服务'));
+ assert.match(d.container.textContent,/API 地址.*API Key/);
+ assert.ok(button(d,'Homer 模型'));assert.ok(button(d,'Worker 模型'));
+ assert.ok(button(d,'保存').hasAttribute('disabled'));
+ await d.click(button(d,'取消'));
+ assert.ok(button(d,'设置自定义服务'));
+ const url='http://127.0.0.1:1234/prefix';
+ for(const use of ['main','worker','extract','consolidate','review'])settings.custom[use]={model:settings.models[0].model,effort:'low',url,version:'a'};
+ settings.custom.main.batch={available:[settings.models[0].model],compatible:[]};
+ await d.remount();await d.render(React.createElement(get().DesktopAccount));
+ assert.match(d.container.textContent,/下方模型统一使用/);
+ for(const name of ['Homer','Worker','记忆提取','记忆整理','自动审批'])assert.ok(button(d,name+' 模型'));
+ await d.click(button(d,'编辑'));assert.match(d.container.textContent,/HTTP 会明文/);
+ await d.click(button(d,'取消'));await d.click(button(d,'刷新可用模型'));
+ assert.equal(calls.at(-1).source,'main');assert.equal(calls.at(-1).key,undefined);
+ assert.match(d.container.textContent,/上次结果/);assert.match(d.container.textContent,/本次无可用模型/);
+ assert.ok(button(d,'记忆提取 模型').hasAttribute('disabled'));
+}));
+
+test('legacy custom service creation starts blank and never reuses unavailable credentials',async()=>withDom(async d=>{
+ const state={supported:true,configured:true,source:'website',active:'website',connection:'website',pending:false,needsRestart:false,stale:false,memberRevision:4};
+ const settings={...nativeSettings(),revision:4,custom:{main:{url:'http://127.0.0.1:1234',unavailable:true,version:'old'}}};
+ window.homerDesktopAccount={state:async()=>state,onChange:()=>()=>{},memberModels:async()=>settings,customModel:async()=>({})};
+ await d.render(React.createElement(get().DesktopAccount));
+ await d.click(button(d,'设置自定义服务'));
+ assert.doesNotMatch(d.container.textContent,/保存后将切回会员服务/);
+ assert.ok(button(d,'保存').hasAttribute('disabled'));
+ await d.click(button(d,'Homer · '+settings.custom.main.url));
+ assert.ok(button(d,'保存').hasAttribute('disabled'));
+ assert.ok(!d.find(n=>n.getAttribute('placeholder')?.includes('留空沿用')));
+ assert.match(d.container.textContent,/记忆和待审批操作/);
+}));
+
 test('member settings retain an explicit default-equivalent override and repair only the selected unavailable role at zero credits',async()=>withDom(async d=>{
  const state={supported:true,configured:true,source:'website',active:'website',connection:'website',pending:false,needsRestart:false,stale:false,memberRevision:4,wallet:{available:0,used:12,unit:'积分'}};
  const defaults={main:{model:'gpt-6.1-terra',effort:'medium',serviceTier:null},worker:{model:'gpt-6.1-terra',effort:'high',serviceTier:null}},calls=[];

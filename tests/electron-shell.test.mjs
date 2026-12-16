@@ -103,6 +103,10 @@ async function fixture(args=['Homer','--test-profile','/synthetic/profile'],open
  Object.assign(modules['../homer/scripts/desktop-profile.mjs'],{
   desktopMemberNotice:(_root,...args)=>native.noticeRoot?desktopMemberNotice(native.noticeRoot,...args):undefined,
   readDesktopCustomModels:()=>structuredClone(native.customModels??{}),
+  saveDesktopCustomModels:(_root,_subject,rows,unchanged)=>{
+   if(!unchanged(native.customModels))throw Error('chatgpt_model_source_changed');
+   Object.assign(native.customModels,structuredClone(rows));
+  },
   readMainComposerDraft:root=>native.mainDraft?.read(root),
   saveMainComposerDraft:(root,draft)=>native.mainDraft?.write(root,draft),
   readDesktopCaptureShortcut:()=>native.captureShortcut,
@@ -2674,42 +2678,60 @@ test('native usage is a zero-argument read through the trusted desktop account b
  dispose();assert.equal(listeners.size,0);
 });
 
+test('commit phase rejects cancellation and returns final service state',async()=>{
+ const {customVersions,publicModels}=await import('../src/custom-models.ts');
+ const rows={},entered=Promise.withResolvers(),release=Promise.withResolvers();
+ const f=await accountFixture({modelSource:'website',customModels:rows,
+  safeStorage:{isEncryptionAvailable:()=>true,encryptString:s=>Buffer.from(s),decryptString:b=>b.toString()},
+  nativeAction:async(action,input)=>{
+   if(action==='member-models')return {custom:publicModels(rows)};
+   if(action!=='apply-member-model')return nativeModelAction(action);
+   if(input.custom.probe)return {failure:null};
+   entered.resolve();await release.promise;
+   Object.assign(rows,input.custom.rows);
+   return {custom:publicModels(rows)};
+  }});
+ const {revision}=await accountCall(f,'memberModels');
+ const call=action=>accountCall(f,'customModel',{revision,expected:customVersions(rows),action,url:'https://synthetic.invalid',key:'synthetic'});
+ const saved=call('save');await Promise.race([entered.promise,saved.then(()=>assert.fail())]);
+ try{
+  assert.equal((await call('progress')).committing,true);
+  assert.equal((await call('cancel')).committing,true);
+ }finally{release.resolve();}
+ assert.equal((await saved).settings.custom.main.version,rows.main.version);
+});
+
 test('custom model IPC verifies only-key saves against disk and host after a lost reply',async t=>{
  const {publicModels}=await import('../src/custom-models.ts');
  const rows={},tests=[];
  let available=true;
- t.mock.method(globalThis,'fetch',async(url,options)=>{
-  tests.push([url,options.headers.authorization]);
-  const done={type:'response.completed',response:{status:'completed',output:[{type:'message',content:[{type:'output_text',text:'ok'}]}]}};
-  return new Response('data: '+JSON.stringify(done)+'\n\n',{headers:{'content-type':'text/event-stream'}});
- });
  const f=await accountFixture({modelSource:'website',customModels:rows,
   safeStorage:{isEncryptionAvailable:()=>available,encryptString:s=>Buffer.from(s),decryptString:b=>b.toString()},
   nativeAction:(action,input)=>{
    if(action==='member-models')return {custom:publicModels(rows)};
    if(action!=='apply-member-model')return nativeModelAction(action);
    assert.equal(input.subject,'fixture_user');
+   if(input.custom.probe){tests.push([input.custom.probe.use,input.custom.probe.rows.main.key]);return {failure:null};}
    for(const key of Object.keys(rows))delete rows[key];
    Object.assign(rows,input.custom.rows);
    throw Error('native_account_unconfirmed');
   }});
  const {revision}=await accountCall(f,'memberModels');
- const perform=input=>accountCall(f,'customModel',{revision,use:'main',...input});
+ const {customVersions}=await import('../src/custom-models.ts');
+ const perform=input=>accountCall(f,'customModel',{revision,expected:customVersions(rows),...input});
  const url='https://synthetic.invalid/v1';
  for(const key of ['first','second']){
-  const tested=await perform({action:'test',url,model:'gpt-6.1-terra',effort:'medium',key,version:rows.main?.version});
-  assert.ok(tested.version);assert.notEqual(tested.version,rows.main?.version);
-  const result=await perform({action:'save',version:tested.version});
-  assert.equal(result.settings.custom.main.version,tested.version);
+  const previous=rows.main?.version;
+  const result=await perform({action:'save',url,key});
+  assert.ok(result.settings.custom.main.version);
+  assert.notEqual(result.settings.custom.main.version,previous);
   assert.doesNotMatch(JSON.stringify(result),/sealed|first|second|fixture_user/);
-  await assert.rejects(perform({action:'save',version:tested.version}),/source_changed/);
+  await assert.rejects(perform({action:'save',url,key,expected:'stale'}),/source_changed/);
+  assert.deepEqual(tests.filter(t=>t[1]===key).map(t=>t[0]),[...Array(8).fill('catalog'),'main','worker','extract','consolidate','review']);
  }
- assert.deepEqual(tests,[[url+'/responses','Bearer first'],[url+'/responses','Bearer second']]);
- const before=structuredClone(rows);
- const tested=await perform({action:'test',url,model:'gpt-6.1-terra',effort:'medium',key:'third',version:rows.main.version});
- assert.ok(tested.version);available=false;
- await assert.rejects(perform({action:'save',version:tested.version}),/custom_storage_failed/);
- assert.deepEqual(rows,before);assert.equal(tests.length,3);
+ const before=structuredClone(rows);available=false;
+ await assert.rejects(perform({action:'save',url,key:'third'}),/custom_storage_failed/);
+ assert.deepEqual(rows,before);assert.equal(tests.length,26);
  await perform({action:'reset'});assert.deepEqual(rows,{});
 });
 
@@ -2726,7 +2748,8 @@ for(const committed of [false,true])test('unconfirmed custom change blocks paid 
   writes++;failed=true;throw Error('native_account_unconfirmed');
  }});
  const {revision}=await accountCall(f,'memberModels');
- const perform=action=>accountCall(f,'customModel',{revision,use:'main',action,url:'https://synthetic.invalid/v1',model:'gpt-6-luna',effort:'low',key:'only-test',version:'old'});
+ const {customVersions}=await import('../src/custom-models.ts');
+ const perform=action=>accountCall(f,'customModel',{revision,expected:customVersions(rows),use:'main',action,url:'https://synthetic.invalid/v1',model:'gpt-6-luna',effort:'low',key:'only-test',version:'old'});
  await assert.rejects(perform('reset'),/custom_model_pending/);assert.equal(reads,2);
  await assert.rejects(perform('reset'),/custom_model_pending/);
  failed=false;host={};

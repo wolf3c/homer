@@ -33,6 +33,7 @@ import {INTERACTION_LIMITS,WORKER_APPROVAL_INSPECTION_BYTES} from './interaction
 import {attachmentRevealTarget,attachmentSourcePath} from './artifact-reveal.js';
 import {archiveSkillName,seedFirstLaunchSkills,shouldSeedFirstLaunchSkills} from './first-launch.js';
 import {NativeAccount,type NativeAccountState,type NativeUsageSnapshot} from './native-account.js';
+import {retireInference} from './custom-switch.js';
 import {customVersions,publicModels,type RuntimeModels} from './custom-models.js';
 import {isMemberRoleSelection,memberModelSettings,sameMemberSelection,type MemberOverrides,type RoleSelection} from './member-models.js';
 import {applyChatGPTModelChanges,chatgptModelApplication,modelRowEdit,resolveChatGPTModels,type ChatGPTModelOverrides,type ModelRole,type NativeModel} from './model-config.js';
@@ -920,6 +921,42 @@ export class Homer {
     const {member,desktopConnection}=this.config;
     if(this.config.desktopModelSource!=='website'||!member||!desktopConnection)throw Error('chatgpt_model_source_changed');
     return {...memberModelSettings(desktopConnection,member.overrides,this.memberUnavailable),custom:publicModels(this.config.customModels??{})};
+  }
+  private switchingService=false;
+  private customRecoveryBlocked=false;
+  async switchCustomService(rows:RuntimeModels,expected:string,persist:()=>void){
+    if(this.switchingService||this.closing||this.closed||this.startup||this.mainRecovery||this.mainJobs||
+       this.workers.size||this.executions.size||this.mainContext||this.nativeOperations||this.mainBroken||
+       this.store.db.prepare("SELECT 1 FROM meta WHERE key LIKE 'lease:%' AND key NOT IN ('lease:main','lease:native-control') LIMIT 1").get())
+      throw Error('custom_switch_busy');
+    if(customVersions(this.memberModels().custom)!==expected)throw Error('chatgpt_model_source_changed');
+    this.switchingService=true;
+    try{
+      await this.enqueue(async()=>{
+        const commit=()=>this.applyCustomModels(rows,expected,persist);
+        if(this.main instanceof CodexEngine){
+          try{await this.main.switchService(rows,commit);}
+          catch(error){
+            if(this.closing||this.closed||this.main.available&&engineError(error)!=='engine_shutdown_unconfirmed')throw error;
+            // Once shutdown starts a drained bridge cannot serve the old route.
+            // Reconfirm ownership using normal recovery before resuming dispatch.
+            await this.retireMain();
+            if(!this.mainBroken&&!this.closing){
+              try{await this.recoverMain();}catch{this.mainBroken=true;}
+            }
+            this.customRecoveryBlocked=this.mainBroken;
+            throw Error(this.mainBroken?'custom_recovery_unconfirmed':'chatgpt_model_save_failed');
+          }
+        }
+        else if(!this.main&&!this.store.meta('lease:main')){
+          await retireInference(this.config.codexHome,async()=>true);
+          if(this.main||this.startup)throw Error('custom_switch_busy');
+          commit();
+        }
+        else throw Error('custom_switch_busy');
+      });
+      return this.memberModels();
+    }finally{this.switchingService=false;if(!this.closed){this.scheduleInputs();this.pump();}}
   }
   applyCustomModels(rows:RuntimeModels,expected:string,persist:()=>void){
     if(this.closing||this.closed||customVersions(this.memberModels().custom)!==expected)throw Error('chatgpt_model_source_changed');
@@ -2047,7 +2084,7 @@ export class Homer {
   }
   private scheduleInputs(){
     this.inputWakeRevision++;
-    if(!this.main||this.startup||this.closing||this.mainBroken||this.mainPauseId()||this.inputScheduled)return;
+    if(this.switchingService||!this.main||this.startup||this.closing||this.mainBroken||this.mainPauseId()||this.inputScheduled)return;
     const head=this.inputs.runnableHead('all');
     if(!head)return;
     this.receptionTimings?.mark('head',{requestId:head.origin==='user'?head.input.requestId:undefined,messageId:head.messageId,kind:head.origin==='user'?'user':'internal'});
@@ -4084,7 +4121,7 @@ export class Homer {
   }
   private readonly deferredWorkerMigrations=new Set<string>();
   private pump() {
-    if(this.closing)return;
+    if(this.switchingService||this.closing||this.customRecoveryBlocked)return;
     for(const {id} of this.store.db.prepare("SELECT id FROM worker_interactions WHERE source='ask_main' AND state IN ('answered','denied') AND deliveredAt IS NULL").all()){
       void this.deliverQuestion(String(id)).catch(error=>{if(!this.closed)this.store.event(null,'question_delivery_failed',engineError(error));});
     }

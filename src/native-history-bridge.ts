@@ -20,7 +20,7 @@ function upstreamTarget(raw:string|undefined,generic:boolean){
 
 const maxBytes=64*1024*1024;
 const hopHeaders=['host','connection','keep-alive','transfer-encoding','te','trailer','upgrade','proxy-authorization','proxy-authenticate'];
-function forwardedHeaders(headers:IncomingMessage['headers'],websocket=false){
+export function forwardedHeaders(headers:IncomingMessage['headers'],websocket=false){
  const forwarded={...headers};
  const omitted=[...hopHeaders,...String(headers.connection??'').split(',').map(name=>name.trim().toLowerCase())];
  for(const key of Object.keys(forwarded))if(omitted.includes(key)||websocket&&key.startsWith('sec-websocket-'))delete forwarded[key];

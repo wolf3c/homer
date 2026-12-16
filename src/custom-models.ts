@@ -1,16 +1,15 @@
-import {codexProxyEnvironment,upstreamClient,upstreamProxy} from './native-history-bridge.js';
-import {randomUUID} from 'node:crypto';
+import {catalogVersion,detectModels,engineVersion,serviceRows,useNames,type ProbeFailure} from './custom-service.js';
 import {customModelUrl,customUses,type CustomUse,type CustomRows,type CustomSelection} from './model-config.js';
-import {isMemberRoleSelection} from './member-models.js';
-import {readHomerResponseBytes} from './homer-account.js';
+import {isMemberRoleSelection,listedModels} from './member-models.js';
+
 
 export type RuntimeModels=Partial<Record<CustomUse,CustomSelection&{key?:string}>>;
-export type StoredModels=Partial<Record<CustomUse,CustomSelection&{sealed:string}>>;
+export type StoredModels=Partial<Record<CustomUse,CustomSelection&{sealed?:string;stale?:boolean}>>;
 type Storage={isEncryptionAvailable():boolean; encryptString(value:string):Buffer; decryptString(value:Buffer):string};
-const validKey=(key:unknown):key is string=>typeof key==='string'&&/^[\x21-\x7e]{1,4096}$/.test(key);
+export const validKey=(key:unknown):key is string=>typeof key==='string'&&/^[\x21-\x7e]{1,4096}$/.test(key);
 function open(storage:Storage,subject:string,use:CustomUse,row:NonNullable<StoredModels[CustomUse]>){
   if(!storage.isEncryptionAvailable())throw Error('custom_storage_failed');
-  const value=JSON.parse(storage.decryptString(Buffer.from(row.sealed,'base64')));
+  const value=JSON.parse(storage.decryptString(Buffer.from(row.sealed??'','base64')));
   if(value.subject!==subject||value.use!==use||row.url!==value.url||!validKey(value.key))throw Error('custom_storage_failed');
   return value.key as string;
 }
@@ -19,13 +18,35 @@ export function publicModels(rows:RuntimeModels):CustomRows{
   const result:CustomRows={};
   for(const use of customUses){
     const row=rows[use];if(!row)continue;
-    const {model,effort,url,version,savedAt,disabled,unavailable}=row;
-    result[use]={model,effort,url,version,savedAt,disabled,unavailable};
+    const {model,effort,url,version,savedAt,disabled,unavailable,batch}=row;
+    result[use]={model,effort,url,version,savedAt,disabled,unavailable,...(batch?{batch}:{})};
   }
   return result;
 }
-export function unlockModels(storage:Storage,subject:string,stored:StoredModels){
+export function expiredBatch(rows:CustomRows){
+  const batch=rows.main?.batch;
+  return !!batch&&(batch.engine!==engineVersion||batch.catalog!==catalogVersion()||
+    !Array.isArray(batch.compatible));
+}
+export function unlockModels(storage:Storage,subject:string,stored:StoredModels,forTest=false){
   const rows:RuntimeModels=publicModels(stored);
+  if(stored.main?.batch){
+    try{
+      const {url,version,sealed}=stored.main;
+      if(!forTest&&expiredBatch(rows)||!sealed||customModelUrl(url)!==url||!storage.isEncryptionAvailable())throw Error();
+      const value=JSON.parse(storage.decryptString(Buffer.from(sealed,'base64')));
+      if(value.subject!==subject||value.url!==url||value.version!==version||!validKey(value.key)||
+          JSON.stringify(value.rows)!==JSON.stringify(rows))throw Error();
+      for(const use of customUses){
+        const row=rows[use]!;
+        if(row.url!==url||row.version!==version||row.disabled||!forTest&&!isMemberRoleSelection({model:row.model,effort:row.effort}))throw Error();
+        row.key=value.key;
+      }
+    }catch{
+      for(const use of customUses)rows[use]={...(rows[use]??stored.main),key:undefined,unavailable:true};
+    }
+    return rows;
+  }
   for(const use of customUses){
     const row=rows[use];if(!row||row.disabled)continue;
     try{
@@ -36,102 +57,79 @@ export function unlockModels(storage:Storage,subject:string,stored:StoredModels)
   return rows;
 }
 
-export async function probeModel(row:CustomSelection,key:string,signal:AbortSignal,send=fetch,proxy=codexProxyEnvironment({})){
-  // The desktop runtime starts with an empty proxy environment as well.
-  const target=new URL(row.url+'/responses');
-  const dispatcher=upstreamClient(upstreamProxy(proxy,target));
-  try{
-    const request=AbortSignal.any([signal,AbortSignal.timeout(15000)]);
-    let response:Response;
-    try{
-      // Use a one-shot body: fetch can otherwise replay a paid POST on HTTP 421.
-      const body=new Response(JSON.stringify({model:row.model,reasoning:{effort:row.effort},store:false,stream:true,
-        max_output_tokens:256,input:[{role:'user',content:'Reply only with OK.'}]})).body;
-      const options={dispatcher,method:'POST',signal:request,redirect:'error',credentials:'omit',duplex:'half',body,
-        headers:{authorization:'Bearer '+key,'content-type':'application/json',accept:'text/event-stream'}} as const;
-      response=await send(target.href,options);
-    }catch{return request.aborted?'测试已取消或超时。':'无法连接服务，请检查地址和网络。';}
-    try{
-      const text=(await readHomerResponseBytes(response,512*1024)).toString('utf8');
-      if(response.status===401)return '认证被拒，请检查地址和密钥。';
-      if(response.status===429)return '请求受限，请稍后再试。';
-      if(!response.ok){
-        const code=JSON.parse(text)?.error?.code;
-        if(code==='model_not_found'||code==='unsupported_model')return '服务不支持所选模型。';
-        if(code==='unsupported_reasoning_effort')return '服务不支持所选思考深度。';
-        throw Error();
-      }
-      if(!response.headers.get('content-type')?.toLowerCase().startsWith('text/event-stream'))return '服务未返回 Responses 事件流。';
-      const events=text.replace(/\r\n?/g,'\n').split('\n\n');
-      if(events.pop()?.trim())throw Error();
-      let completed=false;
-      for(const event of events){
-        const data=event.split('\n').filter(line=>line.startsWith('data:')).map(line=>line.slice(5).trimStart()).join('\n');
-        if(!data||data==='[DONE]')continue;
-        const item=JSON.parse(data);
-        if(completed||['error','response.failed','response.incomplete'].includes(item.type))throw Error();
-        if(item.type==='response.completed'){
-          completed=item.response?.status==='completed'&&item.response.output?.some((o:any)=>o.type==='message'&&o.content?.some((c:any)=>c.type==='output_text'&&typeof c.text==='string'&&c.text.trim()));
-        }
-      }
-      if(completed)return;
-    }catch{if(request.aborted)return '测试已取消或超时。';}
-    return '测试未通过，请检查服务响应。原配置已保留。';
-  }finally{await dispatcher.destroy();}
-}
+type Probe=(rows:RuntimeModels,use:CustomUse|'catalog',signal:AbortSignal)=>Promise<ProbeFailure|undefined>;
+const reasons={authentication:'认证被拒',limit:'请求受限',model:'模型不支持',effort:'深度不支持',route:'服务返回 HTTP 404',
+  response:'响应无效或未完成',connection:'连接或检测结果未确认，可重试'};
 
-// One desktop editor. A successful test authorizes exactly its sealed draft,
-// never a second payload supplied by the renderer at confirmation time.
-export function customEditor(storage:Storage,read:(subject:string)=>StoredModels,send=fetch){
-  let pending:AbortController|undefined;
-  let tested:{subject:string;use:CustomUse;row:NonNullable<StoredModels[CustomUse]>;valid:()=>boolean}|undefined;
-  function cancel(){pending?.abort();pending=undefined;tested=undefined;}
-  async function test(subject:string,input:any,current:()=>boolean){
-    cancel();
-    const {use,model,effort,source,version}=input;
-    if(!customUses.includes(use)||!isMemberRoleSelection({model,effort}))return {error:'请重新选择模型和深度。'};
-    let url:string;
-    try{url=customModelUrl(input.url);}catch{return {error:'请输入有效的 HTTP 或 HTTPS 服务地址。'};}
-    const draft={model,effort,url,version:randomUUID(),savedAt:0};
-    const valid=()=>{
-      if(!current())return false;
-      const rows=read(subject);
-      if(rows[use as CustomUse]?.version!==version)return false;
-      if(!source)return true;
-      const from=rows[source.use as CustomUse];
-      return customUses.includes(source.use)&&!!from&&from.url===url&&from.version===source.version;
-    };
-    if(!valid())return {error:'配置已变化，请重新打开编辑页。'};
-    const request=pending=new AbortController();
-    try{
-      if(!storage.isEncryptionAvailable())throw Error();
-      const key=source?open(storage,subject,source.use,read(subject)[source.use as CustomUse]!):input.key;
-      if(!validKey(key))return {error:'请填写有效的密钥。'};
-      const error=await probeModel(draft,key,request.signal,send);
-      if(request!==pending||!valid())return {error:'配置已变化，请重新测试。'};
-      if(error)return {error};
-      const sealed=storage.encryptString(JSON.stringify({subject,use,url,key})).toString('base64');
-      tested={subject,use,row:{...draft,sealed,savedAt:Date.now()},valid};
-      return {version:draft.version};
-    }catch{return {error:'安全存储不可用或密钥已失效，请检查后重试。'};}
-    finally{if(pending===request)pending=undefined;}
-  }
-  function apply(subject:string,input:any){
-    const saved=tested;cancel();
-    const rows=read(subject),use=input.use as CustomUse,expected=customVersions(rows);
+export function customEditor(storage:Storage,read:(subject:string)=>StoredModels,probe:Probe,
+  markStale?:(subject:string,stored:StoredModels)=>void){
+  const failed=new Map<string,string>();
+  const stale=(subject:string,rows=read(subject))=>!!rows.main?.batch&&
+    (rows.main.stale===true||failed.get(subject)===rows.main.version||expiredBatch(rows));
+  let pending:AbortController|undefined,progress='';
+  function cancel(){pending?.abort();pending=undefined;progress='';}
+  async function prepare(subject:string,input:any,current:()=>boolean){
+    if(pending)throw Error('custom_model_pending');
+    const stored=read(subject),expected=customVersions(stored);
+    if(input.expected!==expected)throw Error('chatgpt_model_source_changed');
     if(input.action==='reset')return {expected,rows:{},runtime:{}};
-    if(!customUses.includes(use))throw Error('chatgpt_model_config_invalid');
-    if(input.action==='disable'){
-      const row=rows[use];
-      if(!row||row.version!==input.version)throw Error('chatgpt_model_source_changed');
-      rows[use]={...row,disabled:true,version:randomUUID()};
-    }else{
-      if(input.action!=='save'||!saved||saved.subject!==subject||saved.use!==use||saved.row.version!==input.version||!saved.valid())throw Error('chatgpt_model_source_changed');
-      rows[use]=saved.row;
-    }
-    const runtime=unlockModels(storage,subject,rows);
-    if(input.action==='save'&&!runtime[use]?.key)throw Error('custom_storage_failed');
-    return {expected,rows,runtime};
+    const old=unlockModels(storage,subject,stored,true),main=old.main;
+    const url=customModelUrl(input.url);
+    const source=input.source as CustomUse|undefined;
+    const reused=source&&customUses.includes(source)?old[source]:undefined;
+    const key=input.key||reused?.url===url&&reused.key;
+    if(!validKey(key))return {error:'请填写有效的密钥。'};
+    const controller=pending=new AbortController(),signal=controller.signal;
+    const check=()=>{
+      if(!current()||signal.aborted||customVersions(read(subject))!==expected)throw Error('chatgpt_model_source_changed');
+    };
+    try{
+      if(!storage.isEncryptionAvailable())throw Error('custom_storage_failed');
+      check();
+      const catalog=catalogVersion(),engine=engineVersion,models=listedModels();
+      const prior=main?.url===url&&main.key===key&&main.batch?.engine===engine?main.batch:undefined;
+      const edit=input.edit;
+      let batch=prior,summary='';
+      if(edit){
+        if(stale(subject,stored)||!prior||prior.catalog!==catalog||!customUses.includes(edit.use)||!isMemberRoleSelection({model:edit.model,effort:edit.effort}))
+          throw Error('chatgpt_model_config_invalid');
+      }else{
+        const slugs=models.map(m=>m.slug);
+        const result=await detectModels(signal,async(selection,compatible,index)=>{
+          check();
+          progress='正在检测 '+(index+1)+'/'+models.length+' · '+selection.model;
+          const trial=serviceRows(url,key,{available:slugs,compatible:compatible?[selection.model]:[],catalog,engine},{});
+          Object.assign(trial.main!,selection);
+          return probe(trial,'catalog',signal);
+        });
+        check();
+        const {compatible,available,failures}=result;
+        summary=[...new Set(failures)].map(f=>reasons[f]+' '+failures.filter(v=>v===f).length).join('，');
+        if(!available.length){
+          if(prior&&stored.main){
+            failed.set(subject,stored.main.version);
+            markStale?.(subject,{...stored,main:{...stored.main,stale:true}});
+          }
+          return {error:'本次无可用模型。'+summary,stale:!!prior};
+        }
+        batch={available,compatible,catalog,engine};
+      }
+      let draft;
+      try{draft=serviceRows(url,key,batch!,old,edit);}
+      catch(error){return {error:(error as Error).message+summary};}
+      for(const use of customUses){
+        if(edit&&use!==edit.use)continue;
+        check();progress='正在核验'+useNames[use];
+        const reason=await probe(draft,use,signal);
+        check();
+        if(reason)return {error:useNames[use]+'核验失败，'+reasons[reason]+'。'};
+      }
+      const rows:StoredModels=publicModels(draft),version=rows.main!.version;
+      rows.main!.sealed=storage.encryptString(JSON.stringify({subject,url,key,version,rows})).toString('base64');
+      const runtime=unlockModels(storage,subject,rows);
+      if(!runtime.main?.key)throw Error('custom_storage_failed');
+      return {expected,rows,runtime,summary};
+    }finally{if(pending===controller){pending=undefined;progress='';}}
   }
-  return {test,apply,cancel};
+  return {cancel,prepare,stale,get progress(){return progress;}};
 }

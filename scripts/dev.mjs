@@ -150,7 +150,7 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
     // A timed-out write is retained until the host reply or disconnection.
     if((action==='member-models'||action==='apply-member-model')&&[...webRequests.values()].some(r=>r.customWrite))
       return reject(Error('chatgpt_model_apply_unconfirmed'));
-    const id=randomUUID(),timeout=setTimeout(()=>expireWebRequest(id,'desktop_account_unconfirmed'),15000);
+    const id=randomUUID(),timeout=setTimeout(()=>expireWebRequest(id,'desktop_account_unconfirmed'),input?.custom?.probe?115000:15000);
     webRequests.set(id,{accept,reject,timeout,customWrite:action==='apply-member-model'&&input?.custom?.runtime,method:action==='channel-state'?'channel-state':'desktop_account'});
     if(!send({kind:'desktop_account',id,method:action,...(input===undefined?{}:{input})})){clearTimeout(timeout);webRequests.delete(id);reject(Error('desktop_account_unconfirmed'));}
   }));
