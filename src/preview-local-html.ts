@@ -2,12 +2,32 @@ import {isUtf8} from 'node:buffer';
 import {createHash} from 'node:crypto';
 import {officeMime} from './preview-office.js';
 import {isPatchFile} from './preview-text.js';
-import {constants} from 'node:fs';
+import {constants,lstatSync} from 'node:fs';
 import {lstat,open,realpath} from 'node:fs/promises';
 import {basename,dirname,isAbsolute,normalize,relative,sep} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {MEDIA_POLICY,detectMedia} from './media-policy.js';
 import {decodeMessageLink,isMessageFileLink,markdownFragment,messageFileLineSuffix,sameFileLink} from './message-links.js';
+
+function sqliteFile(bytes:Buffer,name:string){
+  return /\.(db|sqlite3?)$/i.test(name)&&bytes.subarray(0,16).toString()==='SQLite format 3\0';
+}
+
+// Only inspect directory entries, never open a sibling or follow its links.
+// A clean result cannot prove the database was quiescent.
+export function sqliteJournal(path:string){
+  try{
+    return ['-wal','-journal'].some(suffix=>{
+      const entry=lstatSync(path+suffix,{throwIfNoEntry:false});
+      return entry&&(!entry.isFile()||entry.size>0);
+    });
+  }catch{return true;}
+}
+
+export function sqliteMime(bytes:Buffer,name:string,path?:string,journal=false){
+  if(!sqliteFile(bytes,name))return;
+  return journal||path&&sqliteJournal(path)?'application/x-sqlite-journal':'application/vnd.sqlite3';
+}
 
 type LocalFileInfo={path:string;original:string;dev:number;ino:number;size:number;directory?:true};
 async function readOriginal(path:string,check:(path:string)=>void,signal?:AbortSignal,onInfo?:(info:LocalFileInfo)=>void,infoOnly=false,allowAliases=false,allowDirectory=false){
@@ -34,13 +54,14 @@ async function readOriginal(path:string,check:(path:string)=>void,signal?:AbortS
         throw Error('artifact_changed');
       if(before.size>MEDIA_POLICY.fileBytes)throw Error('file_type_or_size_denied');
       const bytes=Buffer.allocUnsafe(before.size);
-      let offset=0;
+      let offset=0,journal=false;
       if(before.size){
         const {bytesRead}=await file.read(bytes,0,Math.min(512,bytes.length),0);
         if(!bytesRead)throw Error('artifact_changed');
         offset=bytesRead;
         const sample=bytes.subarray(0,offset),mime=detectMedia(sample);
-        if(mime==='application/zip'&&!officeMime(canonical)||mime==='application/octet-stream'&&sample.includes(0)&&!/\.(woff2?|ttf|otf)$/i.test(canonical))throw Error('file_preview_unsupported');
+        if(sqliteFile(sample,canonical))journal=sqliteJournal(canonical);
+        else if(mime==='application/zip'&&!officeMime(canonical)||mime==='application/octet-stream'&&sample.includes(0)&&!/\.(woff2?|ttf|otf)$/i.test(canonical))throw Error('file_preview_unsupported');
       }
       while(offset<bytes.length){
         signal?.throwIfAborted();
@@ -52,7 +73,7 @@ async function readOriginal(path:string,check:(path:string)=>void,signal?:AbortS
       if(after.size!==before.size||after.mtimeMs!==before.mtimeMs||after.ctimeMs!==before.ctimeMs||
         current.dev!==before.dev||current.ino!==before.ino||!allowAliases&&current.nlink!==1||await realpath(path)!==canonical)throw Error('artifact_changed');
       signal?.throwIfAborted();
-      return {path:canonical,filename:basename(canonical),bytes};
+      return {path:canonical,filename:basename(canonical),bytes,journal};
     }finally{await file.close();}
   }catch(error){
     const code=(error as NodeJS.ErrnoException).code;
@@ -121,8 +142,8 @@ export async function readLocalFile(destination:string,check:(path:string)=>void
       if((error as NodeJS.ErrnoException).code!=='ENOENT')throw Error('artifact_path_denied');
     }
   }
-  const file=await readOriginal(path,check,signal,onInfo,infoOnly,true,allowDirectory);
-  let mime=previewFileMime(file.bytes,file.filename);
+  const {journal,...file}=await readOriginal(path,check,signal,onInfo,infoOnly,true,allowDirectory);
+  let mime=sqliteMime(file.bytes,file.filename,file.path,journal)??previewFileMime(file.bytes,file.filename);
   if(mime.startsWith('text/html')||mime==='text/plain'&&!file.filename.includes('.')){
     const head=file.bytes.toString().trimStart().replace(/^(?:<!--[^]*?-->\s*)+/,'');
     const markup=/^(?:<!doctype\s+html\b|<[a-z][a-z\d:-]*(?:[\s/>]))/i.test(head);

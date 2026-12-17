@@ -1,4 +1,5 @@
 import {officeFormat,officeMime} from '../src/preview-office';
+import {SqlitePreview} from './sqlite-preview';
 import {OfficePreview} from './office-preview';
 import {PdfPreview} from './pdf-preview';
 import {canDecodePreviewText,decodePreviewText,isPatchFile,markdownPreview,MAX_PATCH_BYTES,PATCH_PREFIX_BYTES} from '../src/preview-text';
@@ -811,6 +812,7 @@ function CanvasReader({annotationDraft,annotationFocus,headingFocus,artifact:tab
   const patchRaw=file&&<>{!supportsSave&&!localFile&&!downloadNotice&&!fixedAttachment&&<a href={file.url} download={file.name} onClick={event=>{event.preventDefault();void saveBlob(file.blob,file.name).then(()=>{if(readerCurrent())setNotice('');},()=>{if(readerCurrent())setNotice('下载未完成，请重新连接后重试。');});}}>下载原文件</a>}{file.decoded===undefined?<pre>{file.text}</pre>:<SourceCodePreview name={file.name} code={file.text} size={file.blob.size} representation="patch"/>}</>;
   const mediaKind=file?.mime.startsWith('audio/')?'audio':file?.mime.startsWith('video/')?'video':null;
   const isText=file?.decoded!==undefined;
+  const sqlite=!mobileView&&file&&(file.mime==='application/vnd.sqlite3'||file.mime==='application/x-sqlite-journal');
   const office=file&&file.mime===officeMime(file.name)?officeFormat(file.name):undefined;
   const officeConnection=file?.htmlConnection;
   const officeMobile=office&&pairedOfficeReadEpoch&&file?.htmlReadEpoch===pairedOfficeReadEpoch&&officeConnection?
@@ -879,7 +881,7 @@ function CanvasReader({annotationDraft,annotationFocus,headingFocus,artifact:tab
   const isImage=!!file&&editableImage(file.mime);
   const nativeHtml=isHtml&&!showSource&&window.homerBrowserPreview&&source;
   const fileFallback=!loading&&!readError&&(!!localInfo&&!file||!!file&&
-    (!!mediaError||!(officeAvailable||isPatch||isHtml||isMarkdown||isText||mediaKind||file.mime.startsWith('image/')||file.mime==='application/pdf')));
+    (!!mediaError||!(sqlite||officeAvailable||isPatch||isHtml||isMarkdown||isText||mediaKind||file.mime.startsWith('image/')||file.mime==='application/pdf')));
   useEffect(()=>{
     if(directLocal||(!fileFallback&&readError?.code!=='artifact_path_denied')||!local||local.inlineImage||artifact||localInfo||!desktopMore)return;
     const controller=new AbortController(),epoch=generation.current;
@@ -1011,7 +1013,8 @@ function CanvasReader({annotationDraft,annotationFocus,headingFocus,artifact:tab
   const currentOriginal=file?.identity?file.identity==='current':artifact?.localOriginal;
   const fallbackSource=currentOriginal?'电脑原件':artifact&&!artifact.resource?'交付附件':local?'本地文件':'文件';
   const fallbackHint=localFallbackReason(localInfo,localInfo?.platform,localInfo?.overLimit)||mediaError||
-    (local&&!artifact&&!moreItems.length&&(localInfo||!desktopMore)?'请在电脑的文件管理器中查看此文件。':'此文件暂不支持预览。');
+    (!mobileView&&/\.(db|sqlite3?)$/i.test(fallbackName??'')?'未识别到 SQLite 文件头。请确认文件格式或使用未加密的快照。':
+    local&&!artifact&&!moreItems.length&&(localInfo||!desktopMore)?'请在电脑的文件管理器中查看此文件。':'此文件暂不支持预览。');
   const onImageError=()=>{if(readerCurrent())setMediaError('此图片无法在当前预览中显示。');};
   const moreCommands:PreviewMenuCommand[]=[];
   if(directLocal||directAttachment)moreCommands.push({
@@ -1063,7 +1066,7 @@ function CanvasReader({annotationDraft,annotationFocus,headingFocus,artifact:tab
       <AnnotationButton active={selection==='active'} className="html-annotation-toggle" tooltipContainer={htmlActions} aria-pressed={selection==='active'} aria-busy={annotationLoading} disabled={!!historyWebNote} aria-label={annotationLabel} tooltip={annotationLabel} onClick={()=>{if(interactive||annotationLoading)stopHtmlAnnotation();else void enableWebAnnotation();}}/>
     </div>:imagePreview?<span ref={setImageActions} className="image-preview-actions aui-attachment-surface"/>:null,actions)}
     {moreActions&&!fileFallback&&!readError&&createPortal(<PreviewMoreMenu items={moreCommands}/>,moreActions)}
-    <CanvasSplitBody ref={body} tabIndex={-1} className={isHtml&&!showSource?'html-preview-body':isPatch?'patch-preview-body':imagePreview&&!fileFallback?'canvas-image-body':undefined}>
+    <CanvasSplitBody ref={body} tabIndex={-1} className={sqlite?'sqlite-body-panel':isHtml&&!showSource?'html-preview-body':isPatch?'patch-preview-body':imagePreview&&!fileFallback?'canvas-image-body':undefined}>
     {historyWebNote&&!showSource&&(reviewingHtml||pairedHtml)&&<WebAnnotationHistory key={annotationFocus?.nonce}
       note={historyWebNote} number={webHistoryIndex+1}/>}
     {!fileFallback&&!readError&&(notice||downloadNotice)&&<p role="status" className="canvas-note">{notice||downloadNotice}</p>}
@@ -1086,7 +1089,10 @@ function CanvasReader({annotationDraft,annotationFocus,headingFocus,artifact:tab
       </>}>
       {!readError&&downloadNotice&&<p>{downloadNotice}</p>}
     </PreviewFileFallback>:file?<>
-      {officeAvailable&&source?<OfficePreview key={file.url} blob={file.blob} format={officeAvailable} source={source} mobile={officeMobile}
+      {sqlite?file.mime==='application/x-sqlite-journal'
+        ?<p role="alert">无法确认 SQLite 主文件完整。检测到 WAL 或回滚日志，或无法检查日志。请先导出一致快照再打开。</p>
+        :<SqlitePreview key={file.url} blob={file.blob}/>:
+      officeAvailable&&source?<OfficePreview key={file.url} blob={file.blob} format={officeAvailable} source={source} mobile={officeMobile}
         enabled={referencesEnabled&&!!file.sha256} notes={textReference?.kind==='text'?textReference.annotations??[]:[]}
         focus={officeChanged?undefined:focusedText} focusRequest={annotationFocus?.nonce} changed={officeChanged}
         historyNumber={historyText&&annotationFocus?.history?.kind==='text'

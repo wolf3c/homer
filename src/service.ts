@@ -2,7 +2,7 @@ import {assertMobileDeviceEnabled} from './mobile-devices.js';
 import type {WebPairedRequest} from './web-contract.js';
 import {ComposerSkills} from './composer-skills.js';
 import {inheritRequestTaskRelations} from './conversation-message-tasks.js';
-import {previewFileMime,previewLocalTarget,readLocalFile,readLocalFileResource,resolvePreviewFileLink} from './preview-local-html.js';
+import {sqliteJournal,sqliteMime,previewFileMime,previewLocalTarget,readLocalFile,readLocalFileResource,resolvePreviewFileLink} from './preview-local-html.js';
 import {PairedTransfers,openPairedFile,checkPairedFile,readPairedChunk,writePairedChunk,PAIRED_CHUNK_BYTES,type PairedTransferOwner} from './paired-transfer.js';
 import {PAIRED_UPLOAD_BYTES} from './paired-transfer-contract.js';
 import {MOBILE_PACKET_BYTES} from './mobile-channel.js';
@@ -714,7 +714,7 @@ export class Homer {
   private readLocalAttachment(target:string,messageLink=false,inlineImage=false,desktopFile=false){
     return this.readLocalAttachmentAt(this.localAttachmentStat(target,messageLink,desktopFile),messageLink,inlineImage);
   }
-  private readLocalAttachmentAt({path,expected,allowAliases}:ReturnType<Homer['localAttachmentStat']>,messageLink=false,inlineImage=false,limit=MEDIA_POLICY.fileBytes){
+  private readLocalAttachmentAt({path,expected,allowAliases}:ReturnType<Homer['localAttachmentStat']>,messageLink=false,inlineImage=false,limit=MEDIA_POLICY.fileBytes,preview=messageLink){
     if(expected.size>limit)throw Error(limit===MEDIA_POLICY.fileBytes?'file_type_or_size_denied':'mobile_packet_size_limit');
     if(messageLink&&/\.zip$/i.test(path))throw Error('file_preview_unsupported');
     const file=openPairedFile(path,expected,limit,limit===MEDIA_POLICY.fileBytes?'file_type_or_size_denied':'mobile_packet_size_limit',allowAliases);
@@ -722,13 +722,14 @@ export class Homer {
     try{
       // Recognized archives and binaries cannot use a Preview renderer. Keep
       // normal sniffing and UTF-8 validation for files that may be text.
-      const prefix=Buffer.allocUnsafe(messageLink?Math.min(512,before.size):0);
+      const prefix=Buffer.allocUnsafe(preview?Math.min(512,before.size):0);
       const prefixSize=prefix.length?readSync(fd,prefix,0,prefix.length,null):0;
       const sample=prefix.subarray(0,prefixSize);
+      const sqlite=sqliteMime(sample,path),journal=!!sqlite&&sqliteJournal(path);
       if(messageLink&&prefixSize===prefix.length){
         const mime=detectMedia(sample);
         if(inlineImage&&!inlineImageMimes.has(mime))throw Error('file_preview_unsupported');
-        if(mime==='application/zip'&&!officeMime(path)||mime==='application/octet-stream'&&sample.includes(0))throw Error('file_preview_unsupported');
+        if(mime==='application/zip'&&!officeMime(path)||mime==='application/octet-stream'&&sample.includes(0)&&!sqlite)throw Error('file_preview_unsupported');
       }
       const bytes=Buffer.allocUnsafe(before.size);
       sample.copy(bytes);
@@ -739,7 +740,8 @@ export class Homer {
       }
       if(readSync(fd,Buffer.allocUnsafe(1),0,1,null))throw Error('artifact_changed');
       checkPairedFile(file);
-      const filename=basename(path),mime=previewFileMime(bytes,filename,messageLink);
+      const filename=basename(path);
+      const mime=(preview?sqliteMime(bytes,filename,path,journal):undefined)??previewFileMime(bytes,filename,messageLink);
       if(messageLink&&(mime==='application/octet-stream'||mime==='application/zip'))throw Error('file_preview_unsupported');
       const kind=mime.startsWith('image/')?'image':mime.startsWith('audio/')?'voice':mime.startsWith('video/')?'video':'file';
       return {filename,mime,kind,bytes} as const;
@@ -3158,11 +3160,11 @@ export class Homer {
       return {filename:file.filename,mime:file.mime,data:file.bytes.toString('base64')};
     }
     if(local){
-      const {filename,mime,bytes}=this.readLocalAttachment(local);
+      const {filename,mime,bytes}=this.readLocalAttachmentAt(this.localAttachmentStat(local),false,false,MEDIA_POLICY.fileBytes,true);
       return {filename,mime,data:bytes.toString('base64'),sha256:createHash('sha256').update(bytes).digest('hex'),hasOriginal:true};
     }
     const {asset,bytes}=this.media.readAttachment(input);
-    let mime=asset.mime!;
+    let mime=sqliteMime(bytes,asset.filename)??asset.mime!;
     if(officeMime(asset.filename)&&detectMedia(bytes)==='application/zip')mime=officeMime(asset.filename)!;
     if(input.includeOriginal&&mime==='application/octet-stream'){
       try{mime=this.htmlOriginal({filename:asset.filename,mime,bytes}).mime;}catch{/* Download other files in their original format. */}

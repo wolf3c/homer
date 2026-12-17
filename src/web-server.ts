@@ -11,7 +11,7 @@ import {createWebChat} from "./web-chat.js";
 import {WEB_UPLOAD_BYTES,webUpload} from './web-upload.js';
 import {timingSafeEqual} from 'node:crypto';
 
-const mime: Record<string, string> = { ".txt": "text/plain; charset=utf-8", ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".png": "image/png", ".gif": "image/gif", ".mp4": "video/mp4", ".webp": "image/webp", ".svg": "image/svg+xml", ".woff2": "font/woff2" };
+const mime: Record<string, string> = { ".wasm": "application/wasm", ".txt": "text/plain; charset=utf-8", ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".png": "image/png", ".gif": "image/gif", ".mp4": "video/mp4", ".webp": "image/webp", ".svg": "image/svg+xml", ".woff2": "font/woff2" };
 const json = (response: ServerResponse, status: number, value: unknown) => {
   response.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
   response.end(JSON.stringify(value === undefined ? {} : value));
@@ -266,6 +266,8 @@ export async function createWebServer({ bridge, port = 4780, uiDirectory, logoPa
     if (request.method === "GET" && assets.uiDirectory && (path === "/" || /^\/assets\/[\w.-]+$/.test(path))) {
       const root = await realpath(assets.uiDirectory), full = resolve(root, path === "/" ? "index.html" : path.slice(1));
       if (full.startsWith(root + sep) && await realpath(full).catch(() => "") === full && mime[extname(full)]) {
+        if(/^\/assets\/sqlite-worker-[\w-]+\.js$/.test(path))
+          response.setHeader("Content-Security-Policy","default-src 'none'; script-src 'wasm-unsafe-eval'; connect-src 'self'");
         response.writeHead(200, { "Content-Type": mime[extname(full)] }); response.end(await readFile(full)); return;
       }
     }
