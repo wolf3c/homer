@@ -351,7 +351,7 @@ for(const mode of ['dead','runtime-live','gateway-live','runtime-unknown','lease
     async function writeRows(){
      const previous=desktop.readDesktopCustomModels(profile,subject);
      desktop.saveDesktopCustomModels(profile,subject,rows,prior=>customVersions(prior)===customVersions(previous));
-     const custom={probe:{rows:unlockModels(storage,subject,rows),use:'main'}};
+     const custom={probe:{rows:unlockModels(storage,subject,rows)}};
      const line=JSON.stringify({kind:'native_account',id:++id,action:'apply-member-model',input:{subject,custom}});
      stdin.write(line+'\n');await new Promise(resolve=>setImmediate(resolve));
      assert.ok(events.some(event=>event.id===id&&event.value===true));
@@ -2684,7 +2684,32 @@ test('native usage is a zero-argument read through the trusted desktop account b
  dispose();assert.equal(listeners.size,0);
 });
 
-test('service probes use the account preference and refuse stale selections before saving',async()=>{
+for(const action of ['cancel','quit'])test(action+' during paired catalog probes sends one cancellation and drains both late replies',async()=>{
+ const {customVersions}=await import('../src/custom-models.ts');
+ const gates=[Promise.withResolvers(),Promise.withResolvers()];
+ let started=0,canceled=0;
+ const f=await accountFixture({modelSource:'website',safeStorage:{isEncryptionAvailable:()=>true},
+  nativeAction:(action,input)=>{
+   if(action==='member-models')return {custom:{}};
+   if(action!=='apply-member-model')return nativeModelAction(action);
+   if(input.custom.probe.cancel){canceled++;return {};}
+   return gates[started++].promise;
+  }});
+ const {revision}=await accountCall(f,'memberModels');
+ const save=()=>accountCall(f,'customModel',{revision,expected:customVersions(),action:'save',url:'https://synthetic.invalid',key:'synthetic'});
+ const pending=assert.rejects(save());
+ await f.tick();assert.equal(started,2);
+ if(action==='quit'){f.app.quit();await f.tick();}
+ else await accountCall(f,'customModel',{revision,action});
+ gates[0].resolve({failure:'route',status:404});await f.tick();
+ if(action==='cancel')await assert.rejects(save(),/custom_model_pending/);
+ gates[1].resolve({failure:null});await pending;
+ assert.equal(canceled,1);assert.equal(started,2);
+ assert.deepEqual(f.sent.map(JSON.parse),action==='quit'?[{kind:'quit'}]:[]);
+ assert.ok(!f.nativeCalls.some(([name])=>name==='custom-save'));
+});
+
+test('service probes only visit catalog models and refuse stale selections before saving',async()=>{
  const {customVersions}=await import('../src/custom-models.ts');
  const memberOverrides={main:{model:'gpt-6-luna',effort:'low'}};
  let change=false;
@@ -2693,16 +2718,15 @@ test('service probes use the account preference and refuse stale selections befo
   nativeAction:(action,input)=>{
    if(action==='member-models')return {custom:{}};
    if(action!=='apply-member-model')return nativeModelAction(action);
-   const {use,rows}=input.custom.probe;
-   if(use==='main'){
-    assert.equal(rows.main.model,'gpt-6-luna');
-    if(change)memberOverrides.main.effort='medium';
-   }
-   return use==='consolidate'?{failure:'http',status:503}:{failure:null};
+   const {use,rows,cancel}=input.custom.probe;
+   if(cancel)return {};
+   assert.equal(use,undefined);
+   if(change&&rows.main.model==='gpt-6-luna')memberOverrides.main.effort='medium';
+   return {failure:'http',status:503};
   }});
  const {revision}=await accountCall(f,'memberModels');
  const save=()=>accountCall(f,'customModel',{revision,expected:customVersions(),action:'save',url:'https://synthetic.invalid',key:'synthetic'});
- assert.match((await save()).error,/记忆整理.*HTTP 503.*未保存/);
+ assert.match((await save()).error,/本次无可用模型.*HTTP 503/);
  change=true;
  await assert.rejects(save(),/source_changed/);
 });

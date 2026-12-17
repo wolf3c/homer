@@ -29,7 +29,7 @@ export async function desktopModelSettingsBrowser(){
  window.homerDesktopAccount={state:async()=>scenario==='account-error'&&accountReads++===1?{...account,native:undefined,nativeError:'Codex 登录状态未能确认，请重试。'}:account,onChange:fn=>{listeners.add(fn);return()=>listeners.delete(fn);},nativeModels:()=>read('/fixture/models'),memberModels:async()=>({...await read('/fixture/member'),custom}),customModel:async input=>{
   const {action,url,edit}=input;
   if(action==='cancel')return {cancelled:true};
-  if(action==='progress')return {progress:'正在核验记忆整理'};
+  if(action==='progress')return {progress:'正在检测 2/8'};
   if(action==='reset')custom={};
   if(action==='save'){
    window.modelTests.push({url,reuse:input.source,edit});

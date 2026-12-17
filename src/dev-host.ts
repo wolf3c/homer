@@ -25,6 +25,7 @@ const send = (value: unknown) => new Promise<void>((resolve, reject) => {
 });
 let app: Homer | undefined;
 let modelProbe:AbortController|undefined;
+const probes=new Set<ReturnType<typeof probeNative>>();
 let desktopChannels:DesktopChannels|undefined;
 let performanceTrace:import('./diagnostic-log.js').DiagnosticBatch|undefined;
 let reportTaskSource:TaskSourceDiagnostic|undefined;
@@ -156,6 +157,9 @@ async function output(message: Message) {
 async function stop(stopWork=false, signal?: 'SIGINT' | 'SIGTERM', settings=false) {
   if (stopping) return;
   stopping = true;
+  const controller=modelProbe;
+  controller?.abort();
+  const probesClosing=Promise.allSettled(probes);
   clearTimeout(desktopAccountRetry);
   for(const call of browserRequests.values()){clearTimeout(call.timer);call.reject(Error(call.lostReceipt));}browserRequests.clear();
   clearInterval(powerTimer);powerTimer=undefined;
@@ -171,6 +175,10 @@ async function stop(stopWork=false, signal?: 'SIGINT' | 'SIGTERM', settings=fals
     confirmed=!!app||constructorRefused;
   }
   catch { process.exitCode = 1; }
+  // An expected abort still waits for probeNative's engine and bridge cleanup.
+  if((await probesClosing).some(r=>r.status==='rejected'&&r.reason!==controller?.signal.reason)){
+    confirmed=false;process.exitCode=1;
+  }
   if(confirmed){powerRuntimeAvailable=false;publishPower();}
   performanceTrace?.close();
   if(desktop){try{await send({kind:'desktop_stopped',confirmed,signal});}catch{process.exitCode=1;}}
@@ -346,12 +354,19 @@ async function receive(raw: unknown) {
         const change=m.input.custom;
         if(change?.probe){
           if(change.probe.cancel){modelProbe?.abort();await send({kind:'web_result',id:m.id,value:{}});return;}
-          if(modelProbe)throw Error('custom_model_pending');
-          const controller=modelProbe=new AbortController();
+          if(probes.size>=2||modelProbe?.signal.aborted)throw Error('custom_model_pending');
+          const controller=modelProbe??=new AbortController();
+          const probe=probeNative(app.config,change.probe.rows,controller.signal,m.id);
+          probes.add(probe);
           try{
-            const issue=await probeNative(app.config,change.probe.rows,change.probe.use,controller.signal,m.id);
-            await send({kind:'web_result',id:m.id,value:issue??{failure:null}});
-          }finally{modelProbe=undefined;}
+            const issue=await probe;
+            if(!stopping)await send({kind:'web_result',id:m.id,value:issue??{failure:null}});
+          }catch(error){
+            if(!stopping)throw error;
+          }finally{
+            probes.delete(probe);
+            if(!probes.size)modelProbe=undefined;
+          }
           return;
         }
         if(m.method==='member-models'&&m.input.preflight){

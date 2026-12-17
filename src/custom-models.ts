@@ -1,5 +1,5 @@
-import {catalogVersion,detectModels,engineVersion,serviceRows,useNames,type ProbeIssue} from './custom-service.js';
-import {customModelUrl,customUses,type CustomUse,type CustomRows,type CustomSelection} from './model-config.js';
+import {catalogVersion,choicesFor,detectModels,engineVersion,serviceRows,useNames,type ProbeIssue} from './custom-service.js';
+import {customModelUrl,customUses,type CustomUse,type CustomRows,type CustomSelection,type ServiceBatch} from './model-config.js';
 import {isMemberRoleSelection,listedModels,type MemberOverrides} from './member-models.js';
 
 
@@ -28,6 +28,10 @@ export function expiredBatch(rows:CustomRows){
   return !!batch&&(batch.engine!==engineVersion||batch.catalog!==catalogVersion()||
     !Array.isArray(batch.compatible));
 }
+function validSelection(use:CustomUse,row:{model:string;effort:string},batch:ServiceBatch){
+  const {choices,fixed}=choicesFor(use,batch);
+  return choices.some(m=>m.slug===row.model)&&(fixed?row.effort===fixed:isMemberRoleSelection({model:row.model,effort:row.effort}));
+}
 export function unlockModels(storage:Storage,subject:string,stored:StoredModels,forTest=false){
   const rows:RuntimeModels=publicModels(stored);
   if(stored.main?.batch){
@@ -39,7 +43,7 @@ export function unlockModels(storage:Storage,subject:string,stored:StoredModels,
           JSON.stringify(value.rows)!==JSON.stringify(rows))throw Error();
       for(const use of customUses){
         const row=rows[use]!;
-        if(row.url!==url||row.version!==version||row.disabled||!forTest&&!isMemberRoleSelection({model:row.model,effort:row.effort}))throw Error();
+        if(row.url!==url||row.version!==version||row.disabled||!forTest&&!validSelection(use,row,stored.main.batch))throw Error();
         row.key=value.key;
       }
     }catch{
@@ -57,10 +61,9 @@ export function unlockModels(storage:Storage,subject:string,stored:StoredModels,
   return rows;
 }
 
-type Probe=(rows:RuntimeModels,use:CustomUse|'catalog',signal:AbortSignal)=>Promise<ProbeIssue|undefined>;
+type Probe=(rows:RuntimeModels,signal:AbortSignal)=>Promise<ProbeIssue|undefined>;
 const reasons={authentication:'认证被拒',limit:'请求受限',model:'模型不支持',effort:'深度不支持',route:'服务路径不可用',
-  response:'响应校验失败',connection:'请求结果未确认',http:'服务请求失败',summary:'摘要格式不符',length:'摘要超过长度限制',
-  write:'无法写入临时摘要',job:'原生记忆作业失败',timeout:'原生记忆作业超时'};
+  response:'响应校验失败',connection:'请求结果未确认',http:'服务请求失败'};
 function describe({failure,status}:ProbeIssue){
   const message=failure==='connection'&&status===200?'响应流终态未确认':reasons[failure];
   return message+(status?'（HTTP '+status+'）':'');
@@ -72,7 +75,7 @@ export function customEditor(storage:Storage,read:(subject:string)=>StoredModels
   const stale=(subject:string,rows=read(subject))=>!!rows.main?.batch&&
     (rows.main.stale===true||failed.get(subject)===rows.main.version||expiredBatch(rows));
   let pending:AbortController|undefined,progress='';
-  function cancel(){pending?.abort();pending=undefined;progress='';}
+  function cancel(){pending?.abort();progress='';}
   async function prepare(subject:string,input:any,current:()=>boolean,member:MemberOverrides={}){
     if(pending)throw Error('custom_model_pending');
     const stored=read(subject),expected=customVersions(stored);
@@ -95,22 +98,32 @@ export function customEditor(storage:Storage,read:(subject:string)=>StoredModels
       const prior=main?.url===url&&main.key===key&&main.batch?.engine===engine?main.batch:undefined;
       const edit=input.edit;
       let batch=prior,summary='';
+      const unknown:string[]=[];
       if(edit){
-        if(stale(subject,stored)||!prior||prior.catalog!==catalog||!customUses.includes(edit.use)||!isMemberRoleSelection({model:edit.model,effort:edit.effort}))
+        if(stale(subject,stored)||!prior||prior.catalog!==catalog||!customUses.includes(edit.use)||!validSelection(edit.use,edit,prior))
           throw Error('chatgpt_model_config_invalid');
       }else{
         const slugs=models.map(m=>m.slug);
-        const result=await detectModels(signal,async(selection,compatible,index)=>{
-          check();
-          progress='正在检测 '+(index+1)+'/'+models.length+' · '+selection.model;
-          const trial=serviceRows(url,key,{available:slugs,compatible:compatible?[selection.model]:[],catalog,engine},{});
-          Object.assign(trial.main!,selection);
-          return probe(trial,'catalog',signal);
-        });
+        progress='正在检测 0/'+models.length;
+        const {compatible,available,failures}=await detectModels(signal,async(selection,compatible)=>{
+          try{
+            check();
+            const trial=serviceRows(url,key,{available:slugs,compatible:compatible?[selection.model]:[],catalog,engine},{});
+            Object.assign(trial.main!,selection);
+            const issue=await probe(trial,signal);
+            check();
+            return issue;
+          }catch(error){
+            // Stop the sibling now, then let allSettled drain both attempts.
+            controller.abort(error);
+            throw error;
+          }
+        },count=>{progress='正在检测 '+count+'/'+models.length;});
         check();
-        const {compatible,available,failures}=result;
-        const messages=failures.map(describe);
-        summary=[...new Set(messages)].map(f=>f+' '+messages.filter(v=>v===f).length).join('，');
+        summary=failures.map(issue=>{
+          if(issue.failure==='connection')unknown.push(issue.model);
+          return issue.model+' '+describe(issue);
+        }).join('，');
         if(!available.length){
           if(prior&&stored.main){
             failed.set(subject,stored.main.version);
@@ -124,15 +137,12 @@ export function customEditor(storage:Storage,read:(subject:string)=>StoredModels
       try{draft=serviceRows(url,key,batch!,old,edit,member);}
       catch(error){return {error:(error as Error).message+summary};}
       for(const use of customUses){
-        if(edit&&use!==edit.use)continue;
         const previous=old[use],selected=draft[use]!;
         const prior=previous&&!previous.disabled?previous:!main?.batch&&(use==='main'||use==='worker')?member[use]:undefined;
         if(!edit&&prior&&(selected.model!==prior.model||selected.effort!==prior.effort))
-          summary+=(summary?'。':'')+useNames[use]+'原选不可用，已选 '+selected.model+' · '+selected.effort;
-        check();progress='正在核验'+useNames[use];
-        const reason=await probe(draft,use,signal);
-        check();
-        if(reason)return {error:useNames[use]+'核验失败，'+describe(reason)+'。未保存，已保留原配置。'};
+          summary+=(summary?'。':'')+useNames[use]+(unknown.includes(prior.model)?'原选本次未确认':'原选不可用')+'，已选 '+selected.model+' · '+selected.effort;
+        if(!isMemberRoleSelection({model:selected.model,effort:selected.effort}))
+          summary+=(summary?'。':'')+useNames[use]+' '+selected.model+' · '+selected.effort+' 未确认';
       }
       if(prior&&!stale(subject,stored)&&JSON.stringify(prior)===JSON.stringify(batch)&&
          customUses.every(use=>old[use]?.key===key&&old[use]?.model===draft[use]?.model&&old[use]?.effort===draft[use]?.effort))

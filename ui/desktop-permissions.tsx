@@ -16,7 +16,7 @@ import {useMediaQuery} from '@mantine/hooks';
 import {Settings,Bell,ExternalLink,Palette,X,ArrowLeft,ShieldCheck,UserRound,Smartphone,Link2,Scan,RotateCcw,RefreshCw,Pause,Play,Info,ChevronRight,Zap,Check,Power,TriangleAlert} from 'lucide-react';
 import {Menu} from '@base-ui/react/menu';
 import {ModelSelectorRoot,ModelSelectorTrigger,ModelSelectorValue,ModelSelectorContent,ModelSelectorList,ModelSelectorEffort} from './vendor/assistant-ui/model-selector';
-import {auxiliaryDefaults,customModelUrl,customUses,type CustomUse,CHATGPT_MODEL_ERRORS,chatgptModelError,supportsChatGPTModel,type ChatGPTModelApplication,type ChatGPTModelConfig,type ModelRole,type ModelRowEdit,type NativeModelSettings} from '../src/model-config';
+import {auxiliaryDefaults,customChoices,customModelUrl,customUses,type CustomUse,CHATGPT_MODEL_ERRORS,chatgptModelError,supportsChatGPTModel,type ChatGPTModelApplication,type ChatGPTModelConfig,type ModelRole,type ModelRowEdit,type NativeModelSettings} from '../src/model-config';
 
 // Native account usage validates the decimal string before it reaches this formatter.
 const accountCreditFormat=new Intl.NumberFormat(undefined,{minimumFractionDigits:2,maximumFractionDigits:2});
@@ -468,7 +468,7 @@ function CustomService({settings,disabled,onSaved,report,reload,notice}:{
  async function submit(edit?:{use:CustomUse;model:string;effort:string}){
   if(disabled||busy)return;
   const id=++generation.current;
-  setProgress(reset?'正在切换…':'正在检测…');report('');
+  setProgress(reset||edit?'正在切换…':'正在检测…');report('');
   const timer=setInterval(()=>void bridge.customModel({revision,action:'progress'}).then(r=>{
     if(id!==generation.current)return;
     if(r.progress)setProgress(r.progress);
@@ -512,13 +512,15 @@ function CustomService({settings,disabled,onSaved,report,reload,notice}:{
   </section>
   {active&&customUses.map(use=>{
    const row=rows[use]!,fixed=use==='main'||use==='worker'?undefined:auxiliaryDefaults[use].effort;
-   const choices=modelOptions(settings).filter(m=>batch!.available.includes(m.id)&&(!fixed||m.efforts.some(e=>e.id===fixed)));
+   const choices=customChoices(modelOptions(settings).filter(m=>batch!.available.includes(m.id)),fixed,
+     (m,effort)=>m.efforts.some(e=>e.id===effort));
+   const unconfirmed=fixed&&!choices.some(m=>m.id===row.model&&m.efforts.some(e=>e.id===fixed));
    const select=(model:string,effort?:string)=>{
     const entry=settings.models?.find(m=>m.model===model);if(!entry)return;
-    const next=effort??(entry.supportedReasoningEfforts.some(e=>e.reasoningEffort===row.effort)?row.effort:entry.defaultReasoningEffort);
+    const next=fixed??effort??(entry.supportedReasoningEfforts.some(e=>e.reasoningEffort===row.effort)?row.effort:entry.defaultReasoningEffort);
     if(model!==row.model||next!==row.effort)void submit({use,model,effort:next});
    };
-   return <section key={use}><h3>{customNames[use]}{row.unavailable&&<span>不可用</span>}</h3><div className="desktop-model-controls">
+   return <section key={use}><h3>{customNames[use]}{row.unavailable?<span>不可用</span>:unconfirmed&&<span> {fixed} 未确认</span>}</h3><div className="desktop-model-controls">
     <ModelSelectorRoot models={choices} value={row.model} effort={row.effort} onValueChange={id=>select(id)} onEffortChange={fixed?undefined:effort=>select(row.model,effort)}>
      <ModelSelectorTrigger aria-label={customNames[use]+' 模型'} disabled={disabled||busy||!!draft||stale||row.unavailable}><ModelSelectorValue placeholder={row.model}/></ModelSelectorTrigger>
      <ModelSelectorContent searchable={false} className="desktop-model-menu"><ModelSelectorList/>{!fixed&&<ModelSelectorEffort label="思考深度"/>}</ModelSelectorContent>

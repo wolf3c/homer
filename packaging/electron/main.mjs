@@ -123,7 +123,8 @@ async function preparePowerUpdate(){
 let desktopProfile,modelSource='codex',switchSource,nativeStatus,nativeError,nativeSequence=0,nativeAccountRevision=0,nativeRead;
 const nativeRequests=new Map();
 function nativeAccount(action,input,beforeSourceStop=false){
- if(!child||closed||quitPending&&!((action==='state'||action==='member-models')&&beforeSourceStop))return Promise.reject(Error('native_account_unconfirmed'));
+ const cancelProbe=action==='apply-member-model'&&input?.custom?.probe?.cancel===true;
+ if(!child||closed||quitPending&&!cancelProbe&&!((action==='state'||action==='member-models')&&beforeSourceStop))return Promise.reject(Error('native_account_unconfirmed'));
  return new Promise((resolve,reject)=>{
   const id=++nativeSequence,timer=setTimeout(()=>{nativeRequests.delete(id);reject(Error('native_account_unconfirmed'));},input?.custom?.probe?120000:20000);
   nativeRequests.set(id,{resolve,reject,timer,action});
@@ -200,17 +201,15 @@ function accountChanged(reason){
  }
 }
 const readCustom=subject=>readDesktopCustomModels(desktopProfile,subject);
-const editor=customEditor(safeStorage,readCustom,async(rows,use,signal)=>{
+const editor=customEditor(safeStorage,readCustom,async(rows,signal)=>{
  const subject=activeConnection.subject;
  const send=probe=>nativeAccount('apply-member-model',{subject,custom:{probe}});
- const cancel=()=>void send({cancel:true}).catch(()=>{});
- signal.addEventListener('abort',cancel,{once:true});
- try{
-  const result=await send({rows,use});
-  if(result?.failure===null)return;
-  if(typeof result?.failure==='string')return result;
-  throw Error('chatgpt_model_apply_unconfirmed');
- }finally{signal.removeEventListener('abort',cancel);}
+ // Both probes share the editor's signal. Cancel the host once for the whole batch.
+ signal.onabort??=()=>void send({cancel:true}).catch(()=>{});
+ const result=await send({rows});
+ if(result?.failure===null)return;
+ if(typeof result?.failure==='string')return result;
+ throw Error('chatgpt_model_apply_unconfirmed');
 },(subject,rows)=>saveDesktopCustomModels(desktopProfile,subject,rows,prior=>customVersions(prior)===customVersions(rows)));
 let customSaving=false,customCancelled=false;
 async function customModel(input,validCaller){

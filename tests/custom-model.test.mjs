@@ -40,12 +40,12 @@ test('only failures on the membership role trigger membership account or catalog
 
 test('one credential binds all five selections, subject, address and generation',async()=>{
  let rows={},calls=[];
- const editor=customEditor(storage,()=>structuredClone(rows),async(runtime,use)=>{
-  calls.push(use);assert.equal(runtime.main.url,draft.url);assert.equal(runtime.main.key,draft.key);
+ const editor=customEditor(storage,()=>structuredClone(rows),async runtime=>{
+  calls.push(runtime.main.model);assert.equal(runtime.main.url,draft.url);assert.equal(runtime.main.key,draft.key);
  });
  const save=input=>editor.prepare('A',{...draft,expected:customVersions(rows),...input},()=>true);
  const first=await save({});rows=first.rows;
- assert.deepEqual(calls,[...listedModels().map(()=>'catalog'),...customUses]);
+ assert.deepEqual(calls,listedModels().map(m=>m.slug));
  assert.equal(Object.values(rows).filter(r=>r.sealed).length,1);
  assert.equal(first.runtime,undefined);
  assert.equal((await save({})).unchanged,true);
@@ -57,7 +57,7 @@ test('one credential binds all five selections, subject, address and generation'
  assert.ok((await save({key:'',source:'main',url:draft.url+'/other'})).error);
  await assert.rejects(save({expected:'stale'}),/source_changed/);
  calls=[];const changed=await save({key:'',source:'main',edit:{use:'main',model:draft.model,effort:'high'}});
- assert.deepEqual(calls,['main']);assert.equal(changed.rows.main.effort,'high');
+ assert.deepEqual(calls,[]);assert.equal(changed.rows.main.effort,'high');
  assert.deepEqual((await save({action:'reset'})).rows,{});
 });
 test('catalog probes fall back once per failed model, never on cancellation or an unconfirmed result',async t=>{
@@ -66,12 +66,13 @@ test('catalog probes fall back once per failed model, never on cancellation or a
   classifyFailure(400,'model_not_found'),classifyFailure(400,'unsupported_reasoning_effort'),classifyFailure(500),'connection'];
  assert.deepEqual(failures,['route','authentication','authentication','limit','model','effort','http','connection']);
  const calls=[];
- const result=await detectModels(t.signal,async({model},compatible,index)=>{
+ const result=await detectModels(t.signal,async({model},compatible)=>{
+  const index=models.indexOf(model);
   calls.push([model,compatible]);
   if(!compatible)return {failure:failures[index]};
   if(index===3)return {failure:'limit'};
  });
- assert.deepEqual(calls,models.flatMap((m,i)=>i===7?[[m,false]]:[[m,false],[m,true]]));
+ for(const m of models)assert.deepEqual(calls.filter(([model])=>model===m),m===models[7]?[[m,false]]:[[m,false],[m,true]]);
  assert.deepEqual(result.available,models.filter((_,i)=>i!==3&&i!==7));
  assert.deepEqual(result.compatible,result.available);
  assert.deepEqual(result.failures.map(f=>f.failure),['limit','connection']);
@@ -80,7 +81,7 @@ test('catalog probes fall back once per failed model, never on cancellation or a
   assert.equal(compatible,false);controller.abort();return {failure:'route',status:404};
  }),{name:'AbortError'});
  const make=available=>serviceRows(draft.url,draft.key,{available},{main:{model:'removed',effort:'high'}});
- assert.throws(()=>make(['deepseek-flash']),/记忆整理/);
+ assert.equal(make(['deepseek-flash']).consolidate.effort,'medium');
  const selected=make(listedModels().map(m=>m.slug).reverse());
  assert.equal(selected.main.model,'gpt-6.1-terra');assert.equal(selected.main.effort,'high');
  assert.equal(selected.review.effort,'low');assert.equal(selected.consolidate.effort,'medium');
@@ -88,8 +89,8 @@ test('catalog probes fall back once per failed model, never on cancellation or a
 test('first service uses enabled selections, then compatible explicit member preferences and reports fallback',async()=>{
  const member={main:{model:'gpt-6-luna',effort:'high'},worker:{model:'gpt-6.1-sol',effort:'medium'}};
  const stored={main:{...draft,disabled:true},worker:{...draft}};
- const run=excluded=>customEditor(storage,()=>stored,async(rows,use)=>{
-  if(use==='catalog'&&rows.main.model===excluded)return {failure:'connection'};
+ const run=excluded=>customEditor(storage,()=>stored,async rows=>{
+  if(rows.main.model===excluded)return {failure:'connection'};
  }).prepare('A',{...draft,expected:customVersions(stored)},()=>true,member);
  const first=await run();
  assert.equal(first.rows.main.model,member.main.model);
@@ -107,53 +108,94 @@ test('first service uses enabled selections, then compatible explicit member pre
  assert.equal(selected.main.model,draft.model);
  assert.equal(selected.main.effort,'high');
 });
-test('one unknown catalog response is excluded without replay and the remaining seven can verify every purpose',async()=>{
+test('one unknown catalog response is excluded without replay and the remaining seven are available without further probes',async()=>{
  const calls=[];
- const editor=customEditor(storage,()=>({}),async(rows,use)=>{
-  calls.push(use);
-  if(use==='catalog'&&rows.main.model===draft.model)return {failure:'connection',status:200};
+ const editor=customEditor(storage,()=>({}),async rows=>{
+  calls.push(rows.main.model);
+  if(rows.main.model===draft.model)return {failure:'connection',status:200};
  });
  const result=await editor.prepare('A',{...draft,expected:customVersions()},()=>true);
- assert.deepEqual(calls,[...Array(8).fill('catalog'),...customUses]);
+ assert.deepEqual(calls,listedModels().map(m=>m.slug));
  assert.equal(result.rows.main.batch.available.length,7);
  assert.ok(!result.rows.main.batch.available.includes(draft.model));
  assert.match(result.summary,/响应流终态未确认/);
 });
-test('a final purpose failure stops verification and reports only the reason and status',async()=>{
- for(const [failure,status,label] of [['http',503,'HTTP 503'],['summary',200,'摘要格式'],['length',200,'长度'],['write',200,'写入'],['job',200,'作业失败'],['timeout',undefined,'超时'],['connection',undefined,'未确认']]){
-  const calls=[];
-  const editor=customEditor(storage,()=>({}),async(_,use)=>{
-   calls.push(use);
-   if(use==='consolidate')return {failure,status,raw:'secret'};
+test('every single listed model can be sealed and unlocked, including Flash at native medium',async()=>{
+ for(const {slug} of listedModels()){
+  let rows={},count=0;
+  const editor=customEditor(storage,()=>structuredClone(rows),async trial=>{
+   count++;
+   if(trial.main.model!==slug)return {failure:'connection',raw:'secret'};
   });
-  const result=await editor.prepare('A',{...draft,expected:customVersions()},()=>true);
-  assert.equal(calls.at(-1),'consolidate');
-  assert.ok(result.error.includes('记忆整理核验失败')&&result.error.includes(label)&&result.error.includes('未保存'));
-  assert.equal(result.rows,undefined);
-  assert.ok(!result.error.includes('secret'));
+  const save=edit=>editor.prepare('A',{...draft,expected:customVersions(rows),edit},()=>true);
+  const result=await save();rows=result.rows;
+  assert.doesNotMatch(result.summary,/secret/);
+  assert.deepEqual(rows.main.batch.available,[slug]);
+  const restored=unlockModels(storage,'A',JSON.parse(JSON.stringify(rows)));
+  for(const use of customUses){
+   assert.equal(restored[use].model,slug);
+   assert.equal(restored[use].key,draft.key);
+  }
+  if(slug==='deepseek-flash'){
+   assert.match(result.summary,/记忆整理.*medium 未确认/);
+   assert.equal(restored.consolidate.effort,'medium');
+   assert.ok((await save({use:'consolidate',model:slug,effort:'medium'})).unchanged);
+   await assert.rejects(save({use:'consolidate',model:slug,effort:'high'}),/config_invalid/);
+  }
+  assert.equal(count,listedModels().length);
  }
 });
-test('editor persists model identities across restart, verifies edits once and refreshes Homer first',async()=>{
+test('paired probes preserve catalog order and drain on cancellation or IPC failure',async()=>{
+ const models=listedModels().map(m=>m.slug);
+ for(const mode of ['success','cancel','failure']){
+  let calls=0,active=0,peak=0,stale=false;
+  const gate=Promise.withResolvers();
+  const editor=customEditor(storage,()=>({}),async(rows,signal)=>{
+   calls++;peak=Math.max(peak,++active);
+   try{
+    if(rows.main.model===models[0]){
+     await gate.promise;
+     if(mode==='failure')throw Error('unconfirmed');
+    }else if(mode!=='success'){
+     await new Promise(resolve=>signal.addEventListener('abort',resolve,{once:true}));
+     await new Promise(resolve=>setImmediate(resolve));
+    }
+   }finally{active--;}
+  },()=>{stale=true;});
+  const result=editor.prepare('A',{...draft,expected:customVersions()},()=>true);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(calls,2);
+  if(mode==='cancel')editor.cancel();
+  gate.resolve();
+  if(mode==='success')assert.deepEqual((await result).rows.main.batch.available,models);
+  else{
+   await assert.rejects(result,mode==='failure'?/unconfirmed/:/abort/i);
+   assert.equal(calls,2);assert.equal(stale,false);
+  }
+  assert.equal(peak,2);assert.equal(active,0);
+ }
+});
+test('editor persists model identities across restart, edits locally and refreshes Homer first',async()=>{
  let rows={},calls=[],needCodex=draft.model;
- const create=()=>customEditor(storage,()=>structuredClone(rows),async(runtime,use)=>{
-  const {model}=runtime[use==='catalog'?'main':use],compat=runtime.main.batch.compatible.includes(model);
-  calls.push([use,model,compat]);
-  if(use==='catalog'&&!compat&&model===needCodex)return {failure:'route',status:404};
+ const create=()=>customEditor(storage,()=>structuredClone(rows),async runtime=>{
+  const {model,batch}=runtime.main,compat=batch.compatible.includes(model);
+  calls.push([model,compat]);
+  if(!compat&&model===needCodex)return {failure:'route',status:404};
  });
  const save=input=>create().prepare('A',{...draft,expected:customVersions(rows),...input},()=>true);
  rows=(await save({})).rows;
  assert.deepEqual(unlockModels(storage,'A',rows).main.batch.compatible,[draft.model]);
- assert.deepEqual(calls.filter(([u])=>u!=='catalog'),customUses.map(u=>[u,rows[u].model,rows[u].model===draft.model]));
+ assert.equal(calls.length,listedModels().length+1);
  const altered=structuredClone(rows);altered.main.batch.compatible=[];
  assert.ok(unlockModels(storage,'A',altered).main.unavailable);
  calls=[];
  rows=(await save({source:'main',key:'',edit:{use:'worker',model:draft.model,effort:'high'}})).rows;
- assert.deepEqual(calls,[['worker',draft.model,true]]);
+ assert.deepEqual(calls,[]);
  for(const input of [{source:'main',key:''},{key:'new'},{url:draft.url+'/moved'}]){
   calls=[];needCodex=rows.extract.model;
   rows=(await save(input)).rows;
-  assert.deepEqual(calls.filter(([u])=>u==='catalog'),listedModels().flatMap(({slug})=>
-   slug===needCodex?[['catalog',slug,false],['catalog',slug,true]]:[['catalog',slug,false]]));
+  for(const {slug} of listedModels())assert.deepEqual(calls.filter(([m])=>m===slug),
+   slug===needCodex?[[slug,false],[slug,true]]:[[slug,false]]);
   assert.deepEqual(rows.main.batch.compatible,[needCodex]);
  }
 });
@@ -210,26 +252,14 @@ test('only a unique and consistent terminal permits an identity fallback',()=>{
   [false,{...completed,response:{status:'completed',error:{}}}]]){
   let terminal=false;
   const bytes=Buffer.from(events.map(e=>'data: '+JSON.stringify(e)+'\n\n').join(''));
-  assert.throws(()=>checkedOutput(bytes,undefined,()=>{terminal=true;}));
+  assert.throws(()=>checkedOutput(bytes,()=>{terminal=true;}));
   assert.equal(terminal,expected);
  }
 });
-test('probe accepts whitespace around the fixed tool expression only',()=>{
- const wire=input=>{
-  const item={type:'custom_tool_call',name:'exec',call_id:'test',input};
-  return Buffer.from([{type:'response.custom_tool_call_input.delta',delta:input},
-   {type:'response.custom_tool_call_input.done',input},{type:'response.output_item.done',item},
-   {type:'response.completed',response:{status:'completed',output:[item]}}]
-   .map(e=>'data: '+JSON.stringify(e)+'\n\n').join(''));
- };
- assert.equal(checkedOutput(wire('text("verified")\n'),'exec').text,'');
- const added='data: '+JSON.stringify({type:'response.output_item.added',item:{type:'custom_tool_call',name:'exec',call_id:'test',input:''}})+'\n\n';
- const valid=wire('text("verified")');
- assert.equal(checkedOutput(Buffer.from(added+valid),'exec').text,'');
- for(const prefix of [added+added,added.replace('test','other')])
-  assert.throws(()=>checkedOutput(Buffer.from(prefix+valid),'exec'),/invalid_probe_response/);
- for(const input of ['text("verified");text(1)','text("verified")\ntext(2)','text(123)'])
-  assert.throws(()=>checkedOutput(wire(input),'exec'));
+test('probe rejects even the former synthetic verification tool',()=>{
+ const item={type:'custom_tool_call',name:'exec',call_id:'test',input:'text("verified")'};
+ const events=[{type:'response.output_item.done',item},{type:'response.completed',response:{status:'completed',output:[item]}}];
+ assert.throws(()=>checkedOutput(Buffer.from(events.map(e=>'data: '+JSON.stringify(e)+'\n\n').join(''))));
 });
 test('custom inference never supplies the credentials for membership tools',async t=>{
  const saved=process.env;

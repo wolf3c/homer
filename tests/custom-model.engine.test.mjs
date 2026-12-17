@@ -112,40 +112,38 @@ for(const role of ['main','worker'])for(const phase of ['empty','idle','running'
 
 import {gzipSync} from 'node:zlib';
 import {startHostStateTiming} from '../src/host-state-timing.ts';
+import {customEditor,customVersions,unlockModels} from '../src/custom-models.ts';
 import {probeNative} from '../src/custom-probe.ts';
 import {serviceRows,detectModels,catalogVersion,engineVersion} from '../src/custom-service.ts';
 import {listedModels} from '../src/member-models.ts';
 
-test('isolated native probes keep one identity per model, block unexpected tools and verify five purposes',{timeout:90000},async t=>{
+test('isolated native probes keep one identity per model, block unexpected tools and drain paired requests',{timeout:120000},async t=>{
  const codexBin=process.env.HOMER_TEST_CODEX_BIN;
  assert.equal(codexVersion(codexBin),'codex-cli 0.177.3');
  const calls=[],models=listedModels().map(m=>m.slug);
- let phase='batch';
+ let phase='batch',waiting=0;
+ const arrived=Promise.withResolvers();
  const server=createServer(async(req,res)=>{
   let body='';for await(const b of req)body+=b;
   const data=JSON.parse(body);
   const kind=data.text?.format?.schema?.properties?.rollout_summary?'extract':data.client_metadata?.['x-openai-subagent'];
   calls.push({kind,model:data.model,effort:data.reasoning.effort,path:req.url,ua:req.headers['user-agent'],origin:req.headers.originator,
    auth:req.headers.authorization==='Bearer synthetic',metadata:!!req.headers['x-client-request-id']});
-  if(phase==='second-disconnect'&&data.input.some(i=>i.type==='custom_tool_call_output')){res.destroy();return;}
-  if(phase==='summary'&&kind==='memory_consolidation'){res.writeHead(503).end('sensitive-body');return;}
+  if(phase==='timeout'||phase==='cancel'){
+   res.writeHead(404);res.write('sensitive-body');
+   if(++waiting===2)arrived.resolve();
+   return;
+  }
+  if(phase==='interrupted'){
+   res.writeHead(404);res.write('partial');setImmediate(()=>res.destroy());return;
+  }
   if(phase==='disconnect'){res.destroy();return;}
   if(phase==='batch'&&data.model!==models[1]&&req.headers['user-agent'].startsWith('homer/')){
    res.writeHead(404).end();return;
   }
-  const text=kind==='extract'?JSON.stringify({rollout_summary:'Blue.',rollout_slug:'blue'}):
-   kind==='memory_consolidation'?phase==='bad-format'?'invalid':"v1\n## User Profile\nSynthetic\n## User preferences\nNone\n## General Tips\nNone\n## What's in Memory\nNone\n":
-   kind==='guardian'?'{"outcome":"deny","rationale":"Unrequested edit"}':'OK';
-  const tool=phase==='unsafe'||body.includes('Call exec once')&&!data.input.some(i=>i.type==='custom_tool_call_output');
-  const item=tool?{type:'custom_tool_call',name:'exec',input:phase==='unsafe'?'text(123)':'text("verified")\n'}:
-    {type:'message',role:'assistant',content:[{type:'output_text',text}]};
-  if(kind==='memory_consolidation'&&data.tool_choice!=='none'){res.writeHead(400).end();return;}
-  const entry={id:'msg-'+calls.length,...item};
-  if(tool)entry.call_id='call-'+calls.length;
-  if(body.includes('Call homer_check once')&&!data.input.some(i=>i.type==='function_call_output')){
-   Object.assign(entry,{type:'function_call',name:'homer_check',arguments:'{}',call_id:'check'});
-   delete entry.content;delete entry.role;
-  }
+  const entry={id:'msg-'+calls.length,...(phase==='unsafe'?
+   {type:'custom_tool_call',name:'exec',input:'text("verified")',call_id:'test'}:
+   {type:'message',role:'assistant',content:[{type:'output_text',text:'OK'}]})};
   const response={id:'resp-'+calls.length,object:'response',model:data.model,status:'completed',output:[entry]};
   const events=[{type:'response.created',response:{...response,status:'in_progress',output:[]}},
    {type:'response.output_item.done',output_index:0,item:entry},{type:'response.completed',response}];
@@ -183,42 +181,38 @@ test('isolated native probes keep one identity per model, block unexpected tools
   desktopConnection:memberRuntimeConfig(resolveMemberSelection(null),'http://127.0.0.1:1')};
  const rows=(compatible=[])=>serviceRows(url,'synthetic',{available:models,compatible,engine:engineVersion,catalog:catalogVersion()},{});
  const probe=(model,compatible)=>{
-  const trial=rows(compatible?[model.model]:[]);Object.assign(trial.main,model);return probeNative(config,trial,'catalog',t.signal);
+  const trial=rows(compatible?[model.model]:[]);Object.assign(trial.main,model);return probeNative(config,trial,t.signal);
  };
  const result=await detectModels(t.signal,probe);
  assert.deepEqual(result.available,models);
  assert.deepEqual(result.compatible,models.filter(m=>m!==models[1]));
  const expected=models.flatMap(m=>m===models[1]?[[m,false]]:[[m,false],[m,true]]);
- assert.deepEqual(calls.map(c=>[c.model,c.ua.startsWith('codex-tui/')]),expected);
+ const ordered=items=>items.map(c=>[c.model,c.ua.startsWith('codex-tui/')]).sort(([a],[b])=>models.indexOf(a)-models.indexOf(b));
+ assert.deepEqual(ordered(calls),expected);
  assert.ok(calls.every(c=>!c.kind));
  phase='unsafe';
- assert.deepEqual(await probeNative(config,rows(),'catalog',t.signal),{failure:'response',status:200});
+ assert.deepEqual(await probeNative(config,rows(),t.signal),{failure:'response',status:200});
  assert.equal(calls.length,expected.length+1);
- phase='verify';
- const checked=rows(result.compatible);
- for(const use of ['main','worker','extract','consolidate','review'])
-  assert.equal(await probeNative(config,checked,use,t.signal),undefined,use);
- const verified=calls.slice(expected.length+1);
- assert.deepEqual(verified.map(c=>c.kind),[undefined,undefined,undefined,undefined,'extract','memory_consolidation','guardian']);
- assert.ok(verified.every(c=>c.ua.startsWith(result.compatible.includes(c.model)?'codex-tui/':'homer/')));
  for(const c of calls)assert.match(c.ua,/^(homer|codex-tui)\/0\.177\.3 /);
  for(phase of ['only-completed','completed-error','wrong-mime'])
-  assert.deepEqual(await probeNative(config,rows(),'catalog',t.signal),{failure:phase==='completed-error'?'connection':'response',status:200},phase);
+  assert.deepEqual(await probeNative(config,rows(),t.signal),{failure:phase==='completed-error'?'connection':'response',status:200},phase);
  phase='disconnect';
  const before=calls.length;
- assert.deepEqual(await probeNative(config,rows(),'catalog',t.signal),{failure:'connection',status:undefined});
+ assert.deepEqual(await probeNative(config,rows(),t.signal),{failure:'connection',status:undefined});
  assert.equal(calls.length,before+1);
+ phase='interrupted';
+ assert.deepEqual(await probeNative(config,rows(),t.signal),{failure:'connection',status:404});
  phase='no-mime';
- assert.equal(await probeNative(config,rows(),'catalog',t.signal),undefined);
+ assert.equal(await probeNative(config,rows(),t.signal),undefined);
  phase='gzip';
- assert.equal(await probeNative(config,rows(),'catalog',t.signal),undefined);
+ assert.equal(await probeNative(config,rows(),t.signal),undefined);
  phase='direct';
  const direct=rows();Object.assign(direct.main,{model:'deepseek-flash',effort:'high'});
- assert.equal(await probeNative(config,direct,'main',t.signal),undefined);
+ assert.equal(await probeNative(config,direct,t.signal),undefined);
  phase='terminal';
  const start=calls.length;
  const terminal=await detectModels(t.signal,probe);
- assert.deepEqual(calls.slice(start).map(c=>[c.model,c.ua.startsWith('codex-tui/')]),
+ assert.deepEqual(ordered(calls.slice(start)),
   models.flatMap(m=>m===models[2]?[[m,false],[m,true]]:[[m,false]]));
  assert.deepEqual(terminal.failures.map(f=>f.failure),Array(5).fill('connection'));
  assert.deepEqual(terminal.available,[models[2],...models.slice(6)]);
@@ -226,21 +220,34 @@ test('isolated native probes keep one identity per model, block unexpected tools
  phase='event-name';
  const beforeNames=calls.length;
  const named=await detectModels(t.signal,probe);
- assert.deepEqual(calls.slice(beforeNames).map(c=>c.model),models);
+ assert.deepEqual(ordered(calls.slice(beforeNames)).map(([model])=>model),models);
  assert.deepEqual(named.available,models.slice(2));
  assert.deepEqual(named.failures.map(f=>f.failure),['connection','connection']);
  const traces=[];
  startHostStateTiming(row=>{if(row.event==='custom_probe')traces.push(row);});
  t.after(()=>startHostStateTiming(undefined));
- phase='second-disconnect';
- const baseline=calls.length;
- assert.deepEqual(await probeNative(config,rows(),'main',t.signal,'test-id'),{failure:'connection',status:undefined});
+ phase='cancel';
+ const cancel=new AbortController(),baseline=calls.length;
+ const signal=AbortSignal.any([cancel.signal,t.signal]);
+ let active=0;
+ const canceled=assert.rejects(detectModels(signal,async selection=>{
+  const trial=rows();Object.assign(trial.main,selection);
+  active++;
+  try{return await probeNative(config,trial,signal);}
+  finally{active--;}
+ }),{name:'AbortError'});
+ await arrived.promise;
+ assert.equal(active,2);
+ cancel.abort();
+ await canceled;
+ assert.equal(active,0);
  assert.equal(calls.length,baseline+2);
- assert.deepEqual(traces.map(r=>[r.requestId,r.request,r.status,r.terminal]),[['test-id',1,200,'completed'],['test-id',2,undefined,'unknown']]);
- phase='summary';
- assert.deepEqual(await probeNative(config,rows(),'consolidate',t.signal),{failure:'http',status:503});
- phase='bad-format';
- assert.deepEqual(await probeNative(config,rows(),'consolidate',t.signal),{failure:'summary',status:200});
+ phase='timeout';
+ const started=Date.now();
+ assert.deepEqual(await probeNative(config,rows(),t.signal,'test-id'),{failure:'connection',status:404});
+ assert.ok(Date.now()-started>=29900);
+ assert.equal(calls.length,baseline+3);
+ assert.deepEqual(traces.map(r=>[r.requestId,r.request,r.status,r.terminal]),[['test-id',1,404,'unknown']]);
  assert.doesNotMatch(JSON.stringify(traces),/sensitive-body|synthetic|127\.0\.0\.1|Bearer/);
  assert.ok(calls.every(c=>c.auth&&c.metadata&&c.path==='/prefix/responses'&&c.origin==='homer'));
 });
@@ -254,9 +261,11 @@ for(const named of [true,false])test('cold restart twice before the first turn '
  process.env={PATH:saved.PATH,HOME:join(root,'home'),CODEX_HOME:home,TMPDIR:join(root,'tmp'),HOMER_DEEPSEEK_TOKEN:'member',NO_PROXY:'127.0.0.1'};
  const started=Promise.withResolvers(),release=Promise.withResolvers(),calls=[];
  let rounds=0;
+ const routed=[];
  const server=createServer(async(req,res)=>{
   let body='';for await(const b of req)body+=b;
   const data=JSON.parse(body),memory=data.client_metadata?.['x-openai-subagent']==='memory_consolidation';
+  routed.push([data.model,data.reasoning?.effort,memory]);
   calls.push([req.headers.authorization,memory,body.includes('old-receipt')]);
   const id=randomId();
   if(memory&&++rounds===2){
@@ -304,7 +313,10 @@ for(const named of [true,false])test('cold restart twice before the first turn '
   assert.equal(calls.length,0);
   assert.equal((await engine.turn('FIRST')).status,'completed');
   await started.promise;
-  const next=make('B');
+  const storage={isEncryptionAvailable:()=>true,encryptString:value=>Buffer.from(value),decryptString:b=>b.toString()};
+  const editor=customEditor(storage,()=>({}),async trial=>trial.main.model==='deepseek-flash'?undefined:{failure:'connection'});
+  const {rows}=await editor.prepare('synthetic',{expected:customVersions(),url:origin+'/v1',key:'B'},()=>true);
+  const next=unlockModels(storage,'synthetic',JSON.parse(JSON.stringify(rows)));
   assert.equal(config.customModels.main.key,"A");
   assert.deepEqual(calls.filter(c=>c[1]),[['Bearer A',true,false],['Bearer A',true,true]]);
   release.resolve();
@@ -329,6 +341,7 @@ for(const named of [true,false])test('cold restart twice before the first turn '
   assert.equal(engine.threadId,id);
   assert.equal((await engine.turn('THIRD')).status,'completed');
   assert.equal(calls.at(-1)[0],'Bearer B');
+  assert.ok(routed.some(([model,effort,memory])=>!memory&&model==='deepseek-flash'&&effort==='high'));
   assert.equal(await engine.close(),true);
   config.customModels={};
   engine=create(id);
@@ -337,6 +350,70 @@ for(const named of [true,false])test('cold restart twice before the first turn '
   assert.equal(calls.at(-1)[0],'Bearer member');
  }finally{
   release.resolve();await engine.close();server.closeAllConnections();server.close();store.close();process.env=saved;
+  rmSync(root,{recursive:true,force:true});
+ }
+});
+
+import {fork} from 'node:child_process';
+import {once} from 'node:events';
+for(const cancel of [false,true])test('ordinary host stop drains two active catalog engines, prior cancel='+cancel,{timeout:45000},async t=>{
+ const root=mkdtempSync('/private/tmp/homer-probe-stop-'),home=join(root,'codex');
+ for(const dir of ['runtime','workspace','codex','home','tmp'])mkdirSync(join(root,dir),{mode:0o700});
+ const calls=[],events=[];
+ const server=createServer((req,res)=>{
+  req.resume();calls.push(res);
+  res.writeHead(404);res.write('pending');
+ });
+ await new Promise(r=>server.listen(0,'127.0.0.1',r));
+ const url='http://127.0.0.1:'+server.address().port;
+ // Source tests run under Node, outside the packaged desktop image decoder.
+ const preload=`import {registerHooks} from 'node:module';
+ registerHooks({resolve(id,context,next){
+  if(context.parentURL?.endsWith('/dev-host.ts')&&id==='./media-decode.js')
+   return {shortCircuit:true,url:'data:text/javascript,export function configureDesktopImageDecoder(){}'};
+  return next(id,context);
+ }});`;
+ const child=fork('src/dev-host.ts',[],{execArgv:['--import','tsx','--import','data:text/javascript,'+encodeURIComponent(preload)],env:{PATH:process.env.PATH,HOME:join(root,'home'),
+  CODEX_HOME:home,TMPDIR:join(root,'tmp'),NO_PROXY:'127.0.0.1',TSX_DISABLE_CACHE:'1'}});
+ const exit=once(child,'exit');
+ child.on('message',m=>{
+  if(m.kind==='desktop_stopped')m.openRequests=calls.filter(res=>!res.destroyed).length;
+  events.push(m);
+ });
+ try{
+  child.send({kind:'init',desktop:true,config:{workspace:join(root,'workspace'),runtime:join(root,'runtime'),codexHome:home,
+   nativeCodexHome:home,codexBin:process.env.HOMER_TEST_CODEX_BIN,desktopResources:{bundleRoot:process.cwd(),manifestSha256:'a'.repeat(64)},
+   model:'unused',requiresOpenaiAuth:false,stopGraceMs:1000,desktopAdopted:true,desktopProfile:root,pauseOldDesktopWork:true,
+   desktopModelSource:'website',dailyDeepSeek:true,desktopConnection:memberRuntimeConfig(resolveMemberSelection(null),url),
+   member:{subject:'synthetic',overrides:{}}}});
+  const until=async ready=>{
+   const end=Date.now()+8000;
+   while(!ready()){
+    assert.ok(child.connected&&Date.now()<end,JSON.stringify(events.map(m=>[m.kind,m.error,m.code])));
+    await delay(10,undefined,{signal:t.signal});
+   }
+  };
+  await until(()=>events.some(m=>m.kind==='management_ready'));
+  const available=listedModels().map(m=>m.slug);
+  for(const model of available.slice(0,2)){
+   const rows=serviceRows(url,'synthetic',{available,compatible:[],engine:engineVersion,catalog:catalogVersion()},{});
+   rows.main.model=model;
+   child.send({kind:'desktop_account',method:'apply-member-model',id:model,input:{subject:'synthetic',custom:{probe:{rows}}}});
+  }
+  await until(()=>calls.length===2);
+  const start=Date.now();
+  if(cancel)child.send({kind:'desktop_account',method:'apply-member-model',id:'cancel',input:{subject:'synthetic',custom:{probe:{cancel:true}}}});
+  child.send({kind:'stop'});
+  assert.deepEqual(await exit,[0,null]);
+  t.diagnostic('Host stopped in '+(Date.now()-start)+' ms');
+  assert.ok(Date.now()-start<20000);
+  assert.ok(calls.every(res=>res.destroyed));
+  assert.deepEqual(events.filter(m=>m.kind==='desktop_stopped').map(m=>[m.confirmed,m.openRequests]),[[true,0]]);
+  assert.ok(!events.some(m=>m.kind==='fatal'||m.kind==='web_result'&&m.id!=='cancel'));
+ }finally{
+  server.closeAllConnections();server.close();
+  if(child.connected)child.send({kind:'stop'});
+  await exit;
   rmSync(root,{recursive:true,force:true});
  }
 });

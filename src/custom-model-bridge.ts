@@ -12,10 +12,10 @@ import {auxiliaryDefaults,type ModelRole,type CustomUse} from './model-config.js
 import type {Config} from './config.js';
 
 export type ProbeGate={
-  home:string;memories:boolean;signal:AbortSignal;
-  allow:(body:any)=>boolean|string;
+  home:string;signal:AbortSignal;
+  allow:(body:any)=>boolean;
   sending:()=>void;
-  inspect:(body:any,status:number,headers:IncomingHttpHeaders,stream:AsyncIterable<Buffer>)=>Promise<string>;
+  inspect:(status:number,headers:IncomingHttpHeaders,stream:AsyncIterable<Buffer>)=>Promise<string>;
 };
 const alias={extract:'homer-internal-extract',consolidate:'homer-internal-consolidate',review:'homer-internal-review'};
 const helpers=Object.keys(alias) as (keyof typeof alias)[];
@@ -96,14 +96,7 @@ export async function customModelBridge(initial:Config,role:ModelRole,memberKey:
       const endpoint=row?row.url:current.desktopConnection![role].baseUrl;
       const key=row?row.key:memberKey;
       if(service&&!row)return reject(403);
-      if(probe){
-        const allowed=probe.allow(data);
-        if(!allowed)return reject(403);
-        if(typeof allowed==='string'){
-          res.writeHead(200,{'content-type':'text/event-stream'}).end(allowed);
-          return;
-        }
-      }
+      if(probe&&!probe.allow(data))return reject(403);
       if(!key||row?.unavailable)return reject(503);
       if(use!==role){
         data.model=row?.model??auxiliaryDefaults[use as keyof typeof alias].model;
@@ -139,7 +132,7 @@ export async function customModelBridge(initial:Config,role:ModelRole,memberKey:
       const upstream=await request(target,{dispatcher:clients.get(via),method:'POST',signal,headers,
         body:JSON.stringify(data)});
       if(probe){
-        const verified=await probe.inspect(data,upstream.statusCode,upstream.headers,upstream.body);
+        const verified=await probe.inspect(upstream.statusCode,upstream.headers,upstream.body);
         res.writeHead(200,{'content-type':'text/event-stream'}).end(verified);
         return;
       }

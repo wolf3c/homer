@@ -13,6 +13,11 @@ export const auxiliaryDefaults={
 } as const;
 export const customUses=['main','worker','extract','consolidate','review'] as const;
 export type CustomUse=typeof customUses[number];
+// A missing native auxiliary effort must not prevent saving the only available model.
+export function customChoices<T>(available:T[],fixed:string|undefined,supports:(entry:T,effort:string)=>boolean){
+  const matching=fixed?available.filter(entry=>supports(entry,fixed)):available;
+  return matching.length?matching:available;
+}
 export type ServiceBatch={available:string[];compatible:string[];engine:string;catalog:string};
 export type CustomSelection={batch?:ServiceBatch;model:string;effort:string;url:string;version:string;savedAt:number;disabled?:true;unavailable?:true};
 export type CustomRows=Partial<Record<CustomUse,CustomSelection>>;

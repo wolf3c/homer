@@ -1118,12 +1118,16 @@ test('unified inference account shows inline edits, five model selectors and a s
  await d.click(button(d,'取消'));
  assert.ok(button(d,'设置自定义服务'));
  const url='http://127.0.0.1:1234/prefix';
+ Object.assign(settings.models[0],{model:'deepseek-flash',displayName:'DeepSeek Flash',
+  supportedReasoningEfforts:['low','high'].map(reasoningEffort=>({reasoningEffort}))});
  for(const use of ['main','worker','extract','consolidate','review'])settings.custom[use]={model:settings.models[0].model,effort:'low',url,version:'a'};
+ settings.custom.consolidate.effort='medium';
  settings.custom.main.batch={available:[settings.models[0].model],compatible:[]};
  await d.remount();await d.render(React.createElement(get().DesktopAccount));
  assert.match(d.container.textContent,/可用积分.*购买积分.*退出登录.*下方模型统一使用.*自动审批.*会员媒体.*homer-tts/);
  assert.doesNotMatch(d.container.textContent,/下一轮生效/);
  for(const name of ['Homer','Worker','记忆提取','记忆整理','自动审批'])assert.ok(button(d,name+' 模型'));
+ assert.match(d.container.textContent,/记忆整理 medium 未确认/);
  await d.click(button(d,'编辑'));assert.match(d.container.textContent,/HTTP 会明文/);
  await d.click(button(d,'取消'));await d.click(button(d,'刷新可用模型'));
  assert.equal(calls.at(-1).source,'main');assert.equal(calls.at(-1).key,undefined);

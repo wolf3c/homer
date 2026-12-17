@@ -573,7 +573,7 @@ export class CodexEngine extends EventEmitter implements EngineLike {
       ...(this.options.controlOnly || this.config.keyEnv ? {"shell_environment_policy.inherit": "none"} : {}),
       ...(this.options.nativeTools?{"features.multi_agent":this.options.nativeTools==="worker","features.multi_agent_v2":this.options.nativeTools==="worker","agents.enabled":this.options.nativeTools==="worker"}:{}),
       "features.code_mode_host": true,
-      ...(this.options.controlOnly||probe&&!probe.memories?{"features.memories":false}:memorySettings),
+      ...(this.options.controlOnly||probe?{"features.memories":false}:memorySettings),
       ...(probe?{"features.plugins":false,"features.apps":false,"features.multi_agent":false,"agents.enabled":false}:{}),
       "features.unbounded_connection_retries": false,
       "analytics.enabled": false,
@@ -792,7 +792,7 @@ export class CodexEngine extends EventEmitter implements EngineLike {
       const model=models.data?.find((m:any)=>m.model===this.config.model||m.id===this.config.model);
       if(!model||model.defaultReasoningEffort!=='high'||!['low','high','max'].every(e=>model.supportedReasoningEfforts?.some((r:any)=>r.reasoningEffort===e)))throw Error('engine_deepseek_catalog_mismatch');
     }
-    if(probe&&!probe.memories){
+    if(probe){
       if(effective.config?.features?.memories!==false)throw Error('engine_probe_isolation_failed');
     }else if(!this.options.controlOnly){
       if(effective.config?.features?.memories!==true||effective.config?.memories?.dedicated_tools!==true)throw Error("engine_native_memory_tools_unavailable");
@@ -855,12 +855,12 @@ export class CodexEngine extends EventEmitter implements EngineLike {
       // Omit fresh cwd: fixed native start otherwise implicitly trusts writable unknown projects.
       ...(resume?{cwd:this.options.cwd}:{}),
       runtimeWorkspaceRoots: [this.options.cwd],
-      ...(probe&&!probe.memories?{ephemeral:true}:{}),
+      ...(probe?{ephemeral:true}:{}),
       developerInstructions: this.options.instructions,
       environments: this.options.nativeTools?[{environmentId:"local",cwd:this.options.cwd,runtimeWorkspaceRoots:[this.options.cwd,...(this.options.nativeTools==="main"?[this.config.workspace]:[])]}]:[],
       config: { ...(workspaceBaseUrl?{openai_base_url:workspaceBaseUrl}:{}),"skills.config": effective.config?.skills?.config??[], mcp_servers: {
         ...(interactionMcp ? { homer_interactions: interactionMcp } : {}),
-      }, ...(probe&&!probe.memories?{"features.memories":false}:memorySettings),
+      }, ...(probe?{"features.memories":false}:memorySettings),
         ...(enableAsyncCompaction?{
           'features.async_compaction':{enabled:true},
           ...(rootOnly===undefined&&requiredRootOnly===undefined?{'features.async_compaction_root_only':true}:{}),
