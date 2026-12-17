@@ -240,7 +240,7 @@ async function customModel(input,validCaller){
    if(!await confirmTarget()||!current())throw Error('chatgpt_model_source_changed');
    return {settings:{...settings,revision},summary:custom.summary||'检测通过，配置未变化。'};
   }
-  switchSource={custom:{subject,rows:custom.rows,expected:custom.expected,summary:custom.summary},confirmTarget,
+  switchSource={custom:{subject,rows:custom.rows,expected:custom.expected},confirmTarget,
    validCaller:()=>{
     try{
      const disk=readHomerConnection(dailyTokenFile,accountBoundary());
@@ -1360,13 +1360,16 @@ app.on('before-quit',event=>{
  const disconnecting=quitAction==='disconnect',restarting=quitAction==='restart';
  const options={type:'question',title:'荷马',message:disconnecting?'退出本机登录？':restarting?'重启荷马？':'退出荷马？',detail:(disconnecting?'将先停止当前回复和后台工作，请先保存草稿。退出仅清除本机登录凭据，保留历史对话、任务和文件；不会注销网站账号。':restarting?'将先停止当前回复和后台工作，请先保存草稿。重启后应用已保存的配置，保留历史对话、任务和文件。':'退出会停止当前回复和后台工作。请先核对并保存草稿。'),buttons:['取消，继续使用',disconnecting?'退出登录并重启':restarting?'重启并应用':'退出并停止工作'],defaultId:0,cancelId:0};
  if(switchSource?.custom){
-  const {rows,summary}=switchSource.custom;
-  const saving=!!rows.version;
-  options.message=saving?'保存自定义服务并重启荷马？':'切回会员服务并重启荷马？';
-  options.buttons[1]=saving?'保存并重启':'切回会员并重启';
-  options.detail=[summary,saving?'五项推理将使用 '+rows.url+'。':'将清除当前账号的自定义配置。',
-   '将停止当前回复和后台工作，未完成的 Worker 可能中断。请先保存草稿。对话、任务和文件会保留。',
-   '重启后，待发消息和符合条件的记忆作业可能将历史内容发送给'+(saving?'该自定义服务，并产生费用。':'会员服务，并消耗积分。')].filter(Boolean).join('\n');
+  const {rows}=switchSource.custom;
+  if(rows.version){
+   options.message='保存并重启荷马？';
+   options.buttons=['取消','保存并重启'];
+   options.detail='重启后将使用 '+rows.url+' 提供的模型。';
+  }else{
+   options.message='切回会员服务并重启荷马？';
+   options.buttons[1]='切回会员并重启';
+   options.detail='将清除当前账号的自定义配置。\n将停止当前回复和后台工作，未完成的 Worker 可能中断。请先保存草稿。对话、任务和文件会保留。\n重启后，待发消息和符合条件的记忆作业可能将历史内容发送给会员服务，并消耗积分。';
+  }
  }
  if(switchSource?.operationMode!==undefined)options.detail='重启后将应用「'+operationModeNames[switchSource.operationMode]+'」。'+options.detail;
  void (window&&!window.isDestroyed()?dialog.showMessageBox(window,options):dialog.showMessageBox(options)).then(async({response})=>{

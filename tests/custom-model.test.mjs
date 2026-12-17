@@ -117,7 +117,13 @@ test('one unknown catalog response is excluded without replay and the remaining 
  assert.deepEqual(calls,listedModels().map(m=>m.slug));
  assert.equal(result.rows.batch.available.length,7);
  assert.ok(!result.rows.batch.available.includes(draft.model));
- assert.match(result.summary,/响应流终态未确认/);
+ assert.equal(result.summary,'');
+});
+test('a failed catalog reports distinct causes without model names or raw responses',async()=>{
+ const editor=customEditor(storage,()=>({}),async rows=>rows.choices.main.model===draft.model
+  ?{failure:'connection',status:200,raw:'secret'}:{failure:'authentication',status:401});
+ const result=await editor.prepare('A',{...draft,expected:''},()=>true);
+ assert.equal(result.error,'本次无可用模型。响应流终态未确认（HTTP 200），认证被拒（HTTP 401）');
 });
 test('a repaired same-version record invalidates a replacement probe',async()=>{
  const {rows}=await customEditor(storage,()=>({}),async()=>{}).prepare('A',{...draft,expected:''},()=>true);

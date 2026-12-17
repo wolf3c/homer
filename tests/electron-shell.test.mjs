@@ -2722,7 +2722,7 @@ test('service probes only visit catalog models and refuse stale selections befor
   }});
  const {revision}=await accountCall(f,'memberModels');
  const save=()=>accountCall(f,'customModel',{revision,expected:customVersion(),action:'save',url:'https://synthetic.invalid',key:'synthetic'});
- assert.match((await save()).error,/本次无可用模型.*HTTP 503/);
+ assert.equal((await save()).error,'本次无可用模型。服务请求失败（HTTP 503）');
  change=true;
  await assert.rejects(save(),/source_changed/);
 });
@@ -2742,15 +2742,24 @@ for(const scenario of ['save','reset','reset-changed','version','cancel','timeou
    if(action==='member-models')return {custom:publicModels(unlockModels(storage,connection.subject,rows))};
    if(action!=='apply-member-model')return nativeModelAction(action);
    assert.ok(input.custom.probe);assert.equal(input.custom.rows,undefined);
+   if(scenario==='save'&&input.custom.probe.rows.choices.main.model!=='deepseek-flash')return {failure:'route',status:404};
    return {failure:null};
   }});
  const {revision}=await accountCall(f,'memberModels');
  if(reset)assert.equal((await accountCall(f,'state')).customInvalid,true);
- const save=()=>accountCall(f,'customModel',{revision,expected:customVersion(rows),action:reset?'reset':'save',url:'https://synthetic.invalid',key:'synthetic'});
+ const save=()=>accountCall(f,'customModel',{revision,expected:customVersion(rows),action:reset?'reset':'save',url:'https://synthetic.invalid/v1/',key:'synthetic-secret'});
  assert.equal((await save()).restarting,true);await f.tick();
  const dialog=f.messages.at(-1);
- assert.match(dialog.detail,/停止当前回复和后台工作，未完成的 Worker 可能中断/);
- assert.match(dialog.detail,reset?/会员服务，并消耗积分/:/自定义服务，并产生费用/);
+ assert.equal(dialog.defaultId,0);assert.equal(dialog.cancelId,0);
+ if(reset){
+  assert.equal(dialog.message,'切回会员服务并重启荷马？');
+  assert.match(dialog.detail,/停止当前回复和后台工作，未完成的 Worker 可能中断/);
+  assert.match(dialog.detail,/会员服务，并消耗积分/);
+ }else{
+  assert.equal(dialog.message,'保存并重启荷马？');
+  assert.equal(dialog.detail,'重启后将使用 https://synthetic.invalid/v1 提供的模型。');
+  assert.deepEqual([...dialog.buttons],['取消','保存并重启']);
+ }
  const effects=()=>f.nativeCalls.map(c=>c[0]).filter(k=>['custom-save','relaunch','install-update'].includes(k));
  assert.deepEqual(effects(),[]);
  if(scenario==='cancel'){assert.equal(f.sent.length,0);return;}

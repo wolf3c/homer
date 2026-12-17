@@ -75,7 +75,6 @@ export function customEditor(storage:Storage,read:(subject:string)=>StoredModels
       const prior=old.url===url&&old.key===key&&old.batch?.engine===engine?old.batch:undefined;
       const edit=input.edit;
       let batch=prior,summary='';
-      const unknown:string[]=[];
       if(edit){
         if(stale(subject,stored)||!prior||prior.catalog!==catalog||!customUses.includes(edit.use)||!validSelection(edit.use,edit,prior))
           throw Error('chatgpt_model_config_invalid');
@@ -96,27 +95,21 @@ export function customEditor(storage:Storage,read:(subject:string)=>StoredModels
           }
         },count=>{progress='正在检测 '+count+'/'+models.length;});
         check();
-        summary=failures.map(issue=>{
-          if(issue.failure==='connection')unknown.push(issue.model);
-          return issue.model+' '+describe(issue);
-        }).join('，');
         if(!available.length){
           if(prior){
             failed.set(subject,expected);
             markStale?.(subject,{...stored,stale:true});
           }
-          return {error:'本次无可用模型。'+summary,stale:!!prior};
+          const causes=[...new Set(failures.map(describe))].join('，');
+          return {error:'本次无可用模型。'+causes,stale:!!prior};
         }
         batch={available,compatible,catalog,engine};
       }
       let draft;
       try{draft=serviceRows(url,key,batch!,old,edit,member);}
-      catch(error){return {error:(error as Error).message+summary};}
+      catch(error){return {error:(error as Error).message};}
       for(const use of customUses){
         const selected=draft.choices![use]!;
-        const prior=old.choices?.[use]??((use==='main'||use==='worker')?member[use]:undefined);
-        if(!edit&&prior&&(selected.model!==prior.model||selected.effort!==prior.effort))
-          summary+=(summary?'。':'')+useNames[use]+(unknown.includes(prior.model)?'原选本次未确认':'原选不可用')+'，已选 '+selected.model+' · '+selected.effort;
         if(!isMemberRoleSelection({model:selected.model,effort:selected.effort}))
           summary+=(summary?'。':'')+useNames[use]+' '+selected.model+' · '+selected.effort+' 未确认';
       }
