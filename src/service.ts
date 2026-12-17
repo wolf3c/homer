@@ -59,7 +59,7 @@ import { Store, type Run } from "./store.js";
 import { Files, canonicalDir } from "./files.js";
 import {
   CodexEngine,
-  EngineRpcUnconfirmed,ChatGPTSelectionUnavailable,CustomSelectionDeferred,MemberSelectionUnavailable,
+  EngineRpcUnconfirmed,ChatGPTSelectionUnavailable,MemberSelectionUnavailable,
   nativeExecutableRoots,
   engineError,
   type EngineLike,
@@ -196,7 +196,7 @@ type StateChangeReason='model-turn'|'user-input'|'native-account-changed'|'nativ
 const modelSelectionDeferred=Symbol('model-selection-deferred');
 
 class MainModelSelectionDeferred extends Error {
-  constructor(cause:ChatGPTSelectionUnavailable|CustomSelectionDeferred){super('main_model_selection_deferred',{cause});}
+  constructor(cause:ChatGPTSelectionUnavailable){super('main_model_selection_deferred',{cause});}
 }
 
 class ScheduledSourceDenied extends Error {
@@ -551,6 +551,9 @@ export class Homer {
     });
   }
 
+  private get customServiceUnavailable(){
+    return this.config.desktopModelSource==='website'&&!!this.config.customModels&&!this.config.customModels.key;
+  }
   get modelConfig(){
     const config=effectiveModelConfig(this.config);
     if(config.desktopModelSource!=='codex')return config;
@@ -1657,6 +1660,8 @@ export class Homer {
         }
         else this.store.db.prepare("DELETE FROM meta WHERE key=?").run(lease.key);
       }
+      // Reconcile previous owners first. Keep account management available without starting inference.
+      if(this.customServiceUnavailable)throw Error('engine_model_unavailable');
       this.tasks.recoverWorkerOperations();
       if(savedThread&&savedMediaTools(this.store.meta('mainToolsHash'))&&!this.nativeMigrationAllowed(savedThread))
         throw Error('native_thread_migration_source_busy');
@@ -1717,9 +1722,7 @@ export class Homer {
       this.main = this.createMain(cwd,savedThread,tools);
       attemptMain=this.main;
       const nativeRevision=this.nativeRevision;
-      const empty=this.store.meta('emptyMainSegment');
-      const replace=empty&&savedThread&&this.emptyMainSegment(savedThread,empty)?empty:undefined;
-      const start = this.main.start(replace);
+      const start = this.main.start();
       this.lease("main", this.main);
       const threadId = await start;
       if(this.closing)throw Error('application_closing');
@@ -1733,7 +1736,6 @@ export class Homer {
       if(this.closing)throw Error('application_closing');
       this.store.transaction(()=>{
         this.store.setMeta("mainThread", threadId);
-        if(empty)this.store.db.prepare("DELETE FROM meta WHERE key='emptyMainSegment'").run();
         if (!savedThread) this.store.setMeta("mainToolsHash", MAIN_TOOLS_HASH);
       });
       // The new process loaded native settings before accepting work.
@@ -2623,7 +2625,7 @@ export class Homer {
       if(context.explicitSent)return this.history.message(context.messageId??'')?.text??'';
       return result.text;
     } catch (e) {
-      if(prepared&&context.nativeStartAttempted===undefined&&(e instanceof ChatGPTSelectionUnavailable||e instanceof CustomSelectionDeferred))throw new MainModelSelectionDeferred(e);
+      if(prepared&&context.nativeStartAttempted===undefined&&e instanceof ChatGPTSelectionUnavailable)throw new MainModelSelectionDeferred(e);
       if(!context.nativeStartAttempted&&engineError(e)==='worker_compaction_notice_expired')throw e;
       const paused=this.mainPauseOwner===context;
       const shutdown=this.closing&&engineError(e)==='engine_closed';
@@ -4086,7 +4088,7 @@ export class Homer {
     for(const {id} of this.store.db.prepare("SELECT id FROM worker_interactions WHERE source='ask_main' AND state IN ('answered','denied') AND deliveredAt IS NULL").all()){
       void this.deliverQuestion(String(id)).catch(error=>{if(!this.closed)this.store.event(null,'question_delivery_failed',engineError(error));});
     }
-    if(this.config.desktopModelSource==='website'&&this.config.customModels?.worker&&!this.config.customModels.worker.disabled&&!this.config.customModels.worker.key)return;
+    if(this.customServiceUnavailable)return;
     let run:TaskRun|undefined;
     while((run=this.tasks.claim(undefined,run=>this.workerToolMigration(run),this.deferredWorkerMigrations))){
       const execution=this.execute(run);this.executions.add(execution);
@@ -4560,12 +4562,11 @@ export class Homer {
         const closed=slot?await this.closeWorker(slot):true;
         if(this.closing)return;
         this.workers.delete(run.id);
-        const changed=!turnPermitted&&error instanceof CustomSelectionDeferred;
-        if((migrationUnsent||changed)&&!waiting){
+        if(migrationUnsent&&!waiting){
           if(!closed){this.store.event(run.id,'worker_migration_deferred','engine_stop_unconfirmed');return;}
           if(!slot)this.tasks.confirmWorkerExit(run.id,undefined);
-          if(this.tasks.requeueUnsent(run.id,run.epoch,code,changed)){
-            if(!changed)this.deferredWorkerMigrations.add(run.id);
+          if(this.tasks.requeueUnsent(run.id,run.epoch,code)){
+            this.deferredWorkerMigrations.add(run.id);
             this.store.event(run.id,'worker_migration_deferred',code);
             return;
           }
@@ -5007,46 +5008,10 @@ export class Homer {
   // Synchronous: the IPC host freezes input before checking and calling close.
   // Include persisted work as well as in-process ownership; idle() alone does
   // not account for an output receipt that failed before markDelivered.
-  private emptyMainSegment(thread:string,nativeId:string){
-    const binding=this.nativeThreads.current(thread);
-    this.nativeThreads.assertMigrationAllowed(thread);
-    return binding?.provider==='homer'&&binding.nativeId===nativeId&&
-      !this.store.db.prepare('SELECT 1 FROM requests LIMIT 1').get()&&
-      !this.store.db.prepare("SELECT 1 FROM meta WHERE key GLOB 'nativeThreadTurn:v1:*' AND json_extract(value,'$.logicalId')=? LIMIT 1").get(thread);
-  }
-  async refreshSettingsActivity(){
-    if(this.main instanceof CodexEngine)await this.main.refreshBackground();
-  }
-  settingsRestart(final=false){
-    if(this.startup||this.mainContext||this.interactionMcp?.pending||this.desktopStartOwnerUnconfirmed||this.workerMcpStopUnconfirmed||this.channels?.settingsRestartBlocked||
-       this.config.desktopModelSource!=='website')return false;
-    const {db}=this.store,thread=this.store.meta('mainThread'),engine=this.main;
-    if(db.prepare("SELECT 1 FROM meta WHERE key LIKE 'lease:%' AND key<>? AND key<>? LIMIT 1")
-       .get(engine?'lease:main':'',this.nativeControl?'lease:native-control':''))return false;
-    if(db.prepare("SELECT 1 FROM meta WHERE key GLOB 'nativeWorkerEffect:v1:*' AND json_extract(value,'$.status')='pending' LIMIT 1").get())return false;
-    const queued=this.inputs.restartableInputs(ref=>this.visibleScheduleSource(ref),id=>this.channels?.channelInputState(id)==='ready');
-    if(!this.upgradeStatus(queued).safe)return false;
-    if(thread)this.nativeThreads.assertMigrationAllowed(thread);
-    if(!engine){
-      if(thread)return !!this.nativeThreads.current(thread);
-      return !db.prepare("SELECT 1 FROM meta WHERE key GLOB 'nativeThreadHead:v1:*' OR key GLOB 'nativeThreadBinding:v1:*' OR key GLOB 'nativeThreadTurn:v1:*' UNION ALL SELECT 1 FROM requests UNION ALL SELECT 1 FROM conversation_inputs LIMIT 1").get();
-    }
-    if(!(engine instanceof CodexEngine)||engine.threadId!==thread||!thread||!engine.canStopForSettings)return false;
-    // A successful thread/name/set persisted the desktop segment before publication.
-    if(engine.resumable||engine.options.initialThreadName){
-      const binding=this.nativeThreads.current(thread);
-      return binding?.provider==='homer'&&binding.nativeId===engine.nativeThreadId;
-    }
-    // A never-started native segment has no rollout to resume after process exit.
-    const id=engine.nativeThreadId;
-    if(!id||!this.emptyMainSegment(thread,id))return false;
-    if(final)this.store.setMeta('emptyMainSegment',id);
-    return true;
-  }
-  upgradeStatus(queued?:string[]) {
-    const safe = !this.closing && !this.closed && !this.mainBroken && !this.mainRecovery && this.main?.available !== false && (queued!==undefined||this.main?.resumable !== false) &&
+  upgradeStatus() {
+    const safe = !this.closing && !this.closed && !this.mainBroken && !this.mainRecovery && this.main?.available !== false && this.main?.resumable !== false &&
       this.nativeOperations === 0 && !this.accountManager?.pending && !this.main?.nativeBusy && this.mainJobs === 0 && this.workers.size === 0 && this.executions.size === 0 && this.uploads.size===0 && this.paidMediaCalls.size===0 &&
-      this.tasks.safeToUpgrade(queued);
+      this.tasks.safeToUpgrade();
     return { safe };
   }
   async close(options:{requireAllOwnersConfirmed?:boolean}={}) {

@@ -1120,9 +1120,10 @@ test('unified inference account shows inline edits, five model selectors and a s
  const url='http://127.0.0.1:1234/prefix';
  Object.assign(settings.models[0],{model:'deepseek-flash',displayName:'DeepSeek Flash',
   supportedReasoningEfforts:['low','high'].map(reasoningEffort=>({reasoningEffort}))});
- for(const use of ['main','worker','extract','consolidate','review'])settings.custom[use]={model:settings.models[0].model,effort:'low',url,version:'a'};
- settings.custom.consolidate.effort='medium';
- settings.custom.main.batch={available:[settings.models[0].model],compatible:[]};
+ settings.custom={url,version:'a',choices:{}};
+ for(const use of ['main','worker','extract','consolidate','review'])settings.custom.choices[use]={model:settings.models[0].model,effort:'low'};
+ settings.custom.choices.consolidate.effort='medium';
+ settings.custom.batch={available:[settings.models[0].model],compatible:[]};
  await d.remount();await d.render(React.createElement(get().DesktopAccount));
  assert.match(d.container.textContent,/可用积分.*购买积分.*退出登录.*下方模型统一使用.*自动审批.*会员媒体.*homer-tts/);
  assert.doesNotMatch(d.container.textContent,/下一轮生效/);
@@ -1130,26 +1131,44 @@ test('unified inference account shows inline edits, five model selectors and a s
  assert.match(d.container.textContent,/记忆整理 medium 未确认/);
  await d.click(button(d,'编辑'));assert.match(d.container.textContent,/HTTP 会明文/);
  await d.click(button(d,'取消'));await d.click(button(d,'刷新可用模型'));
- assert.equal(calls.at(-1).source,'main');assert.equal(calls.at(-1).key,undefined);
+ assert.equal(calls.at(-1).expected,'a');assert.equal(calls.at(-1).key,undefined);
  assert.match(d.container.textContent,/上次结果.*本次无可用模型.*Homer/);
  assert.ok(button(d,'记忆提取 模型').hasAttribute('disabled'));
 }));
 
-test('legacy custom service creation starts blank and never reuses unavailable credentials',async()=>withDom(async d=>{
- const state={supported:true,configured:true,source:'website',active:'website',connection:'website',pending:false,needsRestart:false,stale:false,memberRevision:4};
- const settings={...nativeSettings(),revision:4,custom:{main:{url:'http://127.0.0.1:1234',unavailable:true,version:'old'}}};
- window.homerDesktopAccount={state:async()=>state,onChange:()=>()=>{},memberModels:async()=>settings,customModel:async()=>({})};
- await d.render(React.createElement(get().DesktopAccount));
- assert.match(d.container.textContent,/Homer.*自定义服务不可用/);
- assert.ok(!button(d,'Homer · '+settings.custom.main.url));
+test('invalid service never inherits a key, displays no member controls and only resets explicitly',async()=>withDom(async d=>{
+ const state={supported:true,configured:true,source:'website',active:'website',connection:'website',pending:false,needsRestart:false,stale:false,memberRevision:4,customInvalid:true};
+ const calls=[],settings={...nativeSettings(),revision:4,custom:{invalid:true,version:'old'}};
+ window.homerDesktopAccount={state:async()=>state,onChange:()=>()=>{},memberModels:async()=>settings,customModel:async input=>{calls.push(input);return {restarting:true};}};
+ const ref=React.createRef();let later=false;
+ await d.render(React.createElement(get().DesktopSettings,{ref,onCustomLater:()=>later=true}));
+ await d.click(button(d,'设置'));
+ assert.match(d.container.textContent,/自定义服务配置已失效.*荷马不会自动切换/);
  assert.ok(!button(d,'Homer 模型'));
- await d.click(button(d,'设置自定义服务'));
- assert.doesNotMatch(d.container.textContent,/保存后将切回会员服务/);
+ await d.click(button(d,'重新设置'));
+ assert.doesNotMatch(d.container.textContent,/保存后将切回会员服务|留空沿用/);
  assert.ok(button(d,'保存').hasAttribute('disabled'));
- await d.click(button(d,'Homer · '+settings.custom.main.url));
- assert.ok(button(d,'保存').hasAttribute('disabled'));
- assert.ok(!d.find(n=>n.getAttribute('placeholder')?.includes('留空沿用')));
+ assert.ok(d.find(n=>n.getAttribute('placeholder')==='请重新填写密钥'));
  assert.match(d.container.textContent,/记忆和待审批操作/);
+ await d.click(button(d,'取消'));
+ await d.click(button(d,'切回会员服务'));
+ assert.deepEqual(calls,[{action:'reset',revision:4,expected:'old'}]);
+ await d.click(button(d,'暂不处理'));assert.ok(later);
+ await act(async()=>ref.current.openAccount(true));
+ assert.match(d.container.textContent,/重新设置自定义服务.*API 地址/);
+}));
+
+test('recovery banner defers without writing, opens the editor and rejects an account change',async()=>withDom(async d=>{
+ let edit,later=false;
+ const calls=[],settings={revision:5,custom:{invalid:true,version:'other'}};
+ window.homerDesktopAccount={memberModels:async()=>settings,customModel:async input=>{calls.push(input);return {};}};
+ const render=()=>d.render(React.createElement(get().CustomServiceNotice,{revision:4,later,onAccount:value=>edit=value,onLater:()=>later=true}));
+ await render();
+ await d.click(button(d,'重新设置'));assert.equal(edit,true);
+ await d.click(button(d,'切回会员服务'));assert.match(d.container.textContent,/模型来源已变化/);
+ await d.click(button(d,'暂不处理'));assert.ok(later);await render();
+ assert.match(d.container.textContent,/仍不可用/);await d.click(button(d,'打开账号设置'));assert.equal(edit,undefined);
+ assert.deepEqual(calls,[]);
 }));
 
 test('member settings retain an explicit default-equivalent override and repair only the selected unavailable role at zero credits',async()=>withDom(async d=>{

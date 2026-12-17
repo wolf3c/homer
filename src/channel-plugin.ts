@@ -881,10 +881,6 @@ export class ChannelPlugin {
       throw error;
     }).finally(()=>{this.running=undefined;});
   }
-  get settingsRestartBlocked(){
-    return !!this.shutdown||!!this.changing||!!this.db.prepare(
-      "SELECT 1 FROM channel_outbox WHERE state IN ('direct_pending','sending') LIMIT 1").get();
-  }
   close() {
     return this.shutdown??=Promise.resolve().then(()=>this.stop());
   }

@@ -126,9 +126,9 @@ export function effectiveModelConfig(config:Config,role:"main"|"worker"="main"):
   if(config.dailyDeepSeek){
     if(!config.desktopResources||!config.pauseOldDesktopWork)throw Error('daily_deepseek_desktop_required');
     let selected=config.desktopConnection?.[role];
-    const custom=config.member&&config.desktopModelSource==='website'?config.customModels?.[role]:undefined;
-    const override=custom&&!custom.disabled?{model:custom.model,effort:custom.effort}:config.member?.overrides[role];
-    let memberModelUnavailable=!!custom&&!custom.disabled&&!custom.key;
+    const custom=config.member&&config.desktopModelSource==='website'?config.customModels:undefined;
+    const override=custom?custom.choices?.[role]:config.member?.overrides[role];
+    let memberModelUnavailable=!!custom&&(!custom.key||!override);
     if(selected&&override){
       try{
         if(isMemberRoleSelection(override))selected={...selected,...memberRoleConfig(override,selected.baseUrl)};

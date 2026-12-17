@@ -19,8 +19,11 @@ export function customChoices<T>(available:T[],fixed:string|undefined,supports:(
   return matching.length?matching:available;
 }
 export type ServiceBatch={available:string[];compatible:string[];engine:string;catalog:string};
-export type CustomSelection={batch?:ServiceBatch;model:string;effort:string;url:string;version:string;savedAt:number;disabled?:true;unavailable?:true};
-export type CustomRows=Partial<Record<CustomUse,CustomSelection>>;
+export type CustomModels={
+  version?:string;url?:string;batch?:ServiceBatch;
+  choices?:Partial<Record<CustomUse,{model:string;effort:string}>>;
+  invalid?:true;unavailable?:true;
+};
 export function customModelUrl(input:string){
   if(typeof input!=='string'||!/^https?:\/\/[^/]/i.test(input)||/[\x00-\x20\x7f]/.test(input)||input.length>2048||/[?#\\]/.test(input))throw Error('custom_address_invalid');
   const url=new URL(input);
@@ -37,10 +40,8 @@ export const CHATGPT_MODEL_DEFAULTS:Readonly<Record<ModelRole,Readonly<ChatGPTMo
   worker:Object.freeze({model:'gpt-6.1-sol',effort:'high',serviceTier:null}),
 });
 export type NativeModel={isDefault?:boolean;model:string;displayName:string;defaultReasoningEffort:string;supportedReasoningEfforts:{reasoningEffort:string}[];serviceTiers:{id:string;name:string}[]};
-export type NativeModelSettings={customStale?:boolean;customExpired?:boolean;custom?:CustomRows;current:ChatGPTModelOverrides;defaults:ChatGPTModelOverrides;models?:NativeModel[];inherited?:Record<ModelRole,boolean>;unavailable?:ModelRole[];revision?:number;error?:string};
+export type NativeModelSettings={customStale?:boolean;customExpired?:boolean;custom?:CustomModels;current:ChatGPTModelOverrides;defaults:ChatGPTModelOverrides;models?:NativeModel[];inherited?:Record<ModelRole,boolean>;unavailable?:ModelRole[];revision?:number;error?:string};
 export const CHATGPT_MODEL_ERRORS:Record<string,string>={
-  custom_legacy_queued:'旧版配置仍有未启动的派工，暂不能安全重启。未保存，已保留原派工。',
-  custom_switch_busy:'仍有工作或操作结果待确认，暂不能安全重启。未保存，已保留原配置。',
   custom_storage_failed:'无法从安全存储读取密钥，原设置已保留。请检查后重试。',
   custom_model_pending:'正在检测或保存，请等待当前操作结束。',
   chatgpt_model_config_invalid:'模型参数无效，请重新选择。',

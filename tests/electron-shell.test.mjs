@@ -105,6 +105,7 @@ async function fixture(args=['Homer','--test-profile','/synthetic/profile'],open
   readDesktopMemberConfig:()=>structuredClone(native.memberOverrides??{}),
   readDesktopCustomModels:()=>structuredClone(native.customModels??{}),
   saveDesktopCustomModels:(_root,_subject,rows,unchanged)=>{
+   native.beforeCustomSave?.();
    if(!unchanged(native.customModels))throw Error('chatgpt_model_source_changed');
    if(native.customSaveError==='before')throw Error('write_failed');
    for(const key of Object.keys(native.customModels))delete native.customModels[key];
@@ -344,13 +345,15 @@ for(const mode of ['dead','runtime-live','gateway-live','runtime-unknown','lease
     stdin.write(JSON.stringify({kind:'browser_result',id:'browser-5000',value:{content:'x'.repeat(5000)}})+'\n');await new Promise(resolve=>setImmediate(resolve));assert.equal(browserResult.value.content.length,5000);
     stdin.write(JSON.stringify({kind:'native_account',id:78,action:'apply-models',input:{text:'x'.repeat(5000)}})+'\n');await new Promise(resolve=>setImmediate(resolve));assert.equal(nativeModelCalls.length,0);
 
-    const {unlockModels,customVersions}=await import('../src/custom-models.ts');
-    const storage={isEncryptionAvailable:()=>true,decryptString:b=>b.toString()};
-    const subject='fixture_user',url='https://synthetic.invalid/v1',rows={};
+    const {unlockModels,customVersion,customEditor}=await import('../src/custom-models.ts');
+    const storage={isEncryptionAvailable:()=>true,encryptString:s=>Buffer.from(s),decryptString:b=>b.toString()};
+    const subject='fixture_user',url='https://synthetic.invalid/v1';
+    const editor=customEditor(storage,()=>({}),async()=>{});
+    const {rows}=await editor.prepare(subject,{expected:'',url,key:'x'.repeat(4096)},()=>true);
     let id=80;
     async function writeRows(){
      const previous=desktop.readDesktopCustomModels(profile,subject);
-     desktop.saveDesktopCustomModels(profile,subject,rows,prior=>customVersions(prior)===customVersions(previous));
+     desktop.saveDesktopCustomModels(profile,subject,rows,prior=>customVersion(prior)===customVersion(previous));
      const custom={probe:{rows:unlockModels(storage,subject,rows)}};
      const line=JSON.stringify({kind:'native_account',id:++id,action:'apply-member-model',input:{subject,custom}});
      stdin.write(line+'\n');await new Promise(resolve=>setImmediate(resolve));
@@ -359,19 +362,12 @@ for(const mode of ['dead','runtime-live','gateway-live','runtime-unknown','lease
      assert.deepEqual(restored,rows);assert.deepEqual(unlockModels(storage,subject,restored),custom.probe.rows);
      return line.length;
     }
-    for(const use of ['main','worker','review','extract','consolidate']){
-     const sealed=Buffer.from(JSON.stringify({subject,use,url,key:'x'.repeat(164)})).toString('base64');
-     rows[use]={url,sealed,model:'gpt-6-luna',effort:'low',version:'12345678-1234-4321-abcd-'+String(id).padStart(12,'0'),savedAt:Date.now()};
-     const size=await writeRows();if(use==='consolidate')assert.ok(size>1024);
-    }
-    rows.worker.sealed=Buffer.from(JSON.stringify({subject,use:'worker',url,key:'x'.repeat(4096)})).toString('base64');
-    rows.worker.version='updated';assert.ok(await writeRows()>4096);
-    rows.review.disabled=true;rows.review.version='off';await writeRows();
+    assert.ok(await writeRows()>4096);
     const restored=desktop.readDesktopCustomModels(profile,subject);
     const restarted=await accountFixture({modelSource:'website',safeStorage:storage,customModels:restored});
     const payload=JSON.parse(restarted.credentials[0]).customModels;
     assert.deepEqual(payload,JSON.parse(JSON.stringify(unlockModels(storage,subject,rows))));
-    assert.equal(payload.worker.key.length,4096);assert.equal(payload.review.key,undefined);
+    assert.equal(payload.key.length,4096);assert.equal(payload.sealed,undefined);
     stdin.write(JSON.stringify({kind:'native_account',id:++id,action:'apply-member-model',input:{custom:{probe:{junk:'z'.repeat(262144)}}}})+'\n');
     await new Promise(resolve=>setImmediate(resolve));
     assert.ok(events.some(event=>event.id===id&&event.error==='chatgpt_model_config_invalid'));
@@ -2685,7 +2681,7 @@ test('native usage is a zero-argument read through the trusted desktop account b
 });
 
 for(const action of ['cancel','quit'])test(action+' during paired catalog probes sends one cancellation and drains both late replies',async()=>{
- const {customVersions}=await import('../src/custom-models.ts');
+ const {customVersion}=await import('../src/custom-models.ts');
  const gates=[Promise.withResolvers(),Promise.withResolvers()];
  let started=0,canceled=0;
  const f=await accountFixture({modelSource:'website',safeStorage:{isEncryptionAvailable:()=>true},
@@ -2696,7 +2692,7 @@ for(const action of ['cancel','quit'])test(action+' during paired catalog probes
    return gates[started++].promise;
   }});
  const {revision}=await accountCall(f,'memberModels');
- const save=()=>accountCall(f,'customModel',{revision,expected:customVersions(),action:'save',url:'https://synthetic.invalid',key:'synthetic'});
+ const save=()=>accountCall(f,'customModel',{revision,expected:customVersion(),action:'save',url:'https://synthetic.invalid',key:'synthetic'});
  const pending=assert.rejects(save());
  await f.tick();assert.equal(started,2);
  if(action==='quit'){f.app.quit();await f.tick();}
@@ -2710,7 +2706,7 @@ for(const action of ['cancel','quit'])test(action+' during paired catalog probes
 });
 
 test('service probes only visit catalog models and refuse stale selections before saving',async()=>{
- const {customVersions}=await import('../src/custom-models.ts');
+ const {customVersion}=await import('../src/custom-models.ts');
  const memberOverrides={main:{model:'gpt-6-luna',effort:'low'}};
  let change=false;
  const f=await accountFixture({modelSource:'website',memberOverrides,
@@ -2721,57 +2717,100 @@ test('service probes only visit catalog models and refuse stale selections befor
    const {use,rows,cancel}=input.custom.probe;
    if(cancel)return {};
    assert.equal(use,undefined);
-   if(change&&rows.main.model==='gpt-6-luna')memberOverrides.main.effort='medium';
+   if(change&&rows.choices.main.model==='gpt-6-luna')memberOverrides.main.effort='medium';
    return {failure:'http',status:503};
   }});
  const {revision}=await accountCall(f,'memberModels');
- const save=()=>accountCall(f,'customModel',{revision,expected:customVersions(),action:'save',url:'https://synthetic.invalid',key:'synthetic'});
+ const save=()=>accountCall(f,'customModel',{revision,expected:customVersion(),action:'save',url:'https://synthetic.invalid',key:'synthetic'});
  assert.match((await save()).error,/本次无可用模型.*HTTP 503/);
  change=true;
  await assert.rejects(save(),/source_changed/);
 });
 
-for(const scenario of ['save','reset','version','busy','cancel','timeout','connection','write','lost','locked','signal','preferences','duplicate','ordinary'])test('custom settings restart '+scenario,async()=>{
- const {customVersions,publicModels}=await import('../src/custom-models.ts');
- const rows=scenario==='reset'?{main:{version:'old',unavailable:true}}:{};
+for(const scenario of ['save','reset','reset-changed','version','cancel','timeout','connection','write','lost','locked','signal','preferences','duplicate','update-only'])test('custom settings restart '+scenario,async()=>{
+ const {customVersion,publicModels,unlockModels}=await import('../src/custom-models.ts');
+ const reset=scenario.startsWith('reset');
+ const rows=reset?{main:{version:'old',unavailable:true}}:{};
  let locked=false;
  const memberOverrides={};
  const connection={token:'synthetic-file-token',subject:'fixture_user'};
+ const storage={isEncryptionAvailable:()=>!locked,encryptString:s=>Buffer.from(s),decryptString:b=>b.toString()};
  const f=await accountFixture({modelSource:'website',customModels:rows,memberOverrides,connection,
   response:scenario==='cancel'?0:1,customSaveError:scenario==='write'?'before':scenario==='lost'?'after':undefined,
-  safeStorage:{isEncryptionAvailable:()=>!locked,encryptString:s=>Buffer.from(s),decryptString:b=>b.toString()},
+  safeStorage:storage,
   nativeAction:(action,input)=>{
-   if(action==='member-models')return {custom:publicModels(rows)};
+   if(action==='member-models')return {custom:publicModels(unlockModels(storage,connection.subject,rows))};
    if(action!=='apply-member-model')return nativeModelAction(action);
    assert.ok(input.custom.probe);assert.equal(input.custom.rows,undefined);
    return {failure:null};
   }});
  const {revision}=await accountCall(f,'memberModels');
- const save=()=>accountCall(f,'customModel',{revision,expected:customVersions(rows),action:scenario==='reset'?'reset':'save',url:'https://synthetic.invalid',key:'synthetic'});
+ if(reset)assert.equal((await accountCall(f,'state')).customInvalid,true);
+ const save=()=>accountCall(f,'customModel',{revision,expected:customVersion(rows),action:reset?'reset':'save',url:'https://synthetic.invalid',key:'synthetic'});
  assert.equal((await save()).restarting,true);await f.tick();
+ const dialog=f.messages.at(-1);
+ assert.match(dialog.detail,/停止当前回复和后台工作，未完成的 Worker 可能中断/);
+ assert.match(dialog.detail,reset?/会员服务，并消耗积分/:/自定义服务，并产生费用/);
  const effects=()=>f.nativeCalls.map(c=>c[0]).filter(k=>['custom-save','relaunch','install-update'].includes(k));
  assert.deepEqual(effects(),[]);
  if(scenario==='cancel'){assert.equal(f.sent.length,0);return;}
- assert.deepEqual(f.sent.map(line=>JSON.parse(line)),[{kind:'update-stop',settings:true}]);
- if(scenario==='busy'){
-  f.event({kind:'update-busy'});await f.tick();
-  assert.equal(f.sent.length,1);assert.deepEqual(effects(),[]);await accountCall(f,'memberModels');return;
- }
+ assert.deepEqual(f.sent.map(line=>JSON.parse(line)),[{kind:'quit'}]);
+ if(scenario==='reset')assert.equal(JSON.parse(f.credentials[0]).customModels.invalid,true);
  if(scenario==='timeout'){f.timeout();await f.tick();}
  if(scenario==='preferences')memberOverrides.main={model:'gpt-6-luna',effort:'low'};
  if(scenario==='connection')connection.token='changed';
- if(scenario==='version')rows.main={version:'other'};
+ if(scenario==='version'||scenario==='reset-changed')rows.main={version:'other'};
  if(scenario==='locked')locked=true;
- f.event({kind:scenario==='ordinary'?'stopped':'update-stopped'});await f.tick();assert.deepEqual(effects(),[]);
+ f.event({kind:scenario==='update-only'?'update-stopped':'stopped'});await f.tick();assert.deepEqual(effects(),[]);
  f.child.emit('close',0,scenario==='signal'?'SIGTERM':null);await f.tick();
- if(scenario==='duplicate'){f.event({kind:'update-stopped'});await f.tick();}
- if(['timeout','signal','ordinary'].includes(scenario))assert.deepEqual(effects(),[]);
- else if(['connection','preferences','locked','write','version'].includes(scenario))assert.deepEqual(effects(),['relaunch']);
+ if(scenario==='duplicate'){f.event({kind:'stopped'});await f.tick();}
+ if(['timeout','signal','update-only'].includes(scenario))assert.deepEqual(effects(),[]);
+ else if(['connection','preferences','locked','write','version','reset-changed'].includes(scenario))assert.deepEqual(effects(),['relaunch']);
  else{
   assert.deepEqual(effects(),['custom-save','relaunch']);
   if(scenario==='reset')assert.deepEqual(rows,{});
-  else assert.ok(rows.main.sealed);
+  else assert.ok(rows.sealed);
  }
+});
+
+for(const phase of ['stop','write'])test('custom settings preserve a same-version repair during '+phase,async()=>{
+ const {customEditor,publicModels,unlockModels}=await import('../src/custom-models.ts');
+ const subject='fixture_user',storage={isEncryptionAvailable:()=>true,encryptString:s=>Buffer.from(s),decryptString:b=>b.toString()};
+ const {rows}=await customEditor(storage,()=>({}),async()=>{}).prepare(subject,{expected:'',url:'https://synthetic.invalid',key:'test-key'},()=>true);
+ const stored={...rows,sealed:'broken'};
+ const custom=publicModels(unlockModels(storage,subject,stored));
+ assert.equal(custom.invalid,true);
+ const f=await accountFixture({modelSource:'website',customModels:stored,safeStorage:storage,
+  nativeAction:action=>action==='member-models'?{custom}:nativeModelAction(action),
+  beforeCustomSave:()=>{if(phase==='write')stored.sealed=rows.sealed;}});
+ const {revision}=await accountCall(f,'memberModels');
+ await accountCall(f,'customModel',{action:'reset',revision,expected:custom.version});await f.tick();
+ assert.deepEqual(f.sent.map(line=>JSON.parse(line)),[{kind:'quit'}]);
+ if(phase==='stop')stored.sealed=rows.sealed;
+ f.event({kind:'stopped'});await f.tick();f.child.emit('close',0,null);await f.tick();
+ assert.deepEqual(f.nativeCalls.map(c=>c[0]).filter(k=>['custom-save','relaunch'].includes(k)),['relaunch']);
+ assert.deepEqual(stored,rows);
+ assert.equal(unlockModels(storage,subject,stored).key,'test-key');
+});
+
+test('custom settings keep recovery visible across a wallet update and a cancelled confirmation',async()=>{
+ const {unlockModels}=await import('../src/custom-models.ts');
+ const rows={main:{version:'old'}},custom=unlockModels({},'fixture_user',rows);
+ let balance,answer;
+ const f=await accountFixture({modelSource:'website',customModels:rows,wallet:()=>new Promise(r=>balance=r),
+  response:()=>new Promise(r=>answer=r),nativeAction:action=>action==='member-models'?{custom}:nativeModelAction(action)});
+ const {revision}=await accountCall(f,'memberModels');
+ const reset=()=>accountCall(f,'customModel',{action:'reset',revision,expected:custom.version});
+ await reset();await f.tick();
+ f.windows[0].settingsMessages.length=0;
+ balance({available:5,used:0,unit:'积分'});await f.tick();
+ assert.ok(f.windows[0].settingsMessages.some(([name])=>name==='homer:account:changed'));
+ assert.equal((await accountCall(f,'state')).customInvalid,true);
+ await assert.rejects(reset(),/chatgpt_model_source_changed/);
+ answer(0);await f.tick();
+ assert.equal((await accountCall(f,'state')).customInvalid,true);
+ assert.equal((await accountCall(f,'memberModels')).custom.invalid,true);
+ assert.deepEqual(f.sent,[]);assert.ok(!f.nativeCalls.some(([name])=>name==='custom-save'));
 });
 
 test('member settings reject a stale connection revision and never expose the bound subject',async()=>{

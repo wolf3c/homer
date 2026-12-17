@@ -90,14 +90,14 @@ test('custom records are account-scoped and reset keeps membership overrides and
  const {saveDesktopCustomModels:save,readDesktopCustomModels:read}=desktopProfile;
  const membership={worker:{model:'gpt-6-luna',effort:'low'}};
  desktopProfile.saveDesktopMemberConfig(root,'A',membership);
- save(root,'A',{main:{sealed:'opaqueA',version:'one'}},()=>true);
+ save(root,'A',{sealed:'opaqueA',version:'one'},()=>true);
  assert.deepEqual(read(root,'B'),{});
- save(root,'B',{review:{sealed:'opaqueB'}},()=>true);
- assert.throws(()=>save(root,'A',{},prior=>prior.main.version==='old'),/source_changed/);
+ save(root,'B',{sealed:'opaqueB',version:'two'},()=>true);
+ assert.throws(()=>save(root,'A',{},prior=>prior.version==='old'),/source_changed/);
  saveDesktopModelSource(root,'codex');assert.throws(()=>save(root,'A',{},()=>true),/source_changed/);
- saveDesktopModelSource(root,'website');assert.equal(read(root,'A').main.sealed,'opaqueA');
- save(root,'A',{},prior=>prior.main.version==='one');
- assert.deepEqual(read(root,'A'),{});assert.equal(read(root,'B').review.sealed,'opaqueB');
+ saveDesktopModelSource(root,'website');assert.equal(read(root,'A').sealed,'opaqueA');
+ save(root,'A',{},prior=>prior.version==='one');
+ assert.deepEqual(read(root,'A'),{});assert.equal(read(root,'B').sealed,'opaqueB');
  assert.deepEqual(desktopProfile.readDesktopMemberConfig(root,'A'),membership);
 });
 test('capture shortcut is profile-local and restoring defaults removes its override',()=>{

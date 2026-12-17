@@ -154,7 +154,7 @@ async function output(message: Message) {
   }
   finally { receipts.delete(id); }
 }
-async function stop(stopWork=false, signal?: 'SIGINT' | 'SIGTERM', settings=false) {
+async function stop(stopWork=false, signal?: 'SIGINT' | 'SIGTERM') {
   if (stopping) return;
   stopping = true;
   const controller=modelProbe;
@@ -170,7 +170,7 @@ async function stop(stopWork=false, signal?: 'SIGINT' | 'SIGTERM', settings=fals
   let confirmed=false;
   try {
     const startup=Promise.all([channelsClosing,desktopChatStarting?.catch(()=>{}),starting?.catch(()=>{})]);
-    if(stopWork||settings)await Promise.all([startup,app?.close({requireAllOwnersConfirmed:desktop})]);
+    if(stopWork)await Promise.all([startup,app?.close({requireAllOwnersConfirmed:desktop})]);
     else {await startup;await app?.close({requireAllOwnersConfirmed:desktop});}
     confirmed=!!app||constructorRefused;
   }
@@ -202,15 +202,8 @@ process.on("message", (raw: unknown) => {
   });
 });
 const pairedWebCalls=new Map<string,AbortController>();
-function settingsReady(thread?:string,final=false){
-  try{
-    return desktop&&!!app&&!frozen&&!stopping&&!desktopRetryBlocked&&!starting&&!desktopChatStarting&&!modelProbe&&
-      !browserRequests.size&&!pairedWebCalls.size&&!receipts.size&&thread===app.store.meta('mainThread')&&
-      app.settingsRestart(final);
-  }catch{return false;}
-}
 async function receive(raw: unknown) {
-  const m = raw as { desktop?:boolean; desktopHistory?:true; stopWork?:boolean; settings?:boolean; withoutThread?:boolean; kind: string; pairedDeviceId?:string; config: Config; buildHash?:string; terminalDeltas?:boolean;webUploadProtocol?:number;diagnosticSession?:string;thread?: string; id: string; text: string; method: string; input: any };
+  const m = raw as { desktop?:boolean; desktopHistory?:true; stopWork?:boolean; withoutThread?:boolean; kind: string; pairedDeviceId?:string; config: Config; buildHash?:string; terminalDeltas?:boolean;webUploadProtocol?:number;diagnosticSession?:string;thread?: string; id: string; text: string; method: string; input: any };
   if(m.kind==='performance_sample'){
     if(!desktop||stopping)return;
     const {requestedMs}=raw as {requestedMs:number};
@@ -369,14 +362,6 @@ async function receive(raw: unknown) {
           }
           return;
         }
-        if(m.method==='member-models'&&m.input.preflight){
-          await app.refreshSettingsActivity();
-          if(!settingsReady(app.store.meta('mainThread'))){
-            if(app.store.db.prepare("SELECT 1 FROM runs WHERE status='queued' AND startedAt IS NULL LIMIT 1").get()&&
-               !app.config.customModels?.main?.batch&&app.config.customModels?.worker?.unavailable)throw Error('custom_legacy_queued');
-            throw Error('custom_switch_busy');
-          }
-        }
         const value=m.method==='member-models'?app.memberModels():
           app.applyMemberModel(m.input.edit,overrides=>saveDesktopMemberConfig(desktopProfile,member.subject,overrides));
         await send({kind:'web_result',id:m.id,value});return;
@@ -502,20 +487,10 @@ async function receive(raw: unknown) {
   } else if (m.kind === "probe") {
     // A busy owner stays fully available. Only a positive preflight permits
     // the launcher to freeze ingress; prepare still performs the final check.
-    if(m.settings)await app?.refreshSettingsActivity();
-    const safe = m.settings?settingsReady(m.thread):!!app && !frozen && !stopping && app.upgradeStatus().safe;
+    const safe = !!app && !frozen && !stopping && app.upgradeStatus().safe;
     await send({kind: "upgrade_probe", id: m.id, safe});
   } else if (m.kind === "prepare") {
     if (!app || frozen) return;
-    if(m.settings){
-      await app.refreshSettingsActivity();
-      if(!settingsReady(m.thread,true)){await send({kind:'busy'});return;}
-      frozen=true;
-      const thread=app.store.meta('mainThread')??null;
-      // close() fences internal dispatch synchronously, without forcing any work.
-      await Promise.all([stop(false,undefined,true),send({kind:'handoff',thread})]);
-      return;
-    }
     const stopWork=desktop&&m.stopWork===true;
     const withoutThread=m.withoutThread===true;
     const thread=app.store.meta("mainThread");

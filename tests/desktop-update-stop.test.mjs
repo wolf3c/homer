@@ -228,17 +228,17 @@ if(!vm.SourceTextModule){
    assert.equal(f.sent.filter(message=>message.kind==='prepare'&&message.withoutThread).length,2);
   }finally{await f.cleanup();}
  });
- test('a timed out probe blocks settings stop without changing the live route',async()=>{
+ test('a timed out probe blocks an upgrade without changing the live route',async()=>{
   const f=await fixture();
   try{
-   const result=assert.rejects(f.account('apply-member-model',{custom:{probe:{use:'main'}}}),/desktop_account_unconfirmed/);
+   const result=assert.rejects(f.account('apply-member-model',{custom:{probe:{rows:{}}}}),/desktop_account_unconfirmed/);
    const request=f.sent.at(-1);
    f.deadlines.at(-1).fn();await result;
-   f.stop(false,true);assert.equal(f.events.at(-1).kind,'update-busy');
+   f.stop();assert.equal(f.events.at(-1).kind,'update-busy');
    assert.equal(f.sent.at(-1),request);
    f.child.emit('message',{kind:'web_result',id:request.id,value:true});await tick();
    assert.equal(f.build.config.customModels,undefined);
-   f.stop(false,true);assert.equal(f.sent.at(-1).kind,'probe');
+   f.stop();assert.equal(f.sent.at(-1).kind,'probe');
   }finally{await f.cleanup();}
  });
  test('a timed-out write keeps blocking explicit update until the original result arrives',async()=>{
@@ -267,21 +267,18 @@ if(!vm.SourceTextModule){
    assert.deepEqual(f.pending,[input]);
   }finally{await f.cleanup();}
  });
- for(const missingThread of [true,false])test('settings handoff restores management after busy and checks the original thread '+missingThread,async()=>{
+ for(const missingThread of [true,false])test('unavailable management accepts ordinary quit without an upgrade handoff, no thread='+missingThread,async()=>{
   const f=await fixture({missingThread,managementCode:'desktop_chat_unavailable'});
   try{
-   for(const busy of [true,false]){
-    f.stop(false,true);
-    const probe=f.sent.at(-1);assert.equal(probe.kind,'probe');assert.equal(probe.settings,true);
-    assert.equal(probe.thread,f.build.thread);
-    f.child.emit('message',{kind:'upgrade_probe',id:probe.id,safe:true});await tick();
-    const prepare=f.sent.at(-1);assert.equal(prepare.kind,'prepare');assert.equal(prepare.settings,true);
-    assert.equal(prepare.thread,f.build.thread);assert.equal(prepare.stopWork,undefined);
-    if(busy){f.child.emit('message',{kind:'busy'});await tick();assert.equal(f.events.at(-1).kind,'update-busy');}
-   }
-   f.child.emit('message',{kind:'handoff',thread:f.build.thread??null});
+   f.input.write('/quit\n');await tick();
+   assert.equal(f.sent.at(-1).kind,'stop');
+   assert.equal(f.sent.some(m=>m.kind==='probe'||m.kind==='prepare'),false);
    f.child.emit('message',{kind:'desktop_stopped',confirmed:true});await tick();assert.deepEqual(f.locks,[]);
-   f.child.emit('exit',0,null);assert.equal((await f.done).updateStopped,true);
+   f.child.emit('exit',0,null);
+   const result=await f.done;
+   assert.equal(result.stoppedConfirmed,true);
+   assert.equal(result.updateStopped,false);
+   assert.deepEqual(f.locks,['journal-closed','gateway-released']);
   }finally{await f.cleanup();}
  });
  test('safe desktop update freezes ingress and releases gateway only after confirmed host exit, without relaunch',async()=>{

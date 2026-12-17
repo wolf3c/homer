@@ -126,7 +126,7 @@ test('plugin tools accept a matched live Main call once and inject its real requ
 });
 
 const address={adapterId:'dingtalk',accountKey:'synthetic',senderKey:'peer',conversationKey:'direct'};
-for(const state of ['sent','unknown'] as const)test('settings restart fences channel sends through '+state,async()=>{
+for(const state of ['sent','unknown'] as const)test('ordinary restart never repeats a channel send recorded as '+state,async()=>{
  let sends=0,finish!:()=>void;
  const gate=new Promise<void>(resolve=>{finish=resolve;});
  const f=fixture([{id:address.adapterId,async send(){sends++;await gate;return {state};}}]);
@@ -135,22 +135,14 @@ for(const state of ['sent','unknown'] as const)test('settings restart fences cha
   const channels=f.app.channels!,destinationId=channels.bind(address);
   const request={destinationId,requestId:'test-send',text:'test',isCurrent:()=>true};
   const sending=channels.sendDirect(request);
-  const check=(allowed:boolean)=>{
-   assert.equal(f.app.settingsRestart(),allowed);
-   assert.equal(f.app.settingsRestart(true),allowed);
-  };
-  check(false); // direct_pending
   await until(()=>sends===1);
-  check(false); // sending
   finish();
   const receipt=await sending;
   assert.equal(receipt.state,state);
-  check(true);
   await channels.synchronize();
   assert.deepEqual(await channels.sendDirect(request),receipt);
   channels.revokeBinding(destinationId);
-  check(true);
-  await f.restart(()=>check(true));
+  await f.restart();
   await f.app.channels!.synchronize();
   assert.deepEqual(await f.app.channels!.sendDirect(request),receipt);
   assert.equal(sends,1);
@@ -172,7 +164,6 @@ for(const source of ['absent','missing','revoked','preparing','ready','lost-befo
   await f.app.start();
   const threadId=f.app.store.meta('mainThread')!;
   new NativeThreadBindings(f.app.store).publish(threadId,threadId,{nativeId:threadId,provider:'homer',parentNativeId:null},()=>true);
-  let probe=false,prepare=false;
   await f.restart(app=>{
    if(source==='absent'||source==='missing')app.inputs.accept({requestId:'missing',text:'external'},{source:'channel_plugin',persist:()=>{}});
    else{
@@ -181,10 +172,8 @@ for(const source of ['absent','missing','revoked','preparing','ready','lost-befo
     if(source==='revoked')channels.revokeBinding(binding);
     if(source==='preparing')channels.channelInputState=()=>'preparing';
    }
-   probe=app.settingsRestart();prepare=app.settingsRestart(true);
   });
   await f.app.idle();
-  const allowed=source==='ready'||source==='lost-before-start';
-  assert.deepEqual([probe,prepare,f.inputs.length],[allowed,allowed,source==='ready'?1:0]);
+  assert.equal(f.inputs.length,source==='ready'?1:0);
  }finally{await f.close();}
 });

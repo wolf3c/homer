@@ -1,6 +1,6 @@
 import {createHash,randomUUID} from 'node:crypto';
 import {isMemberRoleSelection,listedModels,resolveMemberSelection,type MemberOverrides,type RoleSelection} from './member-models.js';
-import {auxiliaryDefaults,customChoices,customUses,type CustomRows,type CustomUse,type ServiceBatch} from './model-config.js';
+import {auxiliaryDefaults,customChoices,customUses,type CustomModels,type CustomUse,type ServiceBatch} from './model-config.js';
 import type {RuntimeModels} from './custom-models.js';
 
 export type ProbeFailure='authentication'|'limit'|'model'|'effort'|'route'|'response'|'connection'|'http';
@@ -57,15 +57,15 @@ export function choicesFor(use:CustomUse,batch:ServiceBatch){
 }
 
 export const useNames={main:'Homer',worker:'Worker',extract:'记忆提取',consolidate:'记忆整理',review:'自动审批'};
-export function serviceRows(url:string,key:string,batch:ServiceBatch,previous:CustomRows,
+export function serviceRows(url:string,key:string,batch:ServiceBatch,previous:CustomModels,
   edit?:{use:CustomUse;model:string;effort:string},member:MemberOverrides={}):RuntimeModels{
-  const version=randomUUID(),savedAt=Date.now(),rows:RuntimeModels={};
+  const selected:Record<string,RoleSelection>={};
   const defaults={...resolveMemberSelection(null),...auxiliaryDefaults};
   for(const use of customUses){
     const {choices,fixed}=choicesFor(use,batch);
-    const old=previous[use];
-    const preference=!previous.main?.batch&&(use==='main'||use==='worker')?member[use]:undefined;
-    const prior=edit?.use===use?edit:old?.disabled?undefined:old;
+    const old=previous.choices?.[use];
+    const preference=!previous.batch&&(use==='main'||use==='worker')?member[use]:undefined;
+    const prior=edit?.use===use?edit:old;
     const original=choices.find(m=>m.slug===prior?.model);
     const inherited=!original&&isMemberRoleSelection(preference)?preference:undefined;
     const entry=original??choices.find(m=>m.slug===inherited?.model)??choices.find(m=>m.slug===defaults[use].model)??choices[0];
@@ -73,7 +73,7 @@ export function serviceRows(url:string,key:string,batch:ServiceBatch,previous:Cu
     const preferred=inherited?.model===entry.slug?inherited.effort:prior?.effort??defaults[use].effort;
     const effort=fixed??(entry.supported_reasoning_levels.some(l=>l.effort===preferred)?preferred:entry.default_reasoning_level);
     if(edit&&(entry.slug!==prior?.model||effort!==prior.effort))throw Error('模型或深度不可用，请刷新。');
-    rows[use]={url,key,version,savedAt,model:entry.slug,effort,...(use==='main'?{batch}:{})};
+    selected[use]={model:entry.slug,effort};
   }
-  return rows;
+  return {url,key,version:randomUUID(),batch,choices:selected};
 }

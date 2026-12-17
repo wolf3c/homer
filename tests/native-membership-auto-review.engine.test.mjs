@@ -6,6 +6,7 @@ import {mkdirSync,mkdtempSync,writeFileSync,rmSync,existsSync} from 'node:fs';
 import {join} from 'node:path';
 import {CodexEngine,codexVersion} from '../src/engine.ts';
 import {memberRuntimeConfig,resolveMemberSelection} from '../src/member-models.ts';
+import {serviceRows,catalogVersion,engineVersion} from '../src/custom-service.ts';
 import {Store} from '../src/store.ts';
 import {NativeThreadBindings} from '../src/native-thread-bindings.ts';
 
@@ -20,11 +21,10 @@ for(const [model,effort] of [
  ['gpt-6.2-sol','low'],['gpt-6.2-astra','medium'],['deepseek-flash','none'],
 ])cases.push({role:'worker',mode:'allow',actor:{model,effort}});
 
-for(const role of ['main','worker'])for(const custom of [[role],['review'],[role,'review']]){
- cases.push({role,mode:'deny',actor:defaults[role],custom});
- if(custom.length===1&&custom.includes('review'))cases.push({role,mode:'error',actor:defaults[role],custom});
+for(const role of ['main','worker'])for(const mode of ['deny','error']){
+ cases.push({role,mode,actor:defaults[role],custom:true});
 }
-for(const {role,mode,actor,custom=[]} of cases)test(`native desktop auto review ${role} ${mode} ${actor.model}`+(custom.length?' custom '+custom.join('+'):''),{timeout:60000},async t=>{
+for(const {role,mode,actor,custom} of cases)test(`native desktop auto review ${role} ${mode} ${actor.model}`+(custom?' custom':''),{timeout:60000},async t=>{
  assert.ok(binary,'HOMER_TEST_CODEX_BIN must select the fixed binary');
  assert.equal(codexVersion(binary),'codex-cli 0.177.3');
  const root=mkdtempSync('/private/tmp/homer-auto-review-');
@@ -32,14 +32,14 @@ for(const {role,mode,actor,custom=[]} of cases)test(`native desktop auto review 
  const saved=Object.fromEntries(['HOME','CODEX_HOME','HOMER_DEEPSEEK_TOKEN','TMPDIR','HTTP_PROXY','HTTPS_PROXY','ALL_PROXY','NO_PROXY','http_proxy','https_proxy','all_proxy','no_proxy'].map(k=>[k,process.env[k]]));
  for(const k of Object.keys(saved))delete process.env[k];
  Object.assign(process.env,{HOME:join(root,'home'),CODEX_HOME:join(root,'codex'),TMPDIR:join(root,'tmp'),HOMER_DEEPSEEK_TOKEN:'synthetic-membership-key',NO_PROXY:'127.0.0.1'});
- if(custom.length){
+ if(custom){
   for(const folder of ['memories','memories_v2']){
    mkdirSync(join(root,'codex',folder));
    writeFileSync(join(root,'codex',folder,'memory_summary.md'),'# Other task\nUNRELATED_REVIEW_MEMORY\n');
   }
  }
  const explicit=mode==='manual'?'approvals_reviewer="user"\n':mode==='never'?'approval_policy="never"\n':'';
- writeFileSync(join(root,'codex/config.toml'),explicit+'sandbox_mode="workspace-write"\n[features]\nplugins=false\n[memories]\ngenerate_memories=false\nuse_memories='+(custom.length?'true':'false')+'\n');
+ writeFileSync(join(root,'codex/config.toml'),explicit+'sandbox_mode="workspace-write"\n[features]\nplugins=false\n[memories]\ngenerate_memories=false\nuse_memories='+(custom?'true':'false')+'\n');
  let reviewStarted,releaseReview;const started=new Promise(r=>reviewStarted=r),release=new Promise(r=>releaseReview=r);
  const requests=[];let serverError,actorCalls=0,hostApprovals=0,sequence=0;
  const receive=side=>async(req,res)=>{
@@ -51,16 +51,17 @@ for(const {role,mode,actor,custom=[]} of cases)test(`native desktop auto review 
    const otherTask=body.includes('SEPARATE_REVIEW_B');
    if(!otherTask)requests.push(data);
    const reviewer=data.text?.format?.type==='json_schema';
-   assert.equal(side,custom.includes(reviewer?'review':role)?'custom':'membership');
+   assert.equal(side,custom?'custom':'membership');
+   if(custom)assert.match(req.headers['user-agent'],data.model===actor.model?/^codex-tui\//:/^homer\//);
    assert.ok(!body.includes('homer-internal-'));
-   if(custom.length){
+   if(custom){
     assert.ok(!body.includes('UNRELATED_REVIEW_MEMORY'));
     if(reviewer){assert.ok(!otherTask);assert.ok(body.includes('synthetic-review-executed'));}
     if(otherTask)assert.ok(!body.includes('SEPARATE_REVIEW_A'));
     else if(!reviewer&&!body.includes('Synthetic resumed message.'))assert.ok(body.includes('SEPARATE_REVIEW_A'));
    }
-   assert.equal(data.model,reviewer&&!custom.includes('review')?'gpt-6-luna':actor.model);
-   assert.equal(data.reasoning.effort,reviewer?custom.includes('review')?'high':'low':actor.effort);
+   assert.equal(data.model,reviewer&&(!custom||mode==='error')?'gpt-6-luna':actor.model);
+   assert.equal(data.reasoning.effort,reviewer?'low':actor.effort);
    if(reviewer&&mode==='stop'){reviewStarted();await release;}
    if(reviewer&&mode==='error'){res.writeHead(401,{'Content-Type':'application/json'}).end(JSON.stringify({error:{message:'synthetic rejection',code:'invalid_api_key'}}));return;}
    const id='synthetic-'+ ++sequence;
@@ -84,9 +85,10 @@ for(const {role,mode,actor,custom=[]} of cases)test(`native desktop auto review 
  await new Promise(r=>server.listen(0,'127.0.0.1',r));
  const desktopConnection=memberRuntimeConfig(resolveMemberSelection({...defaults,[role]:actor}),`http://127.0.0.1:${server.address().port}`);
  const config={workspace:join(root,'workspace'),runtime:join(root,'runtime'),codexHome:join(root,'codex'),nativeCodexHome:join(root,'codex'),codexBin:binary,model:'unused',requiresOpenaiAuth:false,stopGraceMs:1000,desktopModelSource:'website',dailyDeepSeek:true,pauseOldDesktopWork:true,desktopResources:{bundleRoot:root,manifestSha256:'a'.repeat(64)},desktopConnection};
- if(custom.length){
+ if(custom){
   config.member={subject:'test',overrides:{}};
-  config.customModels=Object.fromEntries(custom.map(use=>[use,{model:actor.model,effort:use==='review'?'high':actor.effort,key:'synthetic-custom-key',url:'http://127.0.0.1:'+other.address().port+'/v1',version:use}]));
+  config.customModels=serviceRows('http://127.0.0.1:'+other.address().port+'/v1','synthetic-custom-key',
+    {available:mode==='error'?[actor.model,'gpt-6-luna']:[actor.model],compatible:[actor.model],engine:engineVersion,catalog:catalogVersion()},{});
  }
  const store=new Store(join(root,'bindings.sqlite')),bindings=new NativeThreadBindings(store);
  let engine,thread,source='website';
@@ -105,13 +107,13 @@ for(const {role,mode,actor,custom=[]} of cases)test(`native desktop auto review 
    assert.equal((await engine.request('config/read',{})).config.model_catalog_json??null,null);
    await engine.close();source='website';
   }
-  if(custom.length){
+  if(custom){
    engine=make();await engine.start();
    assert.equal((await engine.turn('SEPARATE_REVIEW_B')).status,'completed');
    await engine.close();
   }
   engine=make();thread=await engine.start();
-  const turning=engine.turn((custom.length?'SEPARATE_REVIEW_A ':'')+'Run printf synthetic-review-executed, with escalation for this synthetic approval test.');
+  const turning=engine.turn((custom?'SEPARATE_REVIEW_A ':'')+'Run printf synthetic-review-executed, with escalation for this synthetic approval test.');
   if(mode==='stop'){await started;await engine.interrupt();releaseReview();}
   const result=await turning;
   assert.ifError(serverError);assert.ok(['completed','failed','interrupted'].includes(result.status));

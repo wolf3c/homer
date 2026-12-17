@@ -601,11 +601,11 @@ export class RecursiveTasks{
   this.guardStarting(runId,epoch);
   this.sql("UPDATE runs SET checkpointJson=json_set(checkpointJson,'$.workerMigration','dispatching') WHERE id=? AND json_extract(checkpointJson,'$.workerMigration')='preparing'",runId);
  }
- requeueUnsent(runId:string,epoch:number,code:string,selectionChanged=false){
+ requeueUnsent(runId:string,epoch:number,code:string){
   return this.store.transaction(()=>{
    const run=this.run(runId),checkpoint=JSON.parse(run.checkpointJson??'{}');
    const neverOwned=this.migrationNeverOwned(run,checkpoint.workerMigration);
-   const exited=(checkpoint.workerMigration==='preparing'||selectionChanged&&run.phase==='starting'&&!run.turnId)&&checkpoint.workerExitConfirmed===1&&!this.store.meta('lease:'+run.id);
+   const exited=checkpoint.workerMigration==='preparing'&&checkpoint.workerExitConfirmed===1&&!this.store.meta('lease:'+run.id);
    if(run.epoch!==epoch||!['starting','uncertain'].includes(run.phase)||run.stopRequestedAt||!this.canStart(run)||
      !neverOwned&&!exited||this.lifecycle?.reviewExitConfirmed?.(run)===false)return false;
    this.sql("UPDATE runs SET status='queued',phase='ready',epoch=epoch+1,pid=NULL,startedAt=NULL,errorCode=?,stateRevision=stateRevision+1 WHERE id=?",code,runId);
@@ -1038,13 +1038,13 @@ export class RecursiveTasks{
   return {task:{...target}};
  }
  // Membership media receipts survive upgrade and never replay a POST. The service fences live calls.
- safeToUpgrade(queued?:string[]){
-  return storedWorkSafeToUpgrade(this.store.db,false,queued);
+ safeToUpgrade(){
+  return storedWorkSafeToUpgrade(this.store.db);
  }
 }
 
-export function storedWorkSafeToUpgrade(db:DatabaseSync,legacy=false,queued?:string[]){
- const has=(sql:string,...params:string[])=>!!db.prepare(sql).get(...params);
+export function storedWorkSafeToUpgrade(db:DatabaseSync,legacy=false){
+ const has=(sql:string)=>!!db.prepare(sql).get();
  return !has("SELECT 1 FROM runs WHERE status IN ('queued','running') OR phase='uncertain'")
    && !has("SELECT 1 FROM operations WHERE state IN ('accepted','dispatching','uncertain') AND kind NOT IN ('membership_video','membership_audio')")
    && !has(`SELECT 1 FROM meta p WHERE p.key GLOB 'publicMainNode:v1:*' AND ${unconfirmedNativeEffectsSql()} LIMIT 1`)
@@ -1052,6 +1052,5 @@ export function storedWorkSafeToUpgrade(db:DatabaseSync,legacy=false,queued?:str
    && !has(`SELECT 1 FROM agent_receipts r JOIN agent_messages m ON m.id=r.messageId
      WHERE (r.recipientAgentId<>(SELECT value FROM meta WHERE key='mainAgentId') AND r.state NOT IN ('processed','rejected'))
        OR (r.recipientAgentId=(SELECT value FROM meta WHERE key='mainAgentId') AND
-         (r.state NOT IN ('received','rejected') OR r.state='received' AND ${mainInputProcessingSql()})
-         AND NOT (r.state='pending' AND m.id IN (SELECT value FROM json_each(?))))`,JSON.stringify(queued??[]));
+         (r.state NOT IN ('received','rejected') OR r.state='received' AND ${mainInputProcessingSql()}))`);
 }

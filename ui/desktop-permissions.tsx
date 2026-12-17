@@ -1,5 +1,5 @@
 import {AppearanceSettings,type DesktopAppearance} from './appearance';
-import {useCallback,useEffect,useId,useImperativeHandle,useLayoutEffect,useRef,useState,type KeyboardEvent,type Ref} from 'react';
+import {createContext,useContext,useCallback,useEffect,useId,useImperativeHandle,useLayoutEffect,useRef,useState,type KeyboardEvent,type Ref} from 'react';
 import homerLogo from '../assets/branding/odysseus-20261030/homer-odysseus-64.png';
 import type {NativeUsageSnapshot} from '../src/native-account';
 import type {WebState} from '../src/web-contract';
@@ -76,8 +76,11 @@ type SettingsView='closed'|'settings'|'opening-tour'|'tour'|'returning-to-about'
 export type DesktopUpdateState={status:'idle'|'checking'|'downloading'|'ready'|'error';version?:string;noticeHidden:boolean;error?:string;latest?:true;downloadPending?:true}|null;
 type AboutUpdateProps={desktopUpdate?:DesktopUpdateState;onDesktopUpdate?:(action:'check'|'restart')=>void};
 
-export function DesktopSettings({ref,onVisibilityChange,onCaptureRecordingChange,startFeedback,desktopUpdate,onDesktopUpdate}:{ref?:Ref<{openAccount:()=>void;openMobile:(id:string)=>void;close:()=>void}>;onVisibilityChange?:(open:boolean)=>void;onCaptureRecordingChange?:(recording:boolean)=>void;startFeedback?:StartFeedback}&AboutUpdateProps={}){
+const CustomRecoveryContext=createContext<{edit?:boolean;defer?:()=>void}>({});
+
+export function DesktopSettings({ref,customInvalid,onCustomLater,onVisibilityChange,onCaptureRecordingChange,startFeedback,desktopUpdate,onDesktopUpdate}:{customInvalid?:boolean;onCustomLater?:()=>void;ref?:Ref<{openAccount:(editCustom?:boolean)=>void;openMobile:(id:string)=>void;close:()=>void}>;onVisibilityChange?:(open:boolean)=>void;onCaptureRecordingChange?:(recording:boolean)=>void;startFeedback?:StartFeedback}&AboutUpdateProps={}){
  const [view,setView]=useState<SettingsView>('closed');
+ const [editCustom,setEditCustom]=useState(false);
  const open=view==='settings',active=view!=='closed';
  const entry=useRef<HTMLButtonElement>(null),tab=useRef<HTMLButtonElement>(null),tourEntry=useRef<HTMLButtonElement>(null);
  const [panel,setPanel]=useState(window.homerDesktopAccount?'account':'permissions'),[narrow,setNarrow]=useState(false);
@@ -93,16 +96,16 @@ export function DesktopSettings({ref,onVisibilityChange,onCaptureRecordingChange
  const tourAvailable=!!window.homerDesktopFeatureTour;
  const openSettings=useCallback((target?:'permissions')=>{
   if(currentView.current!=='closed'&&currentView.current!=='settings')return;
-  opener.current=null;feedbackClose.current=false;
+  setEditCustom(false);opener.current=null;feedbackClose.current=false;
   if(target==='permissions')setPanel(target);
   else if(currentView.current==='closed')setPanel(window.homerDesktopAccount?'account':'permissions');
   setView('settings');tab.current?.focus();
  },[]);
  useEffect(()=>window.homerDesktopSettings?.onOpen(openSettings),[openSettings]);
  useEffect(()=>{const q=window.matchMedia?.('(max-width:600px)');if(!q)return;const changed=()=>setNarrow(q.matches);changed();q.addEventListener('change',changed);return()=>q.removeEventListener('change',changed);},[]);
- useImperativeHandle(ref,()=>({close:()=>setView('closed'),openMobile:id=>{feedbackClose.current=false;setPairingTarget(id);setPanel('mobile');setView('settings');},openAccount:()=>{
+ useImperativeHandle(ref,()=>({close:()=>setView('closed'),openMobile:id=>{feedbackClose.current=false;setPairingTarget(id);setPanel('mobile');setView('settings');},openAccount:(edit=false)=>{
   if(currentView.current!=='closed'&&currentView.current!=='settings')return;
-  feedbackClose.current=false;opener.current=document.activeElement as HTMLElement;setPanel('account');setView('settings');
+  setEditCustom(edit);feedbackClose.current=false;opener.current=document.activeElement as HTMLElement;setPanel('account');setView('settings');
  }}));
  useLayoutEffect(()=>{if(active){onVisibilityChange?.(true);return()=>onVisibilityChange?.(false);}},[active,onVisibilityChange]);
  return <><Dialog.Root open={open}
@@ -116,7 +119,7 @@ export function DesktopSettings({ref,onVisibilityChange,onCaptureRecordingChange
     <Dialog.Description className="desktop-settings-description">管理账号、本机权限{captureAvailable?'、快捷批注':''}{window.homerDesktopPower?'、电源与唤醒':''}、移动设备与聊天应用。</Dialog.Description>
     <Tabs.Root className="desktop-settings-layout" value={panel} orientation={narrow?'horizontal':'vertical'} onValueChange={setPanel}>
      <Tabs.List className="desktop-settings-nav" aria-label="设置分类" activateOnFocus={false}>
-      {window.homerDesktopAccount&&<Tabs.Tab value="account" ref={panel==='account'?tab:undefined}><UserRound size={18}/>账号</Tabs.Tab>}
+      {window.homerDesktopAccount&&<Tabs.Tab value="account" ref={panel==='account'?tab:undefined}><UserRound size={18}/>账号{customInvalid&&<TriangleAlert className="desktop-settings-warning" size={15} aria-hidden/>}</Tabs.Tab>}
       <Tabs.Tab value="permissions" ref={panel==='permissions'?tab:undefined}><ShieldCheck size={18}/>本机权限</Tabs.Tab>
       {operationModeAvailable&&<Tabs.Tab value="operation-mode" ref={panel==='operation-mode'?tab:undefined}><ShieldCheck size={18}/>操作权限</Tabs.Tab>}
       {captureAvailable&&<Tabs.Tab value="capture" ref={panel==='capture'?tab:undefined}><Scan size={18} aria-hidden/>快捷批注</Tabs.Tab>}
@@ -131,7 +134,7 @@ export function DesktopSettings({ref,onVisibilityChange,onCaptureRecordingChange
       {aboutLink&&<Tabs.Tab value="about" ref={panel==='about'?tab:undefined}><Info size={18} aria-hidden/>关于</Tabs.Tab>}
      </Tabs.List>
      <div className="desktop-settings-content">
-      {window.homerDesktopAccount&&<Tabs.Panel value="account" className="desktop-account-panel">{open&&panel==='account'&&<DesktopAccount/>}</Tabs.Panel>}
+      {window.homerDesktopAccount&&<Tabs.Panel value="account" className="desktop-account-panel">{open&&panel==='account'&&<CustomRecoveryContext.Provider value={{edit:editCustom,defer:()=>{onCustomLater?.();setView('closed');}}}><DesktopAccount/></CustomRecoveryContext.Provider>}</Tabs.Panel>}
       <Tabs.Panel value="permissions">{open&&panel==='permissions'&&<DesktopPermissions/>}</Tabs.Panel>
       {operationModeAvailable&&<Tabs.Panel value="operation-mode">{open&&panel==='operation-mode'&&<OperationModeSettings bridge={window.homerDesktopSettings as OperationModeBridge}/>}</Tabs.Panel>}
       {captureAvailable&&<Tabs.Panel value="capture">{open&&panel==='capture'&&<DesktopCaptureSettings onRecordingChange={onCaptureRecordingChange}/>}</Tabs.Panel>}
@@ -442,16 +445,50 @@ function modelOptions(settings:NativeModelSettings,recommended?:string){
   efforts:model.supportedReasoningEfforts.map(option=>({id:option.reasoningEffort,name:nativeEffortNames[option.reasoningEffort]??option.reasoningEffort}))}));
 }
 
+function InvalidService({revision,disabled,edit,defer}:{revision:number;disabled?:boolean;edit:()=>void;defer?:()=>void}){
+ const [busy,setBusy]=useState(false),[error,setError]=useState('');
+ async function reset(){
+  setBusy(true);setError('');
+  try{
+   const bridge=window.homerDesktopAccount!;
+   const settings=await bridge.memberModels();
+   if(settings.revision!==revision||!settings.custom?.invalid)throw Error('chatgpt_model_source_changed');
+   const reply=await bridge.customModel({action:'reset',revision,expected:settings.custom.version});
+   if(reply.error)setError(reply.error);
+  }catch(e){setError(CHATGPT_MODEL_ERRORS[chatgptModelError(e instanceof Error?e.message:'')]);}
+  finally{setBusy(false);}
+ }
+ return <>
+  <h3>自定义服务配置已失效</h3>
+  <p className="desktop-model-hint">当前配置无法继续使用。请重新设置自定义服务，或切回会员服务。荷马不会自动切换。</p>
+  <div className="custom-recovery-actions">
+   <Button className="primary-button" disabled={disabled||busy} onClick={edit}>重新设置</Button>
+   <Button disabled={disabled||busy} onClick={()=>void reset()}>切回会员服务</Button>
+   <Button disabled={disabled||busy} onClick={defer}>暂不处理</Button>
+  </div>
+  {error&&<p role="status">{error}</p>}
+ </>;
+}
+
+export function CustomServiceNotice({revision,later,onAccount,onLater}:{revision:number;later:boolean;onAccount:(edit?:boolean)=>void;onLater:()=>void}){
+ return <aside className="model-failure-notice custom-recovery" aria-live="polite">
+  <TriangleAlert size={later?18:20} aria-hidden/>
+  {later?<><span>自定义服务仍不可用</span><Button onClick={()=>onAccount()}>打开账号设置</Button></>:
+   <div className="model-failure-copy"><InvalidService revision={revision} edit={()=>onAccount(true)} defer={onLater}/></div>}
+ </aside>;
+}
+
 function CustomService({settings,disabled,onSaved,report,reload,notice}:{
  notice:string;
  settings:NativeModelSettings;disabled:boolean;onSaved:(value:NativeModelSettings)=>void;report:(text:string)=>void;reload:()=>void;
 }){
  const bridge=window.homerDesktopAccount!,revision=settings.revision!,rows=settings.custom!;
- const main=rows.main,batch=main?.batch,active=batch?main:undefined;
- const [draft,setDraft]=useState<{url:string;key:string;source?:CustomUse;editing?:boolean}>(),[progress,setProgress]=useState('');
+ const recovery=useContext(CustomRecoveryContext);
+ const {batch,invalid}=rows,active=batch?rows:undefined;
+ const [draft,setDraft]=useState<{url:string;key:string;editing?:boolean}|undefined>(invalid&&recovery.edit?{url:'',key:''}:undefined),[progress,setProgress]=useState('');
  const [failed,setFailed]=useState<string>(),generation=useRef(0);
  const stale=settings.customStale||!!active&&failed===active.version;
- const busy=!!progress,expected=JSON.stringify(customUses.map(use=>rows[use]?.version));
+ const busy=!!progress,expected=rows.version??'';
  async function cancel(){
   if(busy){
    const id=generation.current;
@@ -461,10 +498,10 @@ function CustomService({settings,disabled,onSaved,report,reload,notice}:{
   generation.current++;setDraft(undefined);setProgress('');
  }
  useEffect(()=>()=>{generation.current++;void bridge.customModel({revision,action:'cancel'}).catch(()=>{});},[bridge,revision]);
- const legacy=customUses.filter(use=>rows[use]&&!rows[use]?.disabled);
  const reset=!!draft?.editing&&!draft.url;
  let url='';
  try{if(draft?.url)url=customModelUrl(draft.url);}catch{}
+ const reuse=!!url&&url===active?.url&&(!active.unavailable||settings.customExpired);
  async function submit(edit?:{use:CustomUse;model:string;effort:string}){
   if(disabled||busy)return;
   const id=++generation.current;
@@ -475,7 +512,7 @@ function CustomService({settings,disabled,onSaved,report,reload,notice}:{
   }).catch(()=>{}),500);
   try{
    const result=await bridge.customModel({revision,expected,action:reset?'reset':'save',edit,
-    ...(!edit&&draft?draft:{url:active?.url,source:'main'})});
+    ...(!edit&&draft?{url:draft.url,key:draft.key}:{url:active?.url})});
    if(id!==generation.current)return;
    setDraft(undefined);
    if(result.error){if(result.stale)setFailed(active?.version);report(result.error);return;}
@@ -489,29 +526,29 @@ function CustomService({settings,disabled,onSaved,report,reload,notice}:{
  }
  return <>
   <section className="custom-service">
-   {active?<div className="custom-connection"><span>下方模型统一使用 <strong>{active.url}</strong>
-    {!draft&&<Button disabled={disabled||busy} onClick={()=>setDraft({url:active.url,key:'',editing:true,source:active.unavailable&&!settings.customExpired?undefined:'main'})}>编辑</Button>}</span>
+   {invalid?!draft&&<InvalidService revision={revision} disabled={disabled||busy} edit={()=>setDraft({url:'',key:''})} defer={recovery.defer}/>:
+    active?<div className="custom-connection"><span>下方模型统一使用 <strong>{active.url}</strong>
+    {!draft&&<Button disabled={disabled||busy} onClick={()=>setDraft({url:active.url!,key:'',editing:true})}>编辑</Button>}</span>
     <span>{stale?'上次结果 · ':''}可用模型 {batch!.available.length}/{settings.models?.length}
      <Button aria-label="刷新可用模型" disabled={disabled||busy||!!draft||active.unavailable&&!settings.customExpired} onClick={()=>void submit()}><RefreshCw size={15}/></Button>
     </span></div>:!draft&&<Button disabled={disabled||busy} onClick={()=>setDraft({url:'',key:''})}>设置自定义服务</Button>}
    {draft&&<div className="custom-model-editor">
-    {!active&&legacy.length>0&&<div>原有配置仍按用途生效。请选择要统一使用的服务。
-     {legacy.map(use=><Button key={use} disabled={disabled||busy} onClick={()=>setDraft({url:rows[use]!.url,key:'',editing:true,source:rows[use]!.unavailable?undefined:use})}>{customNames[use]} · {rows[use]!.url}</Button>)}</div>}
+    {invalid&&<h3>重新设置自定义服务</h3>}
     <p className="desktop-model-hint">检测和后续调用可能收费。服务可能收到历史消息、附件、工具结果、记忆和待审批操作。请只使用可信服务。</p>
-    <label>API 地址<input value={draft.url} disabled={busy} onChange={e=>setDraft({url:e.target.value,key:'',editing:draft.editing})}/></label>
+    <label>API 地址<input autoFocus={invalid} placeholder="https://api.example.com/v1" value={draft.url} disabled={busy} onChange={e=>setDraft({url:e.target.value,key:'',editing:draft.editing})}/></label>
     {reset?<p>保存后将切回会员服务</p>:<>
      {url.startsWith('http:')&&<p>HTTP 会明文传输密钥和内容。</p>}
-     <label>API Key<input type="password" autoComplete="off" placeholder={draft.source?'已保存，留空沿用':undefined}
+     <label>API Key<input type="password" autoComplete="off" placeholder={reuse?'已保存，留空沿用':invalid?'请重新填写密钥':undefined}
       value={draft.key} disabled={busy} onChange={e=>setDraft({...draft,key:e.target.value})}/></label>
     </>}
-    <div className="desktop-permission-actions"><Button className="primary-button" disabled={disabled||busy||!reset&&(!url||!draft.key&&!draft.source)} onClick={()=>void submit()}>保存</Button>
+    <div className="desktop-permission-actions"><Button className="primary-button" disabled={disabled||busy||!reset&&(!url||!draft.key&&!reuse)} onClick={()=>void submit()}>保存</Button>
      <Button onClick={cancel}>取消</Button></div>
    </div>}
    {busy&&<div role="status">{progress}{!draft&&<Button onClick={cancel}>取消</Button>}</div>}
    {notice&&<p role="status">{notice}</p>}
   </section>
   {active&&customUses.map(use=>{
-   const row=rows[use]!,fixed=use==='main'||use==='worker'?undefined:auxiliaryDefaults[use].effort;
+   const row=rows.choices![use]!,fixed=use==='main'||use==='worker'?undefined:auxiliaryDefaults[use].effort;
    const choices=customChoices(modelOptions(settings).filter(m=>batch!.available.includes(m.id)),fixed,
      (m,effort)=>m.efforts.some(e=>e.id===effort));
    const unconfirmed=fixed&&!choices.some(m=>m.id===row.model&&m.efforts.some(e=>e.id===fixed));
@@ -520,9 +557,9 @@ function CustomService({settings,disabled,onSaved,report,reload,notice}:{
     const next=fixed??effort??(entry.supportedReasoningEfforts.some(e=>e.reasoningEffort===row.effort)?row.effort:entry.defaultReasoningEffort);
     if(model!==row.model||next!==row.effort)void submit({use,model,effort:next});
    };
-   return <section key={use}><h3>{customNames[use]}{row.unavailable?<span>不可用</span>:unconfirmed&&<span> {fixed} 未确认</span>}</h3><div className="desktop-model-controls">
+   return <section key={use}><h3>{customNames[use]}{rows.unavailable?<span>不可用</span>:unconfirmed&&<span> {fixed} 未确认</span>}</h3><div className="desktop-model-controls">
     <ModelSelectorRoot models={choices} value={row.model} effort={row.effort} onValueChange={id=>select(id)} onEffortChange={fixed?undefined:effort=>select(row.model,effort)}>
-     <ModelSelectorTrigger aria-label={customNames[use]+' 模型'} disabled={disabled||busy||!!draft||stale||row.unavailable}><ModelSelectorValue placeholder={row.model}/></ModelSelectorTrigger>
+     <ModelSelectorTrigger aria-label={customNames[use]+' 模型'} disabled={disabled||busy||!!draft||stale||rows.unavailable}><ModelSelectorValue placeholder={row.model}/></ModelSelectorTrigger>
      <ModelSelectorContent searchable={false} className="desktop-model-menu"><ModelSelectorList/>{!fixed&&<ModelSelectorEffort label="思考深度"/>}</ModelSelectorContent>
     </ModelSelectorRoot>
    </div></section>;
@@ -620,19 +657,13 @@ function DesktopModelSettings({member=false,connected,unconfirmed,busy,different
  if(!settings)return <div className="desktop-chatgpt-models"><p role="status">{reading?'正在读取模型列表…':'模型列表读取失败。'}</p>{!reading&&<Button onClick={()=>setRetry(value=>value+1)}>重试模型列表</Button>}</div>;
  const models=modelOptions(settings);
  const custom=member&&typeof bridge.customModel==='function'?settings.custom:undefined;
- function legacyModel(use:CustomUse){
-  const row=custom?.[use];
-  return row&&!row.disabled&&<section key={use} className="custom-legacy"><h3>{customNames[use]} <span>{row.unavailable?'自定义服务不可用':'自定义服务'}</span></h3>
-   <p>{row.url} · {row.model} · {row.effort}</p></section>;
- }
  const unsaved=pending&&!alreadySaved(pending,settings)?pending:undefined;
  const shownNotice=pending&&!unsaved&&!reading&&!saving&&!settings.error&&notice===CHATGPT_MODEL_ERRORS.chatgpt_model_apply_unconfirmed
   ?'已保存，下一轮生效。':notice;
  const validDraft=different&&settings.revision!==undefined&&!!settings.models?.length&&!disabled;
  return <div className="desktop-chatgpt-models" aria-busy={reading||saving}>
   {custom&&<CustomService notice={shownNotice} settings={settings} disabled={disabled} report={setNotice} onSaved={setSettings} reload={()=>setRetry(x=>x+1)}/>}
-  {!custom?.main?.batch&&(['main','worker'] as const).map(role=>{
-   if(custom?.[role]&&!custom[role].disabled)return legacyModel(role);
+  {!custom?.invalid&&!custom?.batch&&(['main','worker'] as const).map(role=>{
    const edit=different?changes[role]:unsaved?.role===role?unsaved.selection:undefined;
 
    const selected=edit===undefined?settings.current[role]:edit??settings.defaults[role];
@@ -659,9 +690,8 @@ function DesktopModelSettings({member=false,connected,unconfirmed,busy,different
    </section>;
   })}
   {settings.error&&<p role="status">模型列表暂时无法确认。<Button disabled={!connected||busy||saving||reading} onClick={()=>setRetry(value=>value+1)}>重试模型列表</Button></p>}
-  {custom&&!custom.main?.batch&&customUses.slice(2).map(legacyModel)}
-  <p className="desktop-model-hint">{custom?.main?.batch?'修改后需重启。':different?'切换来源后生效。':'分别配置，下一轮生效，不打断当前任务。'}{member?'会员服务消耗积分，自定义模型由所选服务计费。':'闪电调整速度，加速会消耗更多用量。'}</p>
-  {custom?.main?.batch&&<section className="member-media"><h3>会员媒体</h3>
+  {!custom?.invalid&&<p className="desktop-model-hint">{custom?.batch?'修改后需重启。':different?'切换来源后生效。':'分别配置，下一轮生效，不打断当前任务。'}{member?'会员服务消耗积分，自定义模型由所选服务计费。':'闪电调整速度，加速会消耗更多用量。'}</p>}
+  {custom?.batch&&<section className="member-media"><h3>会员媒体</h3>
    <p>图片<span>gpt-image-2.5-sunburst · gpt-image-2.5-flare</span></p>
    <p>视频<span>wan3.0-video</span></p><p>语音<span>homer-tts</span></p>
   </section>}

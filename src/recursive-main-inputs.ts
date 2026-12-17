@@ -289,24 +289,6 @@ export class MainInputs {
     // Ignore only owners inherited at startup. A newly claimed old message still owns dispatch.
     return view==='active'&&this.dispatchPolicy?rows.filter(row=>!this.pausedActiveMessages.has(row.id)):rows;
   }
-  // Only an original, unclaimed input may cross a settings restart. A deferred
-  // claim retains its revision but restores the request and reply to queued.
-  restartableInputs(validSchedule:(sourceRef:string)=>boolean,validChannel?:(requestId:string)=>boolean){
-    if(!this.store.meta('mainThread')||this.dispatchPolicy)return [];
-    return this.dispatchRows('business').filter(row=>{
-      if(!row.businessMember||!this.rowEditable(row,'business'))return false;
-      if(row.kind==='scheduled_message')return validSchedule(Object(this.workerCurrent(row).payload).sourceRef);
-      if(row.kind!=='user_input')return false;
-      const payload=this.payload(row);
-      if(!payload.source||payload.terminal||payload.interrupt&&payload.interruptState!=='confirmed')return false;
-      if(payload.source==='channel_plugin'&&!validChannel?.(payload.requestId))return false;
-      const message=this.history.inputs(row.threadId,[payload.requestId]).get(payload.requestId);
-      if(message?.status!=='queued')return false;
-      const current=this.current(row,message),reply=this.history.message(row.replyId);
-      return !current.input.interactionId&&reply?.status==='queued'&&reply.threadId===row.threadId&&reply.text===''&&
-        (inputHash(current.input)===payload.inputHash||matchesLegacyTaskHash(current.input,payload.inputHash,inputHash));
-    }).map(row=>row.id);
-  }
   private dispatchSnapshot(view?:'business',allRows=this.dispatchRows(view??'all')){
     const rows=allRows.filter(row=>view==='business'?row.businessMember:row.kind!=='archive_request');
     const movable=rows.map(row=>this.rowEditable(row,view));

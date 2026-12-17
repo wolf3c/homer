@@ -10,7 +10,7 @@ import {renameSync} from 'node:fs';
 import {join} from 'node:path';
 import {migrateDesktopBaseline} from '../src/desktop-baseline-migration.js';
 import {recursiveHash} from '../src/recursive-tasks.js';
-import {toolOperationId} from '../src/recursive-tools.js';
+import {MAIN_TOOLS_HASH,toolOperationId} from '../src/recursive-tools.js';
 
 async function call(peer:any,name:string,args:unknown,id:string){
   const role=peer.options.role==='worker'?'worker':'main';
@@ -832,19 +832,24 @@ test('selected schedule references are validated and durable without changing mo
  }finally{await f.close();}
 });
 
-for(const clear of [true,false])test('settings restart from unavailable management resumes the original scheduled and user receipts once, clear='+clear,async()=>{
+for(const clear of [true,false])test('ordinary shutdown from unavailable management preserves scheduled and user receipts once, clear='+clear,async()=>{
  const f=fixture(),calls:string[]=[];
  const {NativeThreadBindings}=await import('../src/native-thread-bindings.js');
  const {memberRuntimeConfig,resolveMemberSelection}=await import('../src/member-models.js');
- const prior={url:'https://synthetic.invalid',model:'gpt-6.1-terra',effort:'medium',version:'old',savedAt:1,unavailable:true as const};
+ const {serviceRows,catalogVersion,engineVersion}=await import('../src/custom-service.js');
+ const prior={version:'old',invalid:true as const};
  try{
   Object.assign(f.app.config,{desktopModelSource:'website',pauseOldDesktopWork:true,dailyDeepSeek:true,
     desktopResources:{bundleRoot:f.app.config.runtime,manifestSha256:'a'.repeat(64)},member:{subject:'test',overrides:{}},
-    desktopConnection:memberRuntimeConfig(resolveMemberSelection(null),'https://member.invalid'),customModels:{main:prior}});
+    desktopConnection:memberRuntimeConfig(resolveMemberSelection(null),'https://member.invalid'),customModels:prior});
   f.setScript(async(_main,text)=>{calls.push(text.split('[定时消息正文]\n').at(-1)!);return {status:'completed',text:'OK'};});
-  await f.restart();
-  const threadId=f.app.store.meta('mainThread')!,instanceId=f.app.store.meta('mainAgentId')!;
+  const threadId='synthetic-thread',instanceId=f.app.store.meta('mainAgentId')!;
+  f.app.store.setMeta('mainThread',threadId);
+  f.app.store.setMeta('mainToolsHash',MAIN_TOOLS_HASH);
   new NativeThreadBindings(f.app.store).publish(threadId,threadId,{nativeId:threadId,provider:'homer',parentNativeId:null},()=>true);
+  await assert.rejects(f.app.start({keepManagementOnFailure:true}),/engine_model_unavailable/);
+  assert.equal(f.engines.length,0);
+  assert.deepEqual(f.app.memberModels().custom,prior);
   const sourceRef=JSON.stringify({instanceId,threadId,creatorAgentId:instanceId});
   const schedule=f.app.schedules.create({title:'Tick',text:'Tick',trigger:{cron:'0 9 * * *',timeZone:'UTC'},sourceRef});
   const message=f.app.inputs.accept({requestId:'local',text:'Queued'});
@@ -853,10 +858,8 @@ for(const clear of [true,false])test('settings restart from unavailable manageme
   await f.app.idle();assert.deepEqual(calls,[]);
   await f.restart(app=>{
     assert.equal(app.upgradeStatus().safe,false);
-    assert.equal(app.settingsRestart(),true);
-    assert.equal(app.settingsRestart(true),true);
     assert.equal(app.inputs.enqueueScheduled(delivery),id);
-    app.config.customModels=clear?{}:{main:{...prior,unavailable:undefined,key:'fixture',version:'new'}};
+    app.config.customModels=clear?undefined:serviceRows('https://synthetic.invalid','fixture',{available:['gpt-6-luna'],compatible:[],catalog:catalogVersion(),engine:engineVersion},{});
   });
   await f.app.idle();await f.restart();await f.app.idle();
   assert.deepEqual(calls,['Tick','Queued']);

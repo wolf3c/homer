@@ -8,12 +8,13 @@ import {createHash} from 'node:crypto';
 import {join,resolve} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {setTimeout as delay} from 'node:timers/promises';
+import {serviceRows,catalogVersion,engineVersion} from '../src/custom-service.ts';
 import {CodexEngine} from '../src/engine.ts';
 
 const binary=process.env.HOMER_OFFLINE_CODEX_BIN;
-for(const custom of [[],['extract'],['consolidate'],['main','worker','extract','consolidate']])
-for(const change of custom.length===1&&custom[0]==='consolidate'?['','rotate','reset']:[''])
-test('fixed native engine uses its default membership memory models and preserves memory modes and notes'+(custom.length?' custom '+custom.join('+'):'')+(change?' '+change:''),{
+for(const custom of [false,true])
+for(const change of custom?['','rotate','reset']:[''])
+test('fixed native engine preserves memory modes and notes on '+(custom?'unified custom service':'membership')+(change?' after restart '+change:''),{
  skip:binary?false:'Set HOMER_OFFLINE_CODEX_BIN to the pinned 0.177.3 binary; never uses a real account or model.',
  timeout:120000,
 },async(t)=>{
@@ -34,17 +35,17 @@ test('fixed native engine uses its default membership memory models and preserve
  writeFileSync(withdrawal,'Synthetic preference withdrawn. Do not use or reconstruct it.\n');
  const preserved=[configPath,withdrawal].map(path=>[path,hash(path)]);
  const syntheticToken='synthetic-offline-no-real-account';
- const requests=[],release=Promise.withResolvers(),finished=Promise.withResolvers();
+ const requests=[],disconnected=Promise.withResolvers();
  let changed=false,held=false,afterChange;
  const receive=side=>async(req,res)=>{
   let body='';for await(const chunk of req)body+=chunk;
   if(req.url!=='/v1/responses'){res.writeHead(404);res.end();return;}
   const data=JSON.parse(body),extraction=!!data.text?.format?.schema?.properties?.raw_memory;
   const kind=extraction?'extraction':req.headers['x-openai-memgen-request']==='true'||data.client_metadata?.['x-openai-subagent']==='memory_consolidation'?'consolidation':'turn';
-  const use=extraction?'extract':kind==='consolidation'?'consolidate':'main';
-  const expected=custom.includes(use)&&!(changed&&change==='reset')?'custom':'member';
+  const expected=custom&&!(changed&&change==='reset')?'custom':'member';
   const key=changed&&change==='rotate'?'synthetic-rotated':'synthetic-custom';
   requests.push({kind,model:data.model,effort:data.reasoning?.effort,authenticated:expected===side&&req.headers.authorization==='Bearer '+(side==='custom'?key:syntheticToken)&&!body.includes('homer-internal-')});
+  if(side==='custom')assert.match(req.headers['user-agent'],/^codex-tui\//);
   if(changed)assert.ok(!body.includes('OLD_JOB_RECEIPT')&&!body.includes('OLD_JOB_CALL_2'));
   if(!change||kind==='consolidation'){
    const A=body.includes('SEPARATE_A'),B=body.includes('SEPARATE_B');
@@ -56,12 +57,12 @@ test('fixed native engine uses its default membership memory models and preserve
   const index=requests.filter(r=>r.kind==='consolidation').length;
   if(change&&!held&&kind==='consolidation'&&index===2){
    assert.ok(body.includes('OLD_JOB_RECEIPT'));
-   held=true;await release.promise;
-   res.once('finish',()=>finished.resolve());
+   held=true;res.once('close',()=>disconnected.resolve());
+   return;
   }
   const reply=extraction?JSON.stringify({raw_memory:null,rollout_summary:'Synthetic extraction completed.',rollout_slug:'synthetic-memory'}):'Synthetic offline response; no real model.';
   const response={id:'synthetic-'+requests.length,object:'response',model:data.model,status:'completed',output:[{id:'synthetic-message-'+requests.length,type:'message',role:'assistant',content:[{type:'output_text',text:reply,annotations:[]}]}],usage:{input_tokens:1,output_tokens:1,total_tokens:2}};
-  if(change&&kind==='consolidation'&&index<=2)response.output=[{id:'fc-'+index,type:'custom_tool_call',call_id:'OLD_JOB_CALL_'+index,name:'exec',input:"text(['OLD','JOB','RECEIPT'].join('_'))"}];
+  if(change&&kind==='consolidation'&&index===1)response.output=[{id:'fc-'+index,type:'custom_tool_call',call_id:'OLD_JOB_CALL_'+index,name:'exec',input:"text(['OLD','JOB','RECEIPT'].join('_'))"}];
   res.setHeader('Content-Type','text/event-stream');
   for(const event of [{type:'response.created',response:{...response,status:'in_progress',output:[]}},{type:'response.output_item.done',output_index:0,item:response.output[0]},{type:'response.completed',response}])res.write('event: '+event.type+'\ndata: '+JSON.stringify(event)+'\n\n');
   res.end();
@@ -71,9 +72,10 @@ test('fixed native engine uses its default membership memory models and preserve
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
  const connection={baseUrl:`http://127.0.0.1:${server.address().port}/v1`,model:'gpt-6.1-sol',context:{contextWindow:272000,autoCompactTokenLimit:244800,autoCompactTokenLimitScope:'total'},capabilities:{inputModalities:['text'],reasoningEfforts:['low','medium','high'],webSearch:false,toolSearch:false},effort:'high',fast:false};
  const config={appData:root,workspace,runtime,codexHome:home,nativeCodexHome:home,codexBin:resolve(binary),...connection,desktopModelSource:'website',desktopConnection:{main:connection,worker:connection},requiresOpenaiAuth:false,keyEnv:'HOMER_DEEPSEEK_TOKEN',stopGraceMs:1000,dailyDeepSeek:true,pauseOldDesktopWork:true,desktopResources:{bundleRoot,manifestSha256:createHash('sha256').update(manifest).digest('hex')}};
- if(custom.length){
+ if(custom){
   config.member={subject:'test',overrides:{}};
-  config.customModels=Object.fromEntries(custom.map(use=>[use,{model:'gpt-6.1-sol',effort:'high',key:'synthetic-custom',url:'http://127.0.0.1:'+other.address().port+'/v1',version:use}]));
+  config.customModels=serviceRows('http://127.0.0.1:'+other.address().port+'/v1','synthetic-custom',
+    {available:[connection.model],compatible:[connection.model],engine:engineVersion,catalog:catalogVersion()},{});
  }
  const mode=thread=>{
   const db=new DatabaseSync(join(home,'state_5.sqlite'),{readOnly:true});
@@ -87,14 +89,14 @@ test('fixed native engine uses its default membership memory models and preserve
    const id=await engine.start();
    const actual=(await engine.request('config/read',{})).config;
    assert.equal(actual.model_provider,'homer');
-   if(custom.length&&!controlOnly&&!(changed&&change==='reset'))assert.equal(actual.model_providers.homer.base_url,engine.customBridge.baseUrl);
+   if(custom&&!controlOnly&&!(changed&&change==='reset'))assert.equal(actual.model_providers.homer.base_url,engine.customBridge.baseUrl);
    else assert.equal(actual.model_providers.homer.base_url,connection.baseUrl,'provider must remain on scripted loopback before any turn');
    const effective=actual.memories;
    if(controlOnly){
     assert.notEqual(actual.features.memories,true);
     assert.equal(id,'');assert.equal(engine.threadId,undefined);
     await engine.request('account/read',{refreshToken:false});
-   }else if(!custom.length){
+   }else if(!custom){
     assert.equal(effective.extract_model??null,null);assert.equal(effective.consolidation_model??null,null);
    }
    if(!threadId&&!controlOnly)assert.equal((await engine.turn(role==='worker'?'SEPARATE_B':'SEPARATE_A')).status,'completed');
@@ -106,20 +108,9 @@ test('fixed native engine uses its default membership memory models and preserve
     const matches=request=>request.kind===expectedMemoryRequest.kind;
     const deadline=Date.now()+10000;
     while((!requests.some(matches)||change&&!held)&&Date.now()<deadline)await delay(20);
-    if(custom.includes(expectedMemoryRequest.kind==='extraction'?'extract':'consolidate'))Object.assign(expectedMemoryRequest,{model:'gpt-6.1-sol',effort:'high'});
+    if(custom)expectedMemoryRequest.model=connection.model;
     assert.deepEqual(requests.find(matches),{...expectedMemoryRequest,authenticated:true});
-    if(change){
-     assert.ok(held,'native consolidation issued a follow-up');
-     const pid=engine.pid,draining=Promise.withResolvers(),drain=engine.customBridge.drain;
-     engine.customBridge.drain=()=>{draining.resolve();return drain();};
-     changed=true;
-     config.customModels=change==='reset'?{}:{consolidate:{...config.customModels.consolidate,key:'synthetic-rotated',version:'rotated'}};
-     const turning=engine.turn('Continue after change.');
-     try{await Promise.race([draining.promise,turning.then(()=>assert.fail('rebound old job'))]);}
-     finally{release.resolve();}
-     await finished.promise;assert.equal((await turning).status,'completed');
-     assert.notEqual(engine.pid,pid);
-    }
+    if(change)assert.ok(held,'native consolidation issued a follow-up');
    }
    for(const [path,before] of preserved)assert.equal(hash(path),before);
    return id;
@@ -129,6 +120,11 @@ test('fixed native engine uses its default membership memory models and preserve
   process.execPath=join(mac,'node');process.env.HOMER_DEEPSEEK_TOKEN=syntheticToken;
   const main=await start('main',undefined,false,{kind:'consolidation',model:'gpt-6.1-terra',effort:'medium'});assert.equal(mode(main),'enabled');
   if(change){
+   // No credential change until the old process and its in-flight request have closed.
+   await disconnected.promise;
+   changed=true;
+   if(change==='reset')delete config.customModels;
+   else config.customModels={...config.customModels,key:'synthetic-rotated',version:'rotated'};
    // A and B must both exist before the next owner starts consolidation.
    await start('worker');
    assert.equal(requests.filter(r=>r.kind==='consolidation').length,2);
@@ -161,7 +157,7 @@ test('fixed native engine uses its default membership memory models and preserve
   assert.ok(requests.every(r=>r.authenticated),JSON.stringify(requests));
   assert.ok(requests.some(request=>request.kind==='turn'&&request.model===connection.model&&request.authenticated));
  }finally{
-  release.resolve();process.execPath=originalExecPath;
+  process.execPath=originalExecPath;
   if(tokenBefore===undefined)delete process.env.HOMER_DEEPSEEK_TOKEN;else process.env.HOMER_DEEPSEEK_TOKEN=tokenBefore;
   await new Promise(resolve=>other.close(resolve));await new Promise(resolve=>server.close(resolve));
   rmSync(root,{recursive:true,force:true});

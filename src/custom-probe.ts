@@ -102,7 +102,7 @@ export async function probeNative(source:Config,rows:RuntimeModels,cancel:AbortS
     desktopResources:source.desktopResources,desktopModelSource:'website',dailyDeepSeek:true,pauseOldDesktopWork:true,
     desktopConnection:source.desktopConnection,member:{subject:'probe',overrides:{}},customModels:rows,
     model:'unused',requiresOpenaiAuth:false,stopGraceMs:1000};
-  const marker=randomUUID(),target=rows.main!;
+  const marker=randomUUID(),target=rows.choices!.main!;
   const signal=AbortSignal.any([cancel,AbortSignal.timeout(30000)]);
   let failure:ProbeFailure|undefined,terminal:Terminal|undefined,status:number|undefined;
   let sent=false,verified=false;

@@ -3,13 +3,13 @@ import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {mkdirSync,mkdtempSync,writeFileSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
-import {CodexEngine,codexVersion,CustomSelectionDeferred} from '../src/engine.ts';
+import {CodexEngine,codexVersion} from '../src/engine.ts';
 import {memberRuntimeConfig,resolveMemberSelection} from '../src/member-models.ts';
 import {Store} from '../src/store.ts';
 import {NativeThreadBindings} from '../src/native-thread-bindings.ts';
 
-for(const role of ['main','worker'])for(const phase of ['empty','idle','running']){
- test('custom model handoff '+role+' '+phase,{timeout:45000},async t=>{
+for(const role of ['main','worker'])for(const phase of ['empty','idle','tools']){
+ test('custom model cold restart '+role+' '+phase,{timeout:45000},async t=>{
   const codexBin=process.env.HOMER_TEST_CODEX_BIN;
   assert.ok(codexBin);assert.equal(codexVersion(codexBin),'codex-cli 0.177.3');
   const root=mkdtempSync('/private/tmp/homer-handoff-');
@@ -22,8 +22,8 @@ for(const role of ['main','worker'])for(const phase of ['empty','idle','running'
    writeFileSync(path('codex/'+folder+'/memory_summary.md'),'# Separate task\nUNRELATED_TASK_SUMMARY\n');
   }
   writeFileSync(path('codex/config.toml'),'[features]\nplugins=false\n[memories]\ngenerate_memories=false\n');
-  const calls=[],started=Promise.withResolvers(),release=Promise.withResolvers();
-  let failure,engine,hold=false;
+  const calls=[];
+  let failure,engine,toolTurn=false;
   const listen=async side=>{
    const server=createServer(async(req,res)=>{
     try{
@@ -41,14 +41,14 @@ for(const role of ['main','worker'])for(const phase of ['empty','idle','running'
      if(data.input.at(-1)?.content?.some(p=>p.text==='ROUTING_ERROR')){
       res.writeHead(400,{'content-type':'application/json'}).end(JSON.stringify({error:{message:'insufficient_quota',code:'insufficient_quota'}}));return;
      }
-     const id='resp_'+side+'_'+calls.length,tool=hold;
-     if(hold){hold=false;started.resolve();await release.promise;}
+     const id='resp_'+side+'_'+calls.length,tool=toolTurn;
+     toolTurn=false;
      const item=tool?{id:'fc-'+id,type:'custom_tool_call',call_id:'tool1',name:'exec',input:"text(['HANDOFF','RECEIPT'].join('_'))"}:
       {id:'msg-'+id,type:'message',role:'assistant',content:[{type:'output_text',text:'ANSWER_'+id,annotations:[]}]};
      const response={id,object:'response',model:data.model,status:'completed',output:[item],usage:{input_tokens:10,output_tokens:1,total_tokens:11}};
      const events=[{type:'response.created',response:{...response,status:'in_progress',output:[]}},{type:'response.output_item.added',output_index:0,item},{type:'response.output_item.done',output_index:0,item},{type:'response.completed',response}];
      res.writeHead(200,{'Content-Type':'text/event-stream'}).end(events.map(e=>'data: '+JSON.stringify(e)+'\n\n').join(''));
-    }catch(error){failure??=error;started.resolve();res.writeHead(400).end();}
+    }catch(error){failure??=error;res.writeHead(400).end();}
    });
    await new Promise(r=>server.listen(0,'127.0.0.1',r));
    return server;
@@ -59,51 +59,61 @@ for(const role of ['main','worker'])for(const phase of ['empty','idle','running'
   selection[role]=selection.main;
   const desktopConnection=memberRuntimeConfig(selection,origin(a));
   const config={workspace:path('workspace'),runtime:path('runtime'),codexHome:path('codex'),nativeCodexHome:path('codex'),codexBin,model:'unused',requiresOpenaiAuth:false,stopGraceMs:1000,desktopModelSource:'website',dailyDeepSeek:true,pauseOldDesktopWork:true,desktopResources:{bundleRoot:root,manifestSha256:'a'.repeat(64)},desktopConnection,member:{subject:'test',overrides:{}}};
-  const change=version=>{config.customModels=version?{[role]:{model:selection.main.model,effort:'high',key:'synthetic-'+version,url:origin(b)+'/v1',version}}:{};};
   const store=new Store(path('bindings.sqlite')),bindings=new NativeThreadBindings(store);
+  const create=(threadId,customModels)=>{
+   return new CodexEngine({...config,customModels},{role,threadId,initialThreadName:'Synthetic',nativeTools:role,nativeThreads:bindings,cwd:config.workspace,readRoots:[],instructions:'Offline synthetic test.',tools:[]},async()=>{throw Error('unexpected tool');});
+  };
   try{
-   engine=new CodexEngine(config,{role,nativeTools:role,nativeThreads:bindings,cwd:config.workspace,readRoots:[],instructions:'Offline synthetic test.',tools:[]},async()=>{throw Error('unexpected tool');});
-   const thread=await engine.start(),pid=engine.pid;
+   if(phase==='empty'){
+    for(const locked of [{invalid:true},{unavailable:true}]){
+     engine=create(undefined,locked);
+     await assert.rejects(engine.start(),/engine_model_unavailable/);
+     assert.equal(await engine.close(),true);
+     assert.equal(calls.length,0);
+    }
+   }
+   engine=create();
+   const thread=await engine.start();
+   const restart=async key=>{
+    assert.equal(await engine.close(),true);
+    const batch={available:[selection.main.model],compatible:[],engine:engineVersion,catalog:catalogVersion()};
+    const custom=key?serviceRows(origin(b)+'/v1','synthetic-'+key,batch,{},undefined,{[role]:{model:selection.main.model,effort:'high'}}):undefined;
+    engine=create(thread,custom);
+    assert.equal(await engine.start(),thread);
+   };
    const send=async text=>{
     const result=await engine.turn(text,{onStarted:id=>bindings.bindTurn(thread,engine.nativeThreadId,id,()=>true)});
     assert.ifError(failure);assert.equal(result.status,'completed',result.errorCode);
     assert.equal(engine.threadId,thread);
    };
    if(phase!=='empty')await send('FIRST_USER');
-   if(phase==='running'){
-    hold=true;
-    const current=send('SECOND_USER');
-    await Promise.race([started.promise,current]);
-    change('B');release.resolve();await current;
+   if(phase==='tools'){
+    toolTurn=true;
+    await send('SECOND_USER');
     assert.deepEqual(calls.map(c=>c.side),['A','A','A']);
     assert.match(calls[2].input,/HANDOFF_RECEIPT/);
-   }else change('B');
-   await assert.rejects(engine.compact(),/engine_compact_not_applicable/);
+   }
+   await restart('B');
    await send('NEW_USER');
-   assert.notEqual(engine.pid,pid);
    const first=calls.at(-1);
    assert.equal(first.side,'B');assert.match(first.input,/NEW_USER/);
    if(phase!=='empty')for(const marker of ['FIRST_USER','ANSWER_resp_A_1'])assert.ok(first.input.includes(marker),marker);
-   if(phase==='running')for(const marker of ['SECOND_USER','HANDOFF_RECEIPT','ANSWER_resp_A_3'])assert.ok(first.input.includes(marker),marker);
-   const hot=engine.pid,request=engine.request.bind(engine);
-   engine.request=(method,...args)=>{if(method==='config/read')change('C');return request(method,...args);};
-   await assert.rejects(engine.turn('STALE_USER',{beforeStart(){assert.fail('stale turn');}}),CustomSelectionDeferred);
-   engine.request=request;
+   if(phase==='tools')for(const marker of ['SECOND_USER','HANDOFF_RECEIPT','ANSWER_resp_A_3'])assert.ok(first.input.includes(marker),marker);
+   await restart('C');
    await send('KEY_CHANGED');
-   assert.equal(engine.pid,hot);assert.equal(calls.at(-1).side,'B');assert.doesNotMatch(calls.at(-1).input,/STALE_USER/);
+   assert.equal(calls.at(-1).side,'B');assert.match(calls.at(-1).input,/NEW_USER/);
+   if(phase==='idle')assert.equal((await engine.turn('ROUTING_ERROR')).errorCode,'custom_model_request_failed');
+   await restart();
    if(phase==='idle'){
-    assert.equal((await engine.turn('ROUTING_ERROR')).errorCode,'custom_model_request_failed');
-    config.customModels={review:config.customModels[role]};
     const denied=await engine.turn('ROUTING_ERROR');
     assert.ifError(failure);assert.equal(calls.at(-1).side,'A');
     assert.equal(denied.errorCode,'engine_quota_insufficient');
    }
-   change();await assert.rejects(engine.compact(),/engine_compact_not_applicable/);
    await send('BACK_ON_A');
    assert.equal(calls.at(-1).side,'A');assert.match(calls.at(-1).input,/KEY_CHANGED/);
    t.diagnostic(JSON.stringify({role,phase,routes:calls.map(c=>c.side),threadPreserved:true}));
   }finally{
-   release.resolve();await engine?.close();store.close();
+   await engine?.close();store.close();
    for(const server of [a,b]){server.closeAllConnections();await new Promise(r=>server.close(r));}
    process.env=saved;rmSync(root,{recursive:true,force:true});
   }
@@ -112,7 +122,7 @@ for(const role of ['main','worker'])for(const phase of ['empty','idle','running'
 
 import {gzipSync} from 'node:zlib';
 import {startHostStateTiming} from '../src/host-state-timing.ts';
-import {customEditor,customVersions,unlockModels} from '../src/custom-models.ts';
+import {customEditor,customVersion,unlockModels} from '../src/custom-models.ts';
 import {probeNative} from '../src/custom-probe.ts';
 import {serviceRows,detectModels,catalogVersion,engineVersion} from '../src/custom-service.ts';
 import {listedModels} from '../src/member-models.ts';
@@ -179,10 +189,9 @@ test('isolated native probes keep one identity per model, block unexpected tools
  t.after(()=>{server.closeAllConnections();server.close();});
  const config={codexBin,desktopResources:{bundleRoot:process.cwd(),manifestSha256:'a'.repeat(64)},
   desktopConnection:memberRuntimeConfig(resolveMemberSelection(null),'http://127.0.0.1:1')};
- const rows=(compatible=[])=>serviceRows(url,'synthetic',{available:models,compatible,engine:engineVersion,catalog:catalogVersion()},{});
- const probe=(model,compatible)=>{
-  const trial=rows(compatible?[model.model]:[]);Object.assign(trial.main,model);return probeNative(config,trial,t.signal);
- };
+ const rows=(main=resolveMemberSelection(null).main,compatible=false)=>({url,key:'synthetic',choices:{main},
+  batch:{available:[main.model],compatible:compatible?[main.model]:[],engine:engineVersion,catalog:catalogVersion()}});
+ const probe=(model,compatible)=>probeNative(config,rows(model,compatible),t.signal);
  const result=await detectModels(t.signal,probe);
  assert.deepEqual(result.available,models);
  assert.deepEqual(result.compatible,models.filter(m=>m!==models[1]));
@@ -207,7 +216,7 @@ test('isolated native probes keep one identity per model, block unexpected tools
  phase='gzip';
  assert.equal(await probeNative(config,rows(),t.signal),undefined);
  phase='direct';
- const direct=rows();Object.assign(direct.main,{model:'deepseek-flash',effort:'high'});
+ const direct=rows({model:'deepseek-flash',effort:'high'});
  assert.equal(await probeNative(config,direct,t.signal),undefined);
  phase='terminal';
  const start=calls.length;
@@ -231,9 +240,8 @@ test('isolated native probes keep one identity per model, block unexpected tools
  const signal=AbortSignal.any([cancel.signal,t.signal]);
  let active=0;
  const canceled=assert.rejects(detectModels(signal,async selection=>{
-  const trial=rows();Object.assign(trial.main,selection);
   active++;
-  try{return await probeNative(config,trial,signal);}
+  try{return await probeNative(config,rows(selection),signal);}
   finally{active--;}
  }),{name:'AbortError'});
  await arrived.promise;
@@ -254,7 +262,7 @@ test('isolated native probes keep one identity per model, block unexpected tools
 
 import {DatabaseSync} from 'node:sqlite';
 import {setTimeout as delay} from 'node:timers/promises';
-for(const named of [true,false])test('cold restart twice before the first turn '+(named?'preserves a named segment':'replaces an unnamed segment')+' and uses only the persisted route',{timeout:45000},async t=>{
+test('cold restart twice before the first turn preserves a named segment and uses only the persisted route',{timeout:45000},async t=>{
  const root=mkdtempSync('/private/tmp/homer-unified-switch-'),home=join(root,'codex');
  const saved=process.env;
  for(const dir of ['runtime','workspace','codex','home','tmp'])mkdirSync(join(root,dir),{mode:0o700});
@@ -286,26 +294,17 @@ for(const named of [true,false])test('cold restart twice before the first turn '
   desktopResources:{bundleRoot:root,manifestSha256:'a'.repeat(64)},desktopConnection:memberRuntimeConfig(resolveMemberSelection(null),origin),member:{subject:'synthetic',overrides:{}}};
  const make=key=>serviceRows(origin+'/v1',key,{available:listedModels().map(m=>m.slug),compatible:[],engine:engineVersion,catalog:catalogVersion()},{});
  const store=new Store(join(root,'bindings.sqlite')),bindings=new NativeThreadBindings(store);
- const create=threadId=>new CodexEngine(config,{threadId,initialThreadName:named||threadId?'荷马主对话':undefined,role:'main',nativeTools:'main',nativeThreads:bindings,cwd:config.workspace,readRoots:[],instructions:'Synthetic.',tools:[]},async()=>assert.fail());
+ const create=threadId=>new CodexEngine(config,{threadId,initialThreadName:'荷马主对话',role:'main',nativeTools:'main',nativeThreads:bindings,cwd:config.workspace,readRoots:[],instructions:'Synthetic.',tools:[]},async()=>assert.fail());
  let engine=create();
  try{
-  const {Homer}=await import('../src/service.ts');
-  const host=Object.assign(Object.create(Homer.prototype),{config,store,nativeThreads:bindings,main:engine,
-   inputs:{restartableInputs:()=>[]},upgradeStatus:()=>({safe:true})});
   const id=await engine.start();
-  store.setMeta('mainThread',id);
-  await engine.refreshBackground();
-  assert.equal(engine.canStopForSettings,true);
   assert.equal(engine.canRestart,false);
-  assert.equal(host.settingsRestart(true),true);
-  const replace=store.meta('emptyMainSegment');
   assert.equal(await engine.close(),true);
   config.customModels=make('A');
   engine=create(id);
-  assert.equal(await engine.start(replace),id);
+  assert.equal(await engine.start(),id);
   const segment=engine.nativeThreadId;
-  assert.equal(replace,named?undefined:id);
-  assert.equal(segment===id,named);
+  assert.equal(segment,id);
   assert.equal(await engine.close(),true);
   engine=create(id);
   assert.equal(await engine.start(),id);
@@ -314,10 +313,10 @@ for(const named of [true,false])test('cold restart twice before the first turn '
   assert.equal((await engine.turn('FIRST')).status,'completed');
   await started.promise;
   const storage={isEncryptionAvailable:()=>true,encryptString:value=>Buffer.from(value),decryptString:b=>b.toString()};
-  const editor=customEditor(storage,()=>({}),async trial=>trial.main.model==='deepseek-flash'?undefined:{failure:'connection'});
-  const {rows}=await editor.prepare('synthetic',{expected:customVersions(),url:origin+'/v1',key:'B'},()=>true);
+  const editor=customEditor(storage,()=>({}),async trial=>trial.choices.main.model==='deepseek-flash'?undefined:{failure:'connection'});
+  const {rows}=await editor.prepare('synthetic',{expected:customVersion(),url:origin+'/v1',key:'B'},()=>true);
   const next=unlockModels(storage,'synthetic',JSON.parse(JSON.stringify(rows)));
-  assert.equal(config.customModels.main.key,"A");
+  assert.equal(config.customModels.key,"A");
   assert.deepEqual(calls.filter(c=>c[1]),[['Bearer A',true,false],['Bearer A',true,true]]);
   release.resolve();
   const db=new DatabaseSync(join(home,'memories_v2_1.sqlite'),{readOnly:true});
@@ -343,7 +342,7 @@ for(const named of [true,false])test('cold restart twice before the first turn '
   assert.equal(calls.at(-1)[0],'Bearer B');
   assert.ok(routed.some(([model,effort,memory])=>!memory&&model==='deepseek-flash'&&effort==='high'));
   assert.equal(await engine.close(),true);
-  config.customModels={};
+  delete config.customModels;
   engine=create(id);
   assert.equal(await engine.start(),id);
   assert.equal((await engine.turn('FOURTH')).status,'completed');
@@ -394,10 +393,8 @@ for(const cancel of [false,true])test('ordinary host stop drains two active cata
    }
   };
   await until(()=>events.some(m=>m.kind==='management_ready'));
-  const available=listedModels().map(m=>m.slug);
-  for(const model of available.slice(0,2)){
-   const rows=serviceRows(url,'synthetic',{available,compatible:[],engine:engineVersion,catalog:catalogVersion()},{});
-   rows.main.model=model;
+  for(const {slug:model,default_reasoning_level:effort} of listedModels().slice(0,2)){
+   const rows={url,key:'synthetic',choices:{main:{model,effort}},batch:{available:[model],compatible:[],engine:engineVersion,catalog:catalogVersion()}};
    child.send({kind:'desktop_account',method:'apply-member-model',id:model,input:{subject:'synthetic',custom:{probe:{rows}}}});
   }
   await until(()=>calls.length===2);

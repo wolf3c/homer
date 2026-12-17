@@ -1,5 +1,6 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {EventEmitter}from'node:events';import{mkdtempSync,mkdirSync,rmSync}from'node:fs';import{join,resolve}from'node:path';import{tmpdir}from'node:os';import{Homer}from'../src/service.js';import{ChatGPTSelectionUnavailable,CodexEngine,type EngineOptions}from'../src/engine.js';import{NativeAccount}from'../src/native-account.js';
 import {memberRuntimeConfig,resolveMemberSelection,type MemberOverrides} from '../src/member-models.js';
+import {catalogVersion,engineVersion,serviceRows} from '../src/custom-service.js';
 const scratch=resolve('.codex/scratch/native-account-browser-login');mkdirSync(scratch,{recursive:true});
 function config(parent=scratch){const dir=mkdtempSync(join(parent,'service-'));mkdirSync(join(dir,'runtime'));mkdirSync(join(dir,'workspace'));return{appData:dir,codexHome:join(dir,'legacy-native'),nativeCodexHome:join(dir,'legacy-native'),codexBin:resolve('tests/fixtures/native-account-app-server.mjs'),runtime:join(dir,'runtime'),workspace:join(dir,'workspace'),model:'synthetic',requiresOpenaiAuth:false,stopGraceMs:100};}
 test('control child without memory relays account notification before thread filtering, restart reads native storage, logout confirms empty state',async()=>{const c=config();c.codexHome=c.nativeCodexHome=join(c.appData,'codex');mkdirSync(c.codexHome,{recursive:true});const start=async()=>{const e=new CodexEngine(c,{cwd:c.appData,readRoots:[],instructions:'Synthetic only',tools:[],controlOnly:true},async()=>({}));const m=new NativeAccount((method,params)=>e.request(method,params));e.on('accountLoginCompleted',v=>m.completed(v));assert.equal(await e.start(),"");assert.equal(e.threadId,undefined);await assert.rejects(e.turn("Synthetic forbidden turn"),/engine_not_started/);return{e,m};};let p=await start();try{assert.equal((await p.m.start()).phase,'waiting');await p.e.request('synthetic/complete',{success:true});assert.equal((await p.m.state()).connected,true);await p.m.close();assert.equal(await p.e.close(),true);p=await start();const restored=await p.m.state();assert.equal(restored.connected,true);assert.equal(JSON.stringify(restored).includes('PRIVATE'),false);assert.equal((await p.m.logout()).connected,false);}finally{await p.m.close();await p.e.close();}});
@@ -382,12 +383,12 @@ test('member row repair preserves unrelated overrides and publishes only after s
   assert.deepEqual(result.unavailable,[]);
   assert.deepEqual(result.current.main,snapshot.defaults.main);
   const saved=c.member.overrides;
-  const main={model:'gpt-6-luna',effort:'low',version:'v1',key:'synthetic-secret',url:'https://custom.invalid',savedAt:1};
+  const customModels=serviceRows('https://custom.invalid','synthetic-secret',{available:['gpt-6-luna'],compatible:[],catalog:catalogVersion(),engine:engineVersion},{});
   assert.equal(app.modelConfig.model,defaults.main.model);
   await app.close({requireAllOwnersConfirmed:true});
-  app=new Homer({...c,customModels:{main}},async()=>{});
-  assert.equal(app.modelConfig.model,main.model);
-  assert.ok(!JSON.stringify(app.memberModels()).includes(main.key));
+  app=new Homer({...c,customModels},async()=>{});
+  assert.equal(app.modelConfig.model,'gpt-6-luna');
+  assert.ok(!JSON.stringify(app.memberModels()).includes('synthetic-secret'));
   await app.close({requireAllOwnersConfirmed:true});
   app=new Homer(c,async()=>{});
   assert.equal(app.modelConfig.model,defaults.main.model);assert.equal(c.member.overrides,saved);
