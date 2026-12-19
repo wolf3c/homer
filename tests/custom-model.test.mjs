@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
-import {mkdtempSync,rmSync} from 'node:fs';
+import {mkdtempSync,readFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {customModelUrl} from '../src/model-config.ts';
@@ -17,7 +17,7 @@ const completed='data: '+JSON.stringify({type:'response.completed',response:{sta
 import {checkedOutput} from '../src/custom-probe.ts';
 import {detectModels,classifyFailure,serviceRows} from '../src/custom-service.ts';
 import {customUses} from '../src/model-config.ts';
-import {listedModels} from '../src/member-models.ts';
+import {customServiceModels} from '../src/member-models.ts';
 test('only failures on the membership role trigger membership account or catalogue checks',async t=>{
  const engine=new CodexEngine({desktopModelSource:'website',baseUrl:'https://gateway.invalid/v1',model:draft.model,effort:draft.effort},{role:'main'});
  engine.websiteToken='synthetic-member';
@@ -44,7 +44,11 @@ test('one credential binds all five selections, subject, address and generation'
  });
  const save=input=>editor.prepare('A',{...draft,expected:customVersion(rows),...input},()=>true);
  const first=await save({});rows=first.rows;
- assert.deepEqual(calls,listedModels().map(m=>m.slug));
+ // The previously shipped eight-model catalog must still unlock without a new probe.
+ assert.equal(rows.batch.catalog,'d761cac8cd8bf334d0f78206d928e40167037f53ccb3f148138083e1c6e9d4cc');
+ assert.equal(calls.length,8);
+ assert.ok(!calls.includes('gpt-6.3-astra'));
+ assert.deepEqual(calls,customServiceModels().map(m=>m.slug));
  assert.ok(rows.sealed);assert.equal(rows.key,undefined);
  assert.equal(first.runtime,undefined);
  assert.equal((await save({})).unchanged,true);
@@ -60,7 +64,7 @@ test('one credential binds all five selections, subject, address and generation'
  assert.deepEqual((await save({action:'reset'})).rows,{});
 });
 test('catalog probes fall back once per failed model, never on cancellation or an unconfirmed result',async t=>{
- const models=listedModels().map(m=>m.slug);
+ const models=customServiceModels().map(m=>m.slug);
  const failures=[classifyFailure(404),classifyFailure(401),classifyFailure(403),classifyFailure(429),
   classifyFailure(400,'model_not_found'),classifyFailure(400,'unsupported_reasoning_effort'),classifyFailure(500),'connection'];
  assert.deepEqual(failures,['route','authentication','authentication','limit','model','effort','http','connection']);
@@ -81,7 +85,7 @@ test('catalog probes fall back once per failed model, never on cancellation or a
  }),{name:'AbortError'});
  const make=available=>serviceRows(draft.url,draft.key,{available},{choices:{main:{model:'removed',effort:'high'}}});
  assert.equal(make(['deepseek-flash']).choices.consolidate.effort,'medium');
- const selected=make(listedModels().map(m=>m.slug).reverse());
+ const selected=make(customServiceModels().map(m=>m.slug).reverse());
  assert.equal(selected.choices.main.model,'gpt-6.1-terra');assert.equal(selected.choices.main.effort,'high');
  assert.equal(selected.choices.review.effort,'low');assert.equal(selected.choices.consolidate.effort,'medium');
 });
@@ -114,7 +118,7 @@ test('one unknown catalog response is excluded without replay and the remaining 
   if(rows.choices.main.model===draft.model)return {failure:'connection',status:200};
  });
  const result=await editor.prepare('A',{...draft,expected:customVersion()},()=>true);
- assert.deepEqual(calls,listedModels().map(m=>m.slug));
+ assert.deepEqual(calls,customServiceModels().map(m=>m.slug));
  assert.equal(result.rows.batch.available.length,7);
  assert.ok(!result.rows.batch.available.includes(draft.model));
  assert.equal(result.summary,'');
@@ -137,7 +141,7 @@ test('a repaired same-version record invalidates a replacement probe',async()=>{
 });
 
 test('every single listed model can be sealed and unlocked, including Flash at native medium',async()=>{
- for(const {slug} of listedModels()){
+ for(const {slug} of customServiceModels()){
   let rows={},count=0;
   const editor=customEditor(storage,()=>structuredClone(rows),async trial=>{
    count++;
@@ -158,11 +162,11 @@ test('every single listed model can be sealed and unlocked, including Flash at n
    assert.ok((await save({use:'consolidate',model:slug,effort:'medium'})).unchanged);
    await assert.rejects(save({use:'consolidate',model:slug,effort:'high'}),/config_invalid/);
   }
-  assert.equal(count,listedModels().length);
+  assert.equal(count,customServiceModels().length);
  }
 });
 test('paired probes preserve catalog order and drain on cancellation or IPC failure',async()=>{
- const models=listedModels().map(m=>m.slug);
+ const models=customServiceModels().map(m=>m.slug);
  for(const mode of ['success','cancel','failure']){
   let calls=0,active=0,peak=0,stale=false;
   const gate=Promise.withResolvers();
@@ -201,7 +205,7 @@ test('editor persists model identities across restart, edits locally and refresh
  const save=input=>create().prepare('A',{...draft,expected:customVersion(rows),...input},()=>true);
  rows=(await save({})).rows;
  assert.deepEqual(unlockModels(storage,'A',rows).batch.compatible,[draft.model]);
- assert.equal(calls.length,listedModels().length+1);
+ assert.equal(calls.length,customServiceModels().length+1);
  const altered=structuredClone(rows);altered.batch.compatible=[];
  assert.ok(unlockModels(storage,'A',altered).invalid);
  calls=[];
@@ -210,7 +214,7 @@ test('editor persists model identities across restart, edits locally and refresh
  for(const input of [{key:''},{key:'new'},{url:draft.url+'/moved'}]){
   calls=[];needCodex=rows.choices.extract.model;
   rows=(await save(input)).rows;
-  for(const {slug} of listedModels())assert.deepEqual(calls.filter(([m])=>m===slug),
+  for(const {slug} of customServiceModels())assert.deepEqual(calls.filter(([m])=>m===slug),
    slug===needCodex?[[slug,false],[slug,true]]:[[slug,false]]);
   assert.deepEqual(rows.batch.compatible,[needCodex]);
  }
@@ -315,6 +319,7 @@ test('private bridge validates tokens, preserves native metadata, drains in-flig
  assert.equal(upstreamProxy(proxy,new URL('https://example.invalid')),proxy.HTTP_PROXY);
  const bridge=await customModelBridge(config,proxy);
  t.after(async()=>{await bridge.close();rmSync(runtime,{recursive:true,force:true});});
+ assert.deepEqual(JSON.parse(readFileSync(bridge.catalogPath,'utf8')).models.map(m=>m.slug),customServiceModels().map(m=>m.slug));
  const body={input:[],model:bridge.settings['memories.consolidation_model'],client_metadata:{'x-openai-subagent':'memory_consolidation'}};
  const send=(data=body,token=bridge.token)=>fetch(bridge.baseUrl+'/responses',{method:'POST',headers:{authorization:'Bearer '+token},body:JSON.stringify(data)});
  assert.equal((await send(body,'wrong')).status,403);
@@ -329,7 +334,7 @@ test('private bridge validates tokens, preserves native metadata, drains in-flig
  assert.deepEqual(seen,[{key:'Bearer test-value',body:{...body,reasoning:{effort:'medium'}}}]);
  const role={input:[],model:draft.model};
  const probe=async(url,env)=>{
-  const rows=serviceRows(url,draft.key,{available:listedModels().map(m=>m.slug),compatible:[]},{});
+  const rows=serviceRows(url,draft.key,{available:customServiceModels().map(m=>m.slug),compatible:[]},{});
   const probeBridge=await customModelBridge({...config,customModels:rows},env);
   try{
    const response=await fetch(probeBridge.baseUrl+'/responses',{method:'POST',headers:{authorization:'Bearer '+probeBridge.token},body:JSON.stringify(role)});
@@ -384,7 +389,7 @@ test('business requests use the saved model identity at any effort and never rep
  });
  await new Promise(r=>server.listen(0,'127.0.0.1',r));
  const url='http://127.0.0.1:'+server.address().port;
- const rows=serviceRows(url,draft.key,{available:listedModels().map(m=>m.slug),compatible:[draft.model]},{});
+ const rows=serviceRows(url,draft.key,{available:customServiceModels().map(m=>m.slug),compatible:[draft.model]},{});
  const config={runtime,model:draft.model,customModels:rows};
  const bridge=await customModelBridge(config,{});
  t.after(async()=>{await bridge.close();server.close();rmSync(runtime,{recursive:true,force:true});});
@@ -414,7 +419,7 @@ test('unified bridge refuses same-origin and cross-origin redirects without send
  t.after(()=>{for(const server of [first,second])server.close();rmSync(runtime,{recursive:true,force:true});});
  for(const prefix of ['same','cross']){
   const url='http://127.0.0.1:'+first.address().port+'/'+prefix;
-  const rows=serviceRows(url,draft.key,{available:listedModels().map(m=>m.slug),compatible:[]},{});
+  const rows=serviceRows(url,draft.key,{available:customServiceModels().map(m=>m.slug),compatible:[]},{});
   const config={runtime,model:draft.model,customModels:rows};
   const bridge=await customModelBridge(config,{});
   try{

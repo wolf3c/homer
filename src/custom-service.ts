@@ -1,12 +1,12 @@
 import {createHash,randomUUID} from 'node:crypto';
-import {isMemberRoleSelection,listedModels,resolveMemberSelection,type MemberOverrides,type RoleSelection} from './member-models.js';
+import {isMemberRoleSelection,customServiceModels,resolveMemberSelection,type MemberOverrides,type RoleSelection} from './member-models.js';
 import {auxiliaryDefaults,customChoices,customUses,type CustomModels,type CustomUse,type ServiceBatch} from './model-config.js';
 import type {RuntimeModels} from './custom-models.js';
 
 export type ProbeFailure='authentication'|'limit'|'model'|'effort'|'route'|'response'|'connection'|'http';
 export type ProbeIssue={failure:ProbeFailure;status?:number};
 export const engineVersion='0.177.3';
-export const catalogVersion=()=>createHash('sha256').update(JSON.stringify(listedModels())).digest('hex');
+export const catalogVersion=()=>createHash('sha256').update(JSON.stringify(customServiceModels())).digest('hex');
 
 export function classifyFailure(status:number,code:unknown):ProbeFailure{
   // Other 2xx responses may acknowledge queued work without a final result.
@@ -22,7 +22,7 @@ export async function detectModels(signal:AbortSignal,
   probe:(model:RoleSelection,compatible:boolean)=>Promise<ProbeIssue|undefined>,
   progress?:(completed:number)=>void){
   const available:string[]=[],compatible:string[]=[],failures:(ProbeIssue&{model:string})[]=[];
-  const models=listedModels();
+  const models=customServiceModels();
   let completed=0;
   for(let i=0;i<models.length;i+=2){
     const group=await Promise.allSettled(models.slice(i,i+2).map(async entry=>{
@@ -51,7 +51,7 @@ export async function detectModels(signal:AbortSignal,
 
 export function choicesFor(use:CustomUse,batch:ServiceBatch){
   const fixed=use==='main'||use==='worker'?undefined:auxiliaryDefaults[use].effort;
-  const choices=customChoices(listedModels().filter(m=>batch.available.includes(m.slug)),fixed,
+  const choices=customChoices(customServiceModels().filter(m=>batch.available.includes(m.slug)),fixed,
     (m,effort)=>m.supported_reasoning_levels.some(l=>l.effort===effort));
   return {choices,fixed};
 }

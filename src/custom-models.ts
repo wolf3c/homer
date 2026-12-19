@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto';
 import {catalogVersion,choicesFor,detectModels,engineVersion,serviceRows,useNames,type ProbeIssue} from './custom-service.js';
 import {customModelUrl,customUses,type CustomUse,type CustomModels,type ServiceBatch} from './model-config.js';
-import {isMemberRoleSelection,listedModels,type MemberOverrides} from './member-models.js';
+import {isMemberRoleSelection,customServiceModels,type MemberOverrides} from './member-models.js';
 
 export type RuntimeModels=CustomModels&{key?:string};
 export type StoredModels=CustomModels&{sealed?:string;stale?:boolean};
@@ -71,7 +71,7 @@ export function customEditor(storage:Storage,read:(subject:string)=>StoredModels
     try{
       if(!storage.isEncryptionAvailable())throw Error('custom_storage_failed');
       check();
-      const catalog=catalogVersion(),engine=engineVersion,models=listedModels();
+      const catalog=catalogVersion(),engine=engineVersion,models=customServiceModels();
       const prior=old.url===url&&old.key===key&&old.batch?.engine===engine?old.batch:undefined;
       const edit=input.edit;
       let batch=prior,summary='';

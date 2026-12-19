@@ -215,7 +215,7 @@ test('packaged membership selects both actors, dispatches Code Mode, obtains nat
   await run(candidate,loginProfile,'null-selection',defaults);
 }));
 
-test('eight packaged member models rotate through Main and Worker with Luna review',{
+test('nine packaged member models rotate through Main and Worker with Luna review',{
  timeout:720000,
 },t=>withMemberPackages(t,[candidate],async({profile,settings,controls,login,run,http})=>{
  // Each row names one model and the efforts to check when it serves each role.
@@ -227,9 +227,10 @@ test('eight packaged member models rotate through Main and Worker with Luna revi
   ['gpt-6.1-sol','high','medium'],
   ['gpt-6.2-sol','low','max'],
   ['gpt-6.2-astra','medium','low'],
+  ['gpt-6.3-astra','medium','high'],
   ['deepseek-flash','high','none'],
  ];
- assert.equal(new Set(models.map(([model])=>model)).size,8);
+ assert.equal(new Set(models.map(([model])=>model)).size,9);
  const {baseUrl,context,fast}=settings.clientConfig.main;
  for(const [i,[model,effort]] of models.entries()){
   const [worker,,workerEffort]=models[(i+1)%models.length];

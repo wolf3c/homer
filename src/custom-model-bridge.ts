@@ -1,13 +1,13 @@
 import {createServer} from 'node:http';
 import {randomUUID} from 'node:crypto';
-import {readFileSync,writeFileSync,unlinkSync} from 'node:fs';
+import {writeFileSync,unlinkSync} from 'node:fs';
 import {join} from 'node:path';
 import {pipeline} from 'node:stream/promises';
 import {request,type Dispatcher} from 'undici';
 import {engineVersion} from './custom-service.js';
 import type {IncomingHttpHeaders} from 'node:http';
 import {forwardedHeaders,upstreamClient,upstreamProxy} from './native-history-bridge.js';
-import {memberCatalogPath} from './member-models.js';
+import {customServiceModels} from './member-models.js';
 import {auxiliaryDefaults} from './model-config.js';
 import type {Config} from './config.js';
 
@@ -25,9 +25,8 @@ export async function customModelBridge(initial:Config,proxy:NodeJS.ProcessEnv,p
   const choices=probe?auxiliaryDefaults:service.choices;
   if(!choices?.review||!choices.extract||!choices.consolidate)throw Error('engine_model_unavailable');
   const token=randomUUID();
-  const catalog=JSON.parse(readFileSync(memberCatalogPath,'utf8'));
+  const catalog={models:customServiceModels().map(model=>({...model,auto_review_model_override:choices.review!.model}))};
   const catalogPath=join(initial.runtime,'models-'+randomUUID()+'.json');
-  for(const model of catalog.models)model.auto_review_model_override=choices.review.model;
   const settings={'memories.extract_model':choices.extract.model,'memories.consolidation_model':choices.consolidate.model,
     'features.enable_request_compression':false,'memories.use_memories':false};
   const target=new URL(service.url+'/responses');

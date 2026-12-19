@@ -125,12 +125,12 @@ import {startHostStateTiming} from '../src/host-state-timing.ts';
 import {customEditor,customVersion,unlockModels} from '../src/custom-models.ts';
 import {probeNative} from '../src/custom-probe.ts';
 import {serviceRows,detectModels,catalogVersion,engineVersion} from '../src/custom-service.ts';
-import {listedModels} from '../src/member-models.ts';
+import {customServiceModels} from '../src/member-models.ts';
 
 test('isolated native probes keep one identity per model, block unexpected tools and drain paired requests',{timeout:120000},async t=>{
  const codexBin=process.env.HOMER_TEST_CODEX_BIN;
  assert.equal(codexVersion(codexBin),'codex-cli 0.177.3');
- const calls=[],models=listedModels().map(m=>m.slug);
+ const calls=[],models=customServiceModels().map(m=>m.slug);
  let phase='batch',waiting=0;
  const arrived=Promise.withResolvers();
  const server=createServer(async(req,res)=>{
@@ -292,7 +292,7 @@ test('cold restart twice before the first turn preserves a named segment and use
  const config={workspace:join(root,'workspace'),runtime:join(root,'runtime'),codexHome:home,nativeCodexHome:home,codexBin:saved.HOMER_TEST_CODEX_BIN,
   model:'unused',requiresOpenaiAuth:false,stopGraceMs:1000,desktopModelSource:'website',dailyDeepSeek:true,pauseOldDesktopWork:true,
   desktopResources:{bundleRoot:root,manifestSha256:'a'.repeat(64)},desktopConnection:memberRuntimeConfig(resolveMemberSelection(null),origin),member:{subject:'synthetic',overrides:{}}};
- const make=key=>serviceRows(origin+'/v1',key,{available:listedModels().map(m=>m.slug),compatible:[],engine:engineVersion,catalog:catalogVersion()},{});
+ const make=key=>serviceRows(origin+'/v1',key,{available:customServiceModels().map(m=>m.slug),compatible:[],engine:engineVersion,catalog:catalogVersion()},{});
  const store=new Store(join(root,'bindings.sqlite')),bindings=new NativeThreadBindings(store);
  const create=threadId=>new CodexEngine(config,{threadId,initialThreadName:'荷马主对话',role:'main',nativeTools:'main',nativeThreads:bindings,cwd:config.workspace,readRoots:[],instructions:'Synthetic.',tools:[]},async()=>assert.fail());
  let engine=create();
@@ -393,7 +393,7 @@ for(const cancel of [false,true])test('ordinary host stop drains two active cata
    }
   };
   await until(()=>events.some(m=>m.kind==='management_ready'));
-  for(const {slug:model,default_reasoning_level:effort} of listedModels().slice(0,2)){
+  for(const {slug:model,default_reasoning_level:effort} of customServiceModels().slice(0,2)){
    const rows={url,key:'synthetic',choices:{main:{model,effort}},batch:{available:[model],compatible:[],engine:engineVersion,catalog:catalogVersion()}};
    child.send({kind:'desktop_account',method:'apply-member-model',id:model,input:{subject:'synthetic',custom:{probe:{rows}}}});
   }

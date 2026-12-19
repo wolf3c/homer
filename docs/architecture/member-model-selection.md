@@ -31,6 +31,16 @@
 - **打包时**将 `models.json` 放入现有的 `extraResource` 资源目录。Main 和 Worker 通过 `model_catalog_json` 直接加载这份文件，各自采用内存选型指定的模型和推理档。Homer 直接信任包内声明，移除逐字段转换，能力随发版验收。[打包资源](../../packaging/electron/forge.config.mjs#L44) · [Codex 目录读取](https://github.com/openai/codex/blob/rust-v0.171.0-alpha.7/codex-rs/core/src/config/mod.rs#L2367)
 - **会员网关配置**沿用受信安装包清单中的网关地址、现有 Token 凭据路径及启动参数，包括网页搜索模式、Responses WebSocket 开关和会员压缩口径 `total`。首版走 HTTP，关闭原生网页搜索、工具发现和 Responses WebSocket，网页查询由 Homer 的会员 `web_search` 提供。窗口和压缩阈值直接取自模型目录。[现有引擎接线](../../src/engine.ts#L489)
 
+### GPT-6.3 Astra 会员自选
+
+2026-12-19，桌面源码候选新增第九款会员模型 `gpt-6.3-astra`。Main 和 Worker 可分别选择，已有默认值、个人覆盖和 Luna 审核保持不变。[自定义服务](unified-inference-service.md#自定义服务的-user-agent-选择)保留原八款。旧安装包需升级才能看到新选项。
+
+[AMH 公开目录](https://models.super-tree.com/api/pricing)列出 default 组、Responses、工具、视觉、推理和 1,050,000 总上下文，未列具体推理档或默认档。按 [OpenAI API 模型规格](https://developers.openai.com/api/docs/models/gpt-6.3-astra)采用 low、medium、high、xhigh、max 五个固定档，目录默认 medium。原档仍受支持时沿用原档。会员路径沿用 6.2 Astra 的文本和图片输入、Code Mode、272,000 运行窗口、244,800 自动压缩阈值及标准速度。
+
+双角色目录与自定义服务兼容回归通过。固定 Codex 0.177.3 对本机合成网关验证了 Worker 的 6.3/high 出站、工具调用、Luna/low 审核和线程恢复。
+
+2026-12-19，使用一个已登录会员的授权，在独立进程向生产 AMH 的 `POST /v1/responses` 发送一次合成短文本，限制输出 128 token，无工具、无重试。HTTP 200，`response.completed` 回显 `gpt-6.3-astra / medium`，流式增量与最终文本都精确匹配随机标记。输入 14、输出 9、缓存读取和推理各 0 token。余额减少与累计已用额度增加均为 236 个原始单位，与定价计算一致，折合 0.34456 积分。该结果仅覆盖这个会员的 medium 文本请求，未验证其他档位、生产工具链、安装包端到端或上游部署版本。
+
 ### 模型能力依据（2026-11-19）
 
 AMH 生产 `/api/pricing` 的 `default` 组及交付账号的 `/api/user/models` 均列出这八个精确 ID。随包目录按每条记录的 `ReasoningEffort`、`ReasoningDefault`、`Vision`、`ContextWindow`、`Tools` 和 `openai-response` 填写。单个会员 Token 的模型权限仍由网关决定。[AMH 生产目录](https://models.super-tree.com/api/pricing) · [Homer 随包目录](../../assets/membership/models.json)
@@ -98,7 +108,7 @@ V1 对照包（`8d8a70dc`）先登录并创建线程。升级后保留账号、T
 | 7 | `gpt-6.2-astra` | `medium` | `deepseek-flash` | `none` |
 | 8 | `deepseek-flash` | `high` | `gpt-6-luna` | `high` |
 
-八轮均通过。首次验收共记录 32 个 Main 请求、16 个 Worker 请求，选型全部与网站一致。另有 16 个带 `x-openai-subagent=guardian` 的原生审核请求，每轮 Main 和 Worker 各一次，全部使用 `gpt-6-luna / low`。放行后两角色分别写入当轮标记。8 个 Worker 均成功结束，回复的消息 ID 均关联到同一 Main 会话中已完成的处理记录。[专项复验命令](../testing.md#八款模型轮换)
+八轮均通过。首次验收共记录 32 个 Main 请求、16 个 Worker 请求，选型全部与网站一致。另有 16 个带 `x-openai-subagent=guardian` 的原生审核请求，每轮 Main 和 Worker 各一次，全部使用 `gpt-6-luna / low`。放行后两角色分别写入当轮标记。8 个 Worker 均成功结束，回复的消息 ID 均关联到同一 Main 会话中已完成的处理记录。[专项复验命令](../testing.md#九款模型轮换)
 
 验证到候选包向本机回环网关发出请求为止。网关返回合成响应，未调用 AMH 线上模型。该轮验收时线上精简下发尚未启用，异步压缩单独验收。
 
@@ -190,7 +200,7 @@ model_providers.homer.capabilities.remote_compaction = "v2"
 3. **现有线程在下一轮读取。** 将 ChatGPT 的轮前更新扩到使用随包目录的桌面会员。每个 Main／Worker 在成功领取下一轮、进入 `turn()` 准备时读取本角色最新配置一次，固定到当轮。模型或深度变化时先用现有 `thread/settings/update` 更新同一线程，然后把同一快照的模型、深度和标准档 `null` 交给 `turn/start`。确认线程更新成功后再更新该引擎的已应用值。更新失败停止该轮并保留用户选择。新建或恢复的线程使用相同解析与校验。运行中的轮次继续使用原快照，已在准备中的轮次以其读取时点为准，随后开始的排队轮次使用最新成功保存的值。附件能力检查也应使用对应的模型快照。
 4. **来源变化才重启。** ChatGPT 来源草稿和两种来源之间的切换沿用「应用并重启」确认。取消或停止未确认时保留当前来源。两个来源之间切换继续由原有启动和线程衔接流程接管。会员同来源改模型、深度或恢复只更新配置和线程设置。会员 Token、provider、Luna 审核和其他会员工具沿用原路径。
 
-这条轮前路径建立在当前随包八款的相同进程级窗口 `272000`、压缩阈值 `244800` 和 `total` 口径上。所有条目均在同一目录。GPT 的 Code Mode 与 DeepSeek 的函数工具声明不同，固定 Codex 已在回环网关验证同线程双向切换时按新条目重算工具能力及推理参数。未来新增模型若需不同进程级配置，先验明可在轮次边界正确更新，然后再进入可选目录。[随包目录](../../assets/membership/models.json) · [历史轮换](#八款模型轮换验收)
+这条轮前路径建立在当前随包九款的相同进程级窗口 `272000`、压缩阈值 `244800` 和 `total` 口径上。所有条目均在同一目录。GPT 的 Code Mode 与 DeepSeek 的函数工具声明不同，固定 Codex 已在回环网关验证同线程双向切换时按新条目重算工具能力及推理参数。未来新增模型若需不同进程级配置，先验明可在轮次边界正确更新，然后再进入可选目录。[随包目录](../../assets/membership/models.json) · [历史轮换](#八款模型轮换验收)
 
 ### 界面与操作
 

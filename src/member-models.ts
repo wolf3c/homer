@@ -25,6 +25,11 @@ export function listedModels() {
   return catalog;
 }
 
+// Keep the existing custom-service probe set and its persisted catalog hash.
+export function customServiceModels() {
+  return listedModels().filter(entry=>entry.slug!=='gpt-6.3-astra');
+}
+
 function entryFor(model:string) {
   return listedModels().find(entry => entry.slug === model);
 }
@@ -73,7 +78,7 @@ export const sameMemberSelection=(a:RoleSelection|undefined,b:RoleSelection)=>
   a?.model===b.model&&a.effort===b.effort;
 
 type MemberModelSettings=NativeModelSettings&{current:Record<ModelRole,ChatGPTModelConfig>;defaults:Record<ModelRole,ChatGPTModelConfig>};
-export function memberModelSettings(defaults:MemberSelection,overrides:MemberOverrides,unavailable:MemberOverrides={}):MemberModelSettings {
+export function memberModelSettings(defaults:MemberSelection,overrides:MemberOverrides,unavailable:MemberOverrides={},customService=false):MemberModelSettings {
   const selection=({model,effort}:RoleSelection)=>({model,effort});
   const standard=(value:RoleSelection)=>({...selection(value),serviceTier:null});
   const current={main:overrides.main??defaults.main,worker:overrides.worker??defaults.worker};
@@ -83,7 +88,7 @@ export function memberModelSettings(defaults:MemberSelection,overrides:MemberOve
     inherited:{main:!overrides.main,worker:!overrides.worker},
   };
   try{
-    settings.models=listedModels().map((entry):NativeModel=>({
+    settings.models=(customService?customServiceModels():listedModels()).map((entry):NativeModel=>({
       model:entry.slug,displayName:entry.display_name,defaultReasoningEffort:entry.default_reasoning_level,
       supportedReasoningEfforts:entry.supported_reasoning_levels.map(level=>({reasoningEffort:level.effort})),serviceTiers:[],
     }));

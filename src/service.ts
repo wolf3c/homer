@@ -924,7 +924,7 @@ export class Homer {
   memberModels(){
     const {member,desktopConnection}=this.config;
     if(this.config.desktopModelSource!=='website'||!member||!desktopConnection)throw Error('chatgpt_model_source_changed');
-    return {...memberModelSettings(desktopConnection,member.overrides,this.memberUnavailable),custom:publicModels(this.config.customModels??{})};
+    return {...memberModelSettings(desktopConnection,member.overrides,this.memberUnavailable,!!this.config.customModels?.batch),custom:publicModels(this.config.customModels??{})};
   }
   applyMemberModel(value:unknown,persist:(overrides:MemberOverrides)=>void){
     const {member,desktopConnection}=this.config;

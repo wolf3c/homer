@@ -55,17 +55,17 @@ HOMER_TEST_CONFIG_SITE_MODULE=file:///absolute/yezi2/tests/fixtures/homer_config
 node --test --test-name-pattern='preserves V1 threads' tests/member-selection-package.test.mjs
 ```
 
-### 八款模型轮换
+### 九款模型轮换
 
-在 macOS arm64 使用项目 Node 22.22.0 和现有依赖。从八款模型的候选 ZIP 解出 `Homer.app`，与 Homer 测试目录放在同一卷。候选包须内置回环网站和网关地址，两端口均须空闲。提供有项目依赖的 yezi2 检出目录，从 Homer 根目录运行账号专项中的轮换用例。
+在 macOS arm64 使用项目 Node 22.22.0 和现有依赖。从九款模型的候选 ZIP 解出 `Homer.app`，与 Homer 测试目录放在同一卷。候选包须内置回环网站和网关地址，两端口均须空闲。提供有项目依赖的 yezi2 检出目录，从 Homer 根目录运行账号专项中的轮换用例。
 
 ```sh
 HOMER_TEST_APP=/absolute/candidate/Homer.app \
 HOMER_TEST_CONFIG_SITE_MODULE=file:///absolute/yezi2/tests/fixtures/homer_config_site.mjs \
-node scripts/test.mjs --account --test-name-pattern='eight packaged member models'
+node scripts/test.mjs --account --test-name-pattern='packaged member models rotate through Main and Worker'
 ```
 
-一次隔离 PKCE 登录后，每轮重启读取网站选型。八轮均须完成两角色出站核对、两次原生 Luna 审核、两个标记写入及一次 Worker 回传。网关只返回本地合成响应。[实测版本、推理档与结果](architecture/member-model-selection.md#八款模型轮换验收)
+一次隔离 PKCE 登录后，每轮重启读取网站选型。九轮均须完成两角色出站核对、两次原生 Luna 审核、两个标记写入及一次 Worker 回传。网关只返回本地合成响应。[历史八款模型的实测版本、推理档与结果](architecture/member-model-selection.md#八款模型轮换验收)
 
 ## 真实 HOME 与独立 CODEX_HOME（2026-11-16）
 

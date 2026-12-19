@@ -34,7 +34,7 @@ test('membership selection follows the AMH Responses catalog for both roles',()=
   const standard=['low','medium','high','xhigh','max'];
   const groups=[
     {models:['gpt-6-luna','gpt-6-sol','gpt-6.1-terra'],efforts:['none',...standard]},
-    {models:['gpt-6-astra','gpt-6.1-sol','gpt-6.2-sol','gpt-6.2-astra'],efforts:standard},
+    {models:['gpt-6-astra','gpt-6.1-sol','gpt-6.2-sol','gpt-6.2-astra','gpt-6.3-astra'],efforts:standard},
     {models:['deepseek-flash'],efforts:['none','low','high','max']},
   ];
   const catalog=JSON.parse(readFileSync(memberCatalogPath,'utf8')).models;

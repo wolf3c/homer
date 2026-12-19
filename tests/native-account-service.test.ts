@@ -365,6 +365,7 @@ test('member row repair preserves unrelated overrides and publishes only after s
  try{
   app=new Homer(c,async()=>{});
   const snapshot=app.memberModels();
+  assert.ok(snapshot.models?.some(row=>row.model==='gpt-6.3-astra'));
   assert.deepEqual(snapshot.inherited,{main:false,worker:false});
   assert.deepEqual(snapshot.unavailable,['worker']);
   assert.equal(snapshot.current.worker.model,'retired-model');
@@ -389,6 +390,8 @@ test('member row repair preserves unrelated overrides and publishes only after s
   app=new Homer({...c,customModels},async()=>{});
   assert.equal(app.modelConfig.model,'gpt-6-luna');
   assert.ok(!JSON.stringify(app.memberModels()).includes('synthetic-secret'));
+  assert.equal(app.memberModels().models?.length,8);
+  assert.equal(app.memberModels().models?.some(row=>row.model==='gpt-6.3-astra'),false);
   await app.close({requireAllOwnersConfirmed:true});
   app=new Homer(c,async()=>{});
   assert.equal(app.modelConfig.model,defaults.main.model);assert.equal(c.member.overrides,saved);

@@ -18,7 +18,7 @@ for(const role of ['main','worker'])for(const mode of ['allow','deny','error','m
 }
 for(const [model,effort] of [
  ['gpt-6-luna','none'],['gpt-6-sol','xhigh'],['gpt-6-astra','max'],['gpt-6.1-sol','high'],
- ['gpt-6.2-sol','low'],['gpt-6.2-astra','medium'],['deepseek-flash','none'],
+ ['gpt-6.2-sol','low'],['gpt-6.2-astra','medium'],['gpt-6.3-astra','high'],['deepseek-flash','none'],
 ])cases.push({role:'worker',mode:'allow',actor:{model,effort}});
 
 for(const role of ['main','worker'])for(const mode of ['deny','error']){
