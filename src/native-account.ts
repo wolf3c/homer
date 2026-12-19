@@ -51,6 +51,7 @@ export class NativeAccount{
   const changed=this.modelScope!==undefined&&this.modelScope!==scope;
   this.modelScope=scope;
   if(changed){
+   this.invalidateUsage();
    this.modelPermissions=undefined;
    this.invalidateModels(true,keepRead);
    this.options.onModelScopeChanged?.();
@@ -79,17 +80,40 @@ export class NativeAccount{
   return {account,connected:account==='chatgpt',phase:this.phase,...(modelRevision===undefined?{}:{modelRevision}),...(chatgptIdentity?{chatgptIdentity}:{}),...(planType?{planType}:{}),...(a?.id?{loginId:a.id,expiresAt:a.expiresAt,...(this.phase==='waiting'&&a.authUrl?{authUrl:a.authUrl}:{})}:{} )};
  }
  state(refreshToken=false){return this.serial(()=>this.read(refreshToken));}
+ private async usageLimits(account:any,signal:AbortSignal){
+  const limits=()=>this.rpc('account/rateLimits/read',{excludeResetCreditDetails:true},signal);
+  try{return await limits();}catch(error){
+   if(!(error instanceof Error)||error.message!=='native_usage_unauthorized'||!this.identifiedModelScope(account))throw error;
+  }
+  await this.serial(async()=>{
+   signal.throwIfAborted();
+   if(this.closed||this.pending||this.phase==='logout_unconfirmed')throw Error('native_account_unconfirmed');
+   const refreshed=await this.rpc('account/read',{refreshToken:true},signal);
+   signal.throwIfAborted();
+   const scope=this.modelAccountScope(refreshed);
+   if(scope!==this.modelAccountScope(account)){
+    this.observeModelScope(scope);
+    throw Error('native_account_changed');
+   }
+  });
+  signal.throwIfAborted();
+  return limits();
+ }
  usage(){
   if(this.usageRead)return this.usageRead;
   const unavailable=()=>Error('native_account_usage_unavailable');
   const controller=this.usageAbort=new AbortController();
   // Finish before the desktop bridge's 15-second receipt deadline.
   const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(12000)]);
-  const read=(async()=>{
+  // Startup and the account queue can outlive the caller. Only abandon this wait.
+  const cancelled=new Promise<never>((_,reject)=>signal.addEventListener('abort',()=>reject(unavailable()),{once:true}));
+  const read=async()=>{
    if(this.closed)throw unavailable();
    const account=await this.rpc('account/read',{refreshToken:false},signal);
    if(signal.aborted||account?.account?.type!=='chatgpt')throw unavailable();
-   const response=await this.rpc('account/rateLimits/read',{excludeResetCreditDetails:true},signal);
+   this.observeModelScope(this.modelAccountScope(account));
+   signal.throwIfAborted();
+   const response=await this.usageLimits(account,signal);
    const workspace=account.workspaceRouting?.chatgptAccountId;
    if(signal.aborted||workspace&&response?.accountId&&workspace!==response.accountId)throw unavailable();
    const legacy=response?.rateLimits;
@@ -113,11 +137,11 @@ export class NativeAccount{
     unlimited:typeof credits.unlimited==='boolean'?credits.unlimited:null,
     balance:typeof credits.balance==='string'&&/^-?\d+(?:\.\d+)?$/.test(credits.balance)?credits.balance:null,
    }:null};
-  })().catch(()=>{throw unavailable();}).finally(()=>{
+  };
+  this.usageRead=Promise.race([read(),cancelled]).catch(()=>{throw unavailable();}).finally(()=>{
    if(this.usageAbort===controller){this.usageAbort=undefined;this.usageRead=undefined;}
   });
-  this.usageRead=read;
-  return read;
+  return this.usageRead;
  }
  async models(){
   const catalog=await this.modelCatalog(true);
@@ -229,10 +253,13 @@ export class NativeAccount{
   return this.read();
  }
  cancel(loginId:unknown){return this.serial(async()=>{if(typeof loginId!=='string'||loginId!==(this.attempt?.id??this.lastId))throw Error('native_account_login_conflict');return this.attempt?this.cancelCurrent('cancelled'):this.read();});}
- logout(){return this.serial(async()=>{
-  if(this.attempt){await this.cancelCurrent('cancelled');if(this.attempt)return this.read();}
-  try{await this.rpc('account/logout',{});}catch{this.phase='logout_unconfirmed';return this.read();}
-  this.invalidateModels(true);const s=await this.read();this.phase=s.account==='none'?'idle':'logout_unconfirmed';return {...s,phase:this.phase};
- });}
+ logout(){
+  this.invalidateUsage();
+  return this.serial(async()=>{
+   if(this.attempt){await this.cancelCurrent('cancelled');if(this.attempt)return this.read();}
+   try{await this.rpc('account/logout',{});}catch{this.phase='logout_unconfirmed';return this.read();}
+   this.invalidateModels(true);const s=await this.read();this.phase=s.account==='none'?'idle':'logout_unconfirmed';return {...s,phase:this.phase};
+  });
+ }
  async close(){await this.serial(async()=>{if(this.attempt)await this.cancelCurrent('cancelled');this.closed=true;this.invalidateUsage();this.clear();});}
 }

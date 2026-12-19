@@ -1238,7 +1238,13 @@ export class CodexEngine extends EventEmitter implements EngineLike {
         if(m.error){
           p.checking=true;
           if(this.batchesInput)p.receiptError=rpcError(m.error);
-          error=await this.modelError(m.error,p.method==='turn/start'||p.method==='thread/compact/start'||!!this.options.chatgptModel&&['thread/start','thread/resume','thread/fork','thread/settings/update'].includes(p.method));
+          // Codex 0.177.3 embeds the HTTP status before the untrusted response body.
+          if(p.method==='account/rateLimits/read'&&m.error.code===-32603&&typeof m.error.message==='string'&&
+             /^failed to fetch codex rate limits: GET https?:\/\/\S+ failed: 401 Unauthorized; /.test(m.error.message)){
+            error=Error('native_usage_unauthorized');
+          }else{
+            error=await this.modelError(m.error,p.method==='turn/start'||p.method==='thread/compact/start'||!!this.options.chatgptModel&&['thread/start','thread/resume','thread/fork','thread/settings/update'].includes(p.method));
+          }
           if(this.pending.get(m.id)!==p)return;
         }else p.onAck?.(m.result);
         this.pending.delete(m.id);

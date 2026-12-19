@@ -333,6 +333,29 @@ test('ChatGPT excludes persistent from selection while retaining valid Astra pre
  }finally{await worker?.close();await close();}
 });
 
+test('only a native usage HTTP 401 in the status position permits credential recovery',async()=>{
+ const c=config(tmpdir()),engine=new CodexEngine(c,{cwd:c.appData,readRoots:[],instructions:'Synthetic',tools:[],controlOnly:true},async()=>({}));
+ const usage='account/rateLimits/read',prefix='failed to fetch codex rate limits: GET https://example.invalid/backend-api/wham/usage failed: ';
+ const unauthorized=prefix+'401 Unauthorized; content-type=application/json; body=PRIVATE';
+ try{
+  await engine.start();
+  async function classify(message:string,method=usage,code=-32603){
+   await engine.request('synthetic/fail-next',{method,error:{code,message}});
+   return engine.request(method,{}).then(()=>assert.fail('expected error'),error=>error.message);
+  }
+  assert.equal(await classify(unauthorized),'native_usage_unauthorized');
+  for(const message of ['401 Unauthorized',prefix+'403 Forbidden',prefix+'429 Too Many Requests',
+   prefix+'503 Service Unavailable; body='+unauthorized,prefix+'401 UnauthorizedX; body=PRIVATE',
+   'failed to fetch codex rate limits: error sending request']){
+   const error=await classify(message);
+   assert.notEqual(error,'native_usage_unauthorized');
+   assert.doesNotMatch(error,/PRIVATE|example.invalid/);
+  }
+  assert.notEqual(await classify(unauthorized,'model/list'),'native_usage_unauthorized');
+  assert.notEqual(await classify(unauthorized,usage,-32000),'native_usage_unauthorized');
+ }finally{await engine.close();rmSync(c.appData,{recursive:true,force:true});}
+});
+
 test('quota shares the native control child and reports native account invalidation',async()=>{
  const c=config(tmpdir()),changes:string[]=[];
  let app:Homer|undefined;

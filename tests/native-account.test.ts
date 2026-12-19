@@ -72,6 +72,106 @@ test('usage reads windows and credits from the same Codex bucket in one request'
  }finally{await manager.close();}
 });
 
+const usageAccount={account:{type:'chatgpt',planType:'plus'},userId:'A',workspaceRouting:{chatgptAccountId:'shared'}};
+const usageResult={accountId:'shared',rateLimits:{primary:{usedPercent:28}}};
+
+test('concurrent usage callers share one scoped refresh and one retry only',async()=>{
+ for(const outcome of ['success','401 again','refresh failed','unknown','new user','new workspace','wrong response','network']){
+  let refreshes=0,reads=0;
+  const manager=new NativeAccount(async(method,params)=>{
+   if(method==='account/read'){
+    if(outcome==='unknown')return {...usageAccount,userId:null};
+    if(!params.refreshToken)return usageAccount;
+    refreshes++;
+    if(outcome==='refresh failed')throw Error('PRIVATE');
+    if(outcome==='new user')return {...usageAccount,userId:'B'};
+    if(outcome==='new workspace')return {...usageAccount,workspaceRouting:{chatgptAccountId:'other'}};
+    return usageAccount;
+   }
+   reads++;
+   if(outcome==='network')throw Error('engine_rate_limited');
+   if(reads===1||outcome==='401 again')throw Error('native_usage_unauthorized');
+   return outcome==='wrong response'?{...usageResult,accountId:'other'}:usageResult;
+  });
+  const result=manager.usage();
+  assert.equal(result,manager.usage());
+  if(outcome==='success')assert.equal((await result).windows[0]?.remainingPercent,72);
+  else await assert.rejects(result,/^Error: native_account_usage_unavailable$/,outcome);
+  assert.equal(refreshes,['network','unknown'].includes(outcome)?0:1,outcome);
+  assert.equal(reads,['success','401 again','wrong response'].includes(outcome)?2:1,outcome);
+  await manager.close();
+ }
+});
+
+test('state detecting another user in the same workspace invalidates pending usage before notifying',async()=>{
+ let userId='A',release!:(value:unknown)=>void,next:ReturnType<NativeAccount['usage']>|undefined;
+ const manager=new NativeAccount(async method=>{
+  if(method==='account/read')return {...usageAccount,userId};
+  if(userId==='A')return new Promise(resolve=>{release=resolve;});
+  return {...usageResult,rateLimits:{primary:{usedPercent:90}}};
+ },{onModelScopeChanged:()=>{next=manager.usage();}});
+ await manager.state();
+ const old=assert.rejects(manager.usage(),/native_account_usage_unavailable/);
+ await new Promise(resolve=>setImmediate(resolve));
+ userId='B';await manager.state();
+ release(usageResult);await old;
+ assert.equal((await next)?.windows[0]?.remainingPercent,10);
+ await manager.close();
+});
+
+test('usage deadline covers startup, queued refresh and a late refresh response',{timeout:3000},async t=>{
+ for(const stage of ['startup','queue','refresh']){
+  const deadline=new AbortController();
+  const timeout=t.mock.method(AbortSignal,'timeout',(ms:number)=>{assert.equal(ms,12000);return deadline.signal;});
+  let release!:()=>void,refreshes=0,reads=0;
+  const blocked=new Promise<void>(resolve=>{release=resolve;});
+  const manager=new NativeAccount(async(method,params,signal)=>{
+   if(method==='account/read'){
+    if(params.refreshToken)refreshes++;
+    if(stage==='startup'||stage==='queue'&&!signal||params.refreshToken)await blocked;
+    return usageAccount;
+   }
+   if(++reads===1)throw Error('native_usage_unauthorized');
+   return usageResult;
+  });
+  const queued=stage==='queue'?manager.state():undefined;
+  const rejected=assert.rejects(manager.usage(),/native_account_usage_unavailable/);
+  await new Promise(resolve=>setImmediate(resolve));
+  deadline.abort();await rejected;
+  timeout.mock.restore();
+  release();await queued;await manager.close();
+  assert.equal(refreshes,stage==='refresh'?1:0,stage);
+  assert.equal(reads,stage==='startup'?0:1,stage);
+ }
+});
+
+test('a pending login suppresses refresh and logout cancels a refresh already sent',async()=>{
+ let account:any={account:null},refreshes=0,reads=0,release!:()=>void;
+ const manager=new NativeAccount(async(method,params)=>{
+  if(method==='account/login/start')return {type:'chatgpt',loginId:'test',authUrl:'https://example.invalid/login'};
+  if(method==='account/login/cancel')return {status:'canceled'};
+  if(method==='account/logout'){account={account:null};return {};}
+  if(method==='account/read'){
+   if(params.refreshToken){refreshes++;await new Promise<void>(resolve=>{release=resolve;});}
+   return account;
+  }
+  reads++;throw Error('native_usage_unauthorized');
+ });
+ await manager.start();
+ account=usageAccount;
+ await assert.rejects(manager.usage(),/native_account_usage_unavailable/);
+ assert.equal(refreshes,0);
+ await manager.cancel('test');
+ const rejected=assert.rejects(manager.usage(),/native_account_usage_unavailable/);
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(refreshes,1);
+ const logout=manager.logout();
+ release();await rejected;
+ assert.equal((await logout).account,'none');
+ assert.equal(reads,2);
+ await manager.close();
+});
+
 test('usage discards an in-flight snapshot after the native account changes',async()=>{
  let respond!:(value:unknown)=>void,started!:()=>void;
  const requested=new Promise<void>(resolve=>{started=resolve;});
