@@ -82,16 +82,15 @@ export function HomerMessageQueue({state,connected,operations,editorBusy=false,p
    const exact=saved.cursor===cursor?document.querySelector<HTMLElement>(`[data-queue-message="${CSS.escape(saved.id)}"] button:not(:disabled)`):null,first=document.querySelector<HTMLElement>('[data-slot="message-queue"] button:not(:disabled)'),button=exact?.getClientRects().length?exact:first?.getClientRects().length?first:document.querySelector<HTMLElement>('[contenteditable="true"]');button?.focus({preventScroll:true});
   });
  },[page,disabled,dragging,dragReset,state.threadId,epoch,cursor,expanded]);
- const displayedWorkers=new Set(state.messages.flatMap(message=>{
+ const displayedWorkers=business?undefined:new Set(state.messages.flatMap(message=>{
   const node=message.process;
   return isVisibleConversationMessage(message)&&message.role==='assistant'&&message.threadId===state.threadId&&node?.threadId===state.threadId&&node.sourceKind==='worker'&&node.turnIds.length>0?node.sourceMessageIds:[];
  }));
- const displayedArchives=new Set(state.messages.flatMap(message=>message.archiveSource&&message.threadId===state.threadId&&isVisibleConversationMessage(message)?[message.archiveSource.messageId]:[]));
- const displayedUserRequests=new Set(state.messages.flatMap(message=>message.role==='user'&&message.threadId===state.threadId&&message.requestId&&isVisibleConversationMessage(message)?[message.requestId]:[]));
  const messages=items.map(item=>{
   const archive=business&&item.origin==='worker'&&item.kind==='archive_request';
-  const hidden=verified&&item.state==='processing'&&(!business||item.receiptState==='received')&&(archive?displayedArchives.has(item.messageId):
-    item.origin==='worker'?displayedWorkers.has(item.messageId):business&&item.origin==='user'&&displayedUserRequests.has(item.input.requestId));
+  const hidden=verified&&item.state==='processing'&&(business
+    ?item.receiptState==='received'
+    :item.origin==='worker'&&displayedWorkers?.has(item.messageId));
   return {id:item.messageId,origin:archive?'user' as const:item.origin,state:item.state,position:item.position,
    text:archive&&item.state!=='queued'?item.text+' · '+item.statusText:summaryOf(item),movable:supported&&item.state==='queued'&&item.movable,
    cancellable:item.origin==='user'&&item.state==='queued'&&item.editable,hidden};

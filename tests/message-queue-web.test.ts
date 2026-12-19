@@ -171,7 +171,7 @@ test('queue drag handlers write once using source final index; cancellation, bar
   host.unmount();
  }
 });
-test('queue header counts every loaded row across states and pages without replaying messages',async t=>{
+test('queue header and rows respect legacy and business receipt states without replaying messages',async t=>{
  const oldWindow=Object.getOwnPropertyDescriptor(globalThis,'window');
  Object.defineProperty(globalThis,'window',{value:new EventTarget(),configurable:true});
  const jsx=(type:unknown,props:unknown,key?:string)=>({type,props,key});
@@ -215,6 +215,26 @@ test('queue header counts every loaded row across states and pages without repla
   }
   assert.equal(JSON.stringify(page),before,'display never changes a receipt or page');
  }
+ const scheduled={origin:'scheduled',messageId:'timer',state:'processing',receiptState:'received',text:'定时消息 · Homer处理中'};
+ const pending={...items[2]!,receiptState:'pending',input:{requestId:'U2',text:'截图.png'}};
+ const business=async(source:unknown[],totalWaiting=0,nextCursor:string|null=null)=>{
+  const orderVersion='business-'+reads.length;
+  page={threadId:'T',readEpoch:'E',sources:'business',orderVersion,items:source,totalWaiting,nextCursor};
+  state={...state,businessQueue:{owner:'host',orderVersion,totalWaiting}};
+  render();await settle();return render();
+ };
+ assert.equal(await business([scheduled]),null,'an accepted scheduled turn needs no queue or visible reply');
+ const mixed=await business([scheduled,pending],1);
+ assert.equal(text(find(mixed,node=>node?.props?.className==='queue-toggle')),'消息队列 · 1 条待处理');
+ const visible=(tree:any)=>find(tree,node=>node?.type==='queue').props.messages.filter((row:any)=>!row.hidden);
+ assert.deepEqual(visible(mixed).map((row:any)=>row.text),['截图.png']);
+ const received=[scheduled,{...scheduled,origin:'worker',messageId:'worker'},{...scheduled,origin:'worker',kind:'archive_request',messageId:'archive'},
+  {...pending,state:'processing',receiptState:'received',editable:false,movable:false}];
+ const more=await business(received,1,'next');
+ assert.deepEqual(visible(more),[]);
+ assert.ok(find(more,node=>node?.type==='button'&&node.props.children==='查看下一页'));
+ const unresolved=await business([{...scheduled,receiptState:'offered'},{...scheduled,messageId:'unknown',state:'uncertain',receiptState:'uncertain'}]);
+ assert.deepEqual(visible(unresolved).map((row:any)=>row.id),['timer','unknown']);
  assert.deepEqual(writes,[]);assert.ok(reads.length>0&&reads.every(path=>path==='/api/history/queue'),'only read-only history requests');
 });
 test('queue rows bind segment-local sortable type/accept and disable both barrier and singleton drag/drop',()=>{
