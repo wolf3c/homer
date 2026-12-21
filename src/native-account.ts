@@ -4,7 +4,7 @@ import {validReasoningEffort,type NativeModel} from './model-config.js';
 type NativeRpc = (method: string, params: any, signal?:AbortSignal) => Promise<any>;
 type Phase='idle'|'waiting'|'unconfirmed'|'cancelled'|'failed'|'timed_out'|'cancel_unconfirmed'|'logout_unconfirmed';
 type Completion={loginId?:unknown;success?:unknown;error?:unknown};
-export type NativeAccountState={account:'none'|'chatgpt'|'other'|'unknown';connected:boolean;phase:Phase;loginId?:string;authUrl?:string;expiresAt?:number;planType?:string;chatgptIdentity?:string;modelRevision?:number};
+export type NativeAccountState={account:'none'|'chatgpt'|'other'|'unknown';connected:boolean;phase:Phase;loginId?:string;authUrl?:string;expiresAt?:number;chatgptIdentity?:string;modelRevision?:number};
 type NativeUsageWindow={remainingPercent:number;windowDurationMins:number|null;resetsAt:number|null};
 export type NativeUsageSnapshot={windows:NativeUsageWindow[];credits:{hasCredits:boolean|null;unlimited:boolean|null;balance:string|null}|null};
 type ModelCatalog={revision:number;models?:NativeModel[];stale?:true};
@@ -58,7 +58,7 @@ export class NativeAccount{
   }
  }
  private async read(refreshToken=false):Promise<NativeAccountState>{
-  let account:NativeAccountState['account']='unknown',planType:string|undefined,chatgptIdentity:string|undefined,modelRevision:number|undefined;
+  let account:NativeAccountState['account']='unknown',chatgptIdentity:string|undefined,modelRevision:number|undefined;
   const revision=this.catalogRevision;
   try{
    const r=await this.rpc('account/read',{refreshToken});
@@ -67,7 +67,6 @@ export class NativeAccount{
     if(account!=='unknown')this.observeModelScope(this.modelAccountScope(r));
     if(account==='chatgpt'){
      if(this.identifiedModelScope(r))modelRevision=this.catalogRevision;
-     if(typeof r.account.planType==='string')planType=r.account.planType;
      if(typeof r.userId==='string'&&r.userId)chatgptIdentity=createHash('sha256').update(r.userId).digest('hex');
     }
    }
@@ -77,7 +76,7 @@ export class NativeAccount{
   else if(this.attempt?.completed===false){this.clear();this.phase='failed';}
   else if(this.attempt?.completed===true)this.phase='unconfirmed';
   const a=this.attempt;
-  return {account,connected:account==='chatgpt',phase:this.phase,...(modelRevision===undefined?{}:{modelRevision}),...(chatgptIdentity?{chatgptIdentity}:{}),...(planType?{planType}:{}),...(a?.id?{loginId:a.id,expiresAt:a.expiresAt,...(this.phase==='waiting'&&a.authUrl?{authUrl:a.authUrl}:{})}:{} )};
+  return {account,connected:account==='chatgpt',phase:this.phase,...(modelRevision===undefined?{}:{modelRevision}),...(chatgptIdentity?{chatgptIdentity}:{}),...(a?.id?{loginId:a.id,expiresAt:a.expiresAt,...(this.phase==='waiting'&&a.authUrl?{authUrl:a.authUrl}:{})}:{} )};
  }
  state(refreshToken=false){return this.serial(()=>this.read(refreshToken));}
  private async usageLimits(account:any,signal:AbortSignal){
@@ -169,7 +168,7 @@ export class NativeAccount{
    revision=this.catalogRevision;
    if(scope===undefined)throw Error('native_account_not_connected');
    const identified=this.identifiedModelScope(account);
-   const permissions=await this.modelSpeedPermissions(account.account.planType,rpc);
+   const permissions=await this.modelSpeedPermissions(rpc);
    if(!current())throw Error('native_models_unconfirmed');
    const permissionKey=JSON.stringify(permissions);
    if(this.modelPermissions!==undefined&&permissionKey!==this.modelPermissions){
@@ -198,14 +197,17 @@ export class NativeAccount{
    throw error instanceof Error&&error.message==='native_account_not_connected'?error:Error('native_models_unconfirmed');
   }
  }
- private async modelSpeedPermissions(planType:string|undefined,rpc:NativeRpc){
-   const response=await rpc('configRequirements/read',{}),requirements=response?.requirements?.featureRequirements??{};
-   if(!response||typeof response!=='object'||response.requirements!==null&&typeof response.requirements!=='object'||
-      typeof requirements!=='object'||Array.isArray(requirements)||['fast_mode','ultrafast_mode'].some(key=>requirements[key]!==undefined&&typeof requirements[key]!=='boolean')||
-      response.supportsIndependentSpeedModes!=null&&typeof response.supportsIndependentSpeedModes!=='boolean')throw Error('invalid_requirements');
-   const fast=requirements.fast_mode!==false,ultra=(response.supportsIndependentSpeedModes===true||fast)&&requirements.ultrafast_mode!==false&&
-    (planType==='promax'||['enterprise_cbp_usage_based','enterprise_cbp_automation'].includes(planType??'')&&requirements.ultrafast_mode===true);
-   return {fast,ultra};
+ private async modelSpeedPermissions(rpc:NativeRpc){
+   // Global candidates only. Codex applies the project's features to each thread.
+   const page=await rpc('experimentalFeature/list',{});
+   if(!Array.isArray(page?.data)||page.nextCursor!=null)throw Error('invalid_features');
+   const enabled=(name:string)=>{
+    const matches=page.data.filter((feature:any)=>feature?.name===name);
+    const value:unknown=matches[0]?.enabled;
+    if(matches.length!==1||typeof value!=='boolean')throw Error('invalid_features');
+    return value;
+   };
+   return {fast:enabled('fast_mode'),ultra:enabled('ultrafast_mode')};
  }
  private async readModelDirectory({fast,ultra}:{fast:boolean;ultra:boolean},rpc:NativeRpc){
    const models:NativeModel[]=[],cursors=new Set<string>(),ids=new Set<string>();let cursor:string|undefined;

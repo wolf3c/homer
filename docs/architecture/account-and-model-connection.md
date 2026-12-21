@@ -410,13 +410,30 @@ HOME 是工具环境，cwd 与项目根仍沿原有规则；本次不更改文�
 | 默认深度与速度 | 模型支持角色档时用角色档，否则采用该模型声明的默认档。无可调档时采用声明值。声明值与非空档位列表冲突时，该组合无法确认。标准速度显式发送 `serviceTier: null`。 |
 | 显式选择 | 模型、深度和速度均可用时原样使用。任一项失效则保留整行，提示重选或恢复默认，暂缓该角色的新轮。另一角色可独立配置和执行。 |
 
-原生控制连接沿用 `model/list` 全部分页和隐藏项过滤，并结合 `configRequirements/read` 与现有套餐规则限制 Fast／Ultrafast。目录只投影模型 ID、名称、默认标记、深度与可用速度。固定 Codex 的 `OnlineIfUncached` 可能返回缓存或原生回退目录，实际调用资格和额度由上游判定。 [原生目录读取](https://github.com/openai/codex/blob/rust-v0.171.0-alpha.7/codex-rs/app-server/src/request_processors/catalog_processor.rs#L302-L330) · [原生默认排序](https://github.com/openai/codex/blob/rust-v0.171.0-alpha.7/codex-rs/models-manager/src/manager.rs#L263-L275)
+原生控制连接沿用 `model/list` 全部分页和隐藏项过滤，按 `experimentalFeature/list` 的全局生效开关分别筛选 Fast 和 Ultrafast。目录只投影模型 ID、名称、默认标记、深度与可用速度。固定 Codex 的 `OnlineIfUncached` 可能返回缓存或原生回退目录，实际调用资格和额度由上游判定。 [原生目录读取](https://github.com/openai/codex/blob/rust-v0.171.0-alpha.7/codex-rs/app-server/src/request_processors/catalog_processor.rs#L302-L330) · [原生默认排序](https://github.com/openai/codex/blob/rust-v0.171.0-alpha.7/codex-rs/models-manager/src/manager.rs#L263-L275)
 
 在首次需要选型、进入设置、保存和跨来源应用时读取目录，并合并同时需要的读取。登录、账号变化、控制连接断开及上游明确拒绝模型或档位时，旧快照失效。账号状态读取一旦观察到账号或工作区变化，即使原生通知尚未送达，也会丢弃旧目录、旧回包和未提交草稿。仅目录暂时读取失败且仍能确认同一账号、工作区和速度权限时，最近已确认的组合可继续执行。热路径复用该快照，直到显式刷新或账号失效，避免每轮等待目录超时。设置显示读取提示并暂停保存。首次读取失败、身份未知或成功返回空目录时，暂无可执行的新轮组合，设置、历史和恢复入口继续可用。上游拒绝后，下次需要选型时重读目录，原请求由既有回执机制处理。
 
 `nativeModels()` 返回当前选择、解析出的默认、继承及可用状态，以及宿主账号代次。沿用可信桌面账号桥、选择器和现有 profile 写入器。每行只保存用户明确选中的组合，相同数值也保留显式覆盖。「恢复默认」删除该行覆盖。旧版已省略的值继续视作继承。同来源提交逐行改动，宿主重新核对目录和账号代次，再原子写入 `desktop-profile.json`，下一轮生效。首次应用及跨来源切换沿用安全停止、保存与重启，见[切回 ChatGPT 前自动适配模型](#切回-chatgpt-前自动适配模型)。磁盘写入失败保留原设置，选择在同一账号下可重试。 [设置界面](../../ui/DESIGN.md#2026-11-11-chatgpt-模型设置)
 
 引擎新建、恢复及热切换采用同一宿主解析，沿 `thread/settings/update` 和 `turn/start` 显式传递有效组合。Homer 可打开原生会话以保留历史及设置入口，暂无可用组合时推理入口会拒绝发起新轮。运行中的模型和图片输入能力保持本轮快照，空闲时两者使用同一份当前选型。已确认的发前选型拒绝保留可用引擎和会话。账号变化后沿既有重连路径，尚无首轮记录的空 Main 在确认旧进程退出后启用新的原生线程，沿用原 Homer 会话标识。重连中再次收到账号变更时，确认替代进程停止，保留上次确认的会话绑定，下一条显式输入再按最新账号建立原生线程。未知发送回执仍由现有故障处理决定能否恢复。标准档清除旧速度。正常改选沿用原线程，原生更新失败沿既有错误处理。 [定向验证](../testing.md#chatgpt-模型设置)
+
+### ChatGPT 速度档简化方案
+
+**2026-12-21，隔离源码候选已实现。** 安装版 0.2.15（341）的隔离复现使用同一份 GPT-6.2 Sol 模型目录和工作区设置。Codex 目录同时列有 Fast 和 Ultrafast，修复前 Homer 收到 `pro` 时只保留 Fast，收到 `promax` 时保留两档。OpenAI 已为 Pro 200 和 Pro 500 开放该模型的 Ultrafast。实际调用资格由上游判定。 [速度开关读取](../../src/native-account.ts#L200) · [OpenAI 速度档说明](https://help.openai.com/en/articles/12642688-chatgpt-rate-card-for-plus-pro-and-business)
+
+1. **全局候选。** 桌面 ChatGPT 设置取 `model/list` 的模型速度档与全局生效开关的交集。随包 Codex 0.177.3 的 `experimentalFeature/list` 不传 `threadId`、不设分页上限时一次返回完整列表。分别读取 `fast_mode` 和 `ultrafast_mode` 的 `enabled`，两档相互独立。列表不完整或任一开关无法确认时沿用目录未确认处理。移除速度选型中的套餐白名单、`configRequirements/read` 推导和旧协议兼容分支。 [原生速度选择](https://raw.githubusercontent.com/openai/codex/rust-v0.177.3/codex-rs/tui/src/chatwidget/service_tiers.rs) · [Codex App Server](https://learn.chatgpt.com/docs/app-server#list-experimental-features-experimentalfeaturelist)
+2. **保存与执行。** 套餐仅在账号范围内部参与目录失效判断，账号状态不再投影 `planType`。保留账号、工作区和目录代次校验、缓存与已有刷新时机。设置页沿用闪电按钮和逐角色保存。执行端保留模型目录校验，按原路径传递 `serviceTier`。实际线程由 Codex 应用项目配置，项目禁用全局可选档时，设置仍保留该偏好。项目单独启用的档位也不会扩展全局菜单。 [账号与目录校验](../../src/native-account.ts#L158) · [闪电按钮](../../ui/desktop-permissions.tsx#L454) · [下一轮设置](../../src/engine.ts#L1575)
+
+**验证。** 合成回归覆盖 Pro 与未知套餐、两档开关组合、目录撤档和恢复、账号与工作区及套餐变化、两角色保存和发前校验。随包 Codex 0.177.3 在隔离目录使用同时声明两档的合成模型和本地回环服务。全局仅启用 Fast、受信项目仅启用 Ultrafast，以及两者反向配置时，无线程 ID 与带线程 ID 的开关分别对应全局和项目。新建请求 Fast、跨进程恢复请求 Ultrafast、同线程热切两档再清除，核对线程创建和恢复回包及实际请求体，项目允许时携带相应 `service_tier`，禁用或清除时未指定加速档。RPC 成功不能证明已加速。未验证真实账号、上游服务采用的档位或修复后的安装包。
+
+**后续简化。**
+
+| 发现 | 建议 |
+| --- | --- |
+| 仅速度档失效就阻断整轮 | 新鲜目录明确缺档、模型和深度仍有效时，按同模型、同深度、标准速度继续，复用现有设置提示并保留用户的速度偏好。目录读取失败、账号或工作区未确认时沿用原流程。 [当前组合校验](../../src/model-config.ts#L95) · [发前校验](../../src/service.ts#L895) |
+| 保存和执行进程分别读取目录 | 保留执行前校验。只有实测证明两处使用同一份有效目录、原生拒绝或降档仍可识别，才考虑合并查询。 [保存校验](../../src/service.ts#L908) · [执行校验](../../src/engine.ts#L1563) |
+| 自定义服务的检测范围过宽 | 单独评估让检测有效期跟随实际探测所依赖的字段，避免无关目录修改使已通过的配置整体过期。保留账号、目标地址、密钥绑定校验及确有兼容影响的重新检测。 [检测版本](../../src/custom-service.ts#L8) · [过期处理](../../src/custom-models.ts#L20) |
 
 ### 切回 ChatGPT 前自动适配模型
 

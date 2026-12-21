@@ -14,7 +14,7 @@ test('native draft identity is stable across metadata changes and specific to co
  const manager=new NativeAccount(async()=>reply);
  try{
   const first=await manager.state();assert.match(first.chatgptIdentity??'',/^[a-f0-9]{64}$/);
-  assert.doesNotMatch(JSON.stringify(first),/PRIVATE_ID/);
+  assert.doesNotMatch(JSON.stringify(first),/PRIVATE_ID|planType/);
   reply.account.planType='plus';assert.equal((await manager.state()).chatgptIdentity,first.chatgptIdentity);
   reply.userId='PRIVATE_ID_B';assert.notEqual((await manager.state()).chatgptIdentity,first.chatgptIdentity);
   reply.account.type='apiKey';assert.equal((await manager.state()).chatgptIdentity,undefined);
@@ -26,13 +26,17 @@ test('an unknown start outcome holds the handoff fence until the host stops the 
 test('invalid native browser URL is never exposed and cancels the known operation',async()=>{let cancelled=false;const m=new NativeAccount(async method=>method==='account/read'?{account:null}:method==='account/login/start'?{type:'chatgpt',loginId:'bad-url',authUrl:'javascript:PRIVATE_BAD_URL'}:(cancelled=true,{status:'canceled'}));try{await assert.rejects(m.start(),/native_account_login_start_unconfirmed/);assert.equal(cancelled,true);assert.equal(m.pending,false);assert.equal((await m.state()).authUrl,undefined);}finally{await m.close();}});
 test('logout is not reported successful when native account/read remains connected',async()=>{const m=new NativeAccount(async()=>({account:{type:'chatgpt'}}));try{const state=await m.logout();assert.equal(state.connected,true);assert.equal(state.phase,'logout_unconfirmed');}finally{await m.close();}});
 
+function speedFeatures(fast=true,ultra=true){
+ return {data:[{name:'fast_mode',enabled:fast},{name:'ultrafast_mode',enabled:ultra}],nextCursor:null};
+}
+
 test('model settings reads all pages through the native connection and projects only allowed public metadata',async()=>{
  const calls:{method:string;params:any}[]=[];
  const model=(name:string,hidden=false)=>({model:name,id:'catalog-'+name,displayName:name,hidden,description:'PRIVATE_DESCRIPTION',defaultReasoningEffort:'medium',supportedReasoningEfforts:[{reasoningEffort:'medium',description:'native depth'}],serviceTiers:[{id:'priority',name:'Fast',description:'native'},{id:'ultrafast',name:'Ultrafast',description:'native'}],privateField:'PRIVATE_VALUE'});
  const manager=new NativeAccount(async(method,params)=>{
   calls.push({method,params});
   if(method==='account/read')return {account:{type:'chatgpt',planType:'promax',email:'PRIVATE_EMAIL'}};
-  if(method==='configRequirements/read')return {requirements:{featureRequirements:{fast_mode:false,ultrafast_mode:true}},supportsIndependentSpeedModes:true};
+  if(method==='experimentalFeature/list')return speedFeatures(false,true);
   if(method==='model/list')return params.cursor?{data:[model('second')],nextCursor:null}:{data:[model('first'),model('hidden',true)],nextCursor:'page-two'};
   throw Error('Unexpected RPC');
  });
@@ -40,21 +44,60 @@ test('model settings reads all pages through the native connection and projects 
   assert.equal(typeof manager.models,'function');const models=await manager.models();
   assert.deepEqual(models.map(m=>m.model),['first','second']);assert.deepEqual(models[0]!.serviceTiers,[{id:'ultrafast',name:'Ultrafast'}]);
   assert.equal(JSON.stringify(models).includes('PRIVATE'),false);
+  assert.deepEqual(calls.filter(c=>c.method==='experimentalFeature/list').map(c=>c.params),[{}]);
   assert.deepEqual(calls.filter(c=>c.method==='model/list').map(c=>c.params),[{includeHidden:false},{includeHidden:false,cursor:'page-two'}]);
   assert.equal(calls.some(c=>c.method.startsWith('thread/')||c.method.startsWith('turn/')),false);
  }finally{await manager.close();}
 });
-for(const [planType,independent,fast,ultra,want] of [
- ['promax',true,true,true,['priority','ultrafast']],['plus',true,true,true,['priority']],['unknown',true,true,true,['priority']],
- ['promax',false,false,true,[]],['promax',true,false,true,['ultrafast']],['promax',true,true,false,['priority']],
- ['enterprise',true,true,true,['priority']],['enterprise_cbp_usage_based',true,true,true,['priority','ultrafast']],
-] as const)test(`speed permissions follow native plan and independent requirements: ${planType}/${independent}/${fast}/${ultra}`,async()=>{
- const manager=new NativeAccount(async method=>method==='account/read'?{account:{type:'chatgpt',planType}}:method==='configRequirements/read'?{requirements:{featureRequirements:{fast_mode:fast,ultrafast_mode:ultra}},supportsIndependentSpeedModes:independent}:{data:[{model:'native-model',displayName:'Native',hidden:false,defaultReasoningEffort:'high',supportedReasoningEfforts:[],serviceTiers:[{id:'priority',name:'Fast'},{id:'ultrafast',name:'Ultrafast'}]}],nextCursor:null});
- try{assert.equal(typeof manager.models,'function');assert.deepEqual((await manager.models())[0]!.serviceTiers.map(t=>t.id),want);}finally{await manager.close();}
+test('speed candidates follow independent native flags and the refreshed model, regardless of plan',async()=>{
+ const tiers=[{id:'priority',name:'Fast'},{id:'ultrafast',name:'Ultrafast'}];
+ let planType='pro',features=speedFeatures(),serviceTiers=tiers;
+ const manager=new NativeAccount(async method=>{
+  if(method==='account/read')return {account:{type:'chatgpt',planType},userId:'u',workspaceRouting:{chatgptAccountId:'w'}};
+  if(method==='experimentalFeature/list')return features;
+  if(method==='model/list')return {data:[{model:'native-model',hidden:false,defaultReasoningEffort:'high',supportedReasoningEfforts:[],serviceTiers}]};
+  throw Error('unexpected_rpc');
+ });
+ const speeds=async()=>(await manager.models())[0]!.serviceTiers.map(t=>t.id);
+ try{
+  assert.deepEqual(await speeds(),['priority','ultrafast']);
+  const revision=manager.modelRevision;
+  planType='unknown';
+  assert.notEqual((await manager.state()).modelRevision,revision);
+  assert.equal(manager.cachedModels,undefined);
+  assert.deepEqual(await speeds(),['priority','ultrafast']);
+  serviceTiers=tiers.slice(0,1);
+  assert.deepEqual(await speeds(),['priority']);
+  serviceTiers=tiers;
+  assert.deepEqual(await speeds(),['priority','ultrafast']);
+  features=speedFeatures(false,true);
+  assert.deepEqual(await speeds(),['ultrafast']);
+  features=speedFeatures(true,false);
+  assert.deepEqual(await speeds(),['priority']);
+  features=speedFeatures(false,false);
+  assert.deepEqual(await speeds(),[]);
+ }finally{await manager.close();}
+});
+test('unconfirmed native features cannot reuse a cached directory',async()=>{
+ const {data}=speedFeatures();
+ let features:unknown={data};
+ const manager=new NativeAccount(async method=>{
+  if(method==='account/read')return {account:{type:'chatgpt'},userId:'u',workspaceRouting:{chatgptAccountId:'w'}};
+  if(method==='experimentalFeature/list')return features;
+  return {data:[]};
+ });
+ try{
+  for(const invalid of [null,{data,nextCursor:'partial'},{data:[data[0]]},{data:[...data,data[0]]},{data:[data[0],{name:'ultrafast_mode',enabled:'false'}]}]){
+   features={data};await manager.models();
+   features=invalid;
+   await assert.rejects(manager.modelCatalog(true),/native_models_unconfirmed/);
+   assert.equal(manager.cachedModels,undefined);
+  }
+ }finally{await manager.close();}
 });
 test('model discovery rejects repeated pagination and unknown account instead of returning a partial catalog',async()=>{
  let account:any={type:'chatgpt',planType:'promax'};
- const manager=new NativeAccount(async method=>method==='account/read'?{account}:method==='configRequirements/read'?{requirements:null}:{data:[],nextCursor:'again'});
+ const manager=new NativeAccount(async method=>method==='account/read'?{account}:method==='experimentalFeature/list'?speedFeatures():{data:[],nextCursor:'again'});
  try{assert.equal(typeof manager.models,'function');await assert.rejects(manager.models(),/native_models_unconfirmed/);account=null;await assert.rejects(manager.models(),/native_account_not_connected/);}finally{await manager.close();}
 });
 
@@ -229,7 +272,7 @@ for(const scope of ['user','workspace'] as const)test('account state observes a 
  let hold=false;
  const manager=new NativeAccount(async(method)=>{
   if(method==='account/read')return {account:{type:'chatgpt',planType:'free'},userId:user,workspaceRouting:{chatgptAccountId:workspace}};
-  if(method==='configRequirements/read')return {requirements:null};
+  if(method==='experimentalFeature/list')return speedFeatures();
   const captured=scope==='user'?user:workspace;
   if(hold){hold=false;const wait=new Promise<void>(resolve=>{release=resolve;});started();await wait;}
   return {data:[{model:captured,hidden:false,isDefault:true,defaultReasoningEffort:'low',supportedReasoningEfforts:[]}]};
@@ -267,7 +310,7 @@ test('model fallback requires the same account, workspace and speed permissions'
  let account={userId:'fixture-user',workspace:'workspace-a'},fast=true,fail=false;
  const manager=new NativeAccount(async(method)=>{
   if(method==='account/read')return {account:{type:'chatgpt',planType:'free'},userId:account.userId,workspaceRouting:{chatgptAccountId:account.workspace}};
-  if(method==='configRequirements/read')return {requirements:{featureRequirements:{fast_mode:fast}}};
+  if(method==='experimentalFeature/list')return speedFeatures(fast);
   if(fail)throw Error('synthetic unavailable');
   return {data:[{model:'fixture-model',hidden:false,isDefault:true,defaultReasoningEffort:'low',supportedReasoningEfforts:[],serviceTiers:[{id:'priority',name:'Fast'}]}]};
  });

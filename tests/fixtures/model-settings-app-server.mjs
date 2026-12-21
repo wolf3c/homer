@@ -27,8 +27,9 @@ createInterface({input:process.stdin}).on('line',line=>{
   if(m.method==='mcpServerStatus/list')result={data:trusted?[{name:'homer_interactions',tools:Object.fromEntries(trusted.enabled_tools.map(name=>[name,{}]))}]:[]};
   if(m.method==='environment/info')result={shell:'/bin/zsh'};
   if(m.method==='model/list'){const page={data:[{id:model,model,defaultReasoningEffort:'high',supportedReasoningEfforts:['low','high','max'].map(reasoningEffort=>({reasoningEffort})),serviceTiers:model==='synthetic-standard-only'?[]:[{id:'priority',name:'Fast',description:'Synthetic catalog'},...(model==='synthetic-ultrafast'?[{id:'ultrafast',name:'Ultrafast',description:'Synthetic catalog'}]:[])]}],nextCursor:null};page.data[0].inputModalities=['text','image'];if(model==='synthetic-page-standard')page.data[0].serviceTiers=[];result=['synthetic-page-two','synthetic-page-standard'].includes(model)&&!m.params.cursor?{data:[{id:'first',model:'first',inputModalities:['text'],serviceTiers:[]}],nextCursor:'second'}:page;}
-  if(m.method==='account/read')result={account:{type:'chatgpt',planType:'promax'},userId,workspaceRouting:{chatgptAccountId:'fixture-workspace'}};
+  if(m.method==='account/read')result={account:{type:'chatgpt',planType:'pro'},userId,workspaceRouting:{chatgptAccountId:'fixture-workspace'}};
   if(model?.startsWith('synthetic-hot')){
+    if(m.method==='experimentalFeature/list')result={data:[{name:'fast_mode',enabled:true},{name:'ultrafast_mode',enabled:true}],nextCursor:null};
     if(m.method==='configRequirements/read')result={requirements:null};
     if(m.method==='model/list')result={data:['synthetic-hot-text','synthetic-hot-image','gpt-6.1-terra'].map(name=>({id:name,model:name,displayName:name,hidden:false,defaultReasoningEffort:'high',supportedReasoningEfforts:['low','medium','high','xhigh'].map(reasoningEffort=>({reasoningEffort})),serviceTiers:[{id:'priority',name:'Fast'},{id:'ultrafast',name:'Ultrafast'}],inputModalities:name==='synthetic-hot-text'?['text']:['text','image']})),nextCursor:null};
   }
@@ -36,7 +37,7 @@ createInterface({input:process.stdin}).on('line',line=>{
   if(m.method==='fixture/account-switch'){
     userId=m.params.userId;writeFileSync(accountFile,userId);
     catalogMode=m.params.catalogMode;
-    send({method:'account/updated',params:{authMode:'chatgpt',planType:'promax'}});
+    send({method:'account/updated',params:{authMode:'chatgpt',planType:'pro'}});
   }
   if(m.method==='fixture/hold-turn')holdTurn=true;
   if(m.method==='fixture/release-turn'){holdTurn=false;finishTurn?.();finishTurn=undefined;}

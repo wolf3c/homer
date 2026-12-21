@@ -65,6 +65,7 @@ async function receive(m){
     const skills=join(home,'skills');return reply({data:[{skills:existsSync(skills)?readdirSync(skills).filter(name=>!name.startsWith('.')).map(name=>({name,path:join(skills,name,'SKILL.md'),enabled:true,description:'合成初始化技能'})):[],errors:[]}]});
   }
   if(m.method==='environment/info')return reply({shell:'/bin/zsh'});
+  if(m.method==='experimentalFeature/list'&&state().sourceContinuity)return reply({data:[{name:'fast_mode',enabled:true},{name:'ultrafast_mode',enabled:true}],nextCursor:null});
   if(m.method==='configRequirements/read'&&state().sourceContinuity)return reply({requirements:null});
   if(m.method==='model/list'){
     const model=settings.model_catalog_json?settings.model:state().sourceContinuity?'gpt-6.1-terra':undefined;
