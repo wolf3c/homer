@@ -274,7 +274,7 @@
 
 2026-12-09 [统一性能日志](host-state-refresh-performance.md#统一性能日志)迁移了状态刷新、引擎接收、SSE 与桌面帧测点，沿用 `electron-log` 写盘并轮转。原状态日志停止新增，历史文件可读。五 Worker 隔离负载、桌面本地凭据、真实浏览器帧及轮转已验，完整桌面构建与现场取证待验。
 
-2026-12-24 [桌面工作状态](host-state-refresh-performance.md#桌面工作状态)已接入隔离源码候选。宿主随刷新通知提供执行状态，供系统菜单与刘海头像使用。合成测试和 macOS 组件短测已覆盖主路径，跨屏交互和 Windows 真机待验。
+2026-12-24 [桌面工作状态](host-state-refresh-performance.md#桌面工作状态)已实现。宿主随刷新通知提供执行状态，供系统菜单与刘海头像使用。合成测试和 macOS 组件短测已覆盖主路径，跨屏交互和 Windows 真机待验。
 
 2026-12-11 [桌面按需性能录制](host-state-refresh-performance.md#桌面按需性能录制)已接入原生菜单和可选单 Node 采样。隔离 macOS Electron 45 已验证多进程轨道及本地文件，安装版和 Windows 待验。
 

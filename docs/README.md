@@ -8,7 +8,7 @@
 
 [Homer 核心架构](architecture/README.md)汇总当前协作、Hook、插件工具注册与多渠道接入设计及各自的验收边界。
 
-[桌面菜单栏、托盘与刘海工作头像](desktop-work-indicator.md)已接入隔离源码候选。macOS 组件短测及跨平台合成测试已覆盖主要流程，完整桌面交互与 Windows 真机待验。
+[桌面菜单栏、托盘与刘海工作头像](desktop-work-indicator.md)已实现。macOS 组件短测及跨平台合成测试已覆盖主要流程，完整桌面交互与 Windows 真机待验。
 
 [桌面截屏批注方案](desktop-screenshot-annotation.md)已实现窗口／区域截图、图片批注及原主草稿接续。2026-11-13 源码移除 AX 预览和开关，采集成功的 AX 自动附带；实际组件效果已确认，审查后精确候选的 35 项定向回归及 UI 类型检查通过。Apple 芯片 Mac 原隔离签名候选通过采集、批注、发送和历史查看；Windows 原生探针及合成产品路径通过，Windows 11 安装包端到端、多显示器等边界仍按正文待验。
 

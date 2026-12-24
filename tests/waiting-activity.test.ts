@@ -11,9 +11,17 @@ const config={workspace:resolve('.codex/scratch/waiting-status-review/synthetic'
 const flush=async()=>{for(let i=0;i<16;i++)await Promise.resolve();};
 function peer(cwd=config.workspace){
   const engine=new CodexEngine(config,{cwd,readRoots:[],instructions:'synthetic',tools:[]},async()=>({}));
-  const sent:any[]=[];engine['send']=(m:any)=>{if(m.method==='config/read')void receive({id:m.id,result:{config:{},layers:[]}});else sent.push(m);};engine.threadId='native-thread';
+  const sent:any[]=[];
+  engine.threadId='native-thread';
+  const dispatched=new Promise<number>(resolve=>{
+    engine['send']=(m:any)=>{
+      if(m.method==='config/read')return void receive({id:m.id,result:{config:{},layers:[]}});
+      sent.push(m);
+      if(m.method==='turn/start')resolve(m.id);
+    };
+  });
   const receive=(m:any)=>engine['receive'](JSON.stringify(m));
-  return {engine,sent,event:(method:string,params:any={})=>receive({method,params:{threadId:'native-thread',...params}}),ack:async()=>{await flush();return receive({id:sent[0].id,result:{turn:{id:'native-turn'}}});}};
+  return {engine,sent,dispatched,event:(method:string,params:any={})=>receive({method,params:{threadId:'native-thread',...params}}),ack:async()=>receive({id:await dispatched,result:{turn:{id:'native-turn'}}})};
 }
 
 test('native notifications keep exact identity, hold pre-ACK events, sanitize retry and observe terminal before background query',async()=>{
@@ -21,6 +29,7 @@ test('native notifications keep exact identity, hold pre-ACK events, sanitize re
   for(const name of ['contextCompaction','turnRetry','turnTerminal','turnUnavailable'])p.engine.on(name,value=>events.push({name,...value}));
   let release!:()=>void;p.engine['refreshBackground']=()=>new Promise<void>(r=>{release=r;});
   let settled=false;const work=p.engine.turn('synthetic').then(r=>{settled=true;return r;});
+  await p.dispatched;
   await p.event('item/started',{turnId:'native-turn',item:{id:'compact',type:'contextCompaction'}});
   assert.equal(events.length,0);await p.ack();await flush();
   assert.deepEqual(events,[{name:'contextCompaction',state:'started',threadId:'native-thread',turnId:'native-turn',itemId:'compact'}]);
@@ -53,6 +62,7 @@ test('readable summaries stream before and after ACK without exposing reasoning 
  const work=p.engine.turn('synthetic');
  const item=(id:string,summary:string[])=>({id,type:'reasoning',summary,content:['PRIVATE_REASONING'],encryptedContent:'PRIVATE_CIPHER'});
  try{
+  await p.dispatched;
   await p.event('item/reasoning/summaryTextDelta',{itemId:'unbound',summaryIndex:0,delta:'STALE'});
   await p.event('item/started',{turnId:'native-turn',item:item('r',[])});
   await p.event('item/reasoning/summaryTextDelta',{turnId:'native-turn',itemId:'r',summaryIndex:0,delta:'**准备'});
