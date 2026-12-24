@@ -21,7 +21,7 @@ function fixture(){
  const engines:Fake[]=[];
  const scripts:{main:(engine:Fake,text:string)=>Promise<TurnResult>;worker:(engine:Fake,text:string)=>Promise<TurnResult>;internal?:(engine:Fake,text:string)=>Promise<TurnResult>}={main:async()=>({status:'completed',text:'Synthetic complete'}),worker:async()=>({status:'completed',text:'Synthetic Worker complete'})};
  class Fake extends EventEmitter implements EngineLike{
-  threadId:string;turnId?:string;turnActive=false;nativeInteractionPending=false;nativeBusy=false;closeConfirmed=true;starts=0;turns=0;responses=0;
+  threadId:string;turnId?:string;available=true;turnActive=false;nativeInteractionPending=false;nativeBusy=false;closeConfirmed=true;starts=0;turns=0;responses=0;
   private release?:()=>void;
   constructor(readonly options:EngineOptions,readonly handle:(call:ToolCall)=>Promise<unknown>){super();this.threadId=options.threadId??'thread:'+ ++sequence;engines.push(this);}
   async start(){this.starts++;return this.threadId;}
@@ -56,7 +56,10 @@ test('idle and queued inputs do not protect; preparation awaits the desktop ackn
   await until(()=>facts.length>0);
   assert.deepEqual(facts[0],{executing:true,displayRequired:false});assert.equal(f.engines[0]!.turns,0);
   ack.resolve();await until(()=>f.engines[0]!.turns===1);assert.deepEqual(f.app.desktopPowerFacts(),{executing:true,displayRequired:false});
+  assert.equal(f.app.desktopWorkState(),'working');
+  f.engines[0]!.available=false;assert.equal(f.app.desktopWorkState(),'unknown');f.engines[0]!.available=true;
   work.resolve({status:'completed',text:'Done'});await job;assert.deepEqual(f.app.desktopPowerFacts(),stopped);unbind();
+  assert.equal(f.app.desktopWorkState(),'idle');
  }finally{await f.close();}
 });
 
@@ -82,9 +85,12 @@ test('a concurrent Worker and its native background activity survive a main user
   f.scripts.main=async engine=>{await openTaskWorker(engine,'Synthetic parallel work');await engine.question();return {status:'completed',text:'Done'};};
   const job=f.app.message('Synthetic parallel question','power-concurrent');
   await until(()=>!!f.worker()?.turns&&f.app.interactions.list().some(item=>item.state==='pending_user'));
+  assert.equal(f.app.desktopWorkState(),'working','Worker continues while main waits');
+  f.worker().available=false;assert.equal(f.app.desktopWorkState(),'unknown');f.worker().available=true;
   assert.equal(f.app.desktopPowerFacts().executing,true);running.resolve();
   await until(()=>f.app.interactions.list().filter(item=>['pending_main','pending_user'].includes(item.state)).length===2);
   assert.deepEqual(f.app.desktopPowerFacts(),stopped);
+  assert.equal(f.app.desktopWorkState(),'idle','both turns waiting');
   f.worker().nativeBusy=true;f.worker().emit('powerActivity');assert.equal(f.app.desktopPowerFacts().executing,true);
   f.worker().nativeBusy=false;f.worker().emit('powerActivity');assert.deepEqual(f.app.desktopPowerFacts(),stopped);
   const main=f.app.interactions.list().find(item=>item.state==='pending_user')!;
@@ -185,7 +191,9 @@ test('unconfirmed Worker cleanup retains protection after its business slot ends
   f.scripts.main=async engine=>{await openTaskWorker(engine,'Synthetic close uncertainty');return {status:'completed',text:'Delegated'};};
   await f.app.message('Synthetic close uncertainty','power-unconfirmed');await f.app.idle();
   assert.equal(f.app.desktopPowerFacts().executing,true);
+  assert.equal(f.app.desktopWorkState(),'unknown');
   f.worker().closeConfirmed=true;await f.worker().close();assert.deepEqual(f.app.desktopPowerFacts(),stopped);
+  assert.equal(f.app.desktopWorkState(),'idle');
  }finally{await f.close();}
 });
 

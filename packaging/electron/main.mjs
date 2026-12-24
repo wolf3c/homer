@@ -1,6 +1,6 @@
 import {decodePreviewText} from '../homer/dist/preview-text.js';
 import {customEditor,customVersion,unlockModels,expiredBatch} from '../homer/dist/custom-models.js';
-import {safeStorage,app,BrowserWindow,Menu,dialog,shell,ipcMain,systemPreferences,globalShortcut,screen,desktopCapturer,powerSaveBlocker,powerMonitor,Notification,nativeTheme,contentTracing} from 'electron';
+import {safeStorage,app,BrowserWindow,Menu,Tray,nativeImage,dialog,shell,ipcMain,systemPreferences,globalShortcut,screen,desktopCapturer,powerSaveBlocker,powerMonitor,Notification,nativeTheme,contentTracing} from 'electron';
 import {readFileSync,existsSync,mkdirSync,createReadStream} from 'node:fs';
 import {lstat,writeFile} from 'node:fs/promises';
 import {isAbsolute,join,resolve,win32} from 'node:path';
@@ -419,6 +419,70 @@ function permissionCaller(event,frame){
    &&permissionPage(frame.url)&&permissionPage(contents.getURL());
  }catch{return false;}
 }
+const workLabels={working:'工作中',idle:'当前无执行',unknown:'状态待确认'};
+let tray,workState='unknown',indicator,indicatorClosing,displayChanged=false,locked=false,suspended=false;
+function syncIndicator(){
+ if(process.platform!=='darwin')return;
+ const visible=workState==='working'&&!closed&&!locked&&!suspended&&!captureAbort&&!capturePanel
+  &&screen.getAllDisplays().some(display=>display.internal);
+ if(!visible){
+  if(indicator&&!indicatorClosing){
+   indicatorClosing=new Promise(resolve=>indicator.once('close',resolve));
+   indicator.stdin.end();
+  }
+  return;
+ }
+ if(indicator)return;
+ try{
+  indicator=spawn(join(bundle,'Contents/MacOS/homer-window-capture'),['--work-indicator'],{stdio:['pipe','ignore','ignore'],env:{}});
+  indicator.on('error',()=>{});
+  indicator.stdin.on('error',()=>{});
+  indicator.once('close',()=>{
+   indicator=undefined;
+   // Recheck a display change racing native exit once, without looping on non-notched Macs.
+   if(indicatorClosing||displayChanged){
+    indicatorClosing=undefined;
+    displayChanged=false;
+    syncIndicator();
+   }
+  });
+ }catch{indicator=undefined;}
+}
+function updateWork(state){
+ workState=state==='working'||state==='idle'?state:'unknown';
+ syncIndicator();
+ if(!tray)return;
+ const label=workLabels[workState];
+ tray.setToolTip('荷马 · '+label);
+ tray.setContextMenu(Menu.buildFromTemplate([
+  {label,enabled:false},{type:'separator'},
+  {label:'打开荷马',click:showWindow},{label:'设置…',click:()=>openSettings()},
+  {type:'separator'},{label:'退出荷马',click:requestQuit},
+ ]));
+}
+function registerWorkIndicator(){
+ if(process.platform==='darwin'){
+  for(const event of ['display-added','display-removed','display-metrics-changed'])screen.on(event,()=>{
+   displayChanged=!!indicator;
+   syncIndicator();
+  });
+  powerMonitor.on('lock-screen',()=>{locked=true;syncIndicator();});
+  powerMonitor.on('unlock-screen',()=>{locked=false;syncIndicator();});
+  powerMonitor.on('suspend',()=>{suspended=true;updateWork('unknown');});
+  powerMonitor.on('resume',()=>{suspended=false;});
+ }
+ app.once('will-quit',()=>{tray?.destroy();tray=undefined;updateWork('unknown');});
+ try{
+  const logo=nativeImage.createFromPath(join(resources,'homer/assets/branding/odysseus-20261030/homer-odysseus-64.png'));
+  if(logo.isEmpty())return;
+  const mac=process.platform==='darwin';
+  const icon=logo.resize({width:mac?18:32});
+  if(mac)icon.addRepresentation({scaleFactor:2,buffer:logo.resize({width:36}).toPNG()});
+  tray=new Tray(icon);
+  if(!mac)tray.on('click',showWindow);
+  updateWork(workState);
+ }catch{tray?.destroy();tray=undefined;}
+}
 let captureSubscriber,captureAbort,capturePanel;
 const capturePanelPage=join(resources,'homer/dist/capture-panel/capture-panel.html');
 const capturePanelUrl=pathToFileURL(capturePanelPage).href;
@@ -483,6 +547,7 @@ function prepareCapturePanel(target){
   owner.handoff?.settle(false);
   if(capturePanel===owner){
    capturePanel=undefined;
+   syncIndicator();
    if(sourcePicker){
     session.setDisplayMediaRequestHandler((_request,respond)=>respond(null));
     denyPermissions();
@@ -537,18 +602,26 @@ function captureDisplayAvailable(display){
  return current.id===display.id&&current.scaleFactor===display.scaleFactor
   &&['x','y','width','height'].every(key=>current.bounds[key]===display.bounds[key]);
 }
-function captureDesktop(select=false){
+async function captureDesktop(select=false){
  const target=captureSubscriber;
  if(!target||captureAbort||capturePanel||!currentCapture(target))return;
+ const operation=captureAbort=new AbortController();
+ function release(){captureAbort=undefined;syncIndicator();}
+ if(indicator){
+  syncIndicator();
+  await Promise.race([indicatorClosing,new Promise(resolve=>setTimeout(resolve,350))]);
+  if(operation.signal.aborted||!currentCapture(target))return release();
+ }
  if(useCaptureSources()){
-  if(venturaCapture()&&systemPreferences.getMediaAccessStatus('screen')!=='granted'){openSettings('permissions');return;}
-  if(target.panel)try{prepareCapturePanel(target);}catch{
+  try{
+   if(venturaCapture()&&systemPreferences.getMediaAccessStatus('screen')!=='granted'){openSettings('permissions');return;}
+   if(target.panel)prepareCapturePanel(target);
+  }catch{
    capturePanel?.panel.destroy();
    deliverCapture(target,{kind:'unavailable'});
-  }
+  }finally{release();}
   return;
  }
- const operation=captureAbort=new AbortController();
  let owner;
  execFile(join(bundle,'Contents/MacOS/homer-window-capture'),select?['--select']:[],{
   signal:operation.signal,timeout:65000,maxBuffer:Math.ceil(WEB_UPLOAD_BYTES/3)*4+128*1024,
@@ -576,7 +649,7 @@ function captureDesktop(select=false){
    }catch{}
    deliverCapture(target,result);
   }finally{if(owner&&capturePanel===owner&&!owner.result)owner.panel.destroy();}
- }).once('close',()=>{captureAbort=undefined;});
+ }).once('close',release);
  if(target.panel)try{owner=prepareCapturePanel(target);}catch{capturePanel?.panel.destroy();}
 }
 const defaultShortcut=process.platform==='win32'?'Alt+X':'Control+1';
@@ -1192,7 +1265,7 @@ function openSettings(target){
  showWindow();
  flushSettings();
 }
-const showWindow=()=>{if(window&&!window.isDestroyed()){window.show();window.focus();}};
+const showWindow=()=>{if(window&&!window.isDestroyed()){if(window.isMinimized())window.restore();window.show();window.focus();}};
 const startupFailed=error=>{void app.whenReady().then(async()=>{await showError('无法启动荷马（'+code(error)+'）。请保留原账号与数据，核对后重新打开。');if(!child){allowQuit=true;app.quit();}});};
 function requestOrdinaryStop(){
  if(closed||quitSent||updateStopUnconfirmed)return;
@@ -1693,6 +1766,7 @@ try{
    changed:()=>{if(!traceExiting)refreshMenu();},report:reportPerformanceTrace
   });
   createWindow();
+  registerWorkIndicator();
   if(dailyTokenFile){try{await loadWebsiteConnection();}catch(error){connectionError=accountCode(error);}activeConnection=connectionReady(connection)?connection:null;}
   if(daily&&modelSource==='website'&&activeConnection&&accountOrigins)void accountActions.refresh();
   const runtime=spawn(process.platform==='win32'?join(resources,'node.exe'):join(bundle,'Contents/MacOS/node'),['--disable-warning=ExperimentalWarning',join(resources,'homer/scripts/desktop-runtime.mjs'),'--profile',profile,...(test?['--test-profile']:[]),...(deepseek?['--deepseek-daily']:[])],{cwd:profile,env:{...(process.platform==='win32'?{SystemRoot:process.env.SystemRoot,LOCALAPPDATA:process.env.LOCALAPPDATA,APPDATA:app.getPath('appData'),USERPROFILE:userHome,TEMP:join(profile,'tmp'),TMP:join(profile,'tmp')}:{ }),PATH:process.platform==='win32'?resources+';'+join(process.env.SystemRoot,'System32'):join(bundle,'Contents/MacOS')+':/usr/bin:/bin:/usr/sbin:/sbin',HOME:userHome,TMPDIR:join(profile,'tmp'),LANG:'zh_CN.UTF-8'},stdio:['pipe','pipe','ignore',...(deepseek?['pipe']:[])]});
@@ -1716,6 +1790,7 @@ try{
     if(value.kind==='browser_request'){
      void (async()=>{try{if(!browserPreview||closed||quitPending)throw Error('preview_unavailable');const result=await browserPreview.execute(value.owner,value.action,value.input);runtime.stdin.write(JSON.stringify({kind:'browser_result',id:value.id,value:result})+'\n');}catch(error){runtime.stdin.write(JSON.stringify({kind:'browser_result',id:value.id,error:/^(?:preview_[a-z_]+|file_preview_unsupported|artifact_missing|artifact_path_denied)$/.test(error?.message??'')?error.message:'preview_result_unconfirmed'})+'\n');}})();
     }
+    else if(value.kind==='desktop_work'){if(!suspended&&!closed)updateWork(value.state);}
     else if(value.kind==='desktop_notification'){
      void showDesktopNotification(value.notice).catch(()=>{});
     }
@@ -1774,6 +1849,7 @@ try{
    for(const pending of nativeRequests.values()){clearTimeout(pending.timer);pending.reject(Error('native_account_unconfirmed'));}nativeRequests.clear();
    desktopAccessToken=undefined;
    closed=true;browserPreview?.expirePermissions();browserPreview?.releaseAll();exitCode=status;exitSignal=signal;clearUpdateCheck();
+   updateWork('unknown');
    if(nodeSample)reportNodeSample({id:nodeSample.id});
    for(const pending of powerRequests.values()){clearTimeout(pending.timer);pending.reject(Error('power_recheck_unconfirmed'));}powerRequests.clear();
    void closeDesktopPower();

@@ -1047,9 +1047,25 @@ export class Homer {
   private desktopPowerUnconfirmed?:Set<EngineLike>;
   private desktopPowerStopped?:WeakSet<EngineLike>;
   private desktopPowerUnconfirmedResources?:Set<WorkerSlot>;
+  private mainWaiting(){
+    const context=this.mainContext;
+    return this.main?.nativeInteractionPending||!!context&&this.mainApprovals?.pending?.(context.generation?.generationId??context.processId??'');
+  }
+  desktopWorkState():'working'|'idle'|'unknown'{
+    if(this.closing||this.closed)return 'unknown';
+    const context=this.mainContext,stage=this.mainActivityState()?.stage;
+    if(context&&!context.stopRequested&&!context.terminalConfirmed&&stage&&stage!=='unknown'&&stage!=='finishing'&&!this.mainWaiting())return 'working';
+    if(this.runningTaskIds().length)return 'working';
+    if(stage==='unknown'||context?.stopRequested&&!context.terminalConfirmed||this.mainRecoveryError==='main_stop_unconfirmed'||
+      this.desktopPowerUnconfirmed?.size)return 'unknown';
+    for(const slot of this.workers.values()){
+      if(slot.stopping||slot.activeSince!==undefined&&slot.engine.available===false)return 'unknown';
+    }
+    return 'idle';
+  }
   desktopPowerFacts():{executing:boolean;displayRequired:boolean}{
     const invocations=[...this.desktopPowerInvocations??[]],context=this.mainContext;
-    const waiting=this.main?.nativeInteractionPending||!!context&&this.mainApprovals?.pending?.(context.generation?.generationId??context.processId??'');
+    const waiting=this.mainWaiting();
     const executing=!!invocations.length||!!this.desktopPowerResuming?.size||!!this.desktopPowerUnconfirmed?.size||!!this.desktopPowerUnconfirmedResources?.size||!!this.main?.nativeBusy&&!this.desktopPowerStopped?.has(this.main)||
       !!context&&!context.terminalConfirmed&&(!waiting||!!context.stopRequested)||
       [...this.workers?.values()??[]].some(slot=>slot.activeSince!==undefined||!!slot.engine.nativeBusy&&!this.desktopPowerStopped?.has(slot.engine)||!!slot.stopping||!!slot.closing);

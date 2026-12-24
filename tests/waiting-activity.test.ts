@@ -190,6 +190,7 @@ test('current main context owns monotone compaction evidence, not Worker state o
   const state=()=>h.app.conversationControlState();
   assert.equal(state().isRunning,false);assert.equal(state().activeMessageId,null);
   assert.equal(state().mainActivity.source,'internal');assert.equal(state().mainActivity.stage,'native');
+  assert.equal(h.app.desktopWorkState(),'working');
   const fact={threadId:'native-thread',turnId:'native-turn',itemId:'compact'};
   h.engine.emit('contextCompaction',{...fact,state:'started'});assert.equal(state().mainActivity.stage,'compacting');
   const first=changes;h.engine.emit('contextCompaction',{...fact,state:'started'});assert.equal(changes,first);

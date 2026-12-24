@@ -70,7 +70,12 @@ function invalidateState(){
 async function flushStateInvalidation(){
   if(!stateInvalidationPending||stateInvalidationSending||!process.connected)return;
   stateInvalidationSending=true;stateInvalidationPending=false;
-  try{await send({kind:'state_invalidated',protocol:1});}
+  let work;
+  if(desktop){
+    try{work=chatReady&&!stopping?app!.desktopWorkState():'unknown';}
+    catch{work='unknown';}
+  }
+  try{await send({kind:'state_invalidated',protocol:1,work});}
   catch{stateInvalidationPending=true;stateInvalidationRetry=setTimeout(()=>{stateInvalidationRetry=undefined;void flushStateInvalidation();},500);stateInvalidationRetry.unref();}
   finally{stateInvalidationSending=false;if(stateInvalidationPending&&!stateInvalidationRetry)invalidateState();}
 }
@@ -326,6 +331,7 @@ async function receive(raw: unknown) {
       app.recheckScheduledMessages(afterSleep);await app.channels?.resumeAfterSleep(afterSleep);publishPower(true);
       await send({kind:'web_result',id:m.id,value:true});
     }catch{await send({kind:'web_result',id:m.id,error:'power_recheck_unconfirmed'});}
+    finally{if(desktop&&!stopping)invalidateState();}
   } else if(m.kind==='desktop_account'){
     try{
       if(!desktop||!app||frozen||stopping)throw Error('desktop_account_forbidden');

@@ -35,7 +35,7 @@ async function runtimeFixture(result,{arch='arm64',releaseError=false,manifestAr
   [new URL('dist/model-config.js','file://'+homer+'/').href]:{...await import('../src/model-config.ts'),PRODUCT_MODEL_DEFAULTS:{model:'fixture'}},
   [new URL('dist/mobile-gateway.js','file://'+homer+'/').href]:{readMobileConfig:()=>({})},
   './trusted-build.mjs':{verifyBuild(){verified=true;}},
-  './dev.mjs':{runDev:async options=>{if(profileRoot)assert.equal(options.fixedBuild.thread,'synthetic-retained-thread');onRun?.(options.fixedBuild);options.desktop.onHostSpawn();options.desktop.bindUpdateStop(()=>stopCalls++);options.desktop.bindPower?.(async(...args)=>{powerCalls.push(args);return powerHandler(...args);});return new Promise(resolve=>{complete=()=>resolve(result);});}},
+  './dev.mjs':{runDev:async options=>{if(profileRoot)assert.equal(options.fixedBuild.thread,'synthetic-retained-thread');onRun?.(options.fixedBuild,options.desktop);options.desktop.onHostSpawn();options.desktop.bindUpdateStop(()=>stopCalls++);options.desktop.bindPower?.(async(...args)=>{powerCalls.push(args);return powerHandler(...args);});return new Promise(resolve=>{complete=()=>resolve(result);});}},
  };
  const context=vm.createContext({process:proc,Buffer,console,Error});const entry=await link(readFileSync('scripts/desktop-runtime.mjs','utf8'),modules,context,'file://'+homer+'/scripts/desktop-runtime.mjs');const done=entry.evaluate();await tick();
  return {events,powerCalls,proc,get stopCalls(){return stopCalls;},complete:async()=>{complete?.();await done;stdin.destroy();}};
@@ -139,6 +139,11 @@ if(!vm.SourceTextModule){
    fail=true;f.proc.stdin.write(JSON.stringify({kind:'power_resume',id:22,afterSleep:true})+'\n');await tick();
    assert.ok(f.events.some(x=>x.kind==='power_result'&&x.id===22&&x.error==='power_recheck_unconfirmed'));
   }finally{release();await f.complete();}
+ });
+ test('desktop work uses the existing runtime output channel',async()=>{
+  const f=await runtimeFixture({stoppedConfirmed:true},{onRun:(_,desktop)=>desktop.onEvent({kind:'desktop_work',state:'working'})});
+  try{assert.deepEqual(f.events.find(event=>event.kind==='desktop_work'),{kind:'desktop_work',state:'working'});}
+  finally{await f.complete();}
  });
  test('desktop runtime limits power controls to resume and numeric acknowledgement',async()=>{
   const f=await runtimeFixture({stoppedConfirmed:true});

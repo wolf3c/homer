@@ -151,10 +151,17 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
     webRequests.set(id,{accept,reject,timeout,method:action==='channel-state'?'channel-state':'desktop_account'});
     if(!send({kind:'desktop_account',id,method:action,...(input===undefined?{}:{input})})){clearTimeout(timeout);webRequests.delete(id);reject(Error('desktop_account_unconfirmed'));}
   }));
+  let lastWork;
+  function publishWork(state){
+    if(!desktop||state===lastWork)return;
+    lastWork=state;
+    desktop.onEvent?.({kind:'desktop_work',state});
+  }
   desktop?.bindPower?.((action,input)=>{
     if(!['running','management'].includes(phase)||!child?.connected||stopped)return Promise.reject(Error('desktop_power_unavailable'));
     if(action==='ack'&&Number.isSafeInteger(input?.id)&&input.id>0){send({kind:'desktop_power_ack',id:input.id});return Promise.resolve();}
     if(action!=='resume'||input!==undefined&&(!input||typeof input!=='object'||Object.keys(input).length!==1||typeof input.afterSleep!=='boolean'))return Promise.reject(Error('desktop_power_forbidden'));
+    if(input?.afterSleep!==false)lastWork=undefined;
     return new Promise((accept,reject)=>{
       const id=randomUUID(),timeout=setTimeout(()=>expireWebRequest(id,'power_recheck_unconfirmed'),15000);
       webRequests.set(id,{accept,reject,timeout,method:'desktop_power'});
@@ -343,7 +350,9 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
     own.on("error", () => { void notice("dev_child_spawn_failed"); });
     own.on("disconnect", () => {
       if(pendingSample?.owner===own)finishSample(pendingSample);
-      if(own!==child||(phase!=='running'&&phase!=='management'))return;
+      if(own!==child)return;
+      publishWork('unknown');
+      if(phase!=='running'&&phase!=='management')return;
       for(const [id,request] of webRequests)if(request.method==='history.state'){
         clearTimeout(request.timeout);expireWebRequest(id,'service_disconnected');
       }
@@ -352,6 +361,7 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
     own.on("exit", (code, exitSignal) => {
       if(pendingSample?.owner===own)finishSample(pendingSample);
       if(own!==child)return;
+      publishWork('unknown');
       desktopFaultLog?.writeDesktopFault(build.config.runtime, 'host-exit', {
         at: Date.now(), version: build.version, pid: own.pid ?? null, startedAt, phase,
         session: refreshTimings?.session, exitCode: code, signal: exitSignal,
@@ -385,7 +395,10 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
       }
       if(desktop&&['account_usage_dirty','native-account-changed','native-account-disconnected','member-models-changed'].includes(m.kind)){desktop.onEvent?.({kind:m.kind});return;}
       if(desktop&&m.kind==='chat_unavailable'){desktopChatError=m.code;desktop.onEvent?.({kind:'chat_unavailable',code:m.code});publish();return;}
-      if(m.kind==="state_invalidated"&&m.protocol===1){publish();return;}
+      if(m.kind==="state_invalidated"&&m.protocol===1){
+        if(desktop&&own.connected)publishWork(m.work==='working'||m.work==='idle'?m.work:'unknown');
+        publish();return;
+      }
       if (m.kind === "ingress_result") {
         ingressSending.delete(m.id);
         if (!m.error) journal.acknowledge(m.id);

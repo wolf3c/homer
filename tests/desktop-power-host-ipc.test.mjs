@@ -8,7 +8,7 @@ import {transpileModule,ModuleKind,ScriptTarget} from 'typescript';
 import vm from 'node:vm';
 
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
-async function fixture(schedules={start(){}},stopDuringDiagnostics=false){
+async function fixture(schedules={start(){}},stopDuringDiagnostics=false,connected=false){
  const sent=[],calls=[],intervals=new Map();let instance,protect,scheduledReads=0;
  const proc=new EventEmitter();Object.assign(proc,{connected:true,env:{},send(value,done){sent.push(value);done?.();},disconnect(){this.connected=false;}});
  class App{
@@ -17,16 +17,19 @@ async function fixture(schedules={start(){}},stopDuringDiagnostics=false){
   onDesktopNotification(){return ()=>{};}
   bindDesktopPowerProtection(callback){protect=callback;return ()=>{};}
   bindBrowserPreview(callback){this.browser=callback;return()=>{};}
+  async start(){}
+  desktopWorkState(){return 'idle';}
   desktopPowerFacts(){return {executing:false,displayRequired:false};}
   scheduledAt=1_800_000_000_000;
   nextScheduledMessageAt(){scheduledReads++;return this.scheduledAt;}recheckScheduledMessages(){calls.push('schedule');}
-  async manageNativeAccount(){return {connected:false};}async close(){calls.push('close');}
+  async manageNativeAccount(){return {connected};}async close(){calls.push('close');}
  }
  const modules={
   'node:crypto':{randomUUID:()=> 'synthetic-id'},
   './service.js':{Homer:App,DesktopReviewRequired:class extends Error{}},'./model-config.js':{effectiveEffort:value=>value},'./engine.js':{engineError:()=> 'synthetic_failure',codexVersion:()=> 'synthetic'},
   './web-homer.js':{homerWebBridge:()=>({})},'./desktop-management.js':{desktopManagementAllowed:()=>false},'./media-decode.js':{configureDesktopImageDecoder:()=>{}},'../scripts/desktop-profile.mjs':{saveDesktopModelSource:()=>{},saveDesktopMemberConfig:()=>{}},
   './desktop-channels.js':{DesktopChannels:class{async close(){}}},
+  './custom-probe.js':{probeNative(){throw Error('unexpected_native_probe');}},
   './first-launch.js':{syncDesktopBundledSkills(){}},
   './host-state-timing.js':{hostWorkStart:()=>0,recordHostWork(){},recordHostTrace(){},startHostStateTiming(){},hostTraceSequence:()=>0,recordHistoryTurnBoundaries:()=>false},
   ...Object.fromEntries(['telegram','wechat','dingtalk'].map(id=>['./'+id+'-channel.js',{[id+'Channel']:()=>undefined}])),
@@ -67,6 +70,21 @@ if(!vm.SourceTextModule){
    const content='x'.repeat(5000);f.proc.emit('message',{kind:'browser_result',id:request.id,value:{content}});assert.equal((await waiting).content,content);
    const failed=f.instance.browser(owner,'act',{pageId:'page-a'});await tick();f.proc.emit('message',{kind:'browser_result',id:request.id,error:'preview_user_control'});await assert.rejects(failed,/preview_user_control/);
    const count=f.sent.filter(x=>x.kind==='browser_request').length;await assert.rejects(f.instance.browser(owner,'read',{large:'x'.repeat(60001)}),/preview_request_too_large/);assert.equal(f.sent.filter(x=>x.kind==='browser_request').length,count);
+  }finally{await f.cleanup();}
+ });
+ test('coalesced desktop work refresh survives a failed channel resume and a failed read',async()=>{
+  const f=await fixture(undefined,false,true);try{
+   const updates=()=>f.sent.filter(item=>item.kind==='state_invalidated');
+   assert.equal(updates().at(-1).work,'idle');
+   const count=updates().length;
+   f.instance.desktopWorkState=()=>'working';
+   f.instance.changed();f.instance.changed();await tick();
+   assert.equal(updates().length,count+1);assert.equal(updates().at(-1).work,'working');
+   f.instance.channels.resumeAfterSleep=async()=>{throw Error('offline');};
+   f.proc.emit('message',{kind:'desktop_power',method:'resume',id:'resume'});await tick();
+   assert.equal(updates().length,count+2);assert.equal(updates().at(-1).work,'working');
+   f.instance.desktopWorkState=()=>{throw Error('private');};
+   f.instance.changed();await tick();assert.equal(updates().at(-1).work,'unknown');
   }finally{await f.cleanup();}
  });
  test('host wake recovery commits a due message and finishes channel recovery before replying',async t=>{

@@ -515,12 +515,78 @@ private final class WindowCapture: NSObject, SCContentSharingPickerObserver, SCS
     }
 }
 
+private final class WorkIndicator: NSPanel {
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+
+    @objc private func positionAvatar() {
+        for screen in NSScreen.screens {
+            guard let id = (screen.deviceDescription[.init("NSScreenNumber")] as? NSNumber)?.uint32Value,
+                  CGDisplayIsBuiltin(id) != 0, screen.safeAreaInsets.top > 0,
+                  let left = screen.auxiliaryTopLeftArea, let right = screen.auxiliaryTopRightArea,
+                  !left.isEmpty, !right.isEmpty, left.maxX < right.minX else { continue }
+            let visible = screen.visibleFrame
+            let top = min(visible.maxY, screen.frame.maxY - screen.safeAreaInsets.top)
+            let rect = NSRect(x: left.maxX - 18, y: top - 18, width: 18, height: 18)
+            guard visible.contains(rect) else { continue }
+            setFrame(rect, display: true)
+            orderFrontRegardless()
+            return
+        }
+        NSApp.terminate(nil)
+    }
+
+    @objc private func updateMotion() {
+        guard let layer = contentView?.layer else { return }
+        layer.removeAnimation(forKey: "working")
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { return }
+        let pulse = CABasicAnimation(keyPath: "opacity")
+        pulse.fromValue = 1
+        pulse.toValue = 0.55
+        pulse.duration = 1
+        pulse.autoreverses = true
+        pulse.repeatCount = .infinity
+        layer.add(pulse, forKey: "working")
+    }
+
+    static func run() {
+        let path = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Resources/homer/assets/branding/odysseus-20261030/homer-odysseus-64.png")
+        guard let image = NSImage(contentsOf: path) else { return }
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        let panel = WorkIndicator(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = false
+        panel.ignoresMouseEvents = true
+        panel.hidesOnDeactivate = false
+        panel.level = .floating
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenNone, .ignoresCycle]
+        panel.contentView = NSImageView(image: image)
+        panel.contentView?.wantsLayer = true
+        NotificationCenter.default.addObserver(panel, selector: #selector(positionAvatar), name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        NSWorkspace.shared.notificationCenter.addObserver(panel, selector: #selector(updateMotion), name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
+        DispatchQueue.main.async {
+            panel.positionAvatar()
+            panel.updateMotion()
+        }
+        // Electron owns the write end. EOF also closes the panel if Electron crashes.
+        DispatchQueue.global().async {
+            _ = FileHandle.standardInput.availableData
+            DispatchQueue.main.async { app.terminate(nil) }
+        }
+        withExtendedLifetime(panel) { app.run() }
+    }
+}
+
 @main
 enum CaptureMain {
     @MainActor
     static func main() {
-        guard #available(macOS 14.0, *) else { Result(kind: "unavailable").send() }
         let arguments = Array(CommandLine.arguments.dropFirst())
+        if arguments == ["--work-indicator"] { return WorkIndicator.run() }
+        guard #available(macOS 14.0, *) else { Result(kind: "unavailable").send() }
         guard arguments.isEmpty || arguments == ["--select"] else { Result(kind: "unavailable").send() }
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)

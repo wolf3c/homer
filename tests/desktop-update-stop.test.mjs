@@ -158,6 +158,22 @@ if(!vm.SourceTextModule){
    assert.deepEqual(request.input,input);
   }finally{await f.cleanup();}
  });
+ test('desktop work sends only transitions, replays after resume and clears on disconnect',async()=>{
+  const f=await fixture();try{
+   const publish=work=>f.child.emit('message',{kind:'state_invalidated',protocol:1,work});
+   const states=()=>f.events.filter(e=>e.kind==='desktop_work').map(e=>e.state);
+   publish('working');publish('working');
+   const check=f.power('resume',{afterSleep:false});
+   f.child.emit('message',{kind:'web_result',id:f.sent.at(-1).id,value:true});await check;
+   publish('working');assert.deepEqual(states(),['working']);
+   const resume=f.power('resume',{afterSleep:true});
+   f.child.emit('message',{kind:'web_result',id:f.sent.at(-1).id,error:'power_recheck_unconfirmed'});
+   await assert.rejects(resume);
+   publish('working');publish({title:'private'});publish('idle');
+   f.child.connected=false;f.child.emit('disconnect');publish('working');
+   assert.deepEqual(states(),['working','working','unknown','idle','unknown']);
+  }finally{await f.cleanup();}
+ });
  test('desktop power forwards only owner facts and bounded resume/ack controls to the existing host',async()=>{
   const f=await fixture();try{
    assert.equal(typeof f.power,'function');

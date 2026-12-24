@@ -68,6 +68,15 @@ async function fixture(args=['Homer','--test-profile','/synthetic/profile'],open
   register(key,callback){if((typeof native.shortcutConflict==='function'?native.shortcutConflict(key):native.shortcutConflict)||handlers.has('shortcut:'+key))return false;handlers.set('shortcut:'+key,callback);return true;},
   unregister:key=>handlers.delete('shortcut:'+key),
  },ipcMain:{handle:(name,cb)=>{assert.equal(handlers.has(name),false);handlers.set(name,cb);}},systemPreferences:{isTrustedAccessibilityClient:prompt=>{nativeCalls.push(['ax',prompt]);return native.ax?native.ax(prompt):false;},getMediaAccessStatus:kind=>{nativeCalls.push(['screen',kind]);return native.screen?native.screen(kind):'not-determined';}},Menu:{buildFromTemplate:value=>value,setApplicationMenu:value=>handlers.set('menu',value)},dialog:{showMessageBox:async(_window,options)=>{const o=options??_window;messages.push({...o,parent:options?_window:undefined});return {response:typeof native.response==='function'?await native.response(o):native.response??1};}},shell:{openExternal:url=>{nativeCalls.push(['external',url]);return native.external?native.external(url):openExternal(url);},openPath:path=>{nativeCalls.push(['open',path]);return native.open?native.open(path):Promise.resolve('');}}};
+ const trays=[],indicators=[];
+ electron.Tray=class extends EventEmitter{
+  constructor(icon){super();this.icon=icon;trays.push(this);}
+  setContextMenu(menu){this.menu=menu;}
+  setToolTip(label){this.label=label;}
+  destroy(){this.destroyed=true;}
+ };
+ electron.nativeImage={createFromPath:path=>({isEmpty:()=>false,resize:({width})=>({path,width,addRepresentation(){},toPNG:()=>Buffer.alloc(0)})})};
+ electron.screen=Object.assign(new EventEmitter(),electron.screen,{getAllDisplays:()=>[{internal:native.internal!==false}]});
  electron.desktopCapturer={getSources:async options=>{nativeCalls.push(['capture-sources',options]);return native.captureSources?.(options)??[];}};
  electron.contentTracing=native.contentTracing;
  const fs={readFileSync:path=>Buffer.from(JSON.stringify(String(path).endsWith('app-update.yml')?{publisherName:native.publisher??['CN=Homer, O=Homer, C=CN'],...native.updateConfig}:({format:2,preparation:!native.published,localWorkingTree:native.localWorkingTree,publishable:native.publishable,version:'0.1.0',build:5,account:{websiteOrigin:'https://website.example.invalid',gatewayOrigin:'https://models.super-tree.com'},...native.manifest}))),existsSync:()=>true,mkdirSync(){},realpathSync:value=>value};
@@ -80,6 +89,12 @@ async function fixture(args=['Homer','--test-profile','/synthetic/profile'],open
   if(native.holdHash)native.releaseHash=finish;else queueMicrotask(finish);return stream;
  };
  const cp={execFile:(bin,args,options,done)=>{if(bin.endsWith('/homer-window-capture')){const process=new EventEmitter();native.capture?.(bin,args,options,(...result)=>{done(...result);process.emit('close');});return process;}nativeCalls.push(['verify',bin,args]);const finish=()=>done(native.verifyError&&!options.env.HOMER_UPDATE_FILE.endsWith('Homer.exe')?Error('private_verify'):null,native.verifyOutput&&!options.env.HOMER_UPDATE_FILE.endsWith('Homer.exe')?native.verifyOutput:JSON.stringify({valid:options.env.HOMER_UPDATE_FILE.endsWith('Homer.exe')||!native.invalidSignature,subject:options.env.HOMER_UPDATE_FILE.endsWith('Homer.exe')?'CN=Homer, O=Homer, C=CN':native.signer??'CN=Homer, O=Homer, C=CN',path:options.env.HOMER_UPDATE_FILE,embedded:true}));if(native.holdVerify)native.releaseVerify=finish;else queueMicrotask(finish);},execFileSync:(_bin,args)=>{if(args.includes('-R')&&native.untrustedSigner)throw Error('signer');return Buffer.alloc(0);},spawn(bin,args,options){spawnCount++;launches.push({bin,args,options});return child;}};
+ const spawnRuntime=cp.spawn;
+ cp.spawn=(bin,args,options)=>{
+  if(args[0]!=='--work-indicator')return spawnRuntime(bin,args,options);
+  const proc=Object.assign(new EventEmitter(),{bin,stdin:new PassThrough()});
+  indicators.push(proc);return proc;
+ };
  let stored=Object.hasOwn(native,'connection')?native.connection:{token:'synthetic-file-token',subject:'fixture_user'};
  const account={WELCOME_NOTICE,queryHomerMemberSelection:async options=>{nativeCalls.push(['config']);return native.config?native.config(options):defaultSelection;},readHomerConnection:path=>{tokenFiles.push(path);if(native.invalidTokenFile)throw Error('CONNECTION_FILE_INVALID');return stored;},validateHomerOrigins:v=>v,authorizeHomerConnection:async options=>{const value=native.authorize?await native.authorize(options):{token:'synthetic-website-token',subject:'fixture_user',selection:defaultSelection};if(!options.signal.aborted)stored={token:value.token,subject:value.subject};return {connection:value,notice:native.loginNotice};},disconnectHomerConnection:()=>{nativeCalls.push(['disconnect']);if(native.disconnectError)throw Error('CONNECTION_WRITE_FAILED');stored=stored?.subject?{subject:stored.subject}:null;},queryHomerWallet:async()=>{nativeCalls.push(['wallet']);return native.wallet?native.wallet():{available:5,used:2,unit:'原生额度'};}};
  class NsisUpdater extends EventEmitter{constructor(options){super();nativeCalls.push(['nsis',options]);this.on('error',()=>{if(this.logger!==null)console.error('private_library_log');});}checkForUpdates(){nativeCalls.push(['check-update',this.logger]);if(native.checkReject){this.emit('error',Error('private_check'));return Promise.reject(Error('private_check'));}return Promise.resolve(native.nullCheck?null:{downloadPromise:native.downloadReject?Promise.resolve().then(()=>{this.emit('error',Error('private_download'));throw Error('private_download');}):Promise.resolve([])});}quitAndInstall(...args){if(this.quitAndInstallCalled)return;this.quitAndInstallCalled=true;nativeCalls.push(['install-update',...args]);if(native.closeBeforeInstallError)for(const w of windows){w.destroyed=true;w.contentsDestroyed=true;}if(native.installError)throw Error('private_install');if(native.installAsyncError)this.emit('error',Error('EACCES UNKNOWN private_install'));queueMicrotask(()=>app.quit());}}
@@ -163,7 +178,7 @@ async function fixture(args=['Homer','--test-profile','/synthetic/profile'],open
  await entry.link(async name=>{const exports=modules[name]??createRequire(import.meta.url)(name);const m=new vm.SyntheticModule(Object.keys(exports),function(){for(const [key,value]of Object.entries(exports))this.setExport(key,value);},{context});return m;});
  await entry.evaluate();await new Promise(r=>setImmediate(r));
  // Preserve every call; only trusted ID-less channel lifecycle cancellation has its own category.
- return {options:native,nativeTheme,paths,wakeEvents,powerMonitor,powerLocks,get updater(){return nativeCalls.some(c=>c[0]==='nsis')?entry.namespace.windowsUpdater:updater;},advance:ms=>{monotonic+=ms;},runTimers,BrowserWindow,nativeCalls,allNativeCalls:nativeCalls,
+ return {trays,indicators,screen:electron.screen,options:native,nativeTheme,paths,wakeEvents,powerMonitor,powerLocks,get updater(){return nativeCalls.some(c=>c[0]==='nsis')?entry.namespace.windowsUpdater:updater;},advance:ms=>{monotonic+=ms;},runTimers,BrowserWindow,nativeCalls,allNativeCalls:nativeCalls,
   get nonLifecycleCalls(){return nativeCalls.filter(call=>!channelLifecycleCall(call));},get channelLifecycleCalls(){return nativeCalls.filter(channelLifecycleCall);},
   ownershipCalls,launches,credentials,tokenFiles,setPlatform:value=>{context.process.platform=value;},createWindow:entry.namespace.createWindow,forgetWindow:entry.namespace.forgetWindowForTest,app,child,windows,handlers,messages,sent,toasts,spawnCount:()=>spawnCount,timeout:()=>timer?.(),tick:()=>new Promise(r=>setImmediate(r)),event:value=>child.stdout.write(JSON.stringify(value)+'\n')};
 }
@@ -174,6 +189,80 @@ if(!vm.SourceTextModule){
   assert.match(output,/# tests [1-9]\d*/);
  });
 }else{
+
+for(const platform of ['darwin','win32'])test(platform+' Tray uses the existing window, settings and quit confirmation',async()=>{
+ const f=await fixture(undefined,undefined,platform,{response:0});
+ const [tray]=f.trays,[window]=f.windows;
+ assert.equal(f.trays.length,1);
+ assert.equal(tray.icon.width,platform==='darwin'?18:32);
+ assert.equal(tray.menu[0].label,'状态待确认');
+ window.hide();window.minimized=true;
+ if(platform==='win32')tray.emit('click');else tray.menu[2].click();
+ assert.equal(window.isMinimized(),false);assert.ok(window.isVisible()&&window.isFocused());
+ window.hide();tray.menu[3].click();assert.ok(window.isVisible());
+ f.event({kind:'desktop_work',state:'working'});
+ assert.equal(tray.menu[0].label,'工作中');
+ assert.equal(f.indicators.length,platform==='darwin'?1:0);
+ tray.menu.at(-1).click();await f.tick();
+ assert.ok(f.messages.length);assert.ok(!tray.destroyed);assert.equal(f.sent.length,0);
+ f.event({kind:'desktop_work',state:'private'});
+ assert.equal(tray.label,'荷马 · 状态待确认');
+ f.app.emit('will-quit');assert.ok(tray.destroyed);
+});
+test('Mac indicator follows screen, power and runtime without looping on a natural exit',async()=>{
+ const f=await fixture(undefined,undefined,'darwin',{internal:false});
+ const work=state=>f.event({kind:'desktop_work',state});
+ work('working');assert.equal(f.indicators.length,0);
+ f.options.internal=true;f.screen.emit('display-added');
+ const [first]=f.indicators;assert.match(first.bin,/homer-window-capture$/);
+ first.emit('close');assert.equal(f.indicators.length,1);
+ f.screen.emit('display-metrics-changed');
+ f.powerMonitor.emit('lock-screen');assert.ok(f.indicators[1].stdin.writableEnded);
+ f.powerMonitor.emit('unlock-screen');assert.equal(f.indicators.length,2);
+ f.indicators[1].emit('close');assert.equal(f.indicators.length,3);
+ f.powerMonitor.emit('suspend');f.indicators[2].emit('close');
+ f.powerMonitor.emit('resume');assert.equal(f.indicators.length,3);
+ work('working');assert.equal(f.indicators.length,4);
+ f.child.emit('close',1,null);assert.ok(f.indicators[3].stdin.writableEnded);
+ assert.equal(f.trays[0].menu[0].label,'状态待确认');
+});
+test('Mac indicator recovers once when a display changes before the old helper exits',async()=>{
+ const f=await fixture();
+ f.event({kind:'desktop_work',state:'working'});
+ f.options.internal=false;f.screen.emit('display-removed');
+ assert.ok(f.indicators[0].stdin.writableEnded);
+ f.options.internal=true;f.screen.emit('display-added');
+ assert.equal(f.indicators.length,1);
+ f.indicators[0].emit('close');assert.equal(f.indicators.length,2);
+ f.screen.emit('display-metrics-changed');f.screen.emit('display-metrics-changed');
+ assert.equal(f.indicators.length,2);
+ f.indicators[1].emit('close');assert.equal(f.indicators.length,3);
+ f.indicators[2].emit('close');assert.equal(f.indicators.length,3);
+});
+test('Mac capture suppresses the indicator and rechecks cancellation before starting',async()=>{
+ const captures=[],f=await permissionFixture({capture:(...args)=>captures.push(args)});
+ await f.handlers.get(captureReady)(permissionEvent(f),captureScope,true);
+ const trigger=f.handlers.get(captureShortcut);
+ f.event({kind:'desktop_work',state:'working'});trigger();trigger();
+ assert.equal(captures.length,0);assert.ok(f.indicators[0].stdin.writableEnded);
+ f.indicators[0].emit('close');await f.tick();assert.equal(captures.length,1);
+ f.screen.emit('display-added');assert.equal(f.indicators.length,1);
+ captures[0][3](null,'{"kind":"cancelled"}');assert.equal(f.indicators.length,2);
+ trigger();f.windows[0].webContents.emit('did-start-navigation',{isMainFrame:true});
+ f.indicators[1].emit('close');await f.tick();assert.equal(captures.length,1);
+ assert.equal(f.indicators.length,3);
+});
+
+test('Mac screenshot continues if the indicator does not close in time',async()=>{
+ const captures=[],f=await permissionFixture({capture:(...args)=>captures.push(args)});
+ await f.handlers.get(captureReady)(permissionEvent(f),captureScope,true);
+ f.event({kind:'desktop_work',state:'working'});
+ f.handlers.get(captureShortcut)();f.runTimers(350);await f.tick();
+ assert.equal(captures.length,1);
+ f.event({kind:'desktop_work',state:'idle'});
+ f.indicators[0].emit('close');captures[0][3](null,'{"kind":"cancelled"}');
+ assert.equal(f.indicators.length,1);
+});
 
 test('macOS focus settings use a fixed target and fall back for the trusted page only',async()=>{
  let fail=false,fallbackError='',hold=false,rejectOpen;
