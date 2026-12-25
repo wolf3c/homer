@@ -28,6 +28,13 @@ description: 准备或执行 Homer 的 GitHub Actions 构建、Mac ARM 本机测
 - 平台范围优先沿用用户要求。系统最低版本、安装器格式或签名要求会改变交付而又未知时，先完成可独立进行的准备，再集中澄清。
 - 仅构建时显式传 `upload_release_draft=false`。获准准备 Release 草稿或执行发行流程时传 `true`（工作流默认值），包含创建草稿和上传，不等于公开发布。commit、push、创建标签、正式签名、购买资源、公开发布及 Latest 变更仍须在当前授权范围内。
 
+## 正式发版时并行判断移动端
+
+桌面预检时同步评估 Android 和 iOS。按用户目标渠道，分别核实上次实际可安装的版本、build 和对应源码（含补丁），对比至本次已审查的目标提交。未首发时核对首发目标和候选。上传、TestFlight 与 App Store 正式可用分开记录。
+
+- 检查原生壳、平台配置和依赖、配对及消息协议的新旧端兼容性，以及[随包内嵌的共享网页](../../../scripts/build-mobile-ui.mjs)。即使 `mobile/` 没变，`ui/` 的功能或修复也可能需要换包。按平台说明「需发／无需发／待核实」和依据。用户指定同步、目标功能需新包或旧端存在兼容问题时纳入相应平台。仅桌面变化且旧端兼容时无需发。基线或影响不明时列出缺口。
+- 需要同步时立即调用 [homer-mobile-release](../homer-mobile-release/SKILL.md)，并行准备互不依赖的工作。用户明确要求一并发布且覆盖相应平台和阶段时，按已有授权继续构建、验收和分发，分别报告结果。仅桌面、测试包或只读请求不触发移动发行。签名、安装、商店提交、部署和额外费用逐项核对本轮授权，只确认缺项。移动端版本和两端 build 按移动流程管理，Android 独立标签不占桌面 Latest。
+
 ## 核对源码与入口
 
 先核对 `origin` 仓库身份、当前分支、HEAD、工作区未提交改动及已有 `.github/workflows/`，再比较本地与远端主线的领先、落后和分叉情况。构建使用最新已审查的目标提交；有未同步提交时，按当前 commit / push 授权完整同步，随后回读远端 ref 并核对完整 SHA。未提交改动单独报告，保留其他任务的工作。
@@ -123,7 +130,7 @@ gh run rerun RUN_ID --repo OWNER/REPO
 
 桌面下载统一使用现有 `wolf3c/homer` Releases；官网与中英文 README 使用参考文档中的 [Latest 地址约定](references/releases.md#固定下载链接)，详情链接 Latest 页面，不复制版本/build、不查询 GitHub API。固定标签链接用于验收、复现和回退；草稿不能作为公开入口。不得让移动版、预发布版或缺平台／任一原生清单的版本占用 Latest。
 
-官网和桌面「设置 → 移动设备」的手机 App 下载入口统一引用[移动端约定](references/releases.md#移动端)。本 Skill 的构建矩阵、版本号和 Latest 执行流程仍针对桌面；Android/iOS 的打包、签名、安装和上线使用 [homer-mobile-release](../homer-mobile-release/SKILL.md)。
+官网和桌面「设置 → 移动设备」的手机 App 下载入口统一引用[移动端约定](references/releases.md#移动端)。
 
 发布前匿名保存原 Latest 的附件基线，用已授权身份保存草稿基线。按[发布后核验](references/releases.md#发布后的分支验收)复用完整 SHA-256 证据，并匿名检查固定标签及 Latest 的公开入口。
 
