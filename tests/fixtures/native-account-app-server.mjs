@@ -7,7 +7,7 @@ const account=()=>existsSync(file)&&JSON.parse(readFileSync(file)).connected?{ty
 let failure;
 createInterface({input:process.stdin}).on('line',line=>{const m=JSON.parse(line);if(m.id===undefined)return;let result={};
 if(failure?.method===m.method){send({id:m.id,error:failure.error});failure=undefined;return;}
-if(m.method==='initialize')result={userAgent:'homer-fixture/0.177.3 ',codexHome:home};
+if(m.method==='initialize')result={userAgent:'homer-fixture/0.180.0 ',codexHome:home};
 else if(m.method==='synthetic/fail-next')failure=m.params;
 else if(m.method==='config/read')result={config:{mcp_servers:{}},layers:[{name:{type:'user',file:join(home,'config.toml')},version:'synthetic-version',config:{}}]};
 else if(m.method==='thread/read')result={thread:{id:m.params.threadId,modelProvider,...(m.params.includeTurns?{turns:[]}: {})}};

@@ -53,12 +53,12 @@ test("an OS spawn exception after a confirmed close cannot retain the previous p
   }
 });
 
-test('initialize preserves the exact pinned prerelease version',async()=>{
+test('initialize preserves the exact pinned version',async()=>{
  const engine=new CodexEngine(config,options,async()=>({}));
- try{await engine.start();assert.equal(engine.version,'0.177.3');}
+ try{await engine.start();assert.equal(engine.version,'0.180.0');}
  finally{await engine.close();}
 });
-for(const version of ['0.163.0','0.171.0','0.171.0-alpha.6','0.177.0','0.177.0+other','0.177.3+other'])
+for(const version of ['0.163.0','0.171.0','0.171.0-alpha.6','0.177.0','0.177.0+other','0.177.3','0.177.3+other','0.180.0+other'])
  test('initialize refuses unpinned version '+version,async()=>{
   const engine=new CodexEngine({...config,model:'reported-version:'+version},options,async()=>({}));
   try{await assert.rejects(()=>engine.start(),/^Error: capability_native_version_or_home_mismatch$/);}
@@ -92,6 +92,20 @@ test("T07: disconnected App Server rejects active calls without hanging", async 
     await engine.close();
   }
 });
+
+for (const message of ["spend limit exceeded", "HTTP 401"]) {
+  test("gateway spend limit takes precedence over " + message, async () => {
+    const engine = new CodexEngine({ ...config, model: "gateway-limit" }, options, async () => ({}));
+    try {
+      await engine.start();
+      const result = await engine.turn(message);
+      assert.equal(result.status, "failed");
+      assert.equal(result.errorCode, "engine_quota_insufficient");
+    } finally {
+      await engine.close();
+    }
+  });
+}
 
 test('native failed turn is terminal while its process stays usable for a new request',async()=>{
   const engine=new CodexEngine({...config,model:'failed-turn'},options,async()=>({}));

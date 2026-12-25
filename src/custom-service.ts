@@ -5,7 +5,7 @@ import type {RuntimeModels} from './custom-models.js';
 
 export type ProbeFailure='authentication'|'limit'|'model'|'effort'|'route'|'response'|'connection'|'http';
 export type ProbeIssue={failure:ProbeFailure;status?:number};
-export const engineVersion='0.177.3';
+export const engineVersion='0.180.0';
 export const catalogVersion=()=>createHash('sha256').update(JSON.stringify(customServiceModels())).digest('hex');
 
 export function classifyFailure(status:number,code:unknown):ProbeFailure{

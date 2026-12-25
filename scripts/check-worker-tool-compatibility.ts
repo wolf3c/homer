@@ -12,7 +12,7 @@ const tools = [...MAIN_TOOLS, ...RECURSIVE_TOOLS];
 const requestedBin = process.argv[2] ?? "codex";
 const codexBin = requestedBin.includes("/") ? resolve(requestedBin) : requestedBin;
 const codexVersion = execFileSync(codexBin, ["--version"], { encoding: "utf8", timeout: 5000 }).trim();
-assert.equal(codexVersion, "codex-cli 0.177.3", "fixed Codex 0.177.3 required");
+assert.equal(codexVersion, "codex-cli 0.180.0", "fixed Codex 0.180.0 required");
 const root = resolve(".codex/scratch/worker-interactions");
 mkdirSync(root, { recursive: true });
 const dir = mkdtempSync(join(root, "compat-"));
@@ -35,7 +35,7 @@ function processServer(withMcp: boolean) {
     "features.plugins": false, "features.apps": false, "features.memories": false,
     "memories.generate_memories": false, "memories.use_memories": false,
     "features.skill_search": false, "features.skip_host_skill_discovery": true,
-    "analytics.enabled": false, "feedback.enabled": false,
+    "features.statsig_gates": false, "analytics.enabled": false, "feedback.enabled": false,
     model_provider: "synthetic_boundary",
     "model_providers.synthetic_boundary": { name: "Synthetic local boundary", base_url: "http://127.0.0.1:9/v1", wire_api: "responses", supports_websockets: false, requires_openai_auth: false },
   };

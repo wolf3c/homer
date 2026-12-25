@@ -6,18 +6,18 @@
     "sha256": "5ed4db0fcf1eaf84d91ad12462631d73bf4576c1377e192d222e48026a902640"
   },
   "codex": {
-    "version": "0.177.3",
-    "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.177.3.tgz",
-    "sha256": "3bcbeb5c8384cd6bce9f1c1e77bab745622eea9aa089940e05cb371f3092618c",
-    "integrity": "sha512-BsV11FZ+jcJCSurNPJjNBellFaer9zdc9V4U5JWDnxWuwxIyk7BiC3oVY8GSk4qF0Byewn3qf55TEDUqb98LPw=="
+    "version": "0.180.0",
+    "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.180.0.tgz",
+    "sha256": "e901cbeba1224d545f653b84c7e15c105f0d20e249834c0ab6e525b0cbac6524",
+    "integrity": "sha512-zzTQhaseqFwVMeOSQmZEsNfdB/WfNwntpu2AQ9LBpolgdCPJswsdPSbjqT4e4jzrUjM/bcNyCtzoVEfk3UUNXA=="
   },
   "codexDarwinArm64": {
-    "version": "0.177.3-darwin-arm64",
-    "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.177.3-darwin-arm64.tgz",
-    "sha256": "36c1be20358cb69de2152265ebede052e9fc5cc0160f26a739d429e87cebe357",
-    "integrity": "sha512-/4rFPacshtHKmpRinmg62hWbwsz0B6Wyg9obRGdqMxrRzMMIGIgaqudqZ7mJQY2GbOa7dG251WDX8Lwq1zGEow=="
+    "version": "0.180.0-darwin-arm64",
+    "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.180.0-darwin-arm64.tgz",
+    "sha256": "d1aceda1320d5ef95be559d97745e5d3c9034989377f0840efa3bd6b3c5c0e94",
+    "integrity": "sha512-19IG8fNGmwNPqdkP9EusfDJKCP1iexr+WqpgUMSBD5fSstK25p4G+g4w43G1Mlu286PI+nFEDWyA1bjVSTxAJA=="
   },
-  "codexLicenseTag": "rust-v0.177.3",
+  "codexLicenseTag": "rust-v0.180.0",
   "codexLicenseSha256": {
     "LICENSE": "d17f227e4df5da1600391338865ce0f3055211760a36688f816941d58232d8dc",
     "NOTICE": "9d71575ecfd9a843fc1677b0efb08053c6ba9fd686a0de1a6f5382fd3c220915"
@@ -90,7 +90,7 @@
     ]
   },
   "verifiedAt": "2026-12-12",
-  "verification": "Codex 0.177.3: generic, macOS ARM64, macOS x64 and Windows x64 archive bytes verified against official GitHub release SHA-256 and npm registry SHA-512 SRI. Node and CUA pins unchanged.",
+  "verification": "Codex 0.180.0: generic, macOS ARM64, macOS x64 and Windows x64 archive bytes verified against official GitHub release SHA-256 and npm registry SHA-512 SRI. Node and CUA pins unchanged.",
   "nodeDarwinX64": {
     "version": "22.22.0",
     "url": "https://nodejs.org/dist/v22.22.0/node-v22.22.0-darwin-x64.tar.gz",
@@ -98,11 +98,11 @@
     "verification": "Official HTTPS SHASUMS256.txt metadata pinned 2026-11-04; binary archive not downloaded or verified in this source phase"
   },
   "codexDarwinX64": {
-    "version": "0.177.3-darwin-x64",
-    "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.177.3-darwin-x64.tgz",
-    "integrity": "sha512-ofzyeHvPpOqMtcl0W1pz3SqaC4mPsHNUe+w5agMqPE+ru1exL+w3JWpvoyxUCo5X/koE7LwvvWW0zbJPtVSR+A==",
+    "version": "0.180.0-darwin-x64",
+    "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.180.0-darwin-x64.tgz",
+    "integrity": "sha512-ActayWiZ1sOVQCZkZEMFzRB5eEYi8Baiesav+QLZSkwjH8ZTPMRVVM/9mRkHRXv0LYdsjYrEr8okKSPNiqmHCA==",
     "verification": "Archive bytes verified against the official GitHub release SHA-256 and npm registry SHA-512 SRI; platform execution pending",
-    "sha256": "6b2129bbbca3acd3cc297a2d882c6a011cc4b10666331afa5bff750108d5c8ef"
+    "sha256": "d02fed5ece3dce52df303440474dc1a747327a5c7e490541ed13a5652902daa7"
   },
   "nodeWin32X64": {
     "version": "22.22.0",
@@ -111,10 +111,10 @@
     "verification": "Official HTTPS SHASUMS256.txt metadata pinned 2026-11-04; archive not downloaded or verified in source phase"
   },
   "codexWin32X64": {
-    "version": "0.177.3-win32-x64",
-    "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.177.3-win32-x64.tgz",
-    "integrity": "sha512-g/Z110M+NO7JN0xbQlGmR5WnTWIDSmzReURfSeJ6T7SW96DLQfvYF4GWL8Bh6asHrnAIlUYHugz44W9AFswIfg==",
+    "version": "0.180.0-win32-x64",
+    "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.180.0-win32-x64.tgz",
+    "integrity": "sha512-d2lvL89PG2IqUOoF66EeGOUP9swhXcXDrjcEUqf0oEwa6jUWbGGpi6pnZWugr4UsqsHNcPgMlA5JnHINRH6g0Q==",
     "verification": "Archive bytes verified against the official GitHub release SHA-256 and npm registry SHA-512 SRI; platform execution pending",
-    "sha256": "f519573db75b9a5174d8e28339e7a5d523c663ab5d66b1fdaee822092324dcc3"
+    "sha256": "a268036769577a16341c3adfa83671ad659d18e955f8293ef803ef8ada7774ed"
   }
 }

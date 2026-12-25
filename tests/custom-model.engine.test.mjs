@@ -11,7 +11,7 @@ import {NativeThreadBindings} from '../src/native-thread-bindings.ts';
 for(const role of ['main','worker'])for(const phase of ['empty','idle','tools']){
  test('custom model cold restart '+role+' '+phase,{timeout:45000},async t=>{
   const codexBin=process.env.HOMER_TEST_CODEX_BIN;
-  assert.ok(codexBin);assert.equal(codexVersion(codexBin),'codex-cli 0.177.3');
+  assert.ok(codexBin);assert.equal(codexVersion(codexBin),'codex-cli 0.180.0');
   const root=mkdtempSync('/private/tmp/homer-handoff-');
   const saved=process.env;
   const path=name=>join(root,name);
@@ -129,7 +129,7 @@ import {customServiceModels} from '../src/member-models.ts';
 
 test('isolated native probes keep one identity per model, block unexpected tools and drain paired requests',{timeout:120000},async t=>{
  const codexBin=process.env.HOMER_TEST_CODEX_BIN;
- assert.equal(codexVersion(codexBin),'codex-cli 0.177.3');
+ assert.equal(codexVersion(codexBin),'codex-cli 0.180.0');
  const calls=[],models=customServiceModels().map(m=>m.slug);
  let phase='batch',waiting=0;
  const arrived=Promise.withResolvers();
@@ -202,7 +202,7 @@ test('isolated native probes keep one identity per model, block unexpected tools
  phase='unsafe';
  assert.deepEqual(await probeNative(config,rows(),t.signal),{failure:'response',status:200});
  assert.equal(calls.length,expected.length+1);
- for(const c of calls)assert.match(c.ua,/^(homer|codex-tui)\/0\.177\.3 /);
+ for(const c of calls)assert.match(c.ua,/^(homer|codex-tui)\/0\.180\.0 /);
  for(phase of ['only-completed','completed-error','wrong-mime'])
   assert.deepEqual(await probeNative(config,rows(),t.signal),{failure:phase==='completed-error'?'connection':'response',status:200},phase);
  phase='disconnect';

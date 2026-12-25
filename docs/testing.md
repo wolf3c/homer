@@ -1429,7 +1429,7 @@ HOMER_COMPONENT_BUILD=/private/tmp/homer-process-slim-web HOMER_BROWSER_EVIDENCE
 
 普通离线回归：`node --import tsx --test tests/membership-auto-review.test.ts tests/deepseek-model.test.ts tests/desktop-deepseek-engine.test.mjs`，30/30 通过。新单测覆盖隐藏 Luna、父模型保全及同名去重；现有协议夹具补充原生审批响应字段。当前公共配置接口的 main／worker 均有 context 与 capabilities；没有读取凭据或调用真实模型，也未为旧配置补兼容。
 
-自定义服务专项用临时 HOME、CODEX_HOME 和本地回环服务，不带真实账号或服务凭据。设置 `HOMER_TEST_CODEX_BIN` 和 `HOMER_OFFLINE_CODEX_BIN` 指向固定的 0.177.3。执行 `node --import ./tests/fixtures/core-system-proxy.mjs --import tsx --test --test-concurrency=1 tests/custom-model.engine.test.mjs tests/native-membership-auto-review.engine.test.mjs tests/native-memory-defaults-offline.test.mjs`，覆盖逐模型 UA、双路探测取消、普通停止、两角色冷启动续接、换 Key、切回会员、原生记忆和自动审批。记忆专项在进程退出后推进合成库的重试时间，不能证明自然重试、真实供应商兼容或计费。配置失效、明确重置、账号变化和写入回执不明另见 `tests/custom-model.test.mjs`、`tests/electron-shell.test.mjs` 和 `tests/desktop-permissions-ui.test.mjs`。
+自定义服务专项用临时 HOME、CODEX_HOME 和本地回环服务，不带真实账号或服务凭据。设置 `HOMER_TEST_CODEX_BIN` 和 `HOMER_OFFLINE_CODEX_BIN` 指向固定的 0.180.0。执行 `node --import ./tests/fixtures/core-system-proxy.mjs --import tsx --test --test-concurrency=1 tests/custom-model.engine.test.mjs tests/native-membership-auto-review.engine.test.mjs tests/native-memory-defaults-offline.test.mjs`，覆盖逐模型 UA、双路探测取消、普通停止、两角色冷启动续接、换 Key、切回会员、原生记忆和自动审批。记忆专项在进程退出后推进合成库的重试时间，不能证明自然重试、真实供应商兼容或计费。配置失效、明确重置、账号变化和写入回执不明另见 `tests/custom-model.test.mjs`、`tests/electron-shell.test.mjs` 和 `tests/desktop-permissions-ui.test.mjs`。
 
 显式引擎专项（登记在 `scripts/test.mjs` 的 engine 清单，但本次没有运行整个 engine 清单）：
 
@@ -1629,7 +1629,7 @@ Node22.22.0，沿 `tests/fixtures/synthetic-home.mjs` 与 `core-system-proxy.mjs
 
 macOS arm64、Node 22.22.0、固定 Codex 0.171.0-alpha.7。本机回环服务核对了私有目录里的无扩展名 JPEG／PNG 的顺序和字节，双帧 GIF 产生一个图片输入。截断 PNG、TIFF、不可读文件和缺失路径被省略，轮次仍成功。原件移走后冷恢复仍能重放原图片。同轮 11 个约 3 MiB 的 PNG 输入、读取历史及冷恢复通过，既有 RPC 接收保护保持启用。此结果测量了实际提供给本地模型服务的输入，未测真实模型的理解、容量或其他引擎配置。
 
-当前原生用例在 engine 专项，`HOMER_TEST_CODEX_BIN` 须显式指向 Codex 0.177.3 可执行文件。测试使用合成 HOME、独立线程和回环假服务。
+当前原生用例在 engine 专项，`HOMER_TEST_CODEX_BIN` 须显式指向 Codex 0.180.0 可执行文件。测试使用合成 HOME、独立线程和回环假服务。
 
 ```sh
 env -i PATH="$PATH" HOMER_TEST_CODEX_BIN="$HOMER_TEST_CODEX_BIN" node --import tsx --test tests/attachment-native-input.engine.test.ts
@@ -1728,7 +1728,7 @@ HOMER_TEST_CODEX_BIN=/absolute/path/to/codex node --import tsx --test tests/nati
 
 ### Codex 标准 MCP 用户交互
 
-`tests/native-mcp-elicitation.engine.test.mjs` 属于显式 engine 专项，使用 `HOMER_TEST_CODEX_BIN` 指定固定 Codex。以 Node 22.22.0、独立用户目录和合成 HTTP Responses／MCP 服务运行。断言 Main 和 Worker 的原生回调归属、MCP 实际收件、两种传输、两代协议、三种决定及新版 URL 省略 `elicitationId` 的固定版限制。
+`tests/native-mcp-elicitation.engine.test.mjs` 属于显式 engine 专项，使用 `HOMER_TEST_CODEX_BIN` 指定固定 Codex。以 Node 22.22.0、独立用户目录和合成 HTTP Responses／MCP 服务运行。断言 Main 和 Worker 的原生回调归属、MCP 实际收件、两种传输、两代协议、三种决定及新版 URL 省略 `elicitationId` 时宿主拒绝、服务收到 decline。
 
 `tests/mcp-elicitation.browser.mjs` 属于显式 browser 专项。构建完整桌面 UI 到独立目录，设置 `HISTORY_FOLLOWUP_BUILD` 或 `HOMER_COMPONENT_BUILD` 和 `HOMER_BROWSER_EVIDENCE`，使用 `node --import tsx tests/mcp-elicitation.browser.mjs` 运行。Chrome 使用独立资料与模拟钥匙串，外部地址访问被阻断。验收保留宽窄视口截图和退出回执，系统浏览器桥接结果来自合成夹具。
 
@@ -1743,6 +1743,10 @@ HOMER_TEST_CODEX_BIN=/absolute/path/to/codex node --import tsx --test tests/nati
 用项目 Node 22 与锁定的 Electron，在桌面会话运行。将 `HOMER_TRACE_PROCESSOR` 指向已有的本地 Perfetto Trace Processor 可执行文件，然后运行 `node scripts/test.mjs --performance-electron`。专项只使用隔离 profile 与合成窗口，离线核对 Browser、主 renderer 和独立 Preview renderer 的事件、文件大小、权限、丢包和负载开销。覆盖手动结束、启动回执缺失且 renderer 退出后的自动到期、录制状态未确认时的正常退出、不可用的录制目录，以及 macOS 强退缺失录制。完成后回收夹具和合成文件。
 
 生命周期、Node 采样短窗及原生菜单的定向检查用 `node --import tsx --experimental-vm-modules --test tests/desktop-performance-trace.test.mjs tests/node-diagnostic-window.test.ts`，另以 `--test-name-pattern='native diagnostics menu'` 运行 `tests/electron-shell.test.mjs`。正式安装和系统级采样另行验收。
+
+## Codex 0.180.0 升级定向验证
+
+按[升级方案](superpowers/plans/2026-12-25-codex-0.180.0-upgrade.md)隔离账号、代理和资料，Node 22.22.0 下分别选择合成测试和原生回环。原生专项显式设置 HOMER_TEST_CODEX_BIN，DeepSeek 隔离脚本按上游 macOS ARM64 原始二进制校验摘要。native-thread-continuity 的历史用例仍要求 HOMER_TEST_PREVIOUS_CODEX_BIN 指向 0.163.0。实际 0.177.3 迁移另用隔离种子。
 
 ## Codex 0.177.3 升级定向验证
 

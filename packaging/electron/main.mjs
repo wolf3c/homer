@@ -1760,7 +1760,7 @@ try{
   if(process.platform!=='win32')await updateReady;
   const accountActions=registerDesktopAccount();
   registerMainDraft(profile);
-  app.setAboutPanelOptions({applicationName:'荷马',applicationVersion:app.getVersion(),version:String(manifest.build),copyright:'本机候选 · Electron / Node 22.22.0 / Codex 0.177.3'});
+  app.setAboutPanelOptions({applicationName:'荷马',applicationVersion:app.getVersion(),version:String(manifest.build),copyright:'本机候选 · Electron / Node 22.22.0 / Codex 0.180.0'});
   if(contentTracing)performanceTrace=createDesktopPerformanceTrace({
    tracing:contentTracing,directory:join(userData,'performance-traces'),
    changed:()=>{if(!traceExiting)refreshMenu();},report:reportPerformanceTrace

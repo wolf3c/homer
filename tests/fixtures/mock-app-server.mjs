@@ -5,7 +5,7 @@ const modelProvider=JSON.parse(process.argv.find(value=>value.startsWith('model_
 let count = 0;
 let model;
 let toolResponses = 0;
-const reportedVersion=process.argv.find(value=>value.startsWith('model="reported-version:'))?.slice('model="reported-version:'.length,-1)??'0.177.3';
+const reportedVersion=process.argv.find(value=>value.startsWith('model="reported-version:'))?.slice('model="reported-version:'.length,-1)??'0.180.0';
 const send = (x) => process.stdout.write(JSON.stringify(x) + "\n");
 const event = (method, params) => send({ method, params });
 const item = (id, text) =>
@@ -63,6 +63,11 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     }
     send({ id: m.id, result: { turn: { id, status: "inProgress" } } });
     event("turn/started", { threadId: "mock-thread", turn: { id } });
+    if (model === "gateway-limit") {
+      const error = { codexErrorInfo: "gatewaySpendLimitExceeded", message: m.params.input[0].text };
+      event("turn/completed", { threadId: "mock-thread", turn: { id, status: "failed", error, items: [] } });
+      return;
+    }
     setTimeout(() => {
       item(id, model === "image-input-check" ? JSON.stringify(m.params.input) : model === "effort-check" ? m.params.effort : count === 1 ? "FIRST" : "SECOND");
       complete(id);

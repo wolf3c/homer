@@ -393,8 +393,8 @@ test('business requests use the saved model identity at any effort and never rep
  const config={runtime,model:draft.model,customModels:rows};
  const bridge=await customModelBridge(config,{});
  t.after(async()=>{await bridge.close();server.close();rmSync(runtime,{recursive:true,force:true});});
- const native='homer/0.177.3 (Test OS; arm64) unknown (homer; 0.1.0)';
- const codex='codex-tui/0.177.3 (Test OS; arm64) xterm-256color (codex-tui; 0.177.3)';
+ const native='homer/0.180.0 (Test OS; arm64) unknown (homer; 0.1.0)';
+ const codex='codex-tui/0.180.0 (Test OS; arm64) xterm-256color (codex-tui; 0.180.0)';
  const send=async(model,effort)=>{
   const result=await fetch(bridge.baseUrl+'/responses',{method:'POST',
    headers:{authorization:'Bearer '+bridge.token,'user-agent':native,originator:'homer'},

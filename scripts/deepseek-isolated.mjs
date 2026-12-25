@@ -8,7 +8,7 @@ import {createInterface} from 'node:readline';
 import {Writable} from 'node:stream';
 
 const root=fileURLToPath(new URL('../',import.meta.url));
-const codexSha='cc8389183181e651fcab5c92413918be51dfaf8fda5b03fb610dd52546fff377';
+const codexSha='80203a1d83c9e8ec14ae4089f33adc3cd0d9df1007498cb129f14b2fe811316c';
 const loader=join(root,'node_modules/tsx/dist/loader.mjs');
 let codexBin;
 function fixedEngine(){
@@ -16,7 +16,7 @@ function fixedEngine(){
   if(!codexBin){
     const common=execFileSync('/usr/bin/git',['rev-parse','--path-format=absolute','--git-common-dir'],
       {cwd:root,env:{PATH:'/usr/bin:/bin'},encoding:'utf8',timeout:10000}).trim();
-    codexBin=join(dirname(common),'.codex/private/engines/codex-0.177.3/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex');
+    codexBin=join(dirname(common),'.codex/private/engines/codex-0.180.0/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex');
   }
   return codexBin;
 }
@@ -78,7 +78,7 @@ async function verifyRuntime(session){
   if(hash.digest('hex')!==codexSha)
     throw Error('deepseek_codex_binary_changed');
   const result=spawnSync(session.config.codexBin,['--version'],{env:environment(session),cwd:session.home,encoding:'utf8',timeout:15000});
-  if(result.status!==0||result.stdout.trim()!=='codex-cli 0.177.3')throw Error('deepseek_fixed_codex_required');
+  if(result.status!==0||result.stdout.trim()!=='codex-cli 0.180.0')throw Error('deepseek_fixed_codex_required');
 }
 
 export async function runChild(spec){
@@ -118,7 +118,7 @@ async function main(){
   if(!args.length&&(!process.stdin.isTTY||!process.stdout.isTTY))throw Error('deepseek_personal_terminal_required');
   const session=createSession();await verifyRuntime(session);
   console.log('隔离目录：'+session.directory);
-  console.log('主 Agent / Worker：deepseek-flash · high · Fast 关闭 · Codex 0.177.3');
+  console.log('主 Agent / Worker：deepseek-flash · high · Fast 关闭 · Codex 0.180.0');
   if(args[0]==='--check'){
     // Fixed local native protocol; no Homer model turn or real key.
     const source=`import {loadConfig} from ${JSON.stringify(pathToFileURL(join(root,'src/config.ts')).href)};

@@ -180,7 +180,8 @@ function rpcError(value: any): Error {
   if(value?.data?.config_write_error_code==='configVersionConflict')return new Error('capability_config_conflict');
   const msg = String(value?.message ?? "");
   if(value?.code===-32600&&/^thread not found: [a-zA-Z0-9_-]+$/.test(msg))return new Error('engine_thread_not_found');
-  if (/insufficient[_\s-]+(?:quota|balance|credits?)|(?:quota|balance|credits?)(?:\s+is)?\s+(?:not enough|insufficient|exhausted)|(?:余额|额度)不足/i.test(msg))
+  if (value?.codexErrorInfo === "gatewaySpendLimitExceeded" ||
+      /insufficient[_\s-]+(?:quota|balance|credits?)|(?:quota|balance|credits?)(?:\s+is)?\s+(?:not enough|insufficient|exhausted)|(?:余额|额度)不足/i.test(msg))
     return new Error("engine_quota_insufficient");
   if (/^\s*401\b|\b(?:HTTP(?:\/[\d.]+)?\s+|status(?:\s+code)?[=:]?\s*)401\b|unauthorized|authentication/i.test(msg))
     return new Error("engine_authentication_failed");
@@ -359,7 +360,7 @@ export class CodexEngine extends EventEmitter implements EngineLike {
       try{
         if(this.child!==child||this.closing||this.exited)return;
         const event=JSON.parse(line),fields=event.fields;
-        if(event.target!=='codex_otel.trace_safe'||!fields||fields['app.version']!=='0.177.3'||!this.threadId||fields['conversation.id']!==(this.nativeThreadId??this.threadId))return;
+        if(event.target!=='codex_otel.trace_safe'||!fields||fields['app.version']!=='0.180.0'||!this.threadId||fields['conversation.id']!==(this.nativeThreadId??this.threadId))return;
         let transport:'http'|'websocket'|undefined;
         if(fields['event.name']==='codex.websocket_request'&&fields.success==='true'&&!fields['error.message'])transport='websocket';
         // Main uses the pinned engine's foreground stream_request span to exclude
@@ -572,6 +573,9 @@ export class CodexEngine extends EventEmitter implements EngineLike {
       ...(this.options.controlOnly||probe?{"features.memories":false}:memorySettings),
       ...(probe?{"features.plugins":false,"features.apps":false,"features.multi_agent":false,"agents.enabled":false}:{}),
       "features.unbounded_connection_retries": false,
+      // Keep 0.177.3's local feature decisions and complete exec catalog on resume.
+      "features.statsig_gates": false,
+      "features.incremental_exec_tools": false,
       "analytics.enabled": false,
       "feedback.enabled": false,
       // Command snapshots and inherit=none must retain the host-selected profile paths.
@@ -630,7 +634,7 @@ export class CodexEngine extends EventEmitter implements EngineLike {
       default_tools_approval_mode: "prompt",
       // These calls are Homer business-state tools. Permission to call them is
       // separate from the reasoned Worker operation decision stored by Homer.
-      tools: Object.fromEntries(catalog.map(tool => [tool.name, { enabled: true, approval_mode: "approve" }])),
+      tools: Object.fromEntries(catalog.map(tool => [tool.name, { approval_mode: "approve" }])),
     } : undefined;
     if (interactionMcp) settings["mcp_servers.homer_interactions"] = interactionMcp;
     const args = [
@@ -759,7 +763,7 @@ export class CodexEngine extends EventEmitter implements EngineLike {
     }
     this.version = initialized.userAgent?.match(/\/([^\s]+)/)?.[1];
     this.notify("initialized", {});
-    if(this.version!=="0.177.3"||resolve(initialized.codexHome??"/")!==resolve(this.config.codexHome))throw Error("capability_native_version_or_home_mismatch");
+    if(this.version!=="0.180.0"||resolve(initialized.codexHome??"/")!==resolve(this.config.codexHome))throw Error("capability_native_version_or_home_mismatch");
     const effective = await this.request("config/read", {
       includeLayers: true,
       cwd: this.options.cwd,
@@ -1238,7 +1242,7 @@ export class CodexEngine extends EventEmitter implements EngineLike {
         if(m.error){
           p.checking=true;
           if(this.batchesInput)p.receiptError=rpcError(m.error);
-          // Codex 0.177.3 embeds the HTTP status before the untrusted response body.
+          // Codex embeds the HTTP status before the untrusted response body.
           if(p.method==='account/rateLimits/read'&&m.error.code===-32603&&typeof m.error.message==='string'&&
              /^failed to fetch codex rate limits: GET https?:\/\/\S+ failed: 401 Unauthorized; /.test(m.error.message)){
             error=Error('native_usage_unauthorized');

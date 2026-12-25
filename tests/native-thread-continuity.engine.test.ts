@@ -69,7 +69,7 @@ async function fixture(t:TestContext,goals=false){
   assert.ok(stopped,'native owners must exit before removing their fixture');rmSync(root,{recursive:true,force:true});
  });
  const env={PATH:process.env.PATH,HOME:host,CODEX_HOME:home,TMPDIR:join(root,'tmp'),HTTP_PROXY:origin,HTTPS_PROXY:origin,ALL_PROXY:origin,NO_PROXY:'127.0.0.1,localhost',...(process.platform==='win32'?{USERPROFILE:host,TEMP:join(root,'tmp'),TMP:join(root,'tmp'),SystemRoot:process.env.SystemRoot}:{})};
- assert.equal(execFileSync(binary,['--version'],{env,encoding:'utf8',timeout:10000}).trim(),'codex-cli 0.177.3');
+ assert.equal(execFileSync(binary,['--version'],{env,encoding:'utf8',timeout:10000}).trim(),'codex-cli 0.180.0');
  const check=()=>{if(failure)throw failure;assert.equal(blocked,0,'fixture must not attempt an external connection');};
  const open=async(role:'main'|'worker',provider:Provider,threadId?:string,controlOnly=false)=>{
   stage='candidate_start';
@@ -91,7 +91,7 @@ async function fixture(t:TestContext,goals=false){
  // Only legacy seeding and unloaded goal setup need a raw peer; candidate lifecycle uses CodexEngine unchanged.
  const raw=async(bin:string)=>{
   stage='raw_startup';
-  const child=spawn(bin,['app-server','--stdio','-c','model_provider="openai"'],{cwd,env,stdio:['pipe','pipe','pipe']});child.stderr.resume();
+  const child=spawn(bin,['app-server','--stdio','-c','model_provider="openai"',...(bin===binary?['-c','features.statsig_gates=false']:[])],{cwd,env,stdio:['pipe','pipe','pipe']});child.stderr.resume();
   const pending=new Map<number,{resolve:(value:any)=>void;reject:(error:Error)=>void;timer:NodeJS.Timeout}>(),events:any[]=[];let sequence=0,closed=false;
   const exited=new Promise<number|null>(done=>{child.once('error',()=>{for(const item of pending.values())item.reject(Error('continuity_peer_unavailable'));});child.once('close',code=>{for(const item of pending.values()){clearTimeout(item.timer);item.reject(Error('continuity_peer_closed'));}pending.clear();done(code);});});
   createInterface({input:child.stdout}).on('line',line=>{

@@ -26,7 +26,7 @@ for(const role of ['main','worker'])for(const mode of ['deny','error']){
 }
 for(const {role,mode,actor,custom} of cases)test(`native desktop auto review ${role} ${mode} ${actor.model}`+(custom?' custom':''),{timeout:60000},async t=>{
  assert.ok(binary,'HOMER_TEST_CODEX_BIN must select the fixed binary');
- assert.equal(codexVersion(binary),'codex-cli 0.177.3');
+ assert.equal(codexVersion(binary),'codex-cli 0.180.0');
  const root=mkdtempSync('/private/tmp/homer-auto-review-');
  for(const d of ['runtime','workspace','codex','home','tmp'])mkdirSync(join(root,d),{mode:0o700});
  const saved=Object.fromEntries(['HOME','CODEX_HOME','HOMER_DEEPSEEK_TOKEN','TMPDIR','HTTP_PROXY','HTTPS_PROXY','ALL_PROXY','NO_PROXY','http_proxy','https_proxy','all_proxy','no_proxy'].map(k=>[k,process.env[k]]));
@@ -141,7 +141,7 @@ for(const {role,mode,actor,custom} of cases)test(`native desktop auto review ${r
 
 for(const role of ['main','worker'])test(`native member ${role} switches catalog models on its original thread`,{timeout:60000},async()=>{
  assert.ok(binary,'HOMER_TEST_CODEX_BIN must select the fixed binary');
- assert.equal(codexVersion(binary),'codex-cli 0.177.3');
+ assert.equal(codexVersion(binary),'codex-cli 0.180.0');
  const root=mkdtempSync('/private/tmp/homer-member-switch-');
  for(const dir of ['runtime','workspace','codex','home','tmp'])mkdirSync(join(root,dir),{mode:0o700});
  const env={HOME:join(root,'home'),CODEX_HOME:join(root,'codex'),TMPDIR:join(root,'tmp'),HOMER_DEEPSEEK_TOKEN:'synthetic-membership-key',NO_PROXY:'127.0.0.1'};

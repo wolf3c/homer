@@ -159,6 +159,12 @@
 现有基线证据为 macOS ARM64 随包二进制的隔离 stdio 试验，标准表单和 URL 在旧版及新版协议均完成原生往返。该次用 `mcpServer/tool/call` 触发，请求的 `turnId` 为空。新版显式启用 `mcp_2026_07_28`，并给合成 stdio 服务声明 `CODEX_MCP_PROTOCOL_VERSION=2026-07-28`。本方案文档轮复跑了目前的请求解析和回调测试，共 22 项通过。新宿主接线、HTTP、桌面候选与移动真机均待实现后验收。MCP Skills、Tasks 和 Files 有各自的客户端扩展，本方案的交付范围是 app-server 用户交互。 [固定版协议开关](https://github.com/openai/codex/blob/rust-v0.171.0-alpha.7/codex-rs/features/src/lib.rs#L1764) · [固定版无轮次回环测试](https://github.com/openai/codex/blob/rust-v0.171.0-alpha.7/codex-rs/app-server/tests/suite/v2/mcp_tool.rs#L703) · [Homer 测试边界](../testing.md)
 
 
+### 0.180.0 隔离候选（2026-12-25）
+
+随包引擎拒绝命令行传入每个工具的 `enabled`。宿主继续限定 `enabled_tools`，默认 prompt，仅清单内的业务工具配置 approve。合成测试验证 Main 和 Worker 的清单隔离及越界调用拒绝，真实引擎在隔离 HOME 验证连接和调用。
+
+标准 MCP 新版 URL 请求省略 `elicitationId` 时，0.180.0 会把请求交给宿主。Homer 继续拒绝，未展示交互，合成服务收到 decline。此前引擎提前拦截的结果只适用于下方旧版。验证范围见[升级记录](../superpowers/plans/2026-12-25-codex-0.180.0-upgrade.md)。
+
 ### 隔离源码候选验收（2026-11-27）
 
 - 固定 Codex `0.171.0-alpha.7` macOS ARM64。Main 和 Worker 使用真实活跃轮次，通过合成 Responses 和 MCP 服务完成 32 种组合，覆盖 stdio、Streamable HTTP、旧版 `elicitation/create` 和新版 `input_required`，验证了表单与 URL 接受、表单拒绝、URL 取消、回调关闭及合成服务实际收到的值。活动轮次内的独立调用被拒绝。

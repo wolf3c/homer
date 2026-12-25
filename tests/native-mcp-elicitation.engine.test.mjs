@@ -13,7 +13,7 @@ import {elicitationPeer} from './fixtures/mcp-elicitation-peer.mjs';
 test('fixed Main and Worker roles round trip standard MCP form and URL from an actual turn',{timeout:30000},async()=>{
  const binary=process.env.HOMER_TEST_CODEX_BIN;
  assert.ok(binary,'HOMER_TEST_CODEX_BIN must select the fixed binary');
- assert.equal(codexVersion(binary),'codex-cli 0.177.3');
+ assert.equal(codexVersion(binary),'codex-cli 0.180.0');
  const root=mkdtempSync(join(tmpdir(),'homer-native-mcp-'));
  const localEnv={HTTP_PROXY:'http://127.0.0.1:1',HTTPS_PROXY:'http://127.0.0.1:1',ALL_PROXY:'http://127.0.0.1:1',
   http_proxy:'http://127.0.0.1:1',https_proxy:'http://127.0.0.1:1',all_proxy:'http://127.0.0.1:1',
@@ -50,7 +50,7 @@ test('fixed Main and Worker roles round trip standard MCP form and URL from an a
  try{
   for(const role of ['main','worker'])for(const transport of ['stdio','http'])for(const protocol of ['2025-11-25','2026-07-28'])
    for(const [mode,action,expected] of [['form','approve','accept'],['url','approve','accept'],['form','deny','decline'],['url','cancel','cancel'],
-    ...(role==='main'&&transport==='stdio'&&protocol==='2026-07-28'?[['url-without-id',null,null]]:[])]){
+    ...(role==='main'&&transport==='stdio'&&protocol==='2026-07-28'?[['url-without-id',null,'decline']]:[])]){
     const label=[role,transport,protocol,mode,action].filter(Boolean).join('-');
     const dir=join(root,label),cwd=join(dir,'workspace'),codexHome=join(dir,'codex'),runtime=join(dir,'runtime');
     for(const path of [cwd,codexHome,runtime])mkdirSync(path,{recursive:true});
@@ -96,16 +96,15 @@ ${entry}
      assert.equal(listed,true,label+' MCP inventory never became ready');
      let turnId;
      assert.equal((await engine.turn('Run the synthetic MCP fixture.',{onStarted:id=>{turnId=id;}})).status,'completed',label);
-     assert.deepEqual(invalidated,[],label);
      if(mode==='url-without-id'){
+      assert.deepEqual(invalidated,[{id:0,code:'interaction_elicitation_unavailable'}],label);
       assert.deepEqual(seen,[],label);
       assert.deepEqual(closed,[],label);
-      assert.match(JSON.stringify(current.returned),/unsupported MCP input request/,label);
-      console.log(label+' rejected before Homer');
-      continue;
+     }else{
+      assert.deepEqual(invalidated,[],label);
+      assert.deepEqual(seen,[{id:0,mode,threadId,turnId}],label+' '+JSON.stringify(current.returned));
+      assert.deepEqual(closed,[0],label);
      }
-     assert.deepEqual(seen,[{id:0,mode,threadId,turnId}],label+' '+JSON.stringify(current.returned));
-     assert.deepEqual(closed,[0],label);
      const output=Array.isArray(current.returned)?current.returned.at(-1)?.text:current.returned;
      const receipt=JSON.parse(output);
      const response=protocol==='2026-07-28'?receipt.response:receipt;

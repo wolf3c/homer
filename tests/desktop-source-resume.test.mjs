@@ -20,7 +20,7 @@ for(const transport of ['http','websocket','websocket-native','websocket-member'
  const rejection=transport.startsWith('reject-')?Number(transport.slice(7)):undefined;
  const fault=!!rejection||['disconnect','message-limit','tool-disconnect','overloaded'].includes(transport);let rejected=0,broken=0;
  const providers=transport==='websocket-native'?['openai','openai']:['openai','homer','openai'];
- assert.equal(execFileSync(bin,['--version'],{encoding:'utf8'}).trim(),'codex-cli 0.177.3');
+ assert.equal(execFileSync(bin,['--version'],{encoding:'utf8'}).trim(),'codex-cli 0.180.0');
  const parent=resolve('.codex/scratch/dual-source');mkdirSync(parent,{recursive:true});
  const root=mkdtempSync(join(parent,'resume-'));
  for(const name of ['home','codex','workspace','tmp'])mkdirSync(join(root,name));
@@ -79,7 +79,7 @@ for(const transport of ['http','websocket','websocket-native','websocket-member'
  const bridge=await nativeHistoryBridge({HTTPS_PROXY:'http://127.0.0.1:9'},dispatcher);
  let thread,activeProvider,peer,passed=false;const ancestorRollouts=[];
  function connect(provider){
-  const settings={model:'gpt-6.1-sol',model_provider:provider,cli_auth_credentials_store:'file',approval_policy:'never',web_search:'disabled','features.unbounded_connection_retries':false,'features.responses_websockets':false,'features.responses_websockets_v2':false,'features.memories':false,'memories.generate_memories':false,'memories.use_memories':false,'features.apps':false,'features.plugins':false,'features.hooks':false,'features.shell_tool':false,'features.skip_host_skill_discovery':true,'analytics.enabled':false,'feedback.enabled':false};
+  const settings={model:'gpt-6.1-sol',model_provider:provider,cli_auth_credentials_store:'file',approval_policy:'never',web_search:'disabled','features.unbounded_connection_retries':false,'features.responses_websockets':false,'features.responses_websockets_v2':false,'features.memories':false,'memories.generate_memories':false,'memories.use_memories':false,'features.apps':false,'features.plugins':false,'features.hooks':false,'features.shell_tool':false,'features.skip_host_skill_discovery':true,'features.statsig_gates':false,'analytics.enabled':false,'feedback.enabled':false};
   settings['features.enable_request_compression']=false;
   settings.model_catalog_json=join(root,'models.json');
   if(provider==='openai')settings.openai_base_url=bridge.baseUrl;

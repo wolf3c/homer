@@ -19,7 +19,7 @@ async function link(source,modules,context,url){
  async function synthetic(exports){const m=new vm.SyntheticModule(Object.keys(exports),function(){for(const [k,v]of Object.entries(exports))this.setExport(k,v);},{context});await m.link(()=>{});await m.evaluate();return m;}
  await entry.link(name=>synthetic(modules[name]??require(name)));return entry;
 }
-async function runtimeFixture(result,{arch='arm64',releaseError=false,manifestArch=arch,manifestCodex='0.177.3',platform='darwin',powerHandler=async()=>true,profileRoot,migrate,onRun}={}){
+async function runtimeFixture(result,{arch='arm64',releaseError=false,manifestArch=arch,manifestCodex='0.180.0',platform='darwin',powerHandler=async()=>true,profileRoot,migrate,onRun}={}){
  const events=[],powerCalls=[],stdin=new PassThrough(),profile=profileRoot??'/fixture/profile',bundle='/fixture/Homer.app',resources=bundle+(platform==='win32'?'/resources':'/Contents/Resources'),homer=resources+'/homer';let complete,stopCalls=0;
  let owned=false,verified=false;
  const digest=createHash('sha256').update('').digest('hex');
@@ -41,7 +41,7 @@ async function runtimeFixture(result,{arch='arm64',releaseError=false,manifestAr
  return {events,powerCalls,proc,get stopCalls(){return stopCalls;},complete:async()=>{complete?.();await done;stdin.destroy();}};
 }
 async function dependencyFixture(arch,corrupt=false,platform='darwin'){
- const target=platform+'-'+arch,nodeName=platform==='win32'?'node-v22.22.0-win-x64.zip':`node-v22.22.0-${platform}-${arch}.tar.gz`,version='0.177.3',nodeVersion='22.22.0',files=new Map(),commands=[];
+ const target=platform+'-'+arch,nodeName=platform==='win32'?'node-v22.22.0-win-x64.zip':`node-v22.22.0-${platform}-${arch}.tar.gz`,version='0.180.0',nodeVersion='22.22.0',files=new Map(),commands=[];
  const nodeBytes=Buffer.from('synthetic-node-'+arch),cli=Buffer.from('synthetic-cli'),native=Buffer.from('synthetic-codex-'+arch);
  const sha=bytes=>createHash('sha256').update(bytes).digest('hex'),sri=bytes=>'sha512-'+createHash('sha512').update(bytes).digest('base64');
  const pin=bytes=>({sha256:sha(bytes),integrity:sri(bytes)});
@@ -81,11 +81,11 @@ if(!vm.SourceTextModule){
   assert.match(output,/# tests [1-9]\d*/);
  });
 }else{
- for(const previous of ['0.171.0-alpha.7','0.177.0','other-workspace'])test('desktop runtime authorizes only exact legacy gateway bindings: '+previous,async t=>{
+ for(const previous of ['0.171.0-alpha.7','0.177.0','0.177.3','other-workspace'])test('desktop runtime authorizes only exact legacy gateway bindings: '+previous,async t=>{
   const parent=resolve('.codex/scratch/desktop-profile-upgrade');mkdirSync(parent,{recursive:true});
   const root=mkdtempSync(join(parent,'gateway-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
   writeFileSync(join(root,'.homer-desktop-test-profile'),'{"format":1}');
-  const oldVersion=previous==='other-workspace'?'0.177.0':previous;
+  const oldVersion=previous==='other-workspace'?'0.177.3':previous;
   const paths=prepareDesktopProfile(root,{schema:'synthetic-original-schema',codex:oldVersion},{test:true});
   const oldBinding=desktopBoundary({
    ...paths,requiresOpenaiAuth:true,
@@ -352,8 +352,8 @@ if(!vm.SourceTextModule){
  });
  test('Windows runtime validates its own helpers and releases owner before update acknowledgement',async()=>{const f=await runtimeFixture({updateStopped:true,stoppedConfirmed:true},{platform:'win32',arch:'x64'});await f.complete();assert.deepEqual(f.events.map(v=>v.kind),['owner-release','update-stopped']);assert.equal(f.proc.exitCode,undefined);assert.equal(f.proc.env.HOME,'/fixture/profile/host-home');assert.ok(f.proc.env.SystemRoot);assert.equal(f.proc.env.LOCALAPPDATA,'C:\\RedirectedLocal');});
  for(const arch of ['arm64','x64'])test(arch+' dependencies select pinned matching archives without network or executable invocation',async()=>{
-  const f=await dependencyFixture(arch),result=f.prepare();assert.equal(result.vendor,arch==='arm64'?'aarch64-apple-darwin':'x86_64-apple-darwin');assert.equal(result.components.find(component=>component.version===`0.177.3-darwin-${arch}`)?.completePlatformArchive,true);
-  assert.ok(f.commands.some(([_bin,args])=>args.includes(`/archives/codex-0.177.3-darwin-${arch}.tgz`)));
+  const f=await dependencyFixture(arch),result=f.prepare();assert.equal(result.vendor,arch==='arm64'?'aarch64-apple-darwin':'x86_64-apple-darwin');assert.equal(result.components.find(component=>component.version===`0.180.0-darwin-${arch}`)?.completePlatformArchive,true);
+  assert.ok(f.commands.some(([_bin,args])=>args.includes(`/archives/codex-0.180.0-darwin-${arch}.tgz`)));
   assert.ok(f.commands.some(([_bin,args])=>args.includes(`node-v22.22.0-darwin-${arch}/bin/node`)));
   const bad=await dependencyFixture(arch,true);assert.throws(bad.prepare,/desktop_codex_integrity_failed/);assert.equal(bad.commands.length,0,'all bytes must pass pins before extraction');
  });
@@ -393,7 +393,7 @@ if(!vm.SourceTextModule){
    const noBuild=()=>{throw Error('unexpected_build_or_download');};
    const modules={
     'node:fs':{readFileSync:noBuild,writeFileSync:noBuild,readdirSync:noBuild,mkdirSync(){},cpSync:noBuild,lstatSync:noBuild,symlinkSync:noBuild,statSync:noBuild,realpathSync:path=>path},
-    'node:child_process':{execFileSync:noBuild},'./prepare-desktop-dependencies.mjs':{prepareDependencies:noBuild,CODEX_VERSION:'0.177.3'},'./desktop-source.mjs':{prepareDesktopSource:()=>{throw Error('fixture_source_boundary');}},
+    'node:child_process':{execFileSync:noBuild},'./prepare-desktop-dependencies.mjs':{prepareDependencies:noBuild,CODEX_VERSION:'0.180.0'},'./desktop-source.mjs':{prepareDesktopSource:()=>{throw Error('fixture_source_boundary');}},
    };
    const entry=await link(readFileSync('scripts/build-desktop.mjs','utf8')+'\nexport {arch,minimumMacOS,distribution};',modules,context,'file:///fixture/scripts/build-desktop.mjs');
    let error;try{await entry.evaluate();}catch(e){error=e.message;}

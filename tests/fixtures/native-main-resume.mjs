@@ -27,6 +27,7 @@ export function peer({root,home,cwd,calls,alternateProvider},bin,baseUrl='http:/
  const settings={approval_policy:'on-request',web_search:'disabled','features.shell_tool':false,
   'features.plugins':false,'features.apps':false,'features.memories':false,'memories.generate_memories':false,
   'memories.use_memories':false,'features.skip_host_skill_discovery':true,'analytics.enabled':false,'feedback.enabled':false,
+  ...(bin===process.env.HOMER_TEST_CODEX_BIN?{'features.statsig_gates':false}:{}),
   model_provider:'synthetic_boundary','model_providers.synthetic_boundary':localProvider,
   ...(alternateProvider?{['model_providers.'+alternateProvider]:localProvider}:{}),
  };
