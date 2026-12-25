@@ -8,6 +8,8 @@
 
 [Homer 核心架构](architecture/README.md)汇总当前协作、Hook、插件工具注册与多渠道接入设计及各自的验收边界。
 
+[主对话两档跳转](architecture/conversation-history-virtualization.md#12-主对话两档跳转)先回到上次阅读位置，再可直接跳到底部。源码已接入，隔离 Chrome 验证通过，既有滚动测试差异见正文。
+
 [内置 Codex 0.177.3 → 0.180.0 升级方案](superpowers/plans/2026-12-25-codex-0.180.0-upgrade.md)已实现隔离源码候选。定向回环、既有失败、平台限制和回退范围见升级记录，尚未发布。
 
 [桌面菜单栏、托盘与刘海工作头像](desktop-work-indicator.md)已实现。macOS 组件短测及跨平台合成测试已覆盖主要流程，完整桌面交互与 Windows 真机待验。

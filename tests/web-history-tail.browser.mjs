@@ -12,6 +12,14 @@ const destination=resolve(process.env.HOMER_BROWSER_EVIDENCE);
 mkdirSync(destination,{recursive:true});
 const chrome=await isolatedChrome(destination,{mockKeychain:true}),results=[];
 const settle=page=>page.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+async function jumpToLatest(page){
+ if(await page.evaluate(()=>document.querySelector('.scroll-latest').textContent.includes('回到上次位置'))){
+  await page.evaluate(()=>document.querySelector('.scroll-latest').click());
+  await page.until(()=>document.querySelector('.scroll-latest').textContent.includes('跳到底部'));
+ }
+ await page.evaluate(()=>document.querySelector('.scroll-latest').click());
+ await page.until(()=>document.querySelector('.scroll-latest').disabled);await settle(page);
+}
 const anchor=page=>page.evaluate(()=>{const view=document.querySelector('.thread-viewport'),box=view.getBoundingClientRect(),row=[...view.querySelectorAll('[data-conversation-message]')].find(e=>e.getBoundingClientRect().bottom>box.top);return {id:row.dataset.conversationMessage,offset:row.getBoundingClientRect().top-box.top,gap:view.scrollHeight-view.clientHeight-view.scrollTop};});
 async function anchorError(page,saved){return page.evaluate(`Math.abs(document.getElementById('message-'+${JSON.stringify(saved.id)}).getBoundingClientRect().top-document.querySelector('.thread-viewport').getBoundingClientRect().top-(${saved.offset}))`);}
 try{
@@ -21,7 +29,7 @@ try{
    updateSyntheticPublicText(f,'node-79','合成答复，[测试链接](https://example.invalid/history)');
    page=await chrome.page(f.server.url,1440);await page.navigate();
    const ready=page.until(()=>!!document.querySelector('#message-node-79 .markdown a')
-    &&!!document.querySelector('#task-status-summary [data-count]')
+    &&!!document.querySelector('#task-status-trigger[aria-label^="工作状态"]')
     &&document.querySelector('.scroll-latest')?.disabled);
    await Promise.race([ready,new Promise((_,reject)=>{timeout=setTimeout(()=>reject(Error('Markdown link kept history initialization from settling')),10000);})]);
    await page.evaluate(()=>document.querySelector('#message-node-79 button[aria-label="引用"]').click());
@@ -52,14 +60,18 @@ try{
    const precise=await page.evaluate(`(async()=>{${sourceSelection};const body=document.querySelector('#message-user-100 [data-aui-quote-selectable]'),walker=document.createTreeWalker(body,NodeFilter.SHOW_TEXT);let text;while(text=walker.nextNode())if(text.textContent.includes('合成问题 100'))break;const range=document.createRange(),start=text.textContent.indexOf('合成问题 100');range.setStart(text,start);range.setEnd(text,start+'合成问题 100'.length);const selection=window.getSelection();selection.removeAllRanges();selection.addRange(range);const snapshot=SourceQuote.captureSourceQuoteSelection(selection);if(!snapshot)throw Error('synthetic quote capture failed: '+body.outerHTML);return SourceQuote.completeSourceQuote(snapshot);})()`);
    f.store.transaction(()=>f.store.db.prepare('UPDATE conversation_messages SET quote=? WHERE id=?').run(JSON.stringify(precise),'user-399'));f.server.publish();
    const aroundReads=reads.filter(r=>r.request.around).length;
-   await page.evaluate(()=>document.querySelector('.scroll-latest').click());await page.until(()=>document.querySelector('.scroll-latest').disabled);await settle(page);
+   await jumpToLatest(page);
    await page.evaluate(()=>document.querySelector('#message-user-399 .message-quote-source').click());
    await page.until(()=>{const row=document.getElementById('message-user-100')?.getBoundingClientRect(),view=document.querySelector('.thread-viewport').getBoundingClientRect();return row&&row.bottom>view.top&&row.top<view.bottom;});await settle(page);
    assert.equal(reads.filter(r=>r.request.around).length,aroundReads);
    assert.match(await page.evaluate(()=>window.getSelection()?.toString()??''),/合成问题 100/);
+   // Native selection text includes a line break for each mounted action button.
+   await page.until(()=>!!document.querySelector('#message-user-99 [aria-label="收藏消息"]'));
    const selectedText=await page.evaluate(()=>{const first=document.querySelector('#message-user-99 [data-aui-quote-selectable]'),last=document.querySelector('#message-user-101 [data-aui-quote-selectable]'),a=document.createTreeWalker(first,NodeFilter.SHOW_TEXT).nextNode(),b=document.createTreeWalker(last,NodeFilter.SHOW_TEXT).nextNode(),range=document.createRange();range.setStart(a,0);range.setEnd(b,b.textContent.length);const selection=window.getSelection();selection.removeAllRanges();selection.addRange(range);return selection.toString();});
-   await page.evaluate(()=>document.querySelector('.scroll-latest').click());await page.until(()=>document.querySelector('.scroll-latest').disabled);await settle(page);
+   const selectedRange=await page.evaluate(()=>window.getSelection().getRangeAt(0).toString());
+   await jumpToLatest(page);
    assert.equal(await page.evaluate(()=>window.getSelection().toString()),selectedText);
+   assert.equal(await page.evaluate(()=>window.getSelection().getRangeAt(0).toString()),selectedRange);
    assert.equal(await page.evaluate(()=>['user-99','node-99','user-100','node-100','user-101'].every(id=>document.getElementById('message-'+id))),true,'the interior of a native selection stays mounted');
    await page.evaluate(()=>{window.getSelection()?.removeAllRanges();document.querySelector('[contenteditable="true"]').focus();});
    await page.until(()=>!document.getElementById('message-user-100'));
@@ -68,9 +80,10 @@ try{
    await page.until(()=>!!document.querySelector('#message-user-100 audio'));
    const playing=await page.command('Runtime.evaluate',{expression:`(async()=>{const audio=document.querySelector('#message-user-100 audio');audio.loop=true;audio.muted=true;await audio.play();return !audio.paused;})()`,awaitPromise:true,userGesture:true,returnByValue:true});
    assert.equal(playing.result?.value,true,'the actual LazyMedia attachment starts playing');
-   await page.evaluate(()=>{document.querySelector('[contenteditable="true"]').focus();document.querySelector('.scroll-latest').click();});await page.until(()=>document.querySelector('.scroll-latest').disabled);await settle(page);
+   await page.evaluate(()=>document.querySelector('[contenteditable="true"]').focus());await jumpToLatest(page);
    assert.equal(await page.evaluate(()=>{const audio=document.querySelector('#message-user-100 audio');return !!audio?.isConnected&&!audio.paused;}),true,'active media survives leaving its row');
    await page.evaluate(()=>{const audio=document.querySelector('#message-user-100 audio');audio.pause();});await page.until(()=>!document.getElementById('message-user-100'));
+   const departure=await anchor(page);
    await page.evaluate(()=>document.querySelector('#message-user-399 .message-quote-source').click());await page.until(()=>!!document.getElementById('message-user-100'));await settle(page);await page.evaluate(()=>window.getSelection()?.removeAllRanges());
    await page.evaluate(()=>document.querySelector('#message-user-100 button').focus({preventScroll:true}));
    await page.command('Input.dispatchKeyEvent',{type:'keyDown',key:'Tab',code:'Tab',windowsVirtualKeyCode:9,nativeVirtualKeyCode:9});await page.command('Input.dispatchKeyEvent',{type:'keyUp',key:'Tab',code:'Tab',windowsVirtualKeyCode:9,nativeVirtualKeyCode:9});await settle(page);
@@ -88,8 +101,16 @@ try{
    await page.until(`window.__historyWindow.messages.some(m=>m.id===${JSON.stringify(live.messageId)})&&document.querySelector('.scroll-latest').textContent.includes('有新内容')`);await settle(page);
    const liveAnchorError=await anchorError(page,saved);assert.ok(liveAnchorError<=2,'live append keeps the reading anchor');
    await page.screenshot('tail-reading-'+width+'.png');
+   const jump=()=>page.evaluate(()=>document.querySelector('.scroll-latest').click());
+   await page.until(()=>document.querySelector('.scroll-latest').textContent.includes('回到上次位置'));
+   await jump();await page.until(()=>document.querySelector('.scroll-latest').textContent.includes('跳到底部'));await settle(page);
+   assert.ok(await anchorError(page,departure)<=2,'first click restores the pre-quote reading position after prepend and a live message');
+   assert.ok((await anchor(page)).gap>500);
    const longStart=Date.now();await page.evaluate(()=>document.querySelector('.scroll-latest').click());await page.until(()=>document.querySelector('.scroll-latest').disabled);await settle(page);
    const longRendered=await page.evaluate(`(()=>{const row=document.getElementById('message-'+${JSON.stringify(live.messageId)});return row?.textContent.includes('持续新增长正文。');})()`);assert.equal(longRendered,true);const longJumpMs=Date.now()-longStart;
+   await page.command('Input.dispatchMouseEvent',{type:'mouseWheel',x:width/2,y:300,deltaX:0,deltaY:-650});
+   await page.until(()=>document.querySelector('.scroll-latest').textContent.includes('回到上次位置'));
+   await jumpToLatest(page);
    await page.evaluate(`(()=>{const link=document.createElement('a');link.href='#message-'+${JSON.stringify(saved.id)};document.querySelector('.thread-viewport').append(link);link.click();link.remove();})()`);
    await page.until(`(()=>{const row=document.getElementById('message-'+${JSON.stringify(saved.id)})?.getBoundingClientRect(),view=document.querySelector('.thread-viewport').getBoundingClientRect();return row&&row.bottom>view.top&&row.top<view.bottom;})()`);await settle(page);saved=await anchor(page);
    const resizeErrors=[];for(const nextWidth of [width===1440?1320:width+40,width]){
@@ -135,7 +156,8 @@ try{
    await page.evaluate(()=>document.querySelector('.scroll-latest').click());await page.until(()=>document.body.textContent.includes('正在补齐后续消息'));
    assert.equal(calls,2);await page.evaluate(()=>{document.querySelector('.scroll-latest').click();document.querySelector('.scroll-latest').click();});await settle(page);
    assert.equal(calls,2);assert.ok(await anchorError(page,saved)<=2);release();
-   await page.until(()=>!!document.getElementById('message-node-399')&&document.querySelector('.scroll-latest').disabled,10000);await settle(page);
+   await page.until(()=>!!document.getElementById('message-node-399')&&document.querySelector('.scroll-latest').textContent.includes('跳到底部'),10000);
+   await jumpToLatest(page);
    const bottom=await anchor(page);assert.ok(bottom.gap<=1);assert.equal(await page.evaluate(()=>{const ids=[...document.querySelectorAll('[data-conversation-message]')].map(e=>e.dataset.conversationMessage);return ids.length-new Set(ids).size;}),0);
    assert.deepEqual(page.errors,[]);assert.deepEqual(page.blocked,[]);assert.equal(f.fakeEngine.invocations,0);assert.equal(f.submitted.length,0);
    await page.screenshot('tail-retry-'+width+'.png');results.push({width,retry:true,calls,bottomGap:bottom.gap});

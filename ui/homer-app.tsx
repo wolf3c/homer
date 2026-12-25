@@ -3027,9 +3027,11 @@ function HomerApp() {
   const pageRead=useRef(0),originHighlight=useRef<Animation|undefined>(undefined);
   useEffect(()=>()=>originHighlight.current?.cancel(),[]);
   const anchor=useRef<{id:string;top:number;version:number;next?:{id:string;top:number}}|null>(null);
+  type ReadingPoint={id:string;top:number};
+  const [returnPoint,setReturnPoint]=useState<ReadingPoint|null>(null);
   const [isAtBottom,setIsAtBottom]=useState(false),[hasNewContent,setHasNewContent]=useState(false);
   const reader=useRef<{gesture:boolean;top:number;height:number;viewHeight:number;frame?:number;initializedThread?:string;connected:boolean;taskReferenceVersion?:1|2;
-    pending?:{kind:'latest'|'initialize'|'around'|'preserve'|'selection';positioned?:boolean;focused?:boolean;scope:string;navigation:number;user:number;recent?:HistoryWindow['recent'];id?:string;quote?:NavigatedQuote;origin?:TaskMessageOrigin};
+    pending?:{kind:'latest'|'initialize'|'around'|'preserve'|'selection'|'resume';from?:ReadingPoint|null;retryAround?:boolean;positioned?:boolean;focused?:boolean;scope:string;navigation:number;user:number;recent?:HistoryWindow['recent'];id?:string;quote?:NavigatedQuote;origin?:TaskMessageOrigin};
     summary:Map<string,{source:object;signature:string}>;
   }>({gesture:false,top:0,height:0,viewHeight:0,connected:false,summary:new Map()});
   const navigation=useRef(0),beforeAttempt=useRef(''),protection=useRef(''),messageList=useRef<HTMLDivElement>(null);
@@ -3052,7 +3054,10 @@ function HomerApp() {
     const actual=runtime.thread.getState().messages,expected=history.current.messages;
     const committed=expected.length===actual.length&&expected.every((message,i)=>{const projected=messageCache.current.get(message.id)?.value;return projected&&actual[i]?.id===message.id&&actual[i].metadata.custom===projected.metadata?.custom;});
     // This is a local visual cue, not a read receipt or permission to follow.
-    if(atBottom&&!history.current.archived&&committed)setHasNewContent(false);
+    if(atBottom&&!history.current.archived&&committed){
+      setHasNewContent(false);
+      if(!reader.current.pending)setReturnPoint(null);
+    }
   }
   function captureAnchor(){const view=viewport.current;if(!view||view.clientHeight<=0)return;
     const box=view.getBoundingClientRect(),positions:{id:string;top:number}[]=[];
@@ -3099,15 +3104,32 @@ function HomerApp() {
     invalidatePosition();captureAnchor();return guardPosition();
   },[]);
   function noteReaderGesture(event:{type?:string;key?:string;target?:EventTarget|null;currentTarget?:EventTarget|null}){
-    invalidatePosition();userScroll.current++;captureAnchor();
+    invalidatePosition();userScroll.current++;
     const input=(event.target as Element|null)?.closest?.('input,textarea,[contenteditable="true"],[role="textbox"]');
     reader.current.gesture=event.type==='wheel'||event.type==='touchmove'||event.type==='pointerdown'&&event.target===event.currentTarget||event.type==='keydown'&&!input&&['ArrowUp','ArrowDown','PageUp','PageDown','Home','End',' ','Tab'].includes(event.key??'');
+    // Chrome can apply the wheel delta before dispatching the passive event.
+    if(reader.current.gesture&&viewport.current?.scrollTop!==reader.current.top)recordReaderScroll();
+    else captureAnchor();
     if(reader.current.gesture&&(viewport.current?.scrollTop??Infinity)<=300&&history.current.before)setState(old=>({...old}));
   }
   function noteOutsideReaderGesture(event:{target:EventTarget|null;type:string;key?:string}){if(!viewport.current?.contains(event.target as Node))noteReaderGesture(event);}
+  function updateReturnPoint(from?:ReadingPoint|null){
+    const current=anchor.current;
+    setReturnPoint(saved=>{
+      const point=saved??from;
+      if(!point||!current)return point??null;
+      if(current.id===point.id)return current.top<=point.top+1?null:point;
+      const target=rows.findIndex(row=>row.id===point.id);
+      return target>=0&&rows.findIndex(row=>row.id===current.id)>target?null:point;
+    });
+  }
   function recordReaderScroll(){
     const view=viewport.current;if(!view||view.clientHeight<=0)return;const previous=reader.current;
-    if(Math.abs(view.scrollTop-previous.top)>=1&&previous.gesture&&previous.frame===undefined){captureAnchor();}
+    if(Math.abs(view.scrollTop-previous.top)>=1&&previous.gesture&&previous.frame===undefined){
+      const from=anchor.current,up=view.scrollTop<previous.top;
+      captureAnchor();
+      updateReturnPoint(up?from:null);
+    }
     measureReader();
   }
   function restoreAnchor(){
@@ -3169,28 +3191,48 @@ function HomerApp() {
   function currentOrigin(origin:TaskMessageOrigin){
     return origin.generation===previewScope.current.generation&&(!origin.source||origin.source.isConnected);
   }
-  async function loadPage(direction:'before'|'around',id?:string,quote?:NavigatedQuote,positionCommit?:ReturnType<PositionClaim>,allowReplyOwner=false,origin?:TaskMessageOrigin,messageLink=false){
-    if(pageBusy&&direction!=='around')return;const cache=history.current,epoch=cache.epoch,position=direction==='around'?id:cache.before;if(!position)return;
-    const commit=positionCommit??claimPosition(),viewNavigation=navigation.current,read=++pageRead.current;setPageBusy(true);setPageNotice('');
+  async function loadPage(direction:'before'|'around'|'resume',id?:string,quote?:NavigatedQuote,positionCommit?:ReturnType<PositionClaim>,allowReplyOwner=false,origin?:TaskMessageOrigin,messageLink=false){
+    if(pageBusy&&direction==='before')return;
+    const pageDirection=direction==='resume'?'around':direction;
+    const cache=history.current,epoch=cache.epoch,position=pageDirection==='around'?id:cache.before;if(!position)return;
+    const commit=positionCommit??claimPosition(),viewNavigation=navigation.current,read=++pageRead.current;
+    const from=direction==='resume'?returnPoint:anchor.current;
+    setPageBusy(true);setPageNotice('');
     try{
-      const page=await post('/api/history/page',{readEpoch:epoch,request:{[direction]:position,...(origin?.favorite?{favoriteOrigin:true}:{}),...(messageLink?{messageLink:true}:{})}});
+      const page=await post('/api/history/page',{readEpoch:epoch,request:{[pageDirection]:position,...(origin?.favorite?{favoriteOrigin:true}:{}),...(messageLink?{messageLink:true}:{})}});
       if(viewNavigation!==navigation.current||origin&&!currentOrigin(origin))return;
       const pins=readingPins();
-      if(direction==='around'){
+      if(direction!=='before'){
         const messages:WebState['messages']=page.messages;
         const target=messages.find(message=>message.id===id)?id:allowReplyOwner?messages.findLast(message=>message.process?.replyMessageId===id)?.id:undefined;
         if(!target)throw Error('history_message_not_found');
         id=target;
       }
-      if(!cache.add(page,epoch,direction,pins)){origin?.onUnavailable();setPageNotice('读取期间记录已更新，请重新加载这一页。');return;}
-      commit(()=>{reader.current.pending={kind:direction==='around'?'around':'preserve',scope:positionScope(),navigation:navigation.current,user:userScroll.current,id:direction==='around'?id:anchor.current?.id,quote,origin};publishHistory();});
-    }catch(e){if(viewNavigation!==navigation.current)return;if(origin){if(currentOrigin(origin))origin.onUnavailable();return;}const code=e instanceof Error?e.message:'';setPageNotice(code==='history_cache_pinned'?'当前选择或焦点需要保留，请取消选择后继续加载。':code==='history_message_not_found'?(messageLink?'原消息已不可用。':'原消息不存在于当前对话，成果原答复可从授权入口只读打开。'):code==='history_epoch_changed'||code==='history_cursor_expired'?'读取位置已过期，草稿已保留，请回到最新后重试。':'这一页未能读取，已有消息和草稿已保留。');}
+      if(!cache.add(page,epoch,pageDirection,pins)){origin?.onUnavailable();setPageNotice('读取期间记录已更新，请重新加载这一页。');return;}
+      commit(()=>{reader.current.pending={kind:direction==='before'?'preserve':direction,from,scope:positionScope(),navigation:navigation.current,user:userScroll.current,id:direction==='before'?anchor.current?.id:id,quote,origin};publishHistory();});
+    }catch(e){if(viewNavigation!==navigation.current)return;if(origin){if(currentOrigin(origin))origin.onUnavailable();return;}const code=e instanceof Error?e.message:'';
+      if(direction==='resume'&&code==='history_message_not_found')setReturnPoint(null);
+      setPageNotice(code==='history_cache_pinned'?'当前选择或焦点需要保留，请取消选择后继续加载。':code==='history_message_not_found'?(messageLink?'原消息已不可用。':'原消息不存在于当前对话，成果原答复可从授权入口只读打开。'):code==='history_epoch_changed'||code==='history_cursor_expired'?'读取位置已过期，草稿已保留，请回到最新后重试。':'这一页未能读取，已有消息和草稿已保留。');}
     finally{if(read===pageRead.current)setPageBusy(false);}
   }
-  function returnLatest(){const owner=tailRead.current;
-    if(owner.blocked)history.current.latest();else if(history.current.archived&&!owner.controller)owner.attempt=undefined;
-    claimPosition();reader.current.pending={kind:'latest',scope:positionScope(),navigation:navigation.current,user:userScroll.current};
-    if(!reader.current.connected)setPageNotice('正在等待有效的最新消息；当前阅读位置已保留。');else setPageNotice('');prepareLatest();}
+  function jumpToReadingPoint(){
+    const owner=tailRead.current,cache=history.current;
+    // An older quote already has a forward read. Share it while it closes the gap.
+    if(returnPoint&&(owner.blocked||!cache.archived)&&!rows.some(row=>row.id===returnPoint.id)){
+      void loadPage('resume',returnPoint.id);
+      return;
+    }
+    if(owner.blocked&&!returnPoint)cache.latest();
+    else if(cache.archived&&!owner.controller)owner.attempt=undefined;
+    claimPosition();
+    reader.current.pending={
+      kind:returnPoint?'resume':'latest',id:returnPoint?.id,from:returnPoint,retryAround:owner.blocked,
+      scope:positionScope(),navigation:navigation.current,user:userScroll.current,
+    };
+    if(!returnPoint||!owner.blocked)setPageNotice(reader.current.connected?'':'正在等待有效的最新消息；当前阅读位置已保留。');
+    if(returnPoint)publishHistory();
+    else prepareLatest();
+  }
 
   async function readActivePage(kind:'queue'|'interactions',after?:number,id?:string,pointPage?:import('../src/web-contract').ActiveReadResult<WebInteraction|NonNullable<WebState['queue']>[number]>&{cursor?:number}){
     const selected=activePages.current[kind];if(id)selected.invalidate();
@@ -3237,7 +3279,7 @@ function HomerApp() {
   function locateMessage(id:string,quote?:NavigatedQuote,origin?:TaskMessageOrigin,messageLink=false){
     setReadQuote(undefined);
     const commit=claimPosition();
-    if(!messageLink&&!origin?.favorite&&history.current.messages.some(message=>message.id===id)){reader.current.pending={kind:'around',scope:positionScope(),navigation:navigation.current,user:userScroll.current,id,quote,origin};setState(old=>({...old}));}
+    if(!messageLink&&!origin?.favorite&&history.current.messages.some(message=>message.id===id)){reader.current.pending={kind:'around',from:anchor.current,scope:positionScope(),navigation:navigation.current,user:userScroll.current,id,quote,origin};setState(old=>({...old}));}
     else return loadPage('around',id,quote,commit,false,origin,messageLink);
   }
 
@@ -3518,7 +3560,7 @@ function HomerApp() {
       const firstThread=reader.current.initializedThread!==next.threadId;
       if(newScope){if(reader.current.initializedThread===next.threadId&&anchor.current&&!next.messages.some(m=>m.id===anchor.current!.id))setPageNotice('原阅读位置已变化，可查看最新消息');invalidatePosition();anchor.current=null;}
       if(!history.current.snapshot(next,readingPins())){setPageNotice('当前阅读位置需要保留，最新页尚未替换。');return;}
-      if(newScope)approvalRechecks.current.clear();
+      if(newScope){setReturnPoint(null);approvalRechecks.current.clear();}
       reader.current.connected=true;observeContent(next,newScope);
       if(firstThread){const allow=!!reader.current.initializedThread||navigation.current===(newScope?1:0)&&userScroll.current===0;reader.current.initializedThread=next.threadId;
         if(allow&&next.messages.length)reader.current.pending={kind:'initialize',scope:positionScope(),navigation:navigation.current,user:userScroll.current};
@@ -3739,7 +3781,10 @@ function HomerApp() {
     const index=latest?rows.length-1:rows.findIndex(row=>row.id===pending.id);
     const element=index>=0?document.getElementById('message-'+rows[index].id):null;
     if(index>=0&&!element)return;
+    const resume=pending.kind==='resume'?pending.from:null;
     if(!latest&&pending.id&&index<0){
+      if(resume&&history.current.archived)return;
+      if(resume)setReturnPoint(null);
       reader.current.pending=undefined;
       if(origin)origin.onUnavailable();
       else setPageNotice('原阅读位置已变化，可查看最新消息');
@@ -3753,8 +3798,14 @@ function HomerApp() {
     if(reader.current.frame!==undefined)return;
     const height=element?.getBoundingClientRect().height??0;
     const center=(view.clientHeight-height)/2;
-    const offset=pending.kind==='preserve'?anchor.current?.top??0:origin?Math.max(20,center):center;
+    const offset=resume?(resume.top<=-height?0:resume.top)
+      :pending.kind==='preserve'?anchor.current?.top??0:origin?Math.max(20,center):center;
     const raw=latest?view.scrollHeight-view.clientHeight:element?view.scrollTop+element.getBoundingClientRect().top-view.getBoundingClientRect().top-offset:view.scrollTop;
+    // A detached page may end at the target. Wait for more rows before clamping.
+    if(resume&&history.current.archived&&raw>view.scrollHeight-view.clientHeight+1){
+      if(pending.retryAround)void loadPage('resume',resume.id);
+      return;
+    }
     // Content can shrink past the saved offset. Confirm the reachable position.
     const desired=Math.min(Math.max(0,raw),Math.max(0,view.scrollHeight-view.clientHeight));
     if(!pending.positioned){
@@ -3785,11 +3836,15 @@ function HomerApp() {
       return;
     }
     reader.current.pending=undefined;
-    if(latest){setHasNewContent(false);setPageNotice('');anchor.current=null;captureAnchor();}
+    if(latest||resume){
+      if(latest)setHasNewContent(false);
+      setReturnPoint(null);anchor.current=null;captureAnchor();
+      if(!history.current.archived)setPageNotice('');
+    }
     else if(pending.kind==='around'&&element){
       if(origin&&!height){origin.onUnavailable();return;}
       if(!origin)(height?element:view).focus({preventScroll:true});
-      setPageNotice(value=>value.startsWith('后续消息')?value:'');captureAnchor();
+      setPageNotice(value=>value.startsWith('后续消息')?value:'');
       if(height){
         const bubble=element.querySelector('.message-bubble-row > :is(.user-message-bubble,.assistant-message-bubble)')??element;
         originHighlight.current?.cancel();
@@ -3802,14 +3857,19 @@ function HomerApp() {
           {backgroundColor:appearance.backgroundColor,boxShadow:appearance.boxShadow},
         ],{id:'task-original',duration:4900});
       }
-      if(pending.quote?.whole===true)showQuoteNote(pending.quote);
-      else if(pending.quote){
+      if(pending.quote&&!pending.quote.whole){
         pending.kind='selection';reader.current.pending=pending;
         const commit=guardPosition();
-        void selectQuote(pending.quote,write=>commit(()=>{
-          if(reader.current.pending!==pending)return;
-          reader.current.pending=undefined;write();setState(old=>({...old}));
-        }));
+        void selectQuote(pending.quote,write=>{
+          if(reader.current.pending!==pending)return false;
+          const applied=commit(()=>{reader.current.pending=undefined;write();setState(old=>({...old}));});
+          if(applied&&height)updateReturnPoint(pending.from);
+          return applied;
+        });
+      }else{
+        if(pending.quote)showQuoteNote(pending.quote);
+        captureAnchor();
+        if(height)updateReturnPoint(pending.from);
       }
     }
     else if(pending.kind==='preserve')captureAnchor();
@@ -4447,7 +4507,7 @@ function HomerApp() {
                   nativeElicitationReceipt?.state==='expired'?'原 MCP 请求已失效。':
                   nativeElicitationReceipt?.state==='uncertain'?'本次决定的回传结果未确认。':
                   elicitationReceipt?.text||'已提交本次决定，等待 Codex 回调结束。'}</p>}</div>
-            {!accountRequired&&<button type="button" className="scroll-latest" disabled={!history.current.archived&&isAtBottom&&!hasNewContent} onClick={returnLatest}>↓ {hasNewContent?'有新内容 · 最新消息':'最新消息'}</button>}
+            {!accountRequired&&<button type="button" className="scroll-latest" disabled={!history.current.archived&&isAtBottom&&!hasNewContent} onClick={jumpToReadingPoint}>↓ {hasNewContent&&'有新内容 · '}{returnPoint?'回到上次位置':'跳到底部'}</button>}
           </div>
           {processing&&<>
             <span className="sr-only" role="status">AI 正在处理</span>

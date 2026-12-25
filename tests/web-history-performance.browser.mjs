@@ -4,6 +4,7 @@ import {mkdirSync,writeFileSync} from 'node:fs';
 import {resolve,join,isAbsolute} from 'node:path';
 import os from 'node:os';
 import {performance} from 'node:perf_hooks';
+import {jumpToLatest} from './helpers/jump-to-latest.mjs';
 import {fixture} from './web-history-followup-fixture.mjs';
 import {updateSyntheticPublicText} from './web-history-loading-fixture.js';
 import {openBrowser} from './helpers/image-zoom-browser.mjs';
@@ -45,18 +46,17 @@ try{
     if(total===Math.max(...scales)){
      await page.waitForFunction(()=>document.body.textContent.includes('后续消息暂未读全'));r.transientFailureVisibleMs=performance.now()-locate;
      const before=r.reads.length;await frames(page);assert.equal(r.reads.length,before,'no polling retry');
-     phase='retry';const retry=performance.now();await page.locator('.scroll-latest').click();
-     await page.waitForFunction(()=>document.querySelector('.scroll-latest').disabled);await frames(page);r.retryToLatestMs=performance.now()-retry;
+     phase='retry';const retry=performance.now();await jumpToLatest(page);await frames(page);r.retryToLatestMs=performance.now()-retry;
     }else{await page.waitForFunction(total=>window.__historyWindow?.messages.some(m=>m.id==='node-'+(total-1)),total);await page.waitForFunction(()=>!document.body.textContent.includes('正在补齐后续消息'));await frames(page);}
     r.fillMs=performance.now()-locate;
     if(variant==='virtualized')assert.ok(await page.locator('[data-conversation-message]').count()<100,'DOM remains a small window after cache fill');
     const complete=await page.evaluate(total=>{const ids=window.__historyWindow.messages.map(m=>m.id),set=new Set(ids),numbers=ids.filter(x=>/^node-\d+$/.test(x)).map(x=>Number(x.slice(5))),first=Math.min(...numbers);let missing=0;for(let n=first;n<total;n++)if(!set.has('node-'+n)||!set.has('user-'+n))missing++;return {cachedMessages:ids.length,duplicates:ids.length-set.size,first,missing};},total);r.complete=complete;assert.equal(complete.duplicates,0);assert.equal(complete.missing,0);
-   }else{r.boundedRowsAfterLocate=await page.locator('[data-conversation-message]').count();const t=performance.now();await page.locator('.scroll-latest').click();await page.waitForFunction(()=>document.querySelector('.scroll-latest').disabled);await frames(page);r.directLatestMs=performance.now()-t;}
+   }else{r.boundedRowsAfterLocate=await page.locator('[data-conversation-message]').count();const t=performance.now();await jumpToLatest(page);await frames(page);r.directLatestMs=performance.now()-t;}
    await sample('loaded');
    async function interactions(label){
     const jumps=[],keyWall=[];const jumpCount=Number(process.env.HOMER_PERF_JUMP_SAMPLES??8);for(let i=0;i<jumpCount;i++){
      await page.locator('.thread-viewport').hover();await page.mouse.wheel(0,-10000000);await frames(page);
-     const t=performance.now();await page.locator('.scroll-latest').click();await page.waitForFunction(()=>document.querySelector('.scroll-latest').disabled);await frames(page);jumps.push(performance.now()-t);
+     const t=performance.now();await jumpToLatest(page);await frames(page);jumps.push(performance.now()-t);
     }
     const editor=page.locator('[contenteditable="true"]').first();await editor.focus();const before=await page.evaluate(()=>window.__historyPerf.keys.length);
     for(let i=0;i<12;i++){const t=performance.now();await page.keyboard.insertText('x');await frames(page);keyWall.push(performance.now()-t);}

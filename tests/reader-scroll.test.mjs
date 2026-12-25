@@ -8,15 +8,14 @@ import {readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {createRequire} from 'node:module';
 import ts from 'typescript';
-import {liveMainActivity,showMainProcessing} from '../ui/waiting-status.ts';
-import {projectProcessItems,toolActivityText,toolStatusText} from '../ui/process-presentation.ts';
-import {activityOutcomes} from '../src/activity-facts.ts';
+import {liveMainActivity,showMainProcessing,connectionRecoveryNotice,connectionFeedback,serviceActivityNotice} from '../ui/waiting-status.ts';
+import {scheduleMessageBody} from '../src/schedule-reference.ts';
 const require=createRequire(resolve('package.json'));
 function load(path,bindings,name){
  const ast=ts.createSourceFile(path,readFileSync(path,'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
  let source=name?ast.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text===name).getText(ast):ast.statements.filter(n=>!ts.isImportDeclaration(n)).map(n=>n.getText(ast)).join('\n');
  if(name==='HomerApp'){
-  const grouping=ast.statements.filter(n=>ts.isFunctionDeclaration(n)&&['messageTaskTitles','singleReplyTask','continuesReplyTask'].includes(n.name?.text)).map(n=>n.getText(ast)).join('\n');
+  const grouping=ast.statements.filter(n=>ts.isFunctionDeclaration(n)&&['messageTaskTitles','replyTitles','singleReplyTask','continuesReplyTask','runtimeConversationMessage','replyPosition','hasAssistantBubble','emptyWorkerProcess'].includes(n.name?.text)).map(n=>n.getText(ast)).join('\n');
   source=grouping+'\n'+source.replace('  const accountRequired=', '  captureCommands({loadPage});\n  const accountRequired=');
  }
  const js=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX}}).outputText;
@@ -42,20 +41,25 @@ function fixture({deferPage=false,upstreamFirst=true,emptyInitial=false,gestureB
  const {HistoryWindow}=load(resolve('ui/history-window.ts'),{}),history=new HistoryWindow();history.snapshot(state);
  const media=[];const requests=[];let runtimeState,nextRuntimeState,deferRuntime=false;const subscribers=new Set();const runtime={thread:{getState:()=>({messages:runtimeState?.messages??[]}),subscribe:fn=>{subscribers.add(fn);return()=>subscribers.delete(fn);}}};let stateEvents;
  const view={ownerDocument:{defaultView:{requestAnimationFrame:frame,cancelAnimationFrame:cancel,addEventListener(){},removeEventListener(){},performance:{now:()=>0}}},clientWidth:760,screenTop:76,clientHeight:600,scrollHeight:3000,_top:0,get scrollTop(){return this._top;},set scrollTop(value){writes.push(value);this._top=Math.max(0,Math.min(value,this.scrollHeight-this.clientHeight));},scrollTo({top}){this.scrollTop=top;},contains:element=>rows.includes(element),getBoundingClientRect(){return {top:this.screenTop,bottom:this.screenTop+this.clientHeight};},querySelectorAll(selector){return selector==='audio,video'?media:selector.startsWith('[aria-haspopup]')?[]:rows;},querySelector(){return content;},addEventListener(name,fn){const set=listeners.get(name)??new Set();set.add(fn);listeners.set(name,set);},removeEventListener(name,fn){listeners.get(name)?.delete(fn);}};
- const rows=messages.map((message,i)=>({id:'message-'+message.id,dataset:{conversationMessage:message.id,messageId:message.id},y:i*100,height:100,scrollIntoView(){view.scrollTop=this.y-(view.clientHeight-100)/2;},focus(){},getBoundingClientRect(){return {height:this.height,top:view.screenTop+this.y-view.scrollTop,bottom:view.screenTop+this.height+this.y-view.scrollTop};}}));
+ const rows=messages.map((message,i)=>({id:'message-'+message.id,dataset:{conversationMessage:message.id,messageId:message.id},y:i*100,height:100,scrollIntoView(){view.scrollTop=this.y-(view.clientHeight-100)/2;},focus(){},querySelector(){},animate(){},getBoundingClientRect(){return {height:this.height,top:view.screenTop+this.y-view.scrollTop,bottom:view.screenTop+this.height+this.y-view.scrollTop};}}));
  const content={};view.children=[content];view.querySelector=selector=>selector==='[data-message-id]'?rows[0]:content;
  class ResizeObserver{constructor(fn){this.fn=fn;this.observed=new Set();observers.add(this);}observe(el){this.observed.add(el);}disconnect(){observers.delete(this);}}
  class MutationObserver{constructor(fn){this.fn=fn;}observe(){mutations.add(this);}disconnect(){mutations.delete(this);}}
  const metrics=load(resolve('node_modules/@assistant-ui/store/dist/utils/viewport-scroll.js'),{ResizeObserver,MutationObserver});
- const stubNames=['ProcessDetailsContext','ProcessMessagesContext','ProcessObservationContext','ArtifactsContext','BrowserPreviewContext','PreviewActionsContext','ComposerInputFocusContext','QuoteNavigationContext','TaskReferenceNavigationContext','ScheduleNavigationContext'];
+ const stubNames=['TaskPreviewNavigationContext','MessageLinkNavigation','ProcessDetailsContext','ProcessMessagesContext','ProcessObservationContext','ArtifactsContext','BrowserPreviewContext','PreviewActionsContext','ComposerInputFocusContext','QuoteNavigationContext','TaskReferenceNavigationContext','ScheduleNavigationContext'];
  const contexts=Object.fromEntries(stubNames.map(name=>[name,{Provider:name}]));
  if(emptyInitial){state={...state,messages:[]};history.reset('reader-epoch','reader');history.snapshot(state);view.scrollHeight=400;rows.length=0;}
  const empty=state;
- const projectProcessMessage=load(resolve('ui/process-message.tsx'),{projectProcessItems,toolActivityText,toolStatusText,activityOutcomes,recorded:value=>value?.state==='recorded'||value?.state==='truncated',valueNote:()=>''},'projectProcessMessage');
+ const projectProcessMessage=load(resolve('ui/process-message.tsx'),{scheduleMessageBody},'projectProcessMessage');
  const useMainProcessingIndicator=load(resolve('ui/main-processing-indicator.ts'),appHooks,'useMainProcessingIndicator');
  const app=load(process.env.HOMER_READER_SOURCE??resolve('ui/homer-app.tsx'),{
   ...appHooks,...metrics,...contexts,captureCommands:value=>{commands=value;},
-  showMainProcessing,useMainProcessingIndicator,homerProcessing:'synthetic-processing.gif',
+  isAnswerPart:load(resolve('ui/process-message.tsx'),{},'isAnswerPart'),isStandaloneArtifact:file=>!file.destination,
+  useSyncExternalStore:()=>false,subscribePairedBridge(){},pairedBridgeReady:()=>false,
+  processStartFailure:()=>false,hasRuntimeMessageActions:m=>!!m.text,visibleMessageSources:s=>s??[],
+  Bookmark:"bookmark",LoaderCircle:"loader",
+  useEffectEvent:fn=>fn,useFavorites:()=>({}),FavoritesProvider:"favorites",FavoriteMessageScope:"favorite-scope",
+  connectionRecoveryNotice,connectionFeedback,serviceActivityNotice,showMainProcessing,useMainProcessingIndicator,homerProcessing:'synthetic-processing.gif',
   defaultRangeExtractor,
   useVirtualizer:options=>{
    const config={...options,estimateSize:()=>100,initialRect:{width:760,height:view.clientHeight},observeElementRect:(_instance,callback)=>{rectCallback=callback;callback({width:760,height:view.clientHeight});return ()=>{};},observeElementOffset:(_instance,callback)=>{offsetCallback=callback;callback(view.scrollTop,false);return ()=>{};},scrollToFn:(offset,{adjustments=0})=>{view.scrollTop=offset+adjustments;},onChange(){}};
@@ -65,7 +69,7 @@ function fixture({deferPage=false,upstreamFirst=true,emptyInitial=false,gestureB
   },
   useBrowserPages:()=>({pages:[],error:''}),empty,mobileView:false,CONVERSATION_VIEW,liveMainActivity,processActivityText:()=>'',readerContentSignature:load(resolve('ui/homer-app.tsx'),{isVisibleConversationMessage:()=>true},'readerContentSignature'),projectProcessMessage,createHomerAttachmentAdapter:()=>({}),createAnnotationDraft:()=>({}),useMediaQuery:()=>false,matchMedia:()=>({matches:false}),useProcessDetails:messages=>({messages,load(){}}),ActiveReadPage:class{items=[];version={};snapshot(version,items,more){this.version=version;this.items=items;this.more=more;}invalidate(){}},HistoryWindow:class{constructor(){return history;}},useQueueOperations:()=>({}),useExternalStoreRuntime:value=>{nextRuntimeState=value;if(!deferRuntime)runtimeState=value;return runtime;},canAcceptInput:()=>true,isVisibleConversationMessage:()=>true,
   VirtualMessage:'virtual-message',Fragment:'fragment',homerLogo64:'',homerLogo256:'',Group:'group',Panel:'panel',PanelRightIcon:'preview-icon',Clock3:'schedule-icon',ScheduledMessages:'scheduled-messages',ScheduleDetail:'schedule-detail',AssistantRuntimeProvider:'runtime',TaskStatusPopover:'tasks',WechatConnection:'wechat',DesktopSettings:'settings',ThreadPrimitive:{Root:'thread',Viewport:'viewport',Empty:'empty',Messages:'messages',MessageByIndex:'message-by-index',ScrollToBottom:'bottom'},MessageTimestamps:'timestamps',UserMessage:'user',AssistantMessage:'assistant',MainComposer:'composer',HomerMessageQueue:'queue',HomerSelectionToolbar:'selection',CanvasPanel:'canvas',InteractionCard:'interaction',
-  ConnectionEvents:class{constructor(){stateEvents=this;}listeners=new Map();addEventListener(name,fn){this.listeners.set(name,fn);}close(){}},sessionStorage:{},localStorage:{length:0},storage:{read(){}},ResizeObserver,requestAnimationFrame:frame,cancelAnimationFrame:cancel,document:Object.assign(new EventTarget(),{getElementById:id=>rows.find(r=>r.id===id)}),Element:class Element{},window:{getSelection:()=>quoteSelection},
+  ConnectionEvents:class{stateApplied(){}constructor(){stateEvents=this;}listeners=new Map();addEventListener(name,fn){this.listeners.set(name,fn);}close(){}},sessionStorage:{},localStorage:{length:0},storage:{read(){}},ResizeObserver,requestAnimationFrame:frame,cancelAnimationFrame:cancel,document:Object.assign(new EventTarget(),{getElementById:id=>rows.find(r=>r.id===id)}),getComputedStyle:()=>({}),Element:class Element{},window:{matchMedia:()=>({matches:false}),getSelection:()=>quoteSelection},
   locateSourceQuote:quoteRange,
   fetch:tailFetch,
   post:async(path,body)=>{requests.push({path,body});if(body.request?.before&&beforeFailures-->0)throw Error('synthetic_before_failure');if(deferPage)await pageReady;if(!deferPage)pendingLayout+=200;return {...page,units:['earlier'],messages:[{...messages[0],id:'earlier'}],before:null};},
@@ -81,7 +85,7 @@ function fixture({deferPage=false,upstreamFirst=true,emptyInitial=false,gestureB
  function gesture(top,kind='onWheel',settle=true,heightDelta=0,key='PageDown'){viewportProps[kind]?.({type:kind==='onKeyDown'?'keydown':kind==='onTouchMove'?'touchmove':kind==='onTouchStart'?'touchstart':kind==='onPointerDown'?'pointerdown':'wheel',key,target:view,deltaY:top-view.scrollTop,currentTarget:view});view.scrollTop=top;view.scrollHeight+=heightDelta;emitScroll();if(settle){render();flush();}}
  render();if(gestureBeforeSnapshot)gesture(500);stateEvents.listeners.get('state')({data:JSON.stringify(state)});render();flush();resize();
  render.replayEffects=()=>{appHooks.replayEffects();render();flush();};
- return {notice:()=>nodes(render()).filter(n=>n.props?.role==='status').map(n=>n.props.children).flat(Infinity).join(''),media,mediaEvent(name){for(const fn of listeners.get(name)??[])fn({type:name});},protectedIndexes:()=>virtual.options.rangeExtractor({startIndex:10,endIndex:18,overscan:0,count:runtimeState.messages.length}),startLatestBeforeReadBack(){nodes(render()).find(n=>n.props?.className==='scroll-latest').props.onClick();render();},measureRow:(index,size)=>virtual.resizeItem(index,size),renderWithRuntimeCommit(){return render(true,()=>{deferRuntime=false;runtimeState=nextRuntimeState;for(const fn of subscribers)fn();});},runtimeInput:()=>nextRuntimeState,renderRequests:appHooks.updates,view,rows,state,writes,frameCount:()=>frames.size, deferRuntime(){deferRuntime=true;},commitRuntime(commit=true){deferRuntime=false;runtimeState=nextRuntimeState;for(const fn of subscribers)fn();if(commit){render();flush();}},claim(){return runtimeState.messages[0].metadata.custom.claimPosition();},cancelFromComposer(){nodes(render()).find(n=>n.type==='thread').props.onKeyDownCapture({type:'keydown',key:'a',target:{closest:()=>({})}});},peekCue(){return nodes(render(false)).find(n=>n.props?.className==='scroll-latest').props;},contentMutation(){for(const observer of mutations)observer.fn([{type:'characterData'}]);},cueHidden(){return nodes(render()).find(n=>n.props?.className==='scroll-latest').props.disabled;},cue(){return nodes(render()).find(n=>n.props?.className==='scroll-latest').props.children.flat(Infinity).join('');}, snapshot(next={},commit=true){state={...state,...next};stateEvents.listeners.get('state')({data:JSON.stringify(state)});if(commit){render();flush();}},disconnect(){stateEvents.listeners.get('unavailable')();render();},render,resize,flush,gesture,emitScroll,requests,history,startGesture(kind='onPointerDown'){viewportProps[kind]?.({type:'pointerdown',target:view,currentTarget:view});},startEarlier(){commands.loadPage('before');},async releaseEarlier(beforeCommit=()=>{}){releasePage();await new Promise(resolve=>setImmediate(resolve));beforeCommit();render();resize();},locateQuote(quote){nodes(render()).find(n=>n.type==='QuoteNavigationContext').props.value(quote);render();flush();},locate(id){viewportProps.onClick?.({target:{closest:()=>({hash:'#message-'+id})},preventDefault(){}});render();},offset:row=>row.getBoundingClientRect().top-view.getBoundingClientRect().top,run(){state={...state,isRunning:true};stateEvents.listeners.get('state')({data:JSON.stringify(state)});render();flush();},addRow(message){const y=rows.at(-1)?.y+100||0;rows.push({id:'message-'+message.id,dataset:{conversationMessage:message.id},y,height:100,scrollIntoView(){view.scrollTop=this.y;},focus(){},getBoundingClientRect(){return {height:this.height,top:view.screenTop+this.y-view.scrollTop,bottom:view.screenTop+this.y+this.height-view.scrollTop};}});},growBelow(amount){view.scrollHeight+=amount;resize();},growAbove(row,amount){const cutoff=row.y;for(const r of rows)if(r.y>=cutoff)r.y+=amount;view.scrollHeight+=amount;resize();},expand(){const summary={tagName:'SUMMARY',parentElement:{hasAttribute:()=>false}};const target={closest:s=>s==='[data-message-id]'||s==='[data-conversation-message]'?rows[29]:s==='[aria-expanded], summary'?summary:null};const event={target};viewportProps.onClickCapture?.(event);for(const fn of listeners.get('click')??[])fn(event);viewportProps.onClick?.(event);render();},latest(){const button=nodes(render()).find(n=>n.props?.className==='scroll-latest');button.props.onClick?.({});emitScroll();render();flush();},async earlier(){commands.loadPage('before');await new Promise(resolve=>setImmediate(resolve));render();resize();},close(){appHooks.close();}};
+ return {notice:()=>nodes(render()).filter(n=>n.props?.role==='status').map(n=>n.props.children).flat(Infinity).join(''),media,mediaEvent(name){for(const fn of listeners.get(name)??[])fn({type:name});},protectedIndexes:()=>virtual.options.rangeExtractor({startIndex:10,endIndex:18,overscan:0,count:runtimeState.messages.length}),startLatestBeforeReadBack(){nodes(render()).find(n=>n.props?.className==='scroll-latest').props.onClick();render();},measureRow:(index,size)=>virtual.resizeItem(index,size),renderWithRuntimeCommit(){return render(true,()=>{deferRuntime=false;runtimeState=nextRuntimeState;for(const fn of subscribers)fn();});},runtimeInput:()=>nextRuntimeState,renderRequests:appHooks.updates,view,rows,state,writes,frameCount:()=>frames.size, deferRuntime(){deferRuntime=true;},commitRuntime(commit=true){deferRuntime=false;runtimeState=nextRuntimeState;for(const fn of subscribers)fn();if(commit){render();flush();}},claim(){return runtimeState.messages[0].metadata.custom.claimPosition();},cancelFromComposer(){nodes(render()).find(n=>n.type==='thread').props.onKeyDownCapture({type:'keydown',key:'a',target:{closest:()=>({})}});},peekCue(){return nodes(render(false)).find(n=>n.props?.className==='scroll-latest').props;},contentMutation(){for(const observer of mutations)observer.fn([{type:'characterData'}]);},cueHidden(){return nodes(render()).find(n=>n.props?.className==='scroll-latest').props.disabled;},cue(){return nodes(render()).find(n=>n.props?.className==='scroll-latest').props.children.flat(Infinity).join('');}, snapshot(next={},commit=true){state={...state,...next};stateEvents.listeners.get('state')({data:JSON.stringify(state)});if(commit){render();flush();}},disconnect(){stateEvents.listeners.get('unavailable')();render();},render,resize,flush,gesture,emitScroll,requests,history,startGesture(kind='onPointerDown'){viewportProps[kind]?.({type:'pointerdown',target:view,currentTarget:view});},startEarlier(){commands.loadPage('before');},async releaseEarlier(beforeCommit=()=>{}){releasePage();await new Promise(resolve=>setImmediate(resolve));beforeCommit();render();resize();},locateQuote(quote){nodes(render()).find(n=>n.type==='QuoteNavigationContext').props.value(quote);render();flush();},locate(id){viewportProps.onClick?.({target:{closest:()=>({hash:'#message-'+id})},preventDefault(){}});render();},offset:row=>row.getBoundingClientRect().top-view.getBoundingClientRect().top,run(){state={...state,isRunning:true};stateEvents.listeners.get('state')({data:JSON.stringify(state)});render();flush();},addRow(message){const y=rows.at(-1)?.y+100||0;rows.push({id:'message-'+message.id,dataset:{conversationMessage:message.id},y,height:100,scrollIntoView(){view.scrollTop=this.y;},focus(){},querySelector(){},animate(){},getBoundingClientRect(){return {height:this.height,top:view.screenTop+this.y-view.scrollTop,bottom:view.screenTop+this.y+this.height-view.scrollTop};}});},growBelow(amount){view.scrollHeight+=amount;resize();},growAbove(row,amount){const cutoff=row.y;for(const r of rows)if(r.y>=cutoff)r.y+=amount;view.scrollHeight+=amount;resize();},expand(){const summary={tagName:'SUMMARY',parentElement:{hasAttribute:()=>false}};const target={closest:s=>s==='[data-message-id]'||s==='[data-conversation-message]'?rows[29]:s==='[aria-expanded], summary'?summary:null};const event={target};viewportProps.onClickCapture?.(event);for(const fn of listeners.get('click')??[])fn(event);viewportProps.onClick?.(event);render();},latest(){const button=nodes(render()).find(n=>n.props?.className==='scroll-latest');button.props.onClick?.({});emitScroll();render();flush();},async earlier(){commands.loadPage('before');await new Promise(resolve=>setImmediate(resolve));render();resize();},close(){appHooks.close();}};
 }
 
 // A new run never grants permission to follow the tail.
@@ -98,7 +102,7 @@ test('composer and queue resize cannot move the reading anchor or silently resum
  f.view.clientHeight=400;f.resize();f.growBelow(100);assert.equal(f.offset(row),before);f.close();
 });
 test('initial positioning and latest each jump once then preserve the reading position',()=>{
- const f=fixture();const initial=f.view.scrollTop;f.growBelow(300);assert.equal(f.view.scrollTop,initial);f.gesture(1000);f.latest();assert.equal(f.view.scrollTop,2700);f.growBelow(200);assert.equal(f.view.scrollTop,2700);f.close();
+ const f=fixture();const initial=f.view.scrollTop;f.growBelow(300);assert.equal(f.view.scrollTop,initial);f.gesture(1000);f.latest();assert.equal(f.view.scrollTop,initial);assert.match(f.cue(),/跳到底部/);f.latest();assert.equal(f.view.scrollTop,2700);f.growBelow(200);assert.equal(f.view.scrollTop,2700);f.close();
 });
 test('deliberately scrolling to the bottom never restores follow',()=>{
  const f=fixture();f.gesture(1000);f.gesture(2400);f.growBelow(150);assert.equal(f.view.scrollTop,2400);f.close();
@@ -266,7 +270,8 @@ for(const kind of ['onWheel','onTouchMove','onPointerDown','onKeyDown'])test(kin
  f.gesture(1200,kind);assert.ok(!f.cue().includes('有新内容'));
  f.view.scrollHeight=3200;f.snapshot({messages:f.state.messages.map(m=>m.id==='row-29'?{...m,text:'second answer'}:m)});
  assert.equal(f.view.scrollTop,1200);assert.equal(f.cueHidden(),false);assert.ok(f.cue().includes('有新内容'));
- f.latest();assert.equal(f.view.scrollTop,2600);assert.equal(f.cueHidden(),true);
+ assert.match(f.cue(),/回到上次位置/);f.latest();assert.equal(f.view.scrollTop,2500);
+ assert.match(f.cue(),/跳到底部/);f.latest();assert.equal(f.view.scrollTop,2600);assert.equal(f.cueHidden(),true);
  f.growBelow(100);assert.equal(f.view.scrollTop,2600);f.close();
 });
 test('new visible content fitting in the viewport never leaves a stale cue',()=>{
@@ -348,7 +353,7 @@ test('latest retries a failed suffix without a new snapshot and shares an in-fli
   f.latest();await new Promise(done=>setImmediate(done));f.render();assert.equal(calls,2,'explicit latest may retry the same revision');
   f.latest();f.latest();await new Promise(done=>setImmediate(done));f.render();assert.equal(calls,2,'rapid clicks share the pending read');assert.equal(f.view.scrollTop,1000);
   release({ok:true,json:async()=>f.state.history.page});await new Promise(done=>setImmediate(done));f.render();f.flush();
-  assert.equal(f.history.archived,false);assert.ok(f.history.messages.some(m=>m.id==='detached'));assert.equal(f.view.scrollTop,2500);
+  assert.equal(f.history.archived,false);assert.ok(f.history.messages.some(m=>m.id==='detached'));assert.equal(f.view.scrollTop,2400);f.latest();assert.equal(f.view.scrollTop,2500);
   f.growBelow(100);assert.equal(f.view.scrollTop,2500);assert.equal(calls,2);
  }finally{f.close();}
 });
@@ -388,7 +393,7 @@ test('scroll-only renders retain the external runtime messages and converter',()
 });
 
 test('a runtime commit between render and layout cannot consume latest against the previous row indexes',()=>{
- const f=fixture();try{f.gesture(1000);f.deferRuntime();const next={...f.state.messages.at(-1),id:'new-unmounted-tail'};f.snapshot({messages:[...f.state.messages,next]});f.latest();f.renderWithRuntimeCommit();assert.equal(f.view.scrollTop,1000);f.addRow(next);f.view.scrollHeight+=100;f.render();f.flush();assert.equal(f.view.scrollTop,2500);}finally{f.close();}
+ const f=fixture();try{f.gesture(1000);f.deferRuntime();const next={...f.state.messages.at(-1),id:'new-unmounted-tail'};f.snapshot({messages:[...f.state.messages,next]});f.latest();f.renderWithRuntimeCommit();assert.equal(f.view.scrollTop,1000);f.addRow(next);f.view.scrollHeight+=100;f.render();f.flush();assert.equal(f.view.scrollTop,2400);f.latest();assert.equal(f.view.scrollTop,2500);}finally{f.close();}
 });
 
 test('a first row measurement before native scroll readback cannot overwrite the newer latest command',()=>{
@@ -419,4 +424,99 @@ test('cached quote fallback cannot hide a failed automatic tail fill',async()=>{
 
 test('Tab focus navigation adopts its new reader row during a virtual reflow',()=>{
  const f=fixture();try{f.gesture(1000);f.gesture(1200,'onKeyDown',true,100,'Tab');const row=f.rows[12],top=f.offset(row);f.growAbove(row,180);assert.equal(f.offset(row),top);}finally{f.close();}
+});
+
+test('a long reply keeps the original reading offset through earlier history, repeated jumps and new messages',async()=>{
+ const f=fixture();
+ try{
+  f.rows[29].height=2400;f.growBelow(2300);f.gesture(3200);f.gesture(1800);f.gesture(1100);
+  await f.earlier();f.locate('row-4');f.flush();
+  const mine={...f.state.messages[0],id:'my-reply'};f.addRow(mine);f.rows.at(-1).y=f.view.scrollHeight;f.view.scrollHeight+=100;
+  f.snapshot({messages:[...f.state.messages,mine]});
+  assert.match(f.cue(),/回到上次位置/);f.latest();assert.equal(f.offset(f.rows[29]),-300);
+  f.growBelow(250);assert.match(f.cue(),/跳到底部/);f.gesture(3600);f.gesture(3000);
+  assert.match(f.cue(),/回到上次位置/);f.gesture(3650);assert.match(f.cue(),/跳到底部/);
+  f.latest();assert.equal(f.view.scrollTop,f.view.scrollHeight-f.view.clientHeight);
+ }finally{f.close();}
+});
+test('a cancelled return keeps its point until a successful retry or an epoch change',()=>{
+ const f=fixture();
+ try{
+  f.gesture(900);f.deferRuntime();f.snapshot({messages:f.state.messages.map(m=>({...m,text:'next'}))});
+  f.latest();f.gesture(1200);f.commitRuntime();assert.equal(f.view.scrollTop,1200);assert.match(f.cue(),/回到上次位置/);
+  f.latest();assert.equal(f.view.scrollTop,2400);
+  f.gesture(900);f.snapshot({history:{...f.state.history,readEpoch:'new-epoch'}});assert.match(f.cue(),/跳到底部/);
+ }finally{f.close();}
+});
+
+test('a return point at the end of a detached page waits for space below it',async()=>{
+ let release;
+ const f=fixture({tailFetch:()=>new Promise(done=>{release=done;})});
+ try{
+  f.gesture(1000);
+  const {history,messages}=f.state,page=history.page;
+  f.history.snapshot({...f.state,messages:messages.slice(29),history:{...history,page:{...page,units:page.units.slice(29)}}});
+  f.history.add({...page,units:page.units.slice(0,25),messages:messages.slice(0,25),after:'more'},history.readEpoch,'around');
+  f.view.scrollHeight=2500;f.latest();
+  assert.equal(f.view.scrollTop,1000);assert.match(f.cue(),/回到上次位置/);
+  f.view.scrollHeight=3200;
+  release({ok:true,json:async()=>({...page,units:page.units.slice(25),messages:messages.slice(25)})});
+  await new Promise(done=>setImmediate(done));f.render();f.flush();
+  assert.equal(f.view.scrollTop,2400);assert.match(f.cue(),/跳到底部/);
+  f.latest();assert.equal(f.view.scrollTop,2600);
+ }finally{f.close();}
+});
+
+test('uncommitted gestures keep the first departure point',()=>{
+ const f=fixture();
+ try{
+  f.gesture(2050,'onWheel',false);f.gesture(1800,'onWheel',false);
+  f.latest();assert.equal(f.view.scrollTop,2400);
+ }finally{f.close();}
+});
+
+test('the final excerpt in a long answer determines the return direction',async()=>{
+ const f=fixture({quoteRange:async()=>({getBoundingClientRect:()=>({top:-724,bottom:-704})})});
+ try{
+  f.rows[29].height=2400;f.growBelow(2300);f.gesture(3200);
+  f.locateQuote({messageId:'row-29',text:'excerpt'});assert.equal(f.view.scrollTop,3800);
+  await new Promise(done=>setImmediate(done));assert.equal(f.view.scrollTop,2800);
+  f.latest();assert.equal(f.view.scrollTop,3200);
+ }finally{f.close();}
+});
+
+test('navigating past the return point leaves only jump to bottom',()=>{
+ const f=fixture();
+ try{
+  f.gesture(1000);f.growBelow(600);f.locate('row-28');f.flush();
+  assert.equal(f.view.scrollTop,2550);
+  f.latest();assert.equal(f.view.scrollTop,3000);
+ }finally{f.close();}
+});
+
+test('an expired cursor does not force a reload of a reachable return point',async()=>{
+ const f=fixture({tailFetch:async()=>({ok:false,status:410,json:async()=>({error:'history_cursor_expired'})})});
+ try{
+  f.gesture(1000);
+  const {page,readEpoch}=f.state.history;
+  f.history.add({...page,revision:2,after:'expired'},readEpoch,'around');
+  f.render();await new Promise(done=>setImmediate(done));f.render();
+  assert.match(f.notice(),/读取位置已失效/);
+  f.latest();await new Promise(done=>setImmediate(done));f.flush();
+  assert.equal(f.requests.length,0);assert.equal(f.view.scrollTop,2400);
+ }finally{f.close();}
+});
+
+test('an expired cursor reloads an unreachable offset once and a new gesture cancels it',async()=>{
+ const f=fixture({deferPage:true,tailFetch:async()=>({ok:false,status:410,json:async()=>({error:'history_cursor_expired'})})});
+ try{
+  f.gesture(1000);
+  const {page,readEpoch}=f.state.history;
+  f.history.add({...page,revision:2,after:'expired'},readEpoch,'around');
+  f.render();await new Promise(done=>setImmediate(done));f.render();
+  f.view.scrollHeight=2500;f.latest();
+  assert.deepEqual(f.requests.map(r=>r.body.request),[{around:'row-24'}]);
+  f.gesture(1100);await f.releaseEarlier();
+  assert.equal(f.view.scrollTop,1100);assert.match(f.cue(),/回到上次位置/);
+ }finally{f.close();}
 });

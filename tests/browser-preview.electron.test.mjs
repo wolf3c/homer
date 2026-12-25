@@ -8,6 +8,7 @@ import{createRequire}from'node:module';
 import{createServer}from'node:http';
 import{execFileSync}from'node:child_process';
 import{_electron}from'playwright-core';
+import{jumpToLatest}from'./helpers/jump-to-latest.mjs';
 import{fixture}from'./fixtures/worker-chat-host.ts';
 import{commitSyntheticMessage}from'./fixtures/synthetic-message.ts';
 const until=async(check)=>{const end=performance.now()+4000;while(!await check()){if(performance.now()>end)throw Error('preview_test_wait_timeout');await new Promise(resolve=>setTimeout(resolve,5));}};
@@ -2161,8 +2162,7 @@ async function runPreview(mode='.'){
   await writeFile(join(f.app.config.workspace,'preview.css'),'body{background:rgb(13,21,34);color:white;padding:36px;font:20px system-ui}');
   await writeFile(join(f.app.config.workspace,'preview.js'),'document.getElementById("ready").textContent="资源脚本已加载";');
   await f.app.message('Emit HTML','html-fixture');
-  const latestMessages=host.getByRole('button',{name:/最新消息/});
-  if(await latestMessages.isVisible())await latestMessages.click();
+  await jumpToLatest(host);
   const htmlReplyId=f.app.store.db.prepare("SELECT replyId FROM conversation_inputs WHERE requestId='html-fixture'").get().replyId;
   await host.locator(`[data-conversation-message="${htmlReplyId}"]`).getByRole('link',{name:'preview.html',exact:true}).click();
   await host.waitForFunction(()=>Array.from(document.querySelectorAll('a')).filter(link=>link.textContent==='preview.html').length===1);
@@ -2238,8 +2238,7 @@ async function runPreview(mode='.'){
   async function verifyQuote(target,save){
    const before=await nativeState(target.url());
    assert.equal(before.visible,true);
-   const latest=host.locator('.scroll-latest:enabled');
-   if(await latest.isVisible())await latest.click();
+   await jumpToLatest(host);
    await source.scrollIntoViewIfNeeded();
    await source.evaluate(element=>{
     const range=document.createRange(),text=element.firstChild;

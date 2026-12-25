@@ -24,7 +24,7 @@ export async function fixture(total, mode, media = false, stableRecent = false, 
         const key='fixture-user-'+n;
         const ref=mediaOwner.snapshot(key,{filename:kind==='voice'?'synthetic-voice.wav':'synthetic-image.png',kind,mime:kind==='voice'?'audio/wav':'image/png',bytes});
         f.store.db.prepare('INSERT INTO conversation_attachments VALUES(?,?)').run('user-'+n,JSON.stringify([ref]));
-        mediaOwner.pinAttachment(ref,'user-'+n);mediaOwner.abandonOperation(key);
+        mediaOwner.validateAttachments([ref]);
     }
     if(media)for(let n=Math.max(0,total-40);n<total;n++)addUserMedia(n);
     const attach=(text,files,task)=>commitSyntheticMessage({...f,media:mediaOwner},task?.threadId??'synthetic-history',text,files,undefined,task);
