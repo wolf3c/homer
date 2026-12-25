@@ -46,9 +46,11 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 5
     permissions:
-      contents: write # Read draft releases during preflight.
+      contents: write # Prepare one draft before starting the matrix.
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
+      release_id: ${{ steps.draft.outputs.release_id }}
+      release_attempt: ${{ steps.draft.outputs.release_attempt }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -76,7 +78,8 @@ jobs:
         if: inputs.kind == 'desktop' && inputs.upload_release_draft
         with:
           node-version-file: .nvmrc
-      - name: Check release tag and draft before building
+      - name: Prepare release draft before building
+        id: draft
         if: inputs.kind == 'desktop' && inputs.upload_release_draft
         env:
           GH_TOKEN: ${{ github.token }}
@@ -84,7 +87,7 @@ jobs:
           HOMER_RELEASE_TAG: ${{ inputs.release_tag }}
           HOMER_BUILD_NUMBER: ${{ inputs.build_number }}
           HOMER_SPARKLE_UPDATES: ${{ inputs.sparkle_updates }}
-        run: node scripts/github-release-draft.mjs check
+        run: node scripts/github-release-draft.mjs prepare >> "$GITHUB_OUTPUT"
   build:
     needs: plan
     name: ${{ inputs.kind }} (${{ matrix.target }})
@@ -94,7 +97,7 @@ jobs:
       contents: write # Direct upload uses only the temporary GITHUB_TOKEN.
     strategy:
       fail-fast: false
-      max-parallel: 1
+      max-parallel: ${{ inputs.target == 'desktop-three' && 3 || 1 }}
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     defaults:
       run:
@@ -233,6 +236,8 @@ jobs:
         if: inputs.kind == 'desktop' && inputs.upload_release_draft
         env:
           GH_TOKEN: ${{ github.token }}
+          HOMER_RELEASE_ID: ${{ needs.plan.outputs.release_id }}
+          HOMER_RELEASE_ATTEMPT: ${{ needs.plan.outputs.release_attempt }}
           HOMER_BUILD_TARGET: ${{ matrix.target }}
           HOMER_RELEASE_TAG: ${{ inputs.release_tag }}
           HOMER_BUILD_NUMBER: ${{ inputs.build_number }}
@@ -266,6 +271,8 @@ jobs:
       - name: Verify all draft downloads and generate release checksums
         env:
           GH_TOKEN: ${{ github.token }}
+          HOMER_RELEASE_ID: ${{ needs.plan.outputs.release_id }}
+          HOMER_RELEASE_ATTEMPT: ${{ needs.plan.outputs.release_attempt }}
           HOMER_BUILD_TARGET: ${{ inputs.target }}
           HOMER_RELEASE_TAG: ${{ inputs.release_tag }}
           HOMER_BUILD_NUMBER: ${{ inputs.build_number }}

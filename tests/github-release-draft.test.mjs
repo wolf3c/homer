@@ -13,20 +13,21 @@ import yaml from 'js-yaml';
 const context={repository:'wolf3c/homer',sha:'a'.repeat(40),version:'1.2.3',tag:'v1.2.3',build:300,runId:'123',attempt:1,target:'desktop-three'};
 const digest=data=>createHash('sha256').update(data).digest('hex');
 
-function fixture(t){
+function fixture(t,prepared=true){
  const parent=resolve('.codex/scratch');mkdirSync(parent,{recursive:true});
  const root=mkdtempSync(join(parent,'release-draft-test-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
- let release;const files=new Map(),calls=[],priorReleases=[];let tagSha=context.sha,corruptDownload=false;
+ let release=prepared?{id:10,tag_name:context.tag,draft:true,assets:[]}:undefined;const files=new Map(),calls=[],priorReleases=[];let tagSha=context.sha,corruptDownload=false;
  const fetch=async(url,options={})=>{
   const u=new URL(url),method=options.method??'GET';calls.push({path:u.pathname,method});
   const json=(value,status=200)=>new Response(JSON.stringify(value),{status,headers:{'content-type':'application/json'}});
   if(u.pathname.endsWith('/git/ref/tags/'+context.tag))return json({object:{type:'commit',sha:tagSha}});
   if(u.pathname.endsWith('/releases')&&method==='GET')return json([...(release?[release]:[]),...priorReleases]);
   if(u.pathname.endsWith('/releases')&&method==='POST'){
+   if(release)return json({},422);
    const body=JSON.parse(options.body);assert.equal(body.draft,true);assert.equal(body.make_latest,'false');
    release={...body,id:10,assets:[]};return json(release,201);
   }
-  if(u.pathname.endsWith('/releases/10')&&method==='GET')return json(release);
+  if(u.pathname.endsWith('/releases/10')&&method==='GET')return release?json(release):json({},404);
   if(u.pathname.endsWith('/releases/10/assets')&&method==='GET')return json(release.assets);
   if(u.hostname==='uploads.github.com'&&method==='POST'){
    const name=u.searchParams.get('name');assert.ok(!files.has(name),'must not overwrite');
@@ -54,13 +55,13 @@ function fixture(t){
   const receiptPath=join(directory,'desktop-build-result.json');writeFileSync(receiptPath,JSON.stringify(value));
   return {directory,receiptPath,value};
  }
- const run=(mode,changes={},input={})=>runReleaseDraft(mode,{...context,...changes},{fetch,token:'synthetic',...input});
+ const run=(mode,changes={},input={})=>runReleaseDraft(mode,{...context,releaseId:10,releaseAttempt:changes.attempt??context.attempt,...changes},{fetch,token:'synthetic',...input});
  function setAsset(name,body){
   const asset=release.assets.find(file=>file.name===name);
   Object.assign(asset,{size:body.length,digest:'sha256:'+digest(body)});files.set(name,body);
  }
  function removeAsset(name){files.delete(name);release.assets=release.assets.filter(file=>file.name!==name);}
- return {run,receipt,files,calls,priorReleases,transport:fetch,setAsset,removeAsset,published:()=>{release.draft=false;},wrongTag:()=>{tagSha='b'.repeat(40);},corrupt:()=>{corruptDownload=true;}};
+ return {run,receipt,files,calls,priorReleases,assets:()=>release.assets,transport:fetch,setAsset,removeAsset,published:()=>{release.draft=false;},wrongTag:()=>{tagSha='b'.repeat(40);},corrupt:()=>{corruptDownload=true;}};
 }
 
 test('Sparkle adds both architecture feeds while preserving the two legacy macOS update feeds',async t=>{
@@ -125,6 +126,7 @@ test('preflight rejects an occupied draft from another attempt before rebuilding
  const f=fixture(t);await f.run('upload',{target:'macos-arm64'},f.receipt('macos-arm64'));
  const count=f.calls.length;
  await assert.rejects(()=>f.run('check',{attempt:2}),/release_manifest_identity_invalid/);
+ for(const change of [{attempt:2},{runId:'234'},{build:301}])await assert.rejects(()=>f.run('prepare',change),/release_manifest_identity_invalid/);
  assert.ok(f.calls.slice(count).every(row=>row.method==='GET'));
  await f.run('check');
 });
@@ -136,10 +138,95 @@ test('preflight refuses a partial upload without a provenance manifest',async t=
  assert.ok(!f.files.has('release-manifest.json'));
 });
 
-test('three targets upload unchanged packages and native feeds, then verify all thirteen draft assets',async t=>{
+test('only prepare creates a draft, reuses an empty one and stops on ambiguous tags or a creation conflict',async t=>{
+ const f=fixture(t,false);
+ await assert.rejects(()=>f.run('upload',{target:'windows-x64'},f.receipt('windows-x64')),/release_request_failed: 404/);
+ assert.ok(f.calls.every(row=>row.method==='GET'));
+ let creates=0;
+ const transport=(url,options)=>{
+  if(options.method==='POST'){creates++;return new Response('',{status:422});}
+  return f.transport(url,options);
+ };
+ await assert.rejects(()=>f.run('prepare',{},{fetch:transport}),/release_request_failed: 422/);
+ assert.equal(creates,1);
+ await f.run('prepare');
+ const count=f.calls.length;
+ assert.deepEqual(await f.run('prepare',{attempt:2}),{releaseId:10});
+ f.priorReleases.push({tag_name:context.tag,draft:true,id:11});
+ await assert.rejects(()=>f.run('prepare'),/release_tag_ambiguous/);
+ assert.ok(f.calls.slice(count).every(row=>row.method==='GET'));
+});
+
+test('partial reruns, absent plan outputs and mismatched release IDs cannot write',async t=>{
+ const f=fixture(t),target='windows-x64',input=f.receipt(target);
+ for(const changes of [{releaseId:undefined},{releaseAttempt:undefined},{attempt:2,releaseAttempt:1}]){
+  for(const mode of ['upload','finalize'])await assert.rejects(()=>f.run(mode,{target,...changes},input),/release_plan_invalid/);
+ }
+ await assert.rejects(()=>f.run('finalize',{target,releaseId:11}),/release_plan_invalid/);
+ assert.ok(f.calls.every(row=>row.method==='GET'));
+});
+
+test('a sibling starter does not block upload, but prevents finalization and a new plan',async t=>{
  const f=fixture(t);
- for(const target of ['macos-arm64','macos-x64','windows-x64'])await f.run('upload',{target},f.receipt(target));
- await f.run('finalize');
+ f.assets().push({id:99,name:'release-manifest-macos-arm64.json',state:'starter'});
+ await f.run('upload',{target:'windows-x64'},f.receipt('windows-x64'));
+ const count=f.calls.length;
+ await assert.rejects(()=>f.run('finalize'),/release_draft_incomplete/);
+ await assert.rejects(()=>f.run('prepare'),/release_draft_incomplete/);
+ assert.ok(f.calls.slice(count).every(row=>row.method==='GET'));
+ assert.ok(!f.files.has('SHA256SUMS'));
+});
+
+test('a failed parallel upload preserves siblings and cannot adopt orphaned files',async t=>{
+ const f=fixture(t),broken='macos-x64';
+ const transport=(url,options)=>new URL(url).searchParams.get('name')==='release-manifest-macos-x64.json'?new Response('',{status:503}):f.transport(url,options);
+ const results=await Promise.allSettled(['macos-arm64',broken,'windows-x64'].map(target=>f.run('upload',{target},{...f.receipt(target),fetch:transport})));
+ assert.deepEqual(results.map(row=>row.status),['fulfilled','rejected','fulfilled']);
+ assert.match(results[1].reason.message,/503/);
+ assert.equal(f.files.size,10);
+ const count=f.calls.length;
+ await assert.rejects(()=>f.run('prepare'),/release_draft_occupied/);
+ await assert.rejects(()=>f.run('upload',{target:broken},f.receipt(broken)),/release_draft_incomplete/);
+ await assert.rejects(()=>f.run('finalize'),/release_asset_missing/);
+ assert.ok(f.calls.slice(count).every(row=>row.method==='GET'));
+});
+
+test('finalization rejects mixed package provenance and a tag moved during verification',async t=>{
+ const f=fixture(t),target='windows-x64',name='release-manifest-windows-x64.json';
+ await f.run('upload',{target},f.receipt(target));
+ const original=f.files.get(name),manifest=JSON.parse(original);
+ manifest.assets[0].attempt++;
+ f.setAsset(name,Buffer.from(JSON.stringify(manifest)));
+ await assert.rejects(()=>f.run('finalize',{target}),/release_manifest_identity_invalid/);
+ f.setAsset(name,original);
+ const transport=(url,options)=>{
+  if(url.endsWith('/assets/1'))f.wrongTag();
+  return f.transport(url,options);
+ };
+ await assert.rejects(()=>f.run('finalize',{target},{fetch:transport}),/release_tag_sha_mismatch/);
+});
+
+for(const phase of ['download','aggregate'])test('finalization detects attachment changes during '+phase,async t=>{
+ const f=fixture(t),target='windows-x64';
+ await f.run('upload',{target},f.receipt(target));
+ const transport=async(url,options)=>{
+  const response=await f.transport(url,options);
+  if(phase==='download'?url.endsWith('/assets/1'):url.endsWith('?name=release-manifest.json'))f.assets()[0].id=99;
+  return response;
+ };
+ await assert.rejects(()=>f.run('finalize',{target},{fetch:transport}),/release_assets_changed/);
+ assert.equal(f.files.has('SHA256SUMS'),phase==='aggregate');
+ assert.ok(f.calls.every(row=>['GET','POST'].includes(row.method)));
+});
+
+test('three targets upload unchanged packages and native feeds, then verify all thirteen draft assets',async t=>{
+ const f=fixture(t,false);
+ const {releaseId}=await f.run('prepare');
+ assert.equal(releaseId,10);
+ const results=await Promise.all(['macos-arm64','macos-x64','windows-x64'].map(target=>f.run('upload',{target,releaseId},f.receipt(target))));
+ assert.ok(results.every(row=>row.releaseId===releaseId));
+ await f.run('finalize',{releaseId});
+ assert.equal(f.calls.filter(call=>call.method==='POST'&&call.path.endsWith('/releases')).length,1);
  const manifest=JSON.parse(f.files.get('release-manifest.json'));
  assert.deepEqual(manifest.assets.map(row=>row.name),['Homer-mac-arm64.zip','Homer-mac-x64.zip','Homer-windows-x64.exe']);
  assert.equal(manifest.build,context.build);assert.equal(manifest.gitSha,context.sha);
@@ -185,6 +272,8 @@ test('three targets upload unchanged packages and native feeds, then verify all 
 test('a published release is rejected without writing or overwriting attachments',async t=>{
  const f=fixture(t),input=f.receipt('macos-arm64');await f.run('upload',{target:'macos-arm64'},input);f.published();
  const count=f.calls.length;await assert.rejects(()=>f.run('upload',{target:'macos-arm64'},input),/release_must_remain_draft/);
+ await assert.rejects(()=>f.run('prepare'),/release_must_remain_draft/);
+ await assert.rejects(()=>f.run('finalize'),/release_must_remain_draft/);
  assert.ok(f.calls.slice(count).every(row=>row.method==='GET'));
 });
 
@@ -315,6 +404,20 @@ test('workflow defaults to draft upload, retains a build-only option and verifie
  assert.equal(readFileSync('.github/workflows/homer-build.yml','utf8'),workflow);
  assert.match(workflow,/upload_release_draft:[\s\S]*?type: boolean\n        default: true/);
  assert.match(workflow,/cancel-in-progress: false/);
+ const {plan,build,'verify-draft':verify}=yaml.load(workflow).jobs;
+ assert.equal(build.needs,'plan');
+ assert.equal(build.strategy['max-parallel'],"${{ inputs.target == 'desktop-three' && 3 || 1 }}");
+ assert.equal(build.strategy['fail-fast'],false);
+ const prepare=plan.steps.find(step=>step.id==='draft');
+ assert.equal(prepare.if,"inputs.kind == 'desktop' && inputs.upload_release_draft");
+ assert.equal(prepare.run,'node scripts/github-release-draft.mjs prepare >> "$GITHUB_OUTPUT"');
+ for(const job of [build,verify]){
+  const step=job.steps.find(step=>step.run?.includes('github-release-draft.mjs'));
+  for(const key of ['release_id','release_attempt']){
+   assert.equal(plan.outputs[key],'${{ steps.draft.outputs.'+key+' }}');
+   assert.equal(step.env['HOMER_'+key.toUpperCase()],'${{ needs.plan.outputs.'+key+' }}');
+  }
+ }
  const largeArtifact=workflow.split('      - name: Upload desktop package\n')[1].split('\n      - ')[0];
  assert.match(largeArtifact,/if: inputs.kind == 'desktop' && !inputs.upload_release_draft/);
  assert.match(largeArtifact,/retention-days: 1/);

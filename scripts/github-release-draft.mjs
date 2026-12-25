@@ -18,7 +18,7 @@ const macFloors={arm64:{product:'27.0',kernel:'27.0.0'},x64:{product:'13.0',kern
 
 export async function runReleaseDraft(mode,context,{fetch=globalThis.fetch,token,receiptPath,directory}={}){
  const {repository,sha,version,tag,build,runId,attempt,target}=context;
- if(!['check','upload','finalize'].includes(mode)||!token||!/^[\w.-]+\/[\w.-]+$/.test(repository??'')||!/^v?\d+\.\d+\.\d+$/.test(tag??'')||tag.replace(/^v/,'')!==version||!Number.isSafeInteger(build)||build<1||!/^\d+$/.test(runId??'')||!Number.isSafeInteger(attempt)||attempt<1)throw Error('release_inputs_invalid');
+ if(!['check','prepare','upload','finalize'].includes(mode)||!token||!/^[\w.-]+\/[\w.-]+$/.test(repository??'')||!/^v?\d+\.\d+\.\d+$/.test(tag??'')||tag.replace(/^v/,'')!==version||!Number.isSafeInteger(build)||build<1||!/^\d+$/.test(runId??'')||!Number.isSafeInteger(attempt)||attempt<1)throw Error('release_inputs_invalid');
  const {include}=planBuild({kind:'desktop',target,expectedSha:sha,actualSha:sha});
  if(mode==='upload'&&include.length!==1)throw Error('release_upload_requires_one_target');
  const api=`https://api.github.com/repos/${repository}`,downloadBase=`https://github.com/${repository}/releases/download/${tag}/`;
@@ -28,45 +28,85 @@ export async function runReleaseDraft(mode,context,{fetch=globalThis.fetch,token
   return binary&&method==='GET'?response:response.json();
  }
  // Resolve annotated tags too; never let Release creation manufacture or move a tag.
- let ref=(await request(`${api}/git/ref/tags/${tag}`)).object;
- for(let depth=0;ref.type==='tag'&&depth<5;depth++)ref=(await request(`${api}/git/tags/${ref.sha}`)).object;
- if(ref.type!=='commit'||ref.sha!==sha)throw Error('release_tag_sha_mismatch');
- let release,sparklePublished=false;
- for(let page=1;;page++){
-  const rows=await request(`${api}/releases?per_page=100&page=${page}`);
-  release??=rows.find(row=>row.tag_name===tag);
-  sparklePublished||=rows.some(row=>!row.draft&&!row.prerelease&&row.assets?.some(asset=>/^sparkle-(arm64|x64)\.xml$/.test(asset.name)));
-  if(rows.length<100||release&&(mode==='upload'||sparklePublished))break;
+ async function checkTag(){
+  let ref=(await request(`${api}/git/ref/tags/${tag}`)).object;
+  for(let depth=0;ref.type==='tag'&&depth<5;depth++)ref=(await request(`${api}/git/tags/${ref.sha}`)).object;
+  if(ref.type!=='commit'||ref.sha!==sha)throw Error('release_tag_sha_mismatch');
  }
- if(release&&!release.draft)throw Error('release_must_remain_draft');
+ await checkTag();
+ const planned=mode==='upload'||mode==='finalize';
+ if(planned&&(!Number.isSafeInteger(context.releaseId)||context.releaseId<1||context.releaseAttempt!==attempt))throw Error('release_plan_invalid');
+ let release,sparklePublished=false;
+ async function lookup(){
+  let match;
+  for(let page=1;;page++){
+   const rows=await request(`${api}/releases?per_page=100&page=${page}`);
+   for(const row of rows)if(row.tag_name===tag){
+    if(match)throw Error('release_tag_ambiguous');
+    match=row;
+   }
+   sparklePublished||=rows.some(row=>!row.draft&&!row.prerelease&&row.assets?.some(asset=>/^sparkle-(arm64|x64)\.xml$/.test(asset.name)));
+   if(rows.length<100)return match;
+  }
+ }
+ async function draft(){
+  const current=await request(`${api}/releases/${release.id}`);
+  if(current.id!==release.id||!current.draft||current.tag_name!==tag)throw Error('release_must_remain_draft');
+ }
+ release=mode==='upload'?{id:context.releaseId}:await lookup();
+ if(planned&&release?.id!==context.releaseId)throw Error('release_plan_invalid');
+ if(release)await draft();
  const sparkleRequired=context.sparkleUpdates===true||sparklePublished;
  if(mode!=='upload'&&sparkleRequired&&target!=='desktop-three')throw Error('release_sparkle_requires_all_desktop_targets');
- if(mode==='check'&&sparklePublished&&context.sparkleUpdates!==true)throw Error('release_sparkle_feeds_required');
+ if(!planned&&sparklePublished&&context.sparkleUpdates!==true)throw Error('release_sparkle_feeds_required');
  const identity={version,build,repository,gitSha:sha,runId,attempt};
  const receiptName=platform=>`release-manifest-${platform}.json`;
- const remote=[];
- if(release)for(let page=1;;page++){
-  const rows=await request(`${api}/releases/${release.id}/assets?per_page=100&page=${page}`);remote.push(...rows);if(rows.length<100)break;
+ async function listAssets(){
+  const assets=[];
+  for(let page=1;;page++){
+   const rows=await request(`${api}/releases/${release.id}/assets?per_page=100&page=${page}`);
+   assets.push(...rows);
+   if(rows.length<100)break;
+  }
+  if(new Set(assets.map(file=>file.name)).size!==assets.length)throw Error('release_asset_duplicate');
+  return assets;
+ }
+ const remote=release?await listAssets():[];
+ async function confirmAssets(){
+  const current=await listAssets();
+  if(current.length!==remote.length||remote.some(file=>!current.some(row=>row.id===file.id&&row.name===file.name&&row.state==='uploaded'&&row.digest===file.digest&&row.size===file.size)))throw Error('release_assets_changed');
  }
  function find(name){const file=remote.find(row=>row.name===name);if(!file)throw Error('release_asset_missing: '+name);return file;}
  async function download(file){return request(`${api}/releases/assets/${file.id}`,{binary:true});}
  async function verify(file,expected){
-  if(!sameFile(file,expected))throw Error('release_asset_conflict: '+file.name);
+  if(file.name!==expected.name||!sameFile(file,expected))throw Error('release_asset_conflict: '+file.name);
   const response=await download(file),actual=await hashStream(response.body);
   if(actual.bytes!==expected.bytes||actual.sha256!==expected.sha256)throw Error('release_download_hash_mismatch: '+file.name);
  }
  const parts=new Map();
  for(const file of remote.filter(file=>file.name.startsWith('release-manifest-')&&file.name.endsWith('.json'))){
+  // Another matrix job can still be streaming its own manifest.
+  if(mode==='upload'&&file.name!==receiptName(target)&&file.state==='starter')continue;
+  if(file.state!=='uploaded')throw Error('release_draft_incomplete');
   if(file.size>65536)throw Error('release_manifest_size_invalid');
   const response=await download(file),body=Buffer.from(await response.arrayBuffer());
   if(!sameFile(file,bufferAsset(file.name,body)))throw Error('release_download_hash_mismatch: '+file.name);
   const part=JSON.parse(body);
-  if(Object.entries(identity).some(([key,value])=>part[key]!==value))throw Error('release_manifest_identity_invalid');
+  if(part.assets?.[0]?.runId!==runId||part.assets[0].attempt!==attempt||Object.entries(identity).some(([key,value])=>part[key]!==value))throw Error('release_manifest_identity_invalid');
   parts.set(file.name,part);
  }
- if(mode==='check'){
+ if(!planned){
   if(remote.length&&!parts.size)throw Error('release_draft_incomplete');
-  return;
+  if(mode==='check')return;
+  // Each new plan starts empty. Identical retries belong to the same planned upload.
+  if(remote.length)throw Error('release_draft_occupied');
+  if(!release){
+   release=await request(`${api}/releases`,{method:'POST',body:{tag_name:tag,target_commitish:sha,name:`Homer ${version}`,body:`Source: ${sha}\nBuild: ${build}\nAwaiting acceptance; do not publish incomplete assets.`,draft:true,prerelease:false,make_latest:'false'}});
+   if(!Number.isSafeInteger(release.id)||release.id<1||(await lookup())?.id!==release.id)throw Error('release_plan_invalid');
+  }
+  await draft();
+  await confirmAssets();
+  return {releaseId:release.id};
  }
  let uploads=[],manifest;
  if(mode==='upload'){
@@ -121,16 +161,9 @@ export async function runReleaseDraft(mode,context,{fetch=globalThis.fetch,token
    const {body,...info}=bufferAsset('latest.yml',Buffer.from(dump(feed)));
    uploads.push({...info,body});updateFeeds.push({arch:row.arch,...info,url:downloadBase+info.name});
   }
+  if(!parts.has(receiptName(target))&&uploads.some(file=>remote.some(row=>row.name===file.name)))throw Error('release_draft_incomplete');
   manifest={...identity,assets,updateFeeds};
   uploads.push(bufferAsset(receiptName(target),json(manifest)));
- }
- if(!release){
-  if(mode!=='upload')throw Error('release_draft_missing');
-  release=await request(`${api}/releases`,{method:'POST',body:{tag_name:tag,target_commitish:sha,name:`Homer ${version}`,body:`Source: ${sha}\nBuild: ${build}\nAwaiting acceptance; do not publish incomplete assets.`,draft:true,prerelease:false,make_latest:'false'}});
- }
- async function draft(){
-  const current=await request(`${api}/releases/${release.id}`);
-  if(!current.draft||current.tag_name!==tag)throw Error('release_must_remain_draft');
  }
  if(mode==='finalize'){
   const manifests=[];
@@ -156,6 +189,7 @@ export async function runReleaseDraft(mode,context,{fetch=globalThis.fetch,token
   const files=[...manifest.assets,...manifest.updateFeeds],allowed=new Set([...files.map(file=>file.name),...include.map(row=>receiptName(row.target)),'SHA256SUMS','release-manifest.json']);
   if(remote.some(file=>!allowed.has(file.name)))throw Error('release_unexpected_asset');
   for(const file of files){const asset=find(file.name);await verify(asset,file);file.assetId=asset.id;}
+  await confirmAssets();
   uploads=[bufferAsset('SHA256SUMS',Buffer.from(files.map(file=>`${file.sha256}  ${file.name}\n`).join(''))),bufferAsset('release-manifest.json',json(manifest))];
  }
  for(const file of uploads){
@@ -170,7 +204,12 @@ export async function runReleaseDraft(mode,context,{fetch=globalThis.fetch,token
   }
   // Finalize streams the large packages once from GitHub; no second local copy is needed.
   if(mode==='finalize'||!file.path)await verify(uploaded,file);
-  else if(!sameFile(uploaded,file))throw Error('release_asset_conflict: '+file.name);
+  else if(uploaded.name!==file.name||!sameFile(uploaded,file))throw Error('release_asset_conflict: '+file.name);
+ }
+ if(mode==='finalize'){
+  await checkTag();
+  if((await lookup())?.id!==release.id)throw Error('release_plan_invalid');
+  await confirmAssets();
  }
  await draft();
  return {releaseId:release.id,manifest};
@@ -178,8 +217,9 @@ export async function runReleaseDraft(mode,context,{fetch=globalThis.fetch,token
 
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
  try{
-  const env=process.env,context={repository:env.GITHUB_REPOSITORY,sha:env.GITHUB_SHA,version:JSON.parse(readFileSync('package.json','utf8')).version,tag:env.HOMER_RELEASE_TAG,build:Number(env.HOMER_BUILD_NUMBER),runId:env.GITHUB_RUN_ID,attempt:Number(env.GITHUB_RUN_ATTEMPT),target:env.HOMER_BUILD_TARGET,sparkleUpdates:env.HOMER_SPARKLE_UPDATES==='true'};
+  const env=process.env,context={releaseId:Number(env.HOMER_RELEASE_ID),releaseAttempt:Number(env.HOMER_RELEASE_ATTEMPT),repository:env.GITHUB_REPOSITORY,sha:env.GITHUB_SHA,version:JSON.parse(readFileSync('package.json','utf8')).version,tag:env.HOMER_RELEASE_TAG,build:Number(env.HOMER_BUILD_NUMBER),runId:env.GITHUB_RUN_ID,attempt:Number(env.GITHUB_RUN_ATTEMPT),target:env.HOMER_BUILD_TARGET,sparkleUpdates:env.HOMER_SPARKLE_UPDATES==='true'};
   const result=await runReleaseDraft(process.argv[2],context,{token:env.GH_TOKEN,receiptPath:env.HOMER_RELEASE_RECEIPT,directory:env.HOMER_RELEASE_DIRECTORY});
-  console.log(process.argv[2]==='check'?'Release preflight passed':`Release draft ${result.releaseId}: ${process.argv[2]} complete`);
+  if(process.argv[2]==='prepare')console.log(`release_id=${result.releaseId}\nrelease_attempt=${context.attempt}`);
+  else console.log(process.argv[2]==='check'?'Release preflight passed':`Release draft ${result.releaseId}: ${process.argv[2]} complete`);
  }catch(error){console.error(error.message);process.exitCode=1;}
 }
