@@ -95,6 +95,8 @@ test('custom records are account-scoped and reset keeps membership overrides and
  save(root,'B',{sealed:'opaqueB',version:'two'},()=>true);
  assert.throws(()=>save(root,'A',{},prior=>prior.version==='old'),/source_changed/);
  saveDesktopModelSource(root,'codex');assert.throws(()=>save(root,'A',{},()=>true),/source_changed/);
+ assert.throws(()=>saveDesktopModelSource(root,'website',undefined,()=>read(root,'A').version==='old'),/source_changed/);
+ assert.equal(readDesktopModelSource(root,'website'),'codex');
  saveDesktopModelSource(root,'website');assert.equal(read(root,'A').sealed,'opaqueA');
  save(root,'A',{},prior=>prior.version==='one');
  assert.deepEqual(read(root,'A'),{});assert.equal(read(root,'B').sealed,'opaqueB');

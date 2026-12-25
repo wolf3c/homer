@@ -1720,7 +1720,7 @@ HOMER_COMPONENT_BUILD="$quote_run/web" HOMER_BROWSER_EVIDENCE="$quote_run/eviden
 
 ## Main 异步压缩回环
 
-[Main 异步压缩回环](../tests/native-main-async-compaction.engine.test.mjs)登记于显式 `engine` 专项。指定随包 Codex `0.171.0-alpha.7`，用合成凭据和回环供应商检查实际压缩请求、并行 WebSocket、原线程冷恢复及真实传输切换的连接状态。单独运行可用以下命令。
+[Main 异步压缩回环](../tests/native-main-async-compaction.engine.test.mjs)登记于显式 `engine` 专项。指定随包 Codex `0.180.0`，用合成凭据和回环供应商检查实际压缩请求、并行 WebSocket、原线程冷恢复及真实传输切换的连接状态。另验证 ChatGPT、会员和自定义服务之间六个方向的主对话压缩与续接，使用接受摘要或模拟密文的回环服务。单独运行可用以下命令。
 
 ```sh
 HOMER_TEST_CODEX_BIN=/absolute/path/to/codex node --import tsx --test tests/native-main-async-compaction.engine.test.mjs

@@ -1,3 +1,4 @@
+import {gunzipSync,zstdDecompressSync} from 'node:zlib';
 import {createServer} from 'node:http';
 import {randomUUID} from 'node:crypto';
 import {writeFileSync,unlinkSync} from 'node:fs';
@@ -10,6 +11,21 @@ import {forwardedHeaders,upstreamClient,upstreamProxy} from './native-history-br
 import {customServiceModels} from './member-models.js';
 import {auxiliaryDefaults} from './model-config.js';
 import type {Config} from './config.js';
+
+export async function customResponseBytes(headers:IncomingHttpHeaders,stream:AsyncIterable<Buffer>){
+  const limit=512*1024;
+  const chunks:Buffer[]=[];let size=0;
+  for await(const chunk of stream){
+    if((size+=chunk.length)>limit)throw Error('invalid_probe_response');
+    chunks.push(chunk);
+  }
+  let bytes:Buffer=Buffer.concat(chunks);
+  const encoding=headers['content-encoding'];
+  if(encoding==='gzip')bytes=gunzipSync(bytes,{maxOutputLength:limit});
+  else if(encoding==='zstd')bytes=zstdDecompressSync(bytes,{maxOutputLength:limit});
+  else if(encoding&&encoding!=='identity')throw Error('invalid_probe_response');
+  return bytes;
+}
 
 export type ProbeGate={
   home:string;signal:AbortSignal;
@@ -24,7 +40,7 @@ export async function customModelBridge(initial:Config,proxy:NodeJS.ProcessEnv,p
   const {key,batch}=service;
   const choices=probe?auxiliaryDefaults:service.choices;
   if(!choices?.review||!choices.extract||!choices.consolidate)throw Error('engine_model_unavailable');
-  const token=randomUUID();
+  const token=randomUUID(),contextError=randomUUID();
   const catalog={models:customServiceModels().map(model=>({...model,auto_review_model_override:choices.review!.model}))};
   const catalogPath=join(initial.runtime,'models-'+randomUUID()+'.json');
   const settings={'memories.extract_model':choices.extract.model,'memories.consolidation_model':choices.consolidate.model,
@@ -77,6 +93,17 @@ export async function customModelBridge(initial:Config,proxy:NodeJS.ProcessEnv,p
         res.writeHead(200,{'content-type':'text/event-stream'}).end(verified);
         return;
       }
+      if(upstream.statusCode===400){
+        // A native context_length_exceeded can retry compaction after dropping older input.
+        const timer=setTimeout(()=>abort.abort(),2000);
+        try{
+          const bytes=await customResponseBytes(upstream.headers,upstream.body);
+          if(JSON.parse(bytes.toString('utf8'))?.error?.code==='context_length_exceeded'){
+            res.writeHead(400).end(contextError);
+            return;
+          }
+        }catch{}finally{clearTimeout(timer);}
+      }
       if(upstream.statusCode!==200){
         upstream.body.destroy();
         return reject(upstream.statusCode>=400?upstream.statusCode:502);
@@ -92,7 +119,7 @@ export async function customModelBridge(initial:Config,proxy:NodeJS.ProcessEnv,p
   try{await new Promise<void>((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});}
   catch{unlinkSync(catalogPath);throw Error('engine_history_bridge_start_failed');}
   const baseUrl='http://127.0.0.1:'+String((server.address() as any).port)+'/v1';
-  return {baseUrl,token,catalogPath,settings,
+  return {baseUrl,token,contextError,catalogPath,settings,
     async drain(){closing=true;await Promise.all(inFlight);},
     async close(){
       closing=true;server.closeAllConnections();

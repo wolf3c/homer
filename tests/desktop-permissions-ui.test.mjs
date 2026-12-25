@@ -581,6 +581,14 @@ for(const [code,title] of [['engine_rate_limited','请求受到限流，本次�
  assert.equal(d.all().filter(n=>n.tagName==='BUTTON').length,1);
 }));
 
+test('custom context limit offers account settings without retry or credential advice',async()=>withDom(async d=>{
+ let opened=0;
+ await d.render(React.createElement(get().ModelFailureNotice,{failure:{messageId:'limit',code:'custom_model_context_exceeded',source:'website'},onAccount:()=>opened++}));
+ assert.match(d.container.textContent,/自定义服务报告上下文超限.*切回原服务/);
+ assert.doesNotMatch(d.container.textContent,/密钥|充值|自动重试/);
+ await d.click(button(d,'打开账号设置'));assert.equal(opened,1);
+}));
+
 for(const [code,title]of [['engine_authentication_failed','账号连接未通过验证'],['engine_account_status_unconfirmed','账号状态未能确认']])test(code+' offers account inspection without guessing a quota failure',async()=>withDom(async d=>{
  const calls=[];window.homerDesktopAccount={state:async()=>firstAccount,onChange:()=>()=>{},openWebsite:async()=>{assert.fail('must not recharge');}};
  await d.render(React.createElement(get().ModelFailureNotice,{failure:{messageId:'failure',code,source:'website'},onAccount:()=>calls.push('account')}));

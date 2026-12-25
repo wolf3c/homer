@@ -244,6 +244,18 @@ if(!vm.SourceTextModule){
    assert.equal(f.sent.filter(message=>message.kind==='prepare'&&message.withoutThread).length,2);
   }finally{await f.cleanup();}
  });
+ test('only an idle gateway can hand off after a private compaction request',async()=>{
+  const f=await fixture();
+  try{
+   const result=f.account('compact-main');
+   const request=f.sent.at(-1);
+   assert.equal(request.method,'compact-main');
+   f.stop(false);assert.equal(f.events.at(-1).kind,'update-busy');
+   f.child.emit('message',{kind:'web_result',id:request.id,value:true});
+   assert.equal(await result,true);
+   f.stop(false);assert.equal(f.sent.at(-1).kind,'probe');
+  }finally{await f.cleanup();}
+ });
  test('a timed out probe blocks an upgrade without changing the live route',async()=>{
   const f=await fixture();
   try{
@@ -303,7 +315,7 @@ if(!vm.SourceTextModule){
    const probe=f.sent.at(-1);assert.equal(probe.kind,'probe');f.child.emit('message',{kind:'upgrade_probe',id:probe.id,safe:true});await tick();
    assert.equal(f.sent.at(-1).kind,'prepare');assert.deepEqual(f.locks,[]);
    f.child.emit('message',{kind:'handoff',thread:'original-thread'});f.child.emit('message',{kind:'desktop_stopped',confirmed:true});await tick();assert.deepEqual(f.locks,[]);
-   f.child.emit('exit',0,null);const result=await f.done;assert.equal(result.updateStopped,true);assert.equal(result.stoppedConfirmed,true);assert.equal(f.children.length,1);assert.deepEqual(f.locks,['journal-closed','gateway-released']);
+   f.child.emit('exit',0,null);const result=await f.done;assert.equal(result.updateStopped,true);assert.equal(result.stoppedConfirmed,true);assert.equal(f.events.some(e=>e.kind==='native-account-disconnected'),false);assert.equal(f.children.length,1);assert.deepEqual(f.locks,['journal-closed','gateway-released']);
   }finally{await f.cleanup();}
  });
  for(const busy of ['owner','pending','final-check'])test('update '+busy+' remains busy without stopping the owner',async()=>{

@@ -1,5 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {gzipSync} from 'node:zlib';
 import {createServer} from 'node:http';
 import {mkdtempSync,readFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -406,6 +407,32 @@ test('business requests use the saved model identity at any effort and never rep
  assert.equal(await send(rows.choices.extract.model,'low'),404);
  assert.equal(await send('unverified','low'),403);
  assert.deepEqual(seen,[[draft.model,'medium',codex,'homer'],[draft.model,'high',codex,'homer'],[rows.choices.extract.model,'low',native,'homer']]);
+});
+
+test('only explicit context errors produce an opaque local marker, never upstream detail',async t=>{
+ const runtime=mkdtempSync(join(tmpdir(),'homer-context-'));
+ const detail=JSON.stringify({error:{code:'context_length_exceeded',message:'private detail'}});
+ const cases=[
+  [400,detail,true],[400,gzipSync(detail),true],[400,'{"error":{"message":"context_length_exceeded"}}',false],
+  [400,'{"error":{"code":"invalid_request_error"}}',false],[400,'{',false],[400,' '.repeat(512*1024)+detail,false],
+  [400,gzipSync(' '.repeat(512*1024)+detail),false],[429,detail,false],
+ ];
+ let index=0;
+ const server=createServer((req,res)=>{
+  req.resume();
+  const [status,data]=cases[index++];
+  res.writeHead(status,Buffer.isBuffer(data)?{'content-encoding':'gzip'}:{}).end(data);
+ });
+ await new Promise(r=>server.listen(0,'127.0.0.1',r));
+ const url='http://127.0.0.1:'+server.address().port+'/v1';
+ const bridge=await customModelBridge({runtime,customModels:serviceRows(url,draft.key,{available:[draft.model],compatible:[]},{})},{});
+ t.after(async()=>{await bridge.close();server.close();rmSync(runtime,{recursive:true,force:true});});
+ for(const [status,,matched] of cases){
+  const response=await fetch(bridge.baseUrl+'/responses',{method:'POST',headers:{authorization:'Bearer '+bridge.token},body:JSON.stringify({model:draft.model,input:[]})});
+  assert.equal(response.status,status);
+  assert.equal(await response.text(),matched?bridge.contextError:'');
+ }
+ assert.equal(index,cases.length);
 });
 
 test('unified bridge refuses same-origin and cross-origin redirects without sending credentials or body',async t=>{

@@ -27,6 +27,7 @@ test('desktop private IPC reuses native state/login/cancel and exposes no web ac
   desktopPowerFacts(){return {executing:false,displayRequired:false};}
   nextScheduledMessageAt(){return null;}
   async close(){}
+  async compactMainForSwitch(){return 'synthetic-compact';}
   async manageNativeAccount(input){startup.push('account-check');calls.push(input);if(input.action==='account_login')return state={...state,phase:'waiting',loginId:'synthetic-login'};if(input.action==='account_cancel')return state={account:'none',connected:false,phase:'cancelled'};return state;}
  }
  const require=createRequire(import.meta.url),code=transpileModule(readFileSync('src/dev-host.ts','utf8'),{compilerOptions:{module:ModuleKind.CommonJS}}).outputText;
@@ -55,6 +56,8 @@ test('desktop private IPC reuses native state/login/cancel and exposes no web ac
  assert.ok(sent.some(message=>message.kind==='management_ready'));
  assert.ok(sent.some(message=>message.kind==='chat_unavailable'&&message.code==='desktop_account_required'));
  assert.equal((await request('state')).value.account,'none');
+ assert.equal((await request('compact-main','web')).value,undefined);
+ assert.equal((await request('compact-main')).value,'synthetic-compact');
  assert.equal((await request('connect')).value.phase,'waiting');
  assert.deepEqual(calls.at(-1),{action:'account_login',approve:true});
  assert.equal((await request('cancel')).value.phase,'cancelled');

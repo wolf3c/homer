@@ -335,6 +335,11 @@ async function receive(raw: unknown) {
   } else if(m.kind==='desktop_account'){
     try{
       if(!desktop||!app||frozen||stopping)throw Error('desktop_account_forbidden');
+      if(m.method==='compact-main'){
+        if(m.input!==undefined)throw Error('desktop_account_forbidden');
+        const value=await app.compactMainForSwitch();
+        await send({kind:'web_result',id:m.id,value});return;
+      }
       if(m.method==='channel-manage'){
         if(!desktopChannels||!m.input||typeof m.input.action!=='string')throw Error('desktop_channels_arguments');
         const value=desktopChannels.manage(m.input.action,m.input.input,app.channels!.connectionStatus());
@@ -508,7 +513,7 @@ async function receive(raw: unknown) {
     frozen = true;
     const handoff=send({ kind: "handoff", thread:withoutThread?null:thread });
     // Begin closing before awaiting IPC so the host also stops taking new work.
-    if(stopWork)await Promise.all([handoff,stop(true)]);
+    if(desktop)await Promise.all([handoff,stop(true)]);
     else {await handoff;await stop();}
     // The parent verifies process exit independently of the notification.
   } else if (m.kind === "eof") {

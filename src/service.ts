@@ -904,6 +904,22 @@ export class Homer {
       throw new ChatGPTSelectionUnavailable(snapshot?.models?.length&&settings.current[role]?'engine_model_unavailable':'engine_model_catalog_unconfirmed');
     return {selection:snapshot?.models?.length?selection:undefined,current,accountRevision:this.nativeRevision};
   }
+  async compactMainForSwitch(){
+    const engine=this.main,revision=this.nativeRevision;
+    if(!this.config.desktopModelSource||!engine?.threadId||!engine.compact||!this.upgradeStatus().safe)return false;
+    const current=()=>this.main===engine&&revision===this.nativeRevision&&!this.nativeReconnect&&!this.closing&&!this.closed&&
+      !this.mainPauseId()&&engine.canRestart===true&&this.nativeForkAllowed(engine.threadId!,undefined,true);
+    if(!current())return false;
+    const completed=await this.enqueue(async()=>{
+      if(!current()||this.mainJobs!==1)return false;
+      await engine.compact!();
+      return true;
+    });
+    if(!completed||!current())return false;
+    this.store.setMeta('mainUsage','null');
+    this.invalidateState();
+    return this.upgradeStatus().safe;
+  }
   async applyChatGPTModels(value:unknown,persist:(overrides:ChatGPTModelOverrides)=>void){
     if(this.config.desktopModelSource!=='codex'||!this.config.appData)throw Error('chatgpt_model_source_changed');
     const application=chatgptModelApplication(value);
@@ -2156,10 +2172,11 @@ export class Homer {
       if(code==='channel_input_preparing'&&context.nativeStartAttempted===undefined){
         this.inputs.deferClaim(queued);return;
       }
-      if(!interrupted&&code!=='main_recovery_unconfirmed'&&code!=='channel_binding_denied')this.modelFailure={messageId:replyId,code:code==='custom_model_request_failed'||code==='engine_quota_insufficient'||code==='engine_rate_limited'||code==='engine_authentication_failed'||code==='engine_account_status_unconfirmed'||code==='engine_model_unavailable'||code==='engine_model_catalog_unconfirmed'?code:'main_turn_failed',source:this.config.desktopModelSource};
+      if(!interrupted&&code!=='main_recovery_unconfirmed'&&code!=='channel_binding_denied')this.modelFailure={messageId:replyId,code:code==='custom_model_context_exceeded'||code==='custom_model_request_failed'||code==='engine_quota_insufficient'||code==='engine_rate_limited'||code==='engine_authentication_failed'||code==='engine_account_status_unconfirmed'||code==='engine_model_unavailable'||code==='engine_model_catalog_unconfirmed'?code:'main_turn_failed',source:this.config.desktopModelSource};
       const partial=this.history.message(replyId)?.text??'';
       const reasons:Record<string,string>={
         main_recovery_unconfirmed:'旧回执核对未确认，原记录已保留；发送消息可继续核对',
+        custom_model_context_exceeded:'自定义服务报告上下文超限，请在账号设置中切回原服务或选择支持更长上下文的模型',
         custom_model_request_failed:'自定义模型请求未能完成，请核对服务、密钥和模型设置',
         engine_quota_insufficient:'当前额度不足以继续本次请求，请查看账号与额度后重新发送消息',
         engine_rate_limited:'当前模型来源请求受到限流，请稍后手动重试',

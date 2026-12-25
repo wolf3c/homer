@@ -424,6 +424,7 @@ export class CodexEngine extends EventEmitter implements EngineLike {
     this.nativeRequests = this.requestBridge();
   }
   private requestError(value:unknown){
+    if(this.customBridge&&(value as any)?.message===this.customBridge.contextError)return Error('custom_model_context_exceeded');
     const error=rpcError(value);
     return this.customBridge&&['engine_authentication_failed','engine_quota_insufficient','engine_rate_limited','engine_model_unavailable','engine_rpc_failed'].includes(error.message)
       ?Error('custom_model_request_failed'):error;

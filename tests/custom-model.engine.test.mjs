@@ -8,7 +8,7 @@ import {memberRuntimeConfig,resolveMemberSelection} from '../src/member-models.t
 import {Store} from '../src/store.ts';
 import {NativeThreadBindings} from '../src/native-thread-bindings.ts';
 
-for(const role of ['main','worker'])for(const phase of ['empty','idle','tools']){
+for(const role of ['main','worker'])for(const phase of ['empty','idle','tools','smaller window']){
  test('custom model cold restart '+role+' '+phase,{timeout:45000},async t=>{
   const codexBin=process.env.HOMER_TEST_CODEX_BIN;
   assert.ok(codexBin);assert.equal(codexVersion(codexBin),'codex-cli 0.180.0');
@@ -22,6 +22,7 @@ for(const role of ['main','worker'])for(const phase of ['empty','idle','tools'])
    writeFileSync(path('codex/'+folder+'/memory_summary.md'),'# Separate task\nUNRELATED_TASK_SUMMARY\n');
   }
   writeFileSync(path('codex/config.toml'),'[features]\nplugins=false\n[memories]\ngenerate_memories=false\n');
+  const smaller=phase==='smaller window';
   const calls=[];
   let failure,engine,toolTurn=false;
   const listen=async side=>{
@@ -33,11 +34,14 @@ for(const role of ['main','worker'])for(const phase of ['empty','idle','tools'])
      if(data.client_metadata?.['x-openai-subagent']==='memory_consolidation'){res.writeHead(403).end();return;}
      assert.ok(!Object.hasOwn(data,'previous_response_id'));assert.equal(data.store,false);
      assert.equal(req.headers.authorization,'Bearer synthetic-'+(side==='A'?'A':calls.some(c=>c.side==='B')?'C':'B'));
-     assert.equal(data.reasoning.effort,side==='A'?'medium':'high');
+     if(!smaller||side==='A')assert.equal(data.reasoning.effort,side==='A'?'medium':'high');
      assert.ok(!body.includes('homer-internal-'));
      if(side==='B')assert.ok(!body.includes('UNRELATED_TASK_SUMMARY'),'unrelated shared summary');
      if(side==='A'&&calls.length===0)assert.ok(body.includes('UNRELATED_TASK_SUMMARY'),'positive memory control');
      calls.push({side,input:JSON.stringify(data.input)});
+     if(smaller&&side==='B'||data.input.at(-1)?.content?.some(p=>p.text==='CONTEXT_ERROR')){
+      res.writeHead(400,{'content-type':'application/json'}).end(JSON.stringify({error:{message:'private detail',code:'context_length_exceeded'}}));return;
+     }
      if(data.input.at(-1)?.content?.some(p=>p.text==='ROUTING_ERROR')){
       res.writeHead(400,{'content-type':'application/json'}).end(JSON.stringify({error:{message:'insufficient_quota',code:'insufficient_quota'}}));return;
      }
@@ -45,7 +49,8 @@ for(const role of ['main','worker'])for(const phase of ['empty','idle','tools'])
      toolTurn=false;
      const item=tool?{id:'fc-'+id,type:'custom_tool_call',call_id:'tool1',name:'exec',input:"text(['HANDOFF','RECEIPT'].join('_'))"}:
       {id:'msg-'+id,type:'message',role:'assistant',content:[{type:'output_text',text:'ANSWER_'+id,annotations:[]}]};
-     const response={id,object:'response',model:data.model,status:'completed',output:[item],usage:{input_tokens:10,output_tokens:1,total_tokens:11}};
+     const inputTokens=smaller?299999:10;
+     const response={id,object:'response',model:data.model,status:'completed',output:[item],usage:{input_tokens:inputTokens,output_tokens:1,total_tokens:inputTokens+1}};
      const events=[{type:'response.created',response:{...response,status:'in_progress',output:[]}},{type:'response.output_item.added',output_index:0,item},{type:'response.output_item.done',output_index:0,item},{type:'response.completed',response}];
      res.writeHead(200,{'Content-Type':'text/event-stream'}).end(events.map(e=>'data: '+JSON.stringify(e)+'\n\n').join(''));
     }catch(error){failure??=error;res.writeHead(400).end();}
@@ -58,6 +63,7 @@ for(const role of ['main','worker'])for(const phase of ['empty','idle','tools'])
   const selection=resolveMemberSelection(null);
   selection[role]=selection.main;
   const desktopConnection=memberRuntimeConfig(selection,origin(a));
+  if(smaller)desktopConnection[role].context={contextWindow:500000,autoCompactTokenLimit:450000,autoCompactTokenLimitScope:'total'};
   const config={workspace:path('workspace'),runtime:path('runtime'),codexHome:path('codex'),nativeCodexHome:path('codex'),codexBin,model:'unused',requiresOpenaiAuth:false,stopGraceMs:1000,desktopModelSource:'website',dailyDeepSeek:true,pauseOldDesktopWork:true,desktopResources:{bundleRoot:root,manifestSha256:'a'.repeat(64)},desktopConnection,member:{subject:'test',overrides:{}}};
   const store=new Store(path('bindings.sqlite')),bindings=new NativeThreadBindings(store);
   const create=(threadId,customModels)=>{
@@ -86,6 +92,27 @@ for(const role of ['main','worker'])for(const phase of ['empty','idle','tools'])
     assert.ifError(failure);assert.equal(result.status,'completed',result.errorCode);
     assert.equal(engine.threadId,thread);
    };
+   if(smaller){
+    assert.equal(engine.config.context.contextWindow,500000);
+    await send('FIRST_USER'+' a'.repeat(300000)+'END_USER');
+    toolTurn=true;
+    await send('SECOND_USER');
+    await restart('B');
+    assert.equal(engine.config.context.contextWindow,272000);
+    const result=await engine.turn('NEW_USER');
+    assert.ifError(failure);
+    assert.equal(result.errorCode,'custom_model_context_exceeded');
+    assert.deepEqual(calls.map(c=>c.side),['A','A','A','B']);
+    assert.doesNotMatch(calls[3].input,/NEW_USER/);
+    await restart();
+    await send('BACK_ON_A');
+    assert.deepEqual(calls.map(c=>c.side),['A','A','A','B','A']);
+    for(const marker of ['FIRST_USER','END_USER','ANSWER_resp_A_1','SECOND_USER','HANDOFF_RECEIPT','ANSWER_resp_A_3']){
+     assert.ok(calls[3].input.includes(marker),marker);
+     assert.ok(calls[4].input.includes(marker),marker);
+    }
+    return;
+   }
    if(phase!=='empty')await send('FIRST_USER');
    if(phase==='tools'){
     toolTurn=true;
@@ -102,7 +129,12 @@ for(const role of ['main','worker'])for(const phase of ['empty','idle','tools'])
    await restart('C');
    await send('KEY_CHANGED');
    assert.equal(calls.at(-1).side,'B');assert.match(calls.at(-1).input,/NEW_USER/);
-   if(phase==='idle')assert.equal((await engine.turn('ROUTING_ERROR')).errorCode,'custom_model_request_failed');
+   if(phase==='idle'){
+    const before=calls.length;
+    assert.equal((await engine.turn('CONTEXT_ERROR')).errorCode,'custom_model_context_exceeded');
+    assert.equal(calls.length,before+1);
+    assert.equal((await engine.turn('ROUTING_ERROR')).errorCode,'custom_model_request_failed');
+   }
    await restart();
    if(phase==='idle'){
     const denied=await engine.turn('ROUTING_ERROR');

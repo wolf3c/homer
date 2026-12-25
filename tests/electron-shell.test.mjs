@@ -489,6 +489,9 @@ for(const mode of ['dead','runtime-live','gateway-live','runtime-unknown','lease
     await new Promise(resolve=>setImmediate(resolve));
     assert.ok(events.some(event=>event.id===id&&event.error==='chatgpt_model_config_invalid'));
     assert.deepEqual(desktop.readDesktopCustomModels(profile,subject),rows);
+    stdin.write(JSON.stringify({kind:'native_account',id:79,action:'compact-main'})+'\n');await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual(nativeModelCalls.pop(),{action:'compact-main',input:undefined});
+    assert.ok(events.some(event=>event.kind==='native_account_result'&&event.id===79&&event.value===true));
     stdin.write(JSON.stringify({kind:'native_account',id:77,action:'apply-models',input:roles})+'\n');await new Promise(resolve=>setImmediate(resolve));
    }
    const releases=[];try{for(const path of [join(runtime,'gateway'),runtime]){lockAttempts++;releases.push(acquireLock(path));}return {noHostStarted:true};}catch(error){return {noHostStarted:true,startupError:error.message};}finally{for(const release of releases.reverse())release();}
@@ -1212,6 +1215,77 @@ test('Codex startup passes the applied Homer account only through the private ho
  await accountCall(f,'applyWebsite');await f.tick();f.event({kind:'stopped'});f.child.emit('close',0,null);await f.tick();
  assert.deepEqual(f.nativeCalls.filter(c=>['source','relaunch','disconnect'].includes(c[0])),[['source','website'],['relaunch']]);
 });
+for(const response of [1,2])for(const when of ['unchanged','dialog','stop'])test('website recipient is pinned: '+response+' '+when,async()=>{
+ const rows={version:'one',url:'https://one.invalid/v1',sealed:'private-value'};
+ const decision=Promise.withResolvers();
+ const f=await accountFixture({modelSource:'codex',customModels:rows,response:o=>o.buttons.includes('压缩主对话并切换')?decision.promise:0,
+  nativeAction:action=>action==='compact-main'?true:nativeModelAction(action)});
+ await accountCall(f,'applyWebsite');await f.tick();
+ const prompt=f.messages.at(-1);
+ if(when==='dialog')rows.url='https://two.invalid/v1';
+ decision.resolve(response);await f.tick();
+ if(when==='dialog'){
+  assert.deepEqual(f.sent,[]);
+  assert.equal(f.nativeCalls.some(c=>c[1]==='compact-main'),false);
+ }else{
+  assert.equal(f.sent.length,1);
+  if(when==='stop'){rows.version='two';rows.url='https://two.invalid/v1';}
+  f.event({kind:response===2?'update-stopped':'stopped'});f.child.emit('close',0,null);await f.tick();
+ }
+ assert.equal(f.nativeCalls.some(c=>c[0]==='source'),when==='unchanged');
+ assert.match(prompt.message+prompt.detail,/自定义服务.*https:\/\/one.invalid\/v1/);
+ assert.doesNotMatch(JSON.stringify(prompt),/private-value/);
+});
+
+for(const order of ['ack-first','exit-first','busy'])test('late idle stop preserves the original source: '+order,async()=>{
+ const f=await updateFixture({modelSource:'codex',response:o=>o.buttons.includes('压缩主对话并切换')?2:1,
+  nativeAction:action=>action==='compact-main'?true:nativeModelAction(action)});
+ await offer(f,{version:'0.2.0'});
+ const update=await updateCall(f,'state');
+ assert.equal(update.status,'ready');
+ await accountCall(f,'applyWebsite');await f.tick();
+ assert.match(f.messages.at(-1).detail,/荷马会员服务/);
+ await f.runTimers(20001);await f.tick();
+ if(order==='busy'){f.event({kind:'update-busy'});await f.tick();}
+ else{
+  if(order==='exit-first')f.child.emit('close',0,null);
+  f.event({kind:'update-stopped'});
+  if(order==='ack-first')f.child.emit('close',0,null);
+  await f.tick();
+ }
+ const effects=()=>f.nativeCalls.filter(c=>['source','relaunch','install-update'].includes(c[0]));
+ assert.deepEqual(effects(),[]);
+ assert.deepEqual(await updateCall(f,'state'),update);
+ await accountCall(f,'restart');await f.tick();
+ if(order==='busy'){f.event({kind:'stopped'});f.child.emit('close',0,null);await f.tick();}
+ assert.deepEqual(effects(),[['relaunch']]);
+ assert.deepEqual(f.sent.map(JSON.parse),[{kind:'update-stop',stopWork:false},...(order==='busy'?[{kind:'quit'}]:[])]);
+});
+
+for(const outcome of ['cancel','failure','changed','disk','busy','success'])test('optional ChatGPT compaction before switching: '+outcome,async()=>{
+ const compact=Promise.withResolvers();
+ const f=await accountFixture({modelSource:'codex',response:o=>o.buttons.includes('压缩主对话并切换')&&outcome!=='cancel'?2:0,
+  nativeAction:action=>action==='compact-main'?compact.promise:{account:'chatgpt',connected:true,phase:'idle'}});
+ await accountCall(f,'applyWebsite');await f.tick();
+ const dialog=f.messages.find(m=>m.buttons.includes('压缩主对话并切换'));
+ assert.equal(dialog.defaultId,0);assert.equal(dialog.cancelId,0);
+ assert.match(dialog.detail,/ChatGPT.*摘要.*遗漏.*计费/);
+ assert.equal(f.nativeCalls.filter(c=>c[1]==='compact-main').length,outcome==='cancel'?0:1);
+ assert.deepEqual(f.sent,[]);
+ if(outcome==='changed')f.event({kind:'native-account-disconnected'});
+ if(outcome==='disk')f.options.invalidTokenFile=true;
+ compact.resolve(outcome!=='failure');await f.tick();
+ const switched=()=>f.nativeCalls.filter(c=>c[0]==='source'||c[0]==='relaunch');
+ assert.deepEqual(switched(),[]);
+ if(outcome==='busy'||outcome==='success'){
+  assert.deepEqual(f.sent.map(v=>JSON.parse(v)),[{kind:'update-stop',stopWork:false}]);
+  if(outcome==='busy'){f.event({kind:'update-busy'});await f.tick();assert.deepEqual(switched(),[]);return;}
+  f.event({kind:'update-stopped'});await f.tick();assert.deepEqual(switched(),[]);
+  f.child.emit('close',0,null);await f.tick();
+  assert.deepEqual(switched(),[['source','website'],['relaunch']]);
+ }else assert.deepEqual(f.sent,[]);
+});
+
 for(const account of ['none','other','unknown'])test(`native ${account} cannot activate a ChatGPT source`,async()=>{
  const f=await accountFixture({nativeState:{account,connected:false,phase:'idle'}});await accountCall(f,'applyCodex');await f.tick();assert.equal(f.sent.length,0);assert.equal(f.nativeCalls.some(c=>c[0]==='source'),false);
 });
@@ -3022,6 +3096,47 @@ test('service probes only visit catalog models and refuse stale selections befor
  await assert.rejects(save(),/source_changed/);
 });
 
+for(const route of ['member-codex','custom-codex','member-custom','custom-member','custom-url','custom-main','custom-worker','custom-failure','changed-target'])test('optional website compaction: '+route,async()=>{
+ const {customEditor,publicModels,unlockModels,customVersion}=await import('../src/custom-models.ts');
+ const storage={isEncryptionAvailable:()=>true,encryptString:s=>Buffer.from(s),decryptString:b=>b.toString()};
+ const subject='fixture_user',url='https://synthetic.invalid/v1';
+ const fromCustom=route.startsWith('custom-');
+ const rows=fromCustom?(await customEditor(storage,()=>({}),async()=>{}).prepare(subject,{expected:'',url,key:'test-key'},()=>true)).rows:{};
+ const before=customVersion(rows);
+ let compactions=0;
+ const f=await accountFixture({modelSource:'website',customModels:rows,safeStorage:storage,
+  response:o=>o.buttons.includes('压缩主对话并切换')?2:0,
+  nativeAction:action=>{
+   if(action==='member-models')return {custom:publicModels(unlockModels(storage,subject,rows))};
+   if(action==='apply-member-model')return {failure:null};
+   if(action==='compact-main'){compactions++;return route!=='custom-failure';}
+   if(route==='changed-target'&&compactions)return {...nativeModelAction(action),modelRevision:2};
+   return nativeModelAction(action);
+  }});
+ const codex=route.endsWith('codex')||route==='changed-target';
+ if(codex)await accountCall(f,'applyCodex',nativeModelApplication);
+ else{
+  const {revision}=await accountCall(f,'memberModels');
+  const edit=route==='custom-worker'||route==='custom-main'?{use:route.slice(7),model:'gpt-6-luna',effort:'low'}:undefined;
+  const reset=route==='custom-member'||route==='custom-failure';
+  await accountCall(f,'customModel',{revision,expected:before,action:reset?'reset':'save',edit,
+   url:edit?url:'https://other.invalid/v1',key:edit?undefined:'test-key'});
+ }
+ await f.tick();
+ const dialog=f.messages.find(m=>m.buttons.includes('压缩主对话并切换'));
+ assert.equal(compactions,route==='custom-worker'?0:1);
+ if(route==='custom-worker')assert.equal(dialog,undefined);
+ else assert.ok(dialog.detail.includes(fromCustom?'当前自定义服务':'当前荷马会员服务'));
+ const effects=()=>f.nativeCalls.map(c=>c[0]).filter(k=>['source','custom-save','relaunch'].includes(k));
+ assert.deepEqual(effects(),[]);
+ assert.equal(customVersion(rows),before);
+ if(['custom-worker','custom-failure','changed-target'].includes(route)){assert.deepEqual(f.sent,[]);return;}
+ assert.deepEqual(f.sent.map(s=>JSON.parse(s)),[{kind:'update-stop',stopWork:false}]);
+ f.event({kind:'update-stopped'});f.child.emit('close',0,null);await f.tick();
+ assert.deepEqual(effects(),[codex?'source':'custom-save','relaunch']);
+ if(!codex)assert.notEqual(customVersion(rows),before);
+});
+
 for(const scenario of ['save','reset','reset-changed','version','cancel','timeout','connection','write','lost','locked','signal','preferences','duplicate','update-only'])test('custom settings restart '+scenario,async()=>{
  const {customVersion,publicModels,unlockModels}=await import('../src/custom-models.ts');
  const reset=scenario.startsWith('reset');
@@ -3052,8 +3167,8 @@ for(const scenario of ['save','reset','reset-changed','version','cancel','timeou
   assert.match(dialog.detail,/会员服务，并消耗积分/);
  }else{
   assert.equal(dialog.message,'保存并重启荷马？');
-  assert.equal(dialog.detail,'重启后将使用 https://synthetic.invalid/v1 提供的模型。');
-  assert.deepEqual([...dialog.buttons],['取消','保存并重启']);
+  assert.ok(dialog.detail.startsWith('重启后将使用 https://synthetic.invalid/v1 提供的模型。'));
+  assert.deepEqual([...dialog.buttons],['取消','保存并重启','压缩主对话并切换']);
  }
  const effects=()=>f.nativeCalls.map(c=>c[0]).filter(k=>['custom-save','relaunch','install-update'].includes(k));
  assert.deepEqual(effects(),[]);

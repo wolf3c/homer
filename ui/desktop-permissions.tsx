@@ -830,6 +830,11 @@ export function ModelFailureNotice({failure,onAccount,onDismiss}:{failure?:NonNu
  const zero=wallet?.available===0;
  let title=quota?'额度不足':rate?'请求受到限流，本次未能继续':auth?'账号连接未通过验证':unconfirmed?'账号状态未能确认':unavailable?'该轮的模型配置不可用':catalog?'模型列表暂时无法确认':'本次请求未能完成';
  let description=quota?'当前额度不足以继续本次请求。':rate?'请稍后再发起请求。恢复时间暂未提供，荷马不会自动重试。':auth?'当前模型服务未通过认证，请检查账号连接后重新发送消息。':unconfirmed?'未能核实账号状态，请检查连接与额度后重新发送消息。':unavailable?'请在账号设置中重新选择模型、思考深度或速度，再发送消息。':catalog?'请在账号设置中重试读取模型列表，再发送消息。':'原因暂无法确认。请先核对已有结果，再决定下一步。';
+ const contextLimit=current?.code==='custom_model_context_exceeded';
+ if(contextLimit){
+  title='自定义服务报告上下文超限';
+  description='对话已保留。请在账号设置中切回原服务，或选择支持更长上下文的模型。核对已有结果后再继续。';
+ }
  if(current?.code==='custom_model_request_failed'){
   title='自定义模型请求未能完成';
   description='请核对自定义服务和密钥，刷新可用模型。荷马没有改用会员模型重发。';
@@ -851,8 +856,8 @@ export function ModelFailureNotice({failure,onAccount,onDismiss}:{failure?:NonNu
    <div className="model-failure-heading"><h2>{title}</h2>{website&&<p className="model-failure-balance">{wallet&&wallet.unit!=='积分'?'剩余额度':'剩余积分'}：<strong>{wallet?`${wallet.available.toLocaleString(undefined,{maximumFractionDigits:6})} ${wallet.unit}`:'暂时无法确认'}</strong></p>}</div>
    <p>{description}</p>
   </div>
-   {(quota||auth||unconfirmed||unavailable)&&(bridge||onAccount)&&<div className="model-failure-actions">
-    {onAccount&&<Button className="model-failure-account" onClick={onAccount}>{unavailable?'打开账号设置':'查看账号与额度'}</Button>}
+   {(quota||auth||unconfirmed||unavailable||contextLimit)&&(bridge||onAccount)&&<div className="model-failure-actions">
+    {onAccount&&<Button className="model-failure-account" onClick={onAccount}>{unavailable||contextLimit?'打开账号设置':'查看账号与额度'}</Button>}
     {website&&bridge&&!expired&&<Button className="primary-button" disabled={busy||state?.configured===false} aria-busy={busy} onClick={()=>void run('openWebsite')}>购买积分</Button>}
     {website&&bridge&&<Button disabled={busy} aria-busy={busy} onClick={()=>void refresh()}>刷新余额</Button>}
    </div>}

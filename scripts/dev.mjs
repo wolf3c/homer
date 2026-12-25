@@ -146,8 +146,8 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
     return invokeWeb('media.transferClose',owner,source);
   }
   desktop?.bindAccount?.((action,input)=>new Promise((accept,reject)=>{
-    if(!['state','connect','cancel','models','usage','apply-models','member-models','apply-member-model','channel-state','channel-manage'].includes(action)||!['running','management'].includes(phase)||!child?.connected||stopped)return reject(Error('desktop_account_unavailable'));
-    const id=randomUUID(),timeout=setTimeout(()=>expireWebRequest(id,'desktop_account_unconfirmed'),input?.custom?.probe?115000:15000);
+    if(!['state','connect','cancel','models','usage','apply-models','member-models','apply-member-model','compact-main','channel-state','channel-manage'].includes(action)||!['running','management'].includes(phase)||!child?.connected||stopped)return reject(Error('desktop_account_unavailable'));
+    const id=randomUUID(),timeout=setTimeout(()=>expireWebRequest(id,'desktop_account_unconfirmed'),action==='compact-main'||input?.custom?.probe?115000:15000);
     webRequests.set(id,{accept,reject,timeout,method:action==='channel-state'?'channel-state':'desktop_account'});
     if(!send({kind:'desktop_account',id,method:action,...(input===undefined?{}:{input})})){clearTimeout(timeout);webRequests.delete(id);reject(Error('desktop_account_unconfirmed'));}
   }));
@@ -369,8 +369,9 @@ export async function runDev({ root, configPath, json = false, webPort, mobileSi
         hostCleanupConfirmed, hostStopSignal, fatalCode,
       });
       clearTimeout(readyTimer); child = undefined;
-      // The desktop shell handles a confirmed ordinary stop after the runtime exits.
-      if(!(stopped&&desktopStoppedConfirmed&&code===0&&!exitSignal))desktop?.onEvent?.({kind:'native-account-disconnected'});
+      // A confirmed idle handoff, like ordinary quit, keeps the account until the shell commits.
+      if(!((stopped||updateStopId&&phase==='preparing')&&desktopStoppedConfirmed&&code===0&&!exitSignal))
+        desktop?.onEvent?.({kind:'native-account-disconnected'});
       void exited(code, exitSignal);
     });
     own.send({ kind: "init", desktop:!!desktop, config: build.config, buildHash:build.hash,terminalDeltas:json,webUploadProtocol:webPort===undefined?0:1, diagnosticSession:refreshTimings?.session,thread: expectedThread });

@@ -19,7 +19,7 @@ import {desktopMemberNotice,readDesktopMemberConfig,readDesktopCustomModels,save
 import {DesktopPowerCoordinator,POWER_DEFAULTS,validatePowerPreferences} from '../homer/dist/desktop-power.js';
 import {createMacWakeAdapter} from '../homer/scripts/macos-power.mjs';
 import {createWindowsWakeAdapter} from '../homer/scripts/windows-power.mjs';
-import {applyChatGPTModelChanges,chatgptModelApplication,chatgptModelError,modelRowEdit,resolveChatGPTModels} from '../homer/dist/model-config.js';
+import {applyChatGPTModelChanges,chatgptModelApplication,chatgptModelError,customModelUrl,modelRowEdit,resolveChatGPTModels} from '../homer/dist/model-config.js';
 import {processIdentity,leaseOwnerGone} from '../homer/dist/processes.js';
 import {webMediaRoute} from '../homer/dist/web-contract.js';
 import {previewFileCanOpen} from '../homer/dist/browser-preview.js';
@@ -108,7 +108,7 @@ function registerDesktopPower(profile,build){
   powerConfiguration={instanceId:recoveryId,preferences:{...POWER_DEFAULTS,pollMessages:false,wakeScheduled:false}};
  }
  const options={bundle,resources,profile,instanceId:powerConfiguration.instanceId,onWake:()=>{void power?.resume(process.platform==='darwin');}};
- try{powerWakeAdapter=process.platform==='darwin'?createMacWakeAdapter({...options,isUpdating:()=>updateStopping||updateStopUnconfirmed}):createWindowsWakeAdapter(options);}
+ try{powerWakeAdapter=process.platform==='darwin'?createMacWakeAdapter({...options,isUpdating:()=>updateStopping||updateStopUnconfirmed==='update'}):createWindowsWakeAdapter(options);}
  catch{
   const unavailable=async()=>({supported:false,authorization:'unavailable'}),reject=async()=>{throw Error('wake_adapter_unavailable');};
   powerWakeAdapter={status:unavailable,authorize:unavailable,list:reject,schedule:reject,cancel:reject,close:async()=>{},prepareUpdate:reject};
@@ -148,9 +148,9 @@ let desktopProfile,modelSource='codex',switchSource,nativeStatus,nativeError,nat
 const nativeRequests=new Map();
 function nativeAccount(action,input,beforeSourceStop=false){
  const cancelProbe=action==='apply-member-model'&&input?.custom?.probe?.cancel===true;
- if(!child||closed||quitPending&&!cancelProbe&&!((action==='state'||action==='member-models')&&beforeSourceStop))return Promise.reject(Error('native_account_unconfirmed'));
+ if(!child||closed||quitPending&&!cancelProbe&&!((action==='state'||action==='member-models'||action==='compact-main')&&beforeSourceStop))return Promise.reject(Error('native_account_unconfirmed'));
  return new Promise((resolve,reject)=>{
-  const id=++nativeSequence,timer=setTimeout(()=>{nativeRequests.delete(id);reject(Error('native_account_unconfirmed'));},input?.custom?.probe?120000:20000);
+  const id=++nativeSequence,timer=setTimeout(()=>{nativeRequests.delete(id);reject(Error('native_account_unconfirmed'));},action==='compact-main'||input?.custom?.probe?120000:20000);
   nativeRequests.set(id,{resolve,reject,timer,action});
   child.stdin.write(JSON.stringify({kind:'native_account',id,action,...(input===undefined?{}:{input})})+'\n',error=>{if(error){clearTimeout(timer);nativeRequests.delete(id);reject(Error('native_account_unconfirmed'));}});
  });
@@ -187,7 +187,7 @@ const memberIdentityActive=()=>modelSource==='website'&&connectionReady(activeCo
 const memberSettingsActive=()=>!quitPending&&memberIdentityActive();
 const accountCode=error=>['INVALID_REQUEST','UNAUTHORIZED','FORBIDDEN','ACCOUNT_UNAVAILABLE','CONFLICT','RATE_LIMITED','UNAVAILABLE','ACCOUNT_MISMATCH','CONNECTION_FILE_INVALID','CONNECTION_WRITE_FAILED','CONNECTION_CANCELLED','MODEL_CONFIG_UNAVAILABLE','TOKEN_UNAVAILABLE','USAGE_UNAVAILABLE','NOT_CONNECTED'].includes(error?.message)?error.message:'UNAVAILABLE';
 const visibleMemberNotice=()=>memberNotice?.pending&&memberSettingsActive()?WELCOME_NOTICE:undefined;
-let customInvalid=false;
+let customInvalid=false,activeCustomVersion='';
 const accountState=()=>({...(customInvalid&&memberIdentityActive()?{customInvalid:true}:{}),memberNotice:visibleMemberNotice(),supported:!!dailyTokenFile,configured:!!accountOrigins,source:modelSource,memberRevision:accountRevision,websiteReady:connectionReady(connection),native:nativeStatus?{account:nativeStatus.account,connected:nativeStatus.connected,phase:nativeStatus.phase,pending:!!nativeStatus.loginId,canReopen:!!nativeStatus.authUrl}:undefined,nativeError,connection:connectionKind(connection),active:connectionKind(modelSource==='website'?activeConnection:null),pending:!!pendingConnection,canReopen:!!pendingConnection&&!!pendingLoginUrl,needsRestart:connectionReady(connection)&&JSON.stringify(connection)!==JSON.stringify(activeConnection),error:connectionError,...(wallet?{wallet,updatedAt:walletUpdatedAt}:{}),walletError,stale:walletDirty||!!wallet?.expiresAt&&wallet.expiresAt<=Date.now()/1000});
 function registerMainDraft(profile){
  for(const operation of ['read','write'])ipcMain.handle('homer:main-draft:'+operation,(event,thread,changes)=>{
@@ -196,7 +196,7 @@ function registerMainDraft(profile){
       !Array.isArray(entry)||entry.length!==2||typeof entry[0]!=='string'||! /^(main|pending|(task|answer):[\w:.-]{1,256})$/.test(entry[0])
         ||entry[1]!==null&&(!entry[1]||typeof entry[1]!=='object'))
       ||Buffer.byteLength(JSON.stringify(changes))>8*1024*1024)))throw Error('desktop_draft_forbidden');
-  if(quitPending||closed)throw Error('desktop_draft_unavailable');
+  if(closed||quitPending&&!switchSource?.compacting)throw Error('desktop_draft_unavailable');
   try{
    const saved=readMainComposerDraft(profile);
    if(saved?.version!==undefined&&saved.version!==1)throw Error();
@@ -264,7 +264,9 @@ async function customModel(input,validCaller){
    if(!await confirmTarget()||!current())throw Error('chatgpt_model_source_changed');
    return {settings:{...settings,revision},summary:custom.summary||'检测通过，配置未变化。'};
   }
-  switchSource={custom:{subject,rows:custom.rows,expected:custom.expected},confirmTarget,
+  const mainChanged=!!input.key||settings.custom?.url!==custom.rows.url||
+   settings.custom?.choices?.main?.model!==custom.rows.choices?.main?.model;
+  switchSource={custom:{subject,rows:custom.rows,expected:custom.expected,mainChanged},confirmTarget,
    validCaller:()=>{
     try{
      const disk=readHomerConnection(dailyTokenFile,accountBoundary());
@@ -368,7 +370,18 @@ function registerDesktopAccount(){
    if(revision!==accountRevision||!memberSettingsActive())throw Error('chatgpt_model_source_changed');
    return {...settings,revision};
   },
-  applyWebsite:(_roles,validCaller=()=>true)=>{if(connectionReady(connection)&&!quitPending){switchSource={source:'website',validCaller};quitAction='restart';requestQuit();}return accountState();},
+  applyWebsite:(_roles,validCaller=()=>true)=>{
+   if(!connectionReady(connection)||quitPending)return accountState();
+   const rows=readCustom(connection.subject),snapshot=customVersion(rows,true);
+   let destination='荷马会员服务';
+   if(snapshot){
+    try{destination='自定义服务 '+customModelUrl(rows.url);}
+    catch{destination='自定义服务（配置待修复）';}
+   }
+   switchSource={source:'website',destination,snapshot,validCaller};
+   quitAction='restart';requestQuit();
+   return accountState();
+  },
   connect:()=>{
    if(quitPending)return accountState();
    cancelConnection();connectionError=undefined;
@@ -845,7 +858,7 @@ function requestUpdate(version){
  app.quit();
 }
 const windowsRecovery=()=>!!windowsUpdater&&(closed||updateStopping||updateStopUnconfirmed)&&updateState?.status==='error';
-let updateState=null,updateStopping=false,updateAcknowledged=false,updateStopUnconfirmed=false;
+let updateState=null,updateStopping=false,updateAcknowledged=false,updateStopUnconfirmed=null;
 let updateCheckTimer,updateCheckDue,updateSuspended=false;
 const UPDATE_CHECK_JITTER=5*60_000;
 const updateJitter=()=>Math.floor(Math.random()*UPDATE_CHECK_JITTER);
@@ -968,7 +981,7 @@ async function prepareUpdate(offer,manual){
 function updateInstallError(_error,detail){
  // 6.8.11 also emits background check rejections. Their own Promise handles them.
  if(typeof detail==='string'&&detail.startsWith('Cannot check for updates:'))return;
- if(windowsUpdater&&updateStopping){updateStopUnconfirmed=!updateConfirmed();windowsUpdateFailed();return;}
+ if(windowsUpdater&&updateStopping){updateStopUnconfirmed=updateConfirmed()?null:'update';windowsUpdateFailed();return;}
  if(windowsUpdater&&closed){windowsUpdateFailed();return;}
  if(updateStopping&&allowQuit){allowQuit=false;updateFailed('update_install_unconfirmed');}
 }
@@ -1340,7 +1353,7 @@ function requestOrdinaryStop(){
 }
 function reconcileLateUpdateStop(){
  if(!updateStopUnconfirmed||!updateConfirmed())return false;
- updateStopUnconfirmed=false;
+ updateStopUnconfirmed=null;
  if(windowsRecovery()&&!quitPending)void recoverUpdateExit();
  else if(quitAction!=='update')finishQuit();
  return true;
@@ -1422,7 +1435,7 @@ function finishQuit(){
   }
   try{
    if(quitAction==='disconnect'){disconnectHomerConnection(dailyTokenFile,accountBoundary());connection=readHomerConnection(dailyTokenFile,accountBoundary());}
-   if(switchSource){if(!switchSource.validCaller())throw Error('desktop_account_forbidden');saveDesktopModelSource(desktopProfile,switchSource.source,switchSource.chatgpt);}
+   if(switchSource){if(!switchSource.validCaller())throw Error('desktop_account_forbidden');saveDesktopModelSource(desktopProfile,switchSource.source,switchSource.chatgpt,switchSource.validCaller);}
    if(quitAction&&!updateStopping)relaunchDesktop();
   }catch(error){if(updateStopping)updateFailed('update_service_stopped');quitPending=false;quitAction=undefined;switchSource=undefined;connectionError=accountCode(error);accountChanged();void showError('本机账号或来源设置未能保存，原设置已保留。请核对后重试。');return;}
   if(updateStopping&&!macSparkle){
@@ -1518,7 +1531,7 @@ app.on('before-quit',event=>{
     updateAcknowledged=false;
     const stopUnconfirmed=()=>{
      if(!updateStopping)return;
-     updateStopUnconfirmed=true;
+     updateStopUnconfirmed='update';
      updateFailed(closed?'update_service_stopped':'update_stop_unconfirmed');
     };
     stopTimer=setTimeout(stopUnconfirmed,20000);
@@ -1541,14 +1554,54 @@ app.on('before-quit',event=>{
    options.detail='将清除当前账号的自定义配置。\n将停止当前回复和后台工作，未完成的 Worker 可能中断。请先保存草稿。对话、任务和文件会保留。\n重启后，待发消息和符合条件的记忆作业可能将历史内容发送给会员服务，并消耗积分。';
   }
  }
+ const switching=switchSource?.source&&switchSource.source!==modelSource;
+ const offerCompact=(switching||switchSource?.custom?.mainChanged)&&!updateStopUnconfirmed&&!quitSent&&!closed&&
+  (modelSource==='codex'||memberIdentityActive()&&!customInvalid);
+ const revision=nativeAccountRevision,original=connection;
+ if(switching){
+  options.detail='重启后将使用'+(switchSource.destination??'ChatGPT 套餐')+'。请先保存草稿。直接切换会停止当前工作。';
+  options.buttons=['取消','直接切换'];
+ }
+ if(offerCompact){
+  const source=modelSource==='codex'?'ChatGPT 套餐':activeCustomVersion?'自定义服务':'荷马会员服务';
+  options.detail+='\n长对话可能超出目标模型的限制。工作空闲时，可先用当前'+source+'为主对话生成摘要。摘要可能遗漏细节，调用可能计费，目标服务也可能不兼容。原记录保留，Worker 不压缩。';
+  options.buttons.push('压缩主对话并切换');
+ }
  if(switchSource?.operationMode!==undefined)options.detail='重启后将应用「'+operationModeNames[switchSource.operationMode]+'」。'+options.detail;
  void (window&&!window.isDestroyed()?dialog.showMessageBox(window,options):dialog.showMessageBox(options)).then(async({response})=>{
   if(!quitPending)return;
   const target=switchSource;
-  const targetValid=response===1&&(!target||target.validCaller()&&(!target.confirmTarget||await target.confirmTarget().catch(()=>false)));
+  const compact=offerCompact&&response===2;
+  if(compact||target?.source==='website'){
+   const caller=target.validCaller;
+   target.validCaller=()=>{
+    try{
+     const disk=readHomerConnection(dailyTokenFile,accountBoundary());
+     return caller()&&revision===nativeAccountRevision&&original===connection&&disk?.subject===original.subject&&
+      disk.token===original.token&&readDesktopModelSource(desktopProfile,modelSource)===modelSource&&
+      (target.source==='website'?customVersion(readCustom(original.subject),true)===target.snapshot:
+       memberIdentityActive()&&customVersion(readCustom(original.subject))===activeCustomVersion);
+    }catch{return false;}
+   };
+  }
+  if(compact){
+   target.compacting=true;
+   const completed=target.validCaller()&&!closed&&await nativeAccount('compact-main',undefined,true).catch(()=>false)===true;
+   target.compacting=false;
+   if(!quitPending||target!==switchSource)return;
+   if(!completed||!target.validCaller()||closed){
+    quitPending=false;quitAction=undefined;switchSource=undefined;
+    armUpdateCheck();
+    void showError('未切换服务。请确认当前服务仍可用且所有工作已空闲。压缩结果未确认，请先核对原对话，避免重复调用。');
+    return;
+   }
+   target.compacted=true;
+  }
+  const targetValid=(response===1||compact)&&(!target||target.validCaller()&&(!target.confirmTarget||await target.confirmTarget().catch(()=>false)));
   if(!quitPending||target!==switchSource)return;
-  if(!targetValid){
-   if(response===1&&target?.custom)void showError('账号或模型设置已变化。未保存，请重新核对。');
+  if(!targetValid||compact&&(closed||!target.validCaller())){
+   if(compact)void showError('主对话已压缩，但无法确认账号或模型设置。未切换，请先核对当前配置。');
+   else if(response===1&&(target?.custom||target?.destination))void showError('账号或模型设置已变化。未保存，请重新核对。');
    else if(response===1&&target?.confirmTarget)void showError('ChatGPT 目标账号或工作区未能确认，请重新应用。');
    quitPending=false;quitAction=undefined;switchSource=undefined;
    if(updateState)refreshMenu();
@@ -1559,10 +1612,14 @@ app.on('before-quit',event=>{
   cancelDownload();
   cancelConnection();
   if(confirmed()||updateConfirmed()){finishQuit();return;}
-  requestOrdinaryStop();
+  // Only an idle handoff may follow compaction. New work must keep its owner.
+  if(compact)child.stdin.write('{"kind":"update-stop","stopWork":false}\n');
+  else requestOrdinaryStop();
   const wait=()=>{stopTimer=setTimeout(reportUnconfirmed,20000);};
   async function reportUnconfirmed(){
    if(!quitPending||allowQuit||updateConfirmed()||confirmed())return;
+   // Drop consent to switch, but keep tracking the outstanding update-stop receipt.
+   if(compact&&!acknowledged)updateStopUnconfirmed='switch';
    if(quitAction){quitPending=false;quitAction=undefined;switchSource=undefined;void showError('后台停止尚未确认。原资料暂不能交接给新进程。');return;}
    const buttons=closed?['保留窗口','仍然退出']:['继续等待','仍然退出'];
    const options={type:'warning',title:'荷马',message:'后台停止尚未确认',detail:'仍可退出荷马。下次启动需核对原后台进程，原操作回执会保留。',buttons,defaultId:0,cancelId:0};
@@ -1875,6 +1932,7 @@ try{
     if(Object.keys(stored).length){
      const customModels=unlockModels(safeStorage,subject,stored);
      customInvalid=!!customModels.invalid;
+     activeCustomVersion=customModels.version;
      payload={...activeConnection,customModels};
     }
    }
@@ -1914,15 +1972,24 @@ try{
     }
     else if(value.kind==='member-models-changed')accountChanged(value.kind);
     else if(value.kind==='account_usage_dirty'){walletRevision++;walletDirty=true;accountChanged();}
+    else if(value.kind==='update-busy'&&switchSource?.compacted){
+     clearTimeout(stopTimer);quitPending=false;quitAuthorized=false;quitAction=undefined;switchSource=undefined;
+     armUpdateCheck();void showError('主对话已压缩，但有工作尚未结束。已保留原服务，请稍后再选择直接切换。');
+    }
+    else if(value.kind==='update-stopped'&&switchSource?.compacted){acknowledged=true;finishQuit();}
     else if(value.kind==='update-busy'&&(updateStopping||updateStopUnconfirmed)){
-     updateStopUnconfirmed=false;
-     if(!updateStopping&&quitPending&&quitAction!=='update'){
+     const switching=updateStopUnconfirmed==='switch';
+     updateStopUnconfirmed=null;
+     if(switching){
+      if(quitPending&&quitAuthorized)requestOrdinaryStop();
+      else armUpdateCheck();
+     }else if(!updateStopping&&quitPending&&quitAction!=='update'){
       updateState={...updateState,error:'update_busy'};updateChanged();
       if(quitAuthorized)requestOrdinaryStop();
      }else updateFailed('update_busy');
     }
     else if(value.kind==='update-stopped'&&(updateStopping||updateStopUnconfirmed)){updateAcknowledged=true;if(updateStopping)finishQuit();else reconcileLateUpdateStop();}
-    else if(value.kind==='stopped'){acknowledged=true;finishQuit();}
+    else if(value.kind==='stopped'&&!switchSource?.compacted){acknowledged=true;finishQuit();}
     else if(value.kind==='startup_refused'&&!origin)startupRefused=true;
     else if(value.kind==='url'&&!origin){
      let url;try{url=new URL(value.url);}catch{continue;}
@@ -1953,7 +2020,7 @@ try{
    for(const pending of powerRequests.values()){clearTimeout(pending.timer);pending.reject(Error('power_recheck_unconfirmed'));}powerRequests.clear();
    void closeDesktopPower();
    cancelDesktopCapture();
-   if(updateStopping&&status===0&&!signal&&!updateAcknowledged)return;
+   if((updateStopping||updateStopUnconfirmed||switchSource?.compacted)&&status===0&&!signal&&!updateAcknowledged&&!acknowledged)return;
    if(reconcileLateUpdateStop())return;
    if(updateStopping?updateConfirmed():confirmed())finishQuit();
    else if(updateStopping){updateFailed('update_service_stopped');}

@@ -1,18 +1,16 @@
-import {gunzipSync,zstdDecompressSync} from 'node:zlib';
 import {randomUUID} from 'node:crypto';
 import {mkdirSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import type {Config} from './config.js';
 import {CodexEngine} from './engine.js';
-import type {ProbeGate} from './custom-model-bridge.js';
+import {customResponseBytes,type ProbeGate} from './custom-model-bridge.js';
 import type {RuntimeModels} from './custom-models.js';
 import {recordHostTrace} from './host-state-timing.js';
 import {classifyFailure,type ProbeFailure,type ProbeIssue} from './custom-service.js';
 
 const invalid=()=>{throw Error('invalid_probe_response');};
 
-const limit=512*1024;
 type Terminal='completed'|'failed'|'incomplete'|'http';
 // Validate the whole stream before releasing any bytes. Preserve the upstream
 // event sequence; serialize parsed JSON once to avoid SSE parser differences.
@@ -119,16 +117,7 @@ export async function probeNative(source:Config,rows:RuntimeModels,cancel:AbortS
     sending(){sent=true;},
     async inspect(httpStatus,headers,stream){
       status=httpStatus;
-      const chunks:Buffer[]=[];let size=0;
-      for await(const chunk of stream){
-        if((size+=chunk.length)>limit)invalid();
-        chunks.push(chunk);
-      }
-      let bytes:Buffer=Buffer.concat(chunks);
-      const encoding=headers['content-encoding'];
-      if(encoding==='gzip')bytes=gunzipSync(bytes,{maxOutputLength:limit});
-      else if(encoding==='zstd')bytes=zstdDecompressSync(bytes,{maxOutputLength:limit});
-      else if(encoding&&encoding!=='identity')invalid();
+      const bytes=await customResponseBytes(headers,stream);
       // Headers alone do not prove that an attempt finished.
       if(status!==200){
         if(status>=300)terminal='http';

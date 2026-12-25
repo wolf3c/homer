@@ -22,9 +22,12 @@ export function readDesktopModelSource(root,fallback){
  if(value!=='codex'&&value!=='website')throw Error('desktop_model_source_invalid');
  return value;
 }
-export function saveDesktopModelSource(root,source,chatgpt){
+export function saveDesktopModelSource(root,source,chatgpt,current){
  if(source!=='codex'&&source!=='website')throw Error('desktop_model_source_invalid');
- writeDesktopProfile(root,{modelSource:source,...(chatgpt!==undefined?{chatgpt:Object.keys(chatgpt).length?chatgpt:undefined}:{})});
+ writeDesktopProfile(root,()=>{
+  if(current&&!current())throw Error('chatgpt_model_source_changed');
+  return {modelSource:source,...(chatgpt!==undefined?{chatgpt:Object.keys(chatgpt).length?chatgpt:undefined}:{})};
+ });
 }
 export function readDesktopChatGPTConfig(root){return JSON.parse(privateFile(join(root,markerName))).chatgpt;}
 export function readDesktopMemberConfig(root,subject){
