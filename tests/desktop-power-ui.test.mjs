@@ -49,7 +49,7 @@ test('power settings show saved defaults, automatic execution protection and hon
 
 test('macOS authorization warning follows confirmed state and preserves scheduled wake receipts',async()=>withDom(async d=>{
  const reported=[];
- const b=await render(d,bridge(),{macOS:true,onAuthorizationRequired:value=>reported.push(value)});
+ const b=await render(d,bridge(),{macOS:true,onWarning:value=>reported.push(!!value)});
  const warning=()=>d.find(n=>n.getAttribute('aria-label')==='系统唤醒状态');
  assert.match(warning().textContent,/无法主动唤醒休眠中的 Mac/);
  assert.equal(reported.at(-1),true);
@@ -66,6 +66,13 @@ test('macOS authorization warning follows confirmed state and preserves schedule
  assert.ok(!warning());assert.doesNotMatch(d.container.textContent,/下次系统唤醒请求|不支持系统唤醒/);
  await b.change({...initial(),wake:{supported:false,authorization:'unavailable',status:'error',nextAt:null,error:'wake_cleanup_unconfirmed'}});
  assert.ok(!warning());assert.match(d.container.textContent,/旧系统唤醒事件的清理未能确认/);
+ await b.change({...initial(),wake:{...initial().wake,issue:'registration'}});
+ assert.ok(button(d,'启用唤醒助手'));assert.doesNotMatch(warning().textContent,/关闭再开启/);
+ b.api.openSettings=async()=>{throw Error('PRIVATE_OPEN_DETAILS');};
+ await b.change({...initial(),wake:{...initial().wake,issue:'approval'}});
+ await d.click(button(d,'打开系统设置'));
+ assert.match(warning().textContent,/手动打开/);assert.doesNotMatch(warning().textContent,/PRIVATE_OPEN_DETAILS/);
+ assert.ok(!b.calls.some(([action])=>action==='authorize'));
  await b.change(initial());
  assert.ok(warning());assert.equal(reported.at(-1),true);
  await d.render(null);

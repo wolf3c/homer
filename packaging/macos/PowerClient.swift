@@ -72,7 +72,7 @@ private final class PowerClient {
             if service.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
             return status()
         } catch {
-            if service.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
+            if service.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems(); return status() }
             let denied = (error as NSError).domain == "SMAppServiceErrorDomain" && (error as NSError).code == 1
             return ["supported": true, "authorization": denied ? "denied" : "unavailable", "reason": denied ? "macos_power_authorization_denied" : "macos_power_registration_failed"]
         }
@@ -81,6 +81,9 @@ private final class PowerClient {
         switch command.op {
         case "status": return status()
         case "authorize": return authorize()
+        case "open-settings":
+            SMAppService.openSystemSettingsLoginItems()
+            return NSNull()
         case "list": return try request(["op": "list"])
         case "schedule", "cancel": return try request(command.event!.value.merging(["op": command.op]) { _, new in new })
         case "close", "close-for-update":

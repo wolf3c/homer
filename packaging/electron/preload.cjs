@@ -91,6 +91,7 @@ if(process.isMainFrame===true){
   state:(...args)=>invoke('homer:power:state',args),
   update:(...args)=>args.length===1?ipcRenderer.invoke('homer:power:update',args[0]):Promise.reject(new Error('desktop_power_arguments')),
   authorize:(...args)=>invoke('homer:power:authorize',args),
+  ...(process.platform==='darwin'?{openSettings:(...args)=>invoke('homer:power:open-settings',args)}:{}),
   onChanged:callback=>{
    if(typeof callback!=='function')throw new TypeError('desktop_power_callback');
    const listener=()=>callback();ipcRenderer.on('homer:power:changed',listener);
@@ -174,7 +175,7 @@ if(process.isMainFrame===true){
   openAboutLink:(...args)=>ipcRenderer.invoke('homer:settings:open-about-link',...args),
   onOpen:callback=>{
    if(typeof callback!=='function')throw new TypeError('desktop_settings_callback');
-   const listener=(_event,target)=>target==='permissions'?callback('permissions'):callback();
+   const listener=(_event,target)=>target==='permissions'||target==='power'?callback(target):callback();
    ipcRenderer.on('homer:settings:open',listener);
    void ipcRenderer.invoke('homer:settings:ready',true).catch(()=>{});
    let active=true;

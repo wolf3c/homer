@@ -111,9 +111,12 @@ private final class MemoryStore: WakeStore {
             #"{"op":"schedule","id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","at":2000000001000,"command":"anything"}"#,
             #"{"op":"schedule","id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","at":true}"#,
             #"{"op":"schedule","id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","at":2000000001001}"#,
+            #"{"op":"open-settings","target":"other"}"#,
             #"{"op":"cancelall"}"#,
             #"{"op":"open","instance":"../outside"}"#
         ] { rejects("macos_power_request_invalid") { _ = try PowerCommand(Data(source.utf8)) } }
+        let settings = try PowerCommand(Data(#"{"op":"open-settings"}"#.utf8))
+        precondition(settings.op == "open-settings" && settings.event == nil)
         let parsed = try PowerCommand(Data(#"{"op":"schedule","id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","at":2000000001000}"#.utf8))
         precondition(parsed.event == first)
         let name = owner.eventName(first.id)

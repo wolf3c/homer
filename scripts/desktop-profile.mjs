@@ -81,8 +81,15 @@ export function readDesktopNotificationPreferences(root){return JSON.parse(priva
 export function saveDesktopNotificationPreferences(root,notifications){writeDesktopProfile(root,{notifications});}
 export function readDesktopAppearance(root){return JSON.parse(privateFile(join(root,markerName))).appearance;}
 export function saveDesktopAppearance(root,appearance){writeDesktopProfile(root,{appearance});}
+// Keep the build outside power: older releases validate its keys strictly.
+export function recordDesktopPowerBuild(root,build){
+ const {powerBuild}=JSON.parse(privateFile(join(root,markerName)));
+ if(!Number.isSafeInteger(build)||build<=0||powerBuild>=build)return false;
+ writeDesktopProfile(root,{powerBuild:build});
+ return true;
+}
 export function readDesktopPowerConfig(root){return JSON.parse(privateFile(join(root,markerName))).power;}
-export function saveDesktopPowerConfig(root,power){writeDesktopProfile(root,{power});}
+export function saveDesktopPowerConfig(root,power,build){writeDesktopProfile(root,{power,...(Number.isSafeInteger(build)?{powerBuild:build}:{})});}
 export function readMainComposerDraft(root){
  const file=join(root,'main-composer-draft.json');
  try{return JSON.parse(privateFile(file));}

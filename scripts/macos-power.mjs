@@ -83,6 +83,7 @@ export function createMacWakeAdapter({bundle,resources,instanceId,onWake,isUpdat
    if(unavailable)return {supported:false,authorization:'unavailable',reason:unavailable};
    try{return statusResult(await request('status'));}catch(error){return statusResult({supported:false,authorization:'unavailable',reason:failure(error.message).message});}
   },
+  async openSettings(){if(await request('open-settings')!==null)throw Error('macos_power_response_invalid');},
   async authorize(){
    if(authorizationRequest)throw Error('macos_power_authorization_unconfirmed');
    return statusResult(await request('authorize'));

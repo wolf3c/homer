@@ -139,13 +139,15 @@ async function fixture(args=['Homer','--test-profile','/synthetic/profile'],open
   isDesktopOperationMode:mode=>['full-access','approve-for-me'].includes(mode),
   readDesktopOperationMode:()=>native.operationMode,
   saveDesktopOperationMode:(_root,mode)=>{native.operationMode=mode;nativeCalls.push(['operation-mode',mode]);},
+  recordDesktopPowerBuild:(_root,build)=>{const previous=native.powerBuild;native.powerBuild=build;return !(previous>=build);},
   readDesktopPowerConfig:()=>native.powerConfig,
-  saveDesktopPowerConfig:(_root,power)=>{if(native.powerWriteError)throw Error('private_write_failure');native.powerConfig=power;},
+  saveDesktopPowerConfig:(_root,power,build)=>{if(build)native.powerBuild=build;if(native.powerWriteError)throw Error('private_write_failure');native.powerConfig=power;},
  });
  const wakeEvents=[],powerMonitor=new EventEmitter(),powerLocks=new Map();let powerLockId=0;
  electron.powerMonitor=powerMonitor;
  electron.powerSaveBlocker={start:type=>{nativeCalls.push(['power-start',type]);const id=++powerLockId;powerLocks.set(id,type);return id;},stop:id=>{nativeCalls.push(['power-stop',id]);powerLocks.delete(id);}};
  const wakeAdapter={status:async()=>({supported:true,authorization:native.powerAuthorization??'authorized'}),authorize:async()=>{nativeCalls.push(['power-authorize']);return {supported:true,authorization:native.powerAuthorization??'authorized'};},list:async()=>wakeEvents.map(event=>({...event})),schedule:async event=>{nativeCalls.push(['power-schedule',event.at]);wakeEvents.push(event);return event;},cancel:async event=>{nativeCalls.push(['power-cancel',event.at]);const index=wakeEvents.findIndex(item=>item.id===event.id);if(index>=0)wakeEvents.splice(index,1);},close:async()=>{nativeCalls.push(['power-close']);if(platform==='darwin'){wakeEvents.length=0;return true;}}};
+ wakeAdapter.openSettings=async()=>{nativeCalls.push(['power-open-settings']);};
  wakeAdapter.prepareUpdate=async()=>{nativeCalls.push(['power-update-cleanup']);await native.powerUpdatePending;if(native.powerUpdateError)throw Error('private_power_failure');};
  if(native.powerStatus)wakeAdapter.status=async()=>native.powerStatus();
  if(native.powerClose)wakeAdapter.close=async()=>{nativeCalls.push(['power-close']);return native.powerClose();};
@@ -1359,6 +1361,62 @@ test('power preferences cannot turn a Mac recovery hash into a trusted update id
   assert.deepEqual(f.sent,[]);
  }
 });
+for(const issue of ['approval','connection','registration'])test('Mac upgrade checks wake and opens the power panel once: '+issue,async()=>{
+ const preferences={keepAwake:false,pollMessages:true,wakeScheduled:true,pollIntervalMinutes:15};
+ const powerConfig={instanceId:'b'.repeat(64),preferences,authorizationAsked:issue!=='registration'};
+ let capability=issue==='connection'?{supported:false,authorization:'unavailable',reason:'macos_power_connection_failed'}:
+  {supported:true,authorization:'required',reason:'macos_power_'+issue+'_required'};
+ const f=await permissionFixture({powerBuild:4,powerConfig,powerStatus:()=>capability});
+ const event=permissionEvent(f),state=f.handlers.get('homer:power:state');
+ await settingsReady(f,f.windows[0],true);
+ f.event({kind:'power_state',facts:powerFacts({})});await f.tick();
+ assert.equal((await state(event)).wake.issue,issue);
+ assert.deepEqual(f.windows[0].settingsMessages.filter(([channel])=>channel==='homer:settings:open'),[['homer:settings:open','power']]);
+ const notices=f.messages.filter(m=>m.message==='系统唤醒需要你确认');
+ assert.equal(notices.length,1);assert.match(notices[0].detail,issue==='connection'?/无法连接/:issue==='registration'?/重新启用/:/仍要求批准/);
+ if(issue==='approval'){
+  const open=f.handlers.get('homer:power:open-settings');
+  await assert.rejects(open(event,'extra'),/desktop_power_forbidden/);
+  await open(event);assert.equal(f.nativeCalls.filter(([name])=>name==='power-open-settings').length,1);
+ }
+ assert.ok(!f.nativeCalls.some(([name])=>name==='power-authorize'));
+ capability={supported:true,authorization:'authorized'};
+ const restored=await state(event);assert.equal(restored.wake.authorization,'authorized');assert.equal(restored.wake.issue,undefined);
+ f.child.emit('close',1,null);await f.tick();
+ const again=await permissionFixture({powerConfig:f.options.powerConfig,powerBuild:f.options.powerBuild,powerStatus:()=>({supported:true,authorization:'required',reason:'macos_power_approval_required'})});
+ again.event({kind:'power_state',facts:powerFacts({})});await again.tick();
+ assert.ok(!again.messages.some(m=>m.message==='系统唤醒需要你确认'));
+ again.child.emit('close',1,null);await again.tick();
+});
+for(const authorizationAsked of [false,undefined])test('wake recheck after upgrade connection failure does not prompt again: '+authorizationAsked,async()=>{
+ const preferences={keepAwake:false,pollMessages:true,wakeScheduled:true,pollIntervalMinutes:15};
+ const powerConfig={instanceId:'b'.repeat(64),preferences,authorizationAsked};
+ let capability={supported:false,authorization:'unavailable',reason:'macos_power_connection_failed'};
+ const f=await permissionFixture({powerBuild:4,powerConfig,powerStatus:()=>capability});
+ await settingsReady(f,f.windows[0],true);
+ f.event({kind:'power_state',facts:powerFacts({nextScheduledAt:Date.now()+600_000})});await f.tick();
+ assert.ok(f.windows[0].settingsMessages.some(([channel,target])=>channel==='homer:settings:open'&&target==='power'));
+ capability={supported:true,authorization:'required',reason:'macos_power_approval_required'};
+ const state=await f.handlers.get('homer:power:state')(permissionEvent(f));await f.tick();
+ assert.equal(state.wake.issue,'approval');
+ assert.deepEqual(f.messages.filter(m=>m.message.includes('系统唤醒')).map(m=>m.message),['系统唤醒需要你确认']);
+ assert.equal(f.options.powerConfig.authorizationAsked,true);
+ assert.ok(!f.nativeCalls.some(([name])=>name==='power-authorize'));
+ f.child.emit('close',1,null);await f.tick();
+});
+test('post-upgrade wake checks stay quiet when disabled, healthy or unconfirmed',async()=>{
+ for(const [enabled,capability] of [
+  [false,{supported:true,authorization:'required',reason:'macos_power_approval_required'}],
+  [true,{supported:true,authorization:'authorized'}],
+  [true,{supported:false,authorization:'unavailable',reason:'macos_power_request_timeout'}],
+ ]){
+  const preferences={keepAwake:false,pollMessages:enabled,wakeScheduled:enabled,pollIntervalMinutes:15};
+  const f=await permissionFixture({powerConfig:{instanceId:'c'.repeat(64),preferences},powerStatus:()=>capability});
+  f.event({kind:'power_state',facts:powerFacts({})});await f.tick();
+  assert.ok(!f.messages.some(m=>m.message==='系统唤醒需要你确认'));
+  f.child.emit('close',1,null);await f.tick();
+ }
+});
 test('the first actual wake demand offers authorization once and remembers postponement',async()=>{
  const response=options=>options.message==='允许 Homer 请求系统唤醒？'?0:1;
  const f=await permissionFixture({powerAuthorization:'required',response});
@@ -1459,10 +1517,10 @@ test('a failed preference save cannot apply unsaved power changes',async()=>{
 });
 test('desktop power preload forwards fixed actions without exposing Electron events',async()=>{
  const exposed={},calls=[],listeners=new Map();
- vm.runInNewContext(readFileSync('packaging/electron/preload.cjs','utf8'),{document:{addEventListener(){}},process:{isMainFrame:true},require:()=>({contextBridge:{exposeInMainWorld:(name,api)=>exposed[name]=api},ipcRenderer:{invoke:async(...args)=>{calls.push(args);},on:(name,listener)=>listeners.set(name,listener),removeListener:(name,listener)=>{assert.equal(listeners.get(name),listener);listeners.delete(name);}}})});
+ vm.runInNewContext(readFileSync('packaging/electron/preload.cjs','utf8'),{document:{addEventListener(){}},process:{isMainFrame:true,platform:'darwin'},require:()=>({contextBridge:{exposeInMainWorld:(name,api)=>exposed[name]=api},ipcRenderer:{invoke:async(...args)=>{calls.push(args);},on:(name,listener)=>listeners.set(name,listener),removeListener:(name,listener)=>{assert.equal(listeners.get(name),listener);listeners.delete(name);}}})});
  const api=exposed.homerDesktopPower;assert.ok(api);
- await api.state();await api.update({keepAwake:true});await api.authorize();
- assert.deepEqual(calls,[['homer:power:state'],['homer:power:update',{keepAwake:true}],['homer:power:authorize']]);
+ await api.state();await api.update({keepAwake:true});await api.authorize();await api.openSettings();
+ assert.deepEqual(calls,[['homer:power:state'],['homer:power:update',{keepAwake:true}],['homer:power:authorize'],['homer:power:open-settings']]);
  await assert.rejects(api.state('extra'),/arguments/);await assert.rejects(api.update({},{}),/arguments/);
  let count=0;const off=api.onChanged((...args)=>{assert.deepEqual(args,[]);count++;});listeners.get('homer:power:changed')({secret:true});assert.equal(count,1);off();assert.equal(listeners.size,0);
 });
@@ -1683,7 +1741,7 @@ test('settings preload subscribes before readiness, strips IPC event and dispose
  const listeners=new Map(),calls=[],exposed={};const source=readFileSync('packaging/electron/preload.cjs','utf8');
  vm.runInNewContext(source,{document:{addEventListener(){}},process:{isMainFrame:true},require:()=>({contextBridge:{exposeInMainWorld:(name,api)=>exposed[name]=api},ipcRenderer:{on:(channel,listener)=>listeners.set(channel,listener),removeListener:(channel,listener)=>{assert.equal(listeners.get(channel),listener);listeners.delete(channel);},invoke:async(...args)=>{calls.push(args);assert.ok(listeners.has('homer:settings:open')||args[1]===false);}}})});
  assert.ok(exposed.homerDesktopSettings);const received=[];const off=exposed.homerDesktopSettings.onOpen((...args)=>received.push(args));assert.deepEqual(calls,[['homer:settings:ready',true]]);
- const listener=listeners.get('homer:settings:open');listener({sender:'private'},'ignored');listener({sender:'private'},'permissions');assert.deepEqual(received,[[],['permissions']]);
+ const listener=listeners.get('homer:settings:open');listener({sender:'private'},'ignored');listener({sender:'private'},'permissions');listener({},'power');assert.deepEqual(received,[[],['permissions'],['power']]);
  await exposed.homerDesktopSettings.getVersion();assert.deepEqual(calls.at(-1),['homer:settings:version']);
  await assert.rejects(()=>exposed.homerDesktopSettings.getVersion('extra'));
  await exposed.homerDesktopSettings.openAboutLink('github');assert.deepEqual(calls.at(-1),['homer:settings:open-about-link','github']);

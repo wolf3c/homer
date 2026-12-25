@@ -13,7 +13,7 @@ export type WakeEvent={id:string;at:number};
 export type WakeCapability={supported:boolean;authorization:'required'|'authorized'|'denied'|'unavailable';reason?:string};
 export type WakeAdapter={status:()=>Promise<WakeCapability>;authorize:()=>Promise<WakeCapability>;list:()=>Promise<WakeEvent[]>;schedule:(event:WakeEvent)=>Promise<WakeEvent>;cancel:(event:WakeEvent)=>Promise<void>;close:()=>Promise<void|true>};
 export type PowerFacts={runtimeAvailable:boolean;executing:boolean;displayRequired:boolean;nextScheduledAt:number|null;channels:string[]};
-export type DesktopPowerState={supported:boolean;preferences:PowerPreferences;runtimeAvailable:boolean;protection:'none'|'system'|'display';protectionError?:string;channels:string[];wake:{supported:boolean;authorization:WakeCapability['authorization'];status:'idle'|'unavailable'|'authorization-required'|'scheduled'|'error';nextAt:number|null;error?:string}};
+export type DesktopPowerState={supported:boolean;preferences:PowerPreferences;runtimeAvailable:boolean;protection:'none'|'system'|'display';protectionError?:string;channels:string[];wake:{issue?:'approval'|'registration'|'connection';supported:boolean;authorization:WakeCapability['authorization'];status:'idle'|'unavailable'|'authorization-required'|'scheduled'|'error';nextAt:number|null;error?:string}};
 type Clock={now:()=>number;setTimeout:(fn:()=>void,delay:number)=>unknown;clearTimeout:(id:unknown)=>void};
 type Blocker={start:(type:'prevent-app-suspension'|'prevent-display-sleep')=>number;stop:(id:number)=>void};
 type Options={blocker:Blocker;wake:WakeAdapter;eventId:()=>string;check:(afterSleep:boolean)=>Promise<void>;preferences?:PowerPreferences;onChanged?:()=>void;clock?:Clock;leadMs?:number;reconcileOnClose?:boolean};
@@ -57,7 +57,11 @@ export class DesktopPowerCoordinator{
  state():DesktopPowerState{
   const protection=[...this.blockers.values()].includes('display')?'display':this.blockers.size?'system':'none';
   const needsWake=this.target()!==null;
-  return {supported:true,preferences:{...this.preferences},runtimeAvailable:this.facts.runtimeAvailable&&!this.closed,protection,...(this.protectionError?{protectionError:this.protectionError}:{}),channels:[...this.facts.channels],wake:{supported:this.capability.supported,authorization:this.capability.authorization,status:this.wakeError?'error':needsWake&&!this.capability.supported?'unavailable':needsWake&&this.capability.authorization!=='authorized'?'authorization-required':this.nextAt!==null?'scheduled':'idle',nextAt:this.nextAt,...(this.wakeError?{error:this.wakeError}:{})}};
+  const {supported,authorization,reason}=this.capability;
+  const issue=authorization==='required'&&reason==='macos_power_approval_required'?'approval'
+   :authorization==='required'&&reason==='macos_power_registration_required'?'registration'
+   :authorization==='unavailable'&&reason==='macos_power_connection_failed'?'connection':undefined;
+  return {supported:true,preferences:{...this.preferences},runtimeAvailable:this.facts.runtimeAvailable&&!this.closed,protection,...(this.protectionError?{protectionError:this.protectionError}:{}),channels:[...this.facts.channels],wake:{supported,authorization,...(issue?{issue}:{}),status:this.wakeError?'error':needsWake&&!this.capability.supported?'unavailable':needsWake&&this.capability.authorization!=='authorized'?'authorization-required':this.nextAt!==null?'scheduled':'idle',nextAt:this.nextAt,...(this.wakeError?{error:this.wakeError}:{})}};
  }
  updateFacts(facts:PowerFacts){
   if(this.closed)return;

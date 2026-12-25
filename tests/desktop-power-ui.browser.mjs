@@ -78,6 +78,23 @@ try{
   await page.evaluate(()=>{window.setFixtureWake('required');window.dispatchEvent(new Event('focus'));});
   await warning.waitFor();await icon.waitFor();
   ok(true,'focus refresh restores an actionable warning after confirmed revocation '+width);
+  await page.keyboard.press('Escape');await page.getByRole('dialog').waitFor({state:'hidden'});
+  await page.evaluate(()=>{window.setFixtureWake('required','approval');window.openSettings('power');});
+  await warning.getByRole('button',{name:'打开系统设置'}).press('Enter');
+  await page.waitForFunction(()=>window.openedLoginItems);
+  ok((await warning.innerText()).includes('先关闭再开启'),'upgrade opens the approval guidance '+width);
+  const recheck=page.getByRole('button',{name:'重新检查',exact:true});
+  await recheck.click();await warning.getByText(/macOS 仍要求批准/).waitFor();
+  ok(await page.locator('.desktop-settings-content').evaluate(node=>node.scrollWidth===node.clientWidth),'approval steps fit '+width);
+  await page.screenshot({path:join(destination,'power-approval-'+width+'.png')});
+  await page.evaluate(()=>window.setFixtureWake('unavailable','connection'));await recheck.click();
+  await warning.getByText(/无需更改开关/).waitFor();
+  await page.screenshot({path:join(destination,'power-connection-'+width+'.png')});
+  ok(await warning.getByRole('button').count()===1&&await powerTab.evaluate(tab=>document.getElementById(tab.getAttribute('aria-describedby'))?.textContent==='暂时无法连接唤醒助手'),'connection failure offers only recheck '+width);
+  await page.evaluate(()=>window.setFixtureWake('authorized'));await recheck.click();
+  await panel().getByText('系统唤醒已就绪').waitFor();
+  await page.screenshot({path:join(destination,'power-restored-'+width+'.png')});
+  ok(await icon.count()===0&&(await page.locator('#fixture-note').innerText()).endsWith('授权 1'),'recovery does not reauthorize '+width);
  }
  await page.goto(fixture.url+'?mac&scenario=auth-return');
  await page.getByRole('button',{name:'设置',exact:true}).click();

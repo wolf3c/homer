@@ -14,7 +14,7 @@ import{registerPreviewScheme,createBrowserPreview}from'./preview-pages.mjs';
 import {createDesktopPerformanceTrace} from './performance-trace.mjs';
 registerPreviewScheme();
 // This entry is copied to Resources/app.asar/main.mjs by Forge.
-import {desktopMemberNotice,readDesktopMemberConfig,readDesktopCustomModels,saveDesktopCustomModels,prepareDesktopProfile,recoverDesktopOwner,assertDesktopControlPaths,readDesktopModelSource,saveDesktopModelSource,readDesktopChatGPTConfig,readDesktopCaptureShortcut,saveDesktopCaptureShortcut,readDesktopPowerConfig,saveDesktopPowerConfig,readDesktopNotificationPreferences,saveDesktopNotificationPreferences,readMainComposerDraft,saveMainComposerDraft,readDesktopAppearance,saveDesktopAppearance,isDesktopOperationMode,readDesktopOperationMode,saveDesktopOperationMode} from '../homer/scripts/desktop-profile.mjs';
+import {desktopMemberNotice,readDesktopMemberConfig,readDesktopCustomModels,saveDesktopCustomModels,prepareDesktopProfile,recoverDesktopOwner,assertDesktopControlPaths,readDesktopModelSource,saveDesktopModelSource,readDesktopChatGPTConfig,readDesktopCaptureShortcut,saveDesktopCaptureShortcut,recordDesktopPowerBuild,readDesktopPowerConfig,saveDesktopPowerConfig,readDesktopNotificationPreferences,saveDesktopNotificationPreferences,readMainComposerDraft,saveMainComposerDraft,readDesktopAppearance,saveDesktopAppearance,isDesktopOperationMode,readDesktopOperationMode,saveDesktopOperationMode} from '../homer/scripts/desktop-profile.mjs';
 import {DesktopPowerCoordinator,POWER_DEFAULTS,validatePowerPreferences} from '../homer/dist/desktop-power.js';
 import {createMacWakeAdapter} from '../homer/scripts/macos-power.mjs';
 import {createWindowsWakeAdapter} from '../homer/scripts/windows-power.mjs';
@@ -40,7 +40,7 @@ app.on('will-quit',()=>{
 });
 let deepseek=false;
 let desktopAccessToken;
-let power,powerWakeAdapter,powerProfile,powerConfiguration,powerPreferenceError,powerAuthorizationOffering=false,powerExitReady=false,powerExitChecking=false,powerUpdateReady=false,powerUpdatePending;
+let power,powerBuild,powerWakeAdapter,powerProfile,powerConfiguration,powerPreferenceError,powerAuthorizationOffering=false,powerExitReady=false,powerExitChecking=false,powerUpdateReady=false,powerUpdatePending;
 const powerRequests=new Map();
 function powerChanged(){
  if(!window||window.isDestroyed()||!origin)return;
@@ -49,16 +49,35 @@ function powerChanged(){
  offerPowerAuthorization();
 }
 function offerPowerAuthorization(){
- if(!power||!origin||powerPreferenceError||powerAuthorizationOffering||powerConfiguration.authorizationAsked||quitPending||closed)return;
+ if(!power||!origin||powerPreferenceError||powerAuthorizationOffering||quitPending||closed)return;
  const frame=window?.webContents.mainFrame;
  if(!permissionCaller({sender:window?.webContents,senderFrame:frame},frame))return;
- const state=power.state();
- if(!state.runtimeAvailable||state.wake.status!=='authorization-required'||state.wake.authorization!=='required')return;
- powerAuthorizationOffering=true;powerConfiguration={...powerConfiguration,authorizationAsked:true};
- try{saveDesktopPowerConfig(powerProfile,powerConfiguration);}catch{powerPreferenceError=true;powerAuthorizationOffering=false;return;}
+ const {runtimeAvailable,wake,preferences}=power.state();
+ if(!runtimeAvailable||wake.authorization==='unavailable'&&!wake.issue)return;
+ let upgrade=false;
+ if(powerBuild!==undefined){
+  try{upgrade=recordDesktopPowerBuild(powerProfile,powerBuild);}catch{/* A missed reminder must not disable power settings. */}
+  powerBuild=undefined;
+ }
+ // Update cleanup explicitly resets authorizationAsked only for a previously authorized helper.
+ const reenable=wake.issue==='registration'&&powerConfiguration.authorizationAsked===false;
+ const review=upgrade&&(preferences.wakeScheduled||preferences.pollMessages)&&(reenable||wake.issue==='connection'||wake.issue==='approval');
+ if(!review&&(powerConfiguration.authorizationAsked||wake.status!=='authorization-required'||wake.authorization!=='required'))return;
+ if(!powerConfiguration.authorizationAsked){
+  powerConfiguration={...powerConfiguration,authorizationAsked:true};
+  try{saveDesktopPowerConfig(powerProfile,powerConfiguration);}catch{powerPreferenceError=true;return;}
+ }
+ const reason=wake.issue==='connection'?'唤醒助手已获批准，但荷马暂时无法连接。'
+  :wake.issue==='registration'?'需要重新启用唤醒助手。':'macOS 仍要求批准唤醒助手在后台运行。';
+ const prompt=review
+  ?{message:'系统唤醒需要你确认',detail:'荷马升级后检查发现，'+reason+'Mac 休眠时，荷马暂时无法主动唤醒它来投递定时消息或检查渠道消息。',buttons:['稍后处理','查看电源与唤醒']}
+  :{message:'允许 Homer 请求系统唤醒？',detail:'定时消息或渠道检查需要系统授权。允许后，Homer 可按设置请求唤醒电脑；不会自动解锁。也可以稍后在「电源与唤醒」中授权或关闭自动唤醒。',buttons:['稍后','授权系统唤醒']};
+ powerAuthorizationOffering=true;
  const currentWindow=window,navigation=permissionNavigation;
- void dialog.showMessageBox(currentWindow,{type:'question',title:'荷马',message:'允许 Homer 请求系统唤醒？',detail:'定时消息或渠道检查需要系统授权。允许后，Homer 可按设置请求唤醒电脑；不会自动解锁。也可以稍后在「电源与唤醒」中授权或关闭自动唤醒。',buttons:['稍后','授权系统唤醒'],defaultId:0,cancelId:0}).then(async({response})=>{
-  if(response===1&&window===currentWindow&&!currentWindow.isDestroyed()&&navigation===permissionNavigation&&!quitPending&&!closed)await power.authorize();
+ void dialog.showMessageBox(currentWindow,{type:'question',title:'荷马',...prompt,defaultId:0,cancelId:0}).then(async({response})=>{
+  if(response!==1||window!==currentWindow||currentWindow.isDestroyed()||navigation!==permissionNavigation||quitPending||closed)return;
+  if(review)openSettings('power');
+  else await power.authorize();
  }).catch(()=>{}).finally(()=>{powerAuthorizationOffering=false;});
 }
 function powerState(){
@@ -73,12 +92,13 @@ function recheckRuntimePower(afterSleep){
   child.stdin.write(JSON.stringify({kind:'power_resume',id,afterSleep})+'\n',error=>{if(error){clearTimeout(timer);powerRequests.delete(id);reject(Error('power_recheck_unconfirmed'));}});
  });
 }
-function registerDesktopPower(profile){
+function registerDesktopPower(profile,build){
  powerProfile=profile;
+ if(process.platform==='darwin')powerBuild=build;
  const recoveryId=createHash('sha256').update('homer-power-recovery:'+profile).digest('hex');
  try{
   powerConfiguration=readDesktopPowerConfig(profile);
-  if(powerConfiguration===undefined){powerConfiguration={instanceId:randomUUID().replaceAll('-','')+randomUUID().replaceAll('-',''),preferences:{...POWER_DEFAULTS}};saveDesktopPowerConfig(profile,powerConfiguration);}
+  if(powerConfiguration===undefined){powerConfiguration={instanceId:randomUUID().replaceAll('-','')+randomUUID().replaceAll('-',''),preferences:{...POWER_DEFAULTS}};saveDesktopPowerConfig(profile,powerConfiguration,powerBuild);}
   if(!powerConfiguration||typeof powerConfiguration.instanceId!=='string'||!/^[a-f0-9]{64}$/.test(powerConfiguration.instanceId)||Object.keys(powerConfiguration).some(key=>!['instanceId','preferences','authorizationAsked'].includes(key))||powerConfiguration.authorizationAsked!==undefined&&typeof powerConfiguration.authorizationAsked!=='boolean')throw Error('power_preferences_invalid');
   if(process.platform==='darwin'&&powerConfiguration.instanceId===recoveryId)throw Error('power_preferences_unconfirmed');
   powerConfiguration={...powerConfiguration,preferences:validatePowerPreferences(powerConfiguration.preferences)};
@@ -95,7 +115,7 @@ function registerDesktopPower(profile){
  power=new DesktopPowerCoordinator({blocker:powerSaveBlocker,wake:powerWakeAdapter,preferences:powerConfiguration.preferences,eventId:()=>randomUUID().replaceAll('-',''),check:recheckRuntimePower,onChanged:powerChanged,reconcileOnClose:process.platform!=='darwin'});
  powerMonitor.on('resume',()=>{void power.resume();});
  for(const event of ['on-ac','on-battery','unlock-screen'])powerMonitor.on(event,()=>{void power.refresh();});
- for(const action of ['state','update','authorize'])ipcMain.handle('homer:power:'+action,async(event,...args)=>{
+ for(const action of ['state','update','authorize',...(process.platform==='darwin'?['open-settings']:[])])ipcMain.handle('homer:power:'+action,async(event,...args)=>{
   const frame=event.senderFrame,navigation=permissionNavigation;
   if(!permissionCaller(event,frame)||args.length!==(action==='update'?1:0)||quitSent||closed&&action!=='state')throw Error('desktop_power_forbidden');
   if(action!=='state'&&process.platform==='darwin'&&powerConfiguration.instanceId===recoveryId)throw Error('power_preferences_unconfirmed');
@@ -107,7 +127,10 @@ function registerDesktopPower(profile){
    try{saveDesktopPowerConfig(profile,updated);}catch{throw Error('power_preferences_unconfirmed');}
    powerConfiguration=updated;powerPreferenceError=undefined;await power.setPreferences(preferences);
   }else if(action==='authorize')await power.authorize();
-  else await power.refresh();
+  else{
+   if(action==='open-settings')await powerWakeAdapter.openSettings();
+   await power.refresh();
+  }
   if(navigation!==permissionNavigation||!permissionCaller(event,frame))throw Error('desktop_power_forbidden');
   return powerState();
  });
@@ -1256,7 +1279,7 @@ function registerDesktopFeatureTour(profile){
  });
 }
 function openSettings(target){
- settingsPending=target==='permissions'?['permissions']:[];
+ settingsPending=target==='permissions'||target==='power'?[target]:[];
  if(!window||window.isDestroyed()){
   createWindow();
   if(origin)void window.loadURL(origin+'/').then(()=>window.setTitle('荷马')).catch(()=>showError('页面加载未确认。请保留数据并核对本次服务。'));
@@ -1753,7 +1776,7 @@ try{
   registerDesktopNotifications(profile,test?'app.homer.desktop.candidate':manifest.appId??'app.homer.desktop');
   registerDesktopFeatureTour(profile);
   registerDesktopCapture(profile);
-  registerDesktopPower(profile);
+  registerDesktopPower(profile,manifest.build);
   registerDesktopChannels();
   registerDesktopUpdate();
   const updateReady=setupDesktopUpdate(manifest,test);

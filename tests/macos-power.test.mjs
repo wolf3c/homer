@@ -27,6 +27,10 @@ function fixture({reply,platform='darwin',onWake,isUpdating}={}){
  const adapter=createMacWakeAdapter({...options,onWake,isUpdating},{platform,spawn,checkBundle:()=>true,timeoutMs:80});
  return {adapter,requests,children};
 }
+test('opening Login Items only sends the dedicated client command',async()=>{
+ const f=fixture({reply:()=>null});await f.adapter.openSettings();
+ assert.deepEqual(f.requests,[{requestId:1,op:'open-settings'}]);
+});
 test('native wake notifications invoke recovery without consuming the pending request receipt',async()=>{
  let wakes=0,settled=false;
  const f=fixture({onWake:()=>{wakes++;},reply:request=>request.op==='close'?null:false});

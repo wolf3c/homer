@@ -30,7 +30,7 @@ type OperationMode='full-access'|'approve-for-me';
 type OperationModeBridge={getOperationMode:()=>Promise<OperationMode>;applyOperationMode:(mode:OperationMode)=>Promise<void>};
 type CaptureShortcutState={shortcut:string;defaultShortcut:string;active:boolean;error?:'invalid'|'reserved'|'unavailable'|'save_failed'};
 export type CaptureShortcutBridge={platform?:'win32';getShortcut:()=>Promise<CaptureShortcutState>;setShortcut:(shortcut:string|null)=>Promise<CaptureShortcutState>};
-declare global{interface Window{homerDesktopPermissions?:PermissionsBridge;homerDesktopSettings?:Partial<DesktopAppearance&OperationModeBridge>&{onOpen:(callback:(target?:'permissions')=>void)=>()=>void;getVersion?:()=>Promise<string>;openAboutLink?:(link:AboutLink)=>Promise<void>};}}
+declare global{interface Window{homerDesktopPermissions?:PermissionsBridge;homerDesktopSettings?:Partial<DesktopAppearance&OperationModeBridge>&{onOpen:(callback:(target?:'permissions'|'power')=>void)=>()=>void;getVersion?:()=>Promise<string>;openAboutLink?:(link:AboutLink)=>Promise<void>};}}
 
 export type DesktopNotice={kind:'message'|'interaction'|'pairing';id:string;threadId:string};
 type NotificationPreferences={message:boolean;attention:boolean};
@@ -85,7 +85,7 @@ export function DesktopSettings({ref,customInvalid,onCustomLater,onVisibilityCha
  const entry=useRef<HTMLButtonElement>(null),tab=useRef<HTMLButtonElement>(null),tourEntry=useRef<HTMLButtonElement>(null);
  const [panel,setPanel]=useState(window.homerDesktopAccount?'account':'permissions'),[narrow,setNarrow]=useState(false);
  const [pairingTarget,setPairingTarget]=useState<string>();
- const [powerAuthorizationRequired,setPowerAuthorizationRequired]=useState(false),powerAuthorizationDescription=useId();
+ const [powerWarning,setPowerWarning]=useState(''),powerWarningId=useId();
  const macPower=window.homerBrowserPreview?.platform==='darwin';
  const opener=useRef<HTMLElement|null>(null),feedbackClose=useRef(false);
  const currentView=useRef(view);currentView.current=view;
@@ -94,10 +94,10 @@ export function DesktopSettings({ref,customInvalid,onCustomLater,onVisibilityCha
  const operationModeAvailable=!!window.homerDesktopSettings?.getOperationMode&&!!window.homerDesktopSettings.applyOperationMode;
  const aboutLink=window.homerDesktopSettings?.openAboutLink;
  const tourAvailable=!!window.homerDesktopFeatureTour;
- const openSettings=useCallback((target?:'permissions')=>{
+ const openSettings=useCallback((target?:'permissions'|'power')=>{
   if(currentView.current!=='closed'&&currentView.current!=='settings')return;
   setEditCustom(false);opener.current=null;feedbackClose.current=false;
-  if(target==='permissions')setPanel(target);
+  if(target==='permissions'||target==='power'&&window.homerDesktopPower)setPanel(target);
   else if(currentView.current==='closed')setPanel(window.homerDesktopAccount?'account':'permissions');
   setView('settings');tab.current?.focus();
  },[]);
@@ -123,9 +123,9 @@ export function DesktopSettings({ref,customInvalid,onCustomLater,onVisibilityCha
       <Tabs.Tab value="permissions" ref={panel==='permissions'?tab:undefined}><ShieldCheck size={18}/>本机权限</Tabs.Tab>
       {operationModeAvailable&&<Tabs.Tab value="operation-mode" ref={panel==='operation-mode'?tab:undefined}><ShieldCheck size={18}/>操作权限</Tabs.Tab>}
       {captureAvailable&&<Tabs.Tab value="capture" ref={panel==='capture'?tab:undefined}><Scan size={18} aria-hidden/>快捷批注</Tabs.Tab>}
-      {window.homerDesktopPower&&<Tabs.Tab value="power" ref={panel==='power'?tab:undefined} aria-describedby={open&&powerAuthorizationRequired?powerAuthorizationDescription:undefined}>
+      {window.homerDesktopPower&&<Tabs.Tab value="power" ref={panel==='power'?tab:undefined} aria-describedby={open&&powerWarning?powerWarningId:undefined}>
        <Power size={18} aria-hidden/>电源与唤醒
-       {open&&powerAuthorizationRequired&&<><TriangleAlert className="desktop-wake-warning-icon" size={15} aria-hidden/><span id={powerAuthorizationDescription} className="sr-only" aria-hidden>系统唤醒需要授权</span></>}
+       {open&&powerWarning&&<><TriangleAlert className="desktop-wake-warning-icon" size={15} aria-hidden/><span id={powerWarningId} className="sr-only" aria-hidden>{powerWarning}</span></>}
       </Tabs.Tab>}
       {window.homerDesktopNotifications&&<Tabs.Tab value="notifications" ref={panel==='notifications'?tab:undefined}><Bell size={18} aria-hidden/>通知</Tabs.Tab>}
       {appearanceAvailable&&<Tabs.Tab value="appearance" ref={panel==='appearance'?tab:undefined}><Palette size={18} aria-hidden/>外观</Tabs.Tab>}
@@ -138,7 +138,7 @@ export function DesktopSettings({ref,customInvalid,onCustomLater,onVisibilityCha
       <Tabs.Panel value="permissions">{open&&panel==='permissions'&&<DesktopPermissions/>}</Tabs.Panel>
       {operationModeAvailable&&<Tabs.Panel value="operation-mode">{open&&panel==='operation-mode'&&<OperationModeSettings bridge={window.homerDesktopSettings as OperationModeBridge}/>}</Tabs.Panel>}
       {captureAvailable&&<Tabs.Panel value="capture">{open&&panel==='capture'&&<DesktopCaptureSettings onRecordingChange={onCaptureRecordingChange}/>}</Tabs.Panel>}
-      {window.homerDesktopPower&&<Tabs.Panel value="power" keepMounted={macPower}>{open&&(macPower||panel==='power')&&<DesktopPowerSettings macOS={macPower} onAuthorizationRequired={setPowerAuthorizationRequired}/>}</Tabs.Panel>}
+      {window.homerDesktopPower&&<Tabs.Panel value="power" keepMounted={macPower}>{open&&(macPower||panel==='power')&&<DesktopPowerSettings macOS={macPower} onWarning={setPowerWarning}/>}</Tabs.Panel>}
       {window.homerDesktopNotifications&&<Tabs.Panel value="notifications">{open&&panel==='notifications'&&<DesktopNotificationSettings/>}</Tabs.Panel>}
       {appearanceAvailable&&<Tabs.Panel value="appearance">{open&&panel==='appearance'&&<AppearanceSettings/>}</Tabs.Panel>}
       <Tabs.Panel value="mobile">{open&&panel==='mobile'&&<MobileDeviceSettings pairingTarget={pairingTarget}/>}</Tabs.Panel>
