@@ -525,10 +525,9 @@ private final class WorkIndicator: NSPanel {
                   CGDisplayIsBuiltin(id) != 0, screen.safeAreaInsets.top > 0,
                   let left = screen.auxiliaryTopLeftArea, let right = screen.auxiliaryTopRightArea,
                   !left.isEmpty, !right.isEmpty, left.maxX < right.minX else { continue }
-            let visible = screen.visibleFrame
-            let top = min(visible.maxY, screen.frame.maxY - screen.safeAreaInsets.top)
-            let rect = NSRect(x: left.maxX - 18, y: top - 18, width: 18, height: 18)
-            guard visible.contains(rect) else { continue }
+            let size: CGFloat = 18
+            let rect = NSRect(x: left.maxX - size - 4, y: left.midY - size / 2, width: size, height: size)
+            guard left.contains(rect) else { continue }
             setFrame(rect, display: true)
             orderFrontRegardless()
             return
@@ -561,7 +560,7 @@ private final class WorkIndicator: NSPanel {
         panel.hasShadow = false
         panel.ignoresMouseEvents = true
         panel.hidesOnDeactivate = false
-        panel.level = .floating
+        panel.level = .statusBar
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenNone, .ignoresCycle]
         panel.contentView = NSImageView(image: image)
         panel.contentView?.wantsLayer = true
