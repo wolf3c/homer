@@ -127,7 +127,9 @@ if(process.isMainFrame===true){
   },
  });
  contextBridge.exposeInMainWorld('homerDesktopUpdate',{
-  ...Object.fromEntries(['state','check','dismiss','restart'].map(name=>[name,(...args)=>invoke('homer:update:'+name,args)])),
+  ...Object.fromEntries(['state','check'].map(name=>[name,(...args)=>invoke('homer:update:'+name,args)])),
+  ...Object.fromEntries(['dismiss','restart'].map(name=>[name,(...args)=>args.length===1&&typeof args[0]==='string'&&/^\d+\.\d+\.\d+$/.test(args[0])
+   ?ipcRenderer.invoke('homer:update:'+name,args[0]):Promise.reject(new Error('desktop_permissions_arguments'))])),
   onChange:callback=>{
    if(typeof callback!=='function')throw new TypeError('desktop_update_callback');
    const listener=()=>callback();ipcRenderer.on('homer:update:changed',listener);

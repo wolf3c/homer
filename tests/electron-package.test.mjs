@@ -5,6 +5,7 @@ import {resolve,join} from 'node:path';
 import forgeConfig,* as packaging from '../packaging/electron/forge.config.mjs';
 import {DESKTOP_CANDIDATE_PATHS} from '../scripts/desktop-source.mjs';
 import {createHash} from 'node:crypto';
+import {newer,packageOffer,packageUpdater,downloadPackage} from '../packaging/electron/desktop-update.mjs';
 test('final resource inventory includes bytes changed by native addon signing',t=>{
  const parent=resolve('.codex/scratch/electron-package-tests');mkdirSync(parent,{recursive:true});
  const root=mkdtempSync(join(parent,'signed-addon-')),bundle=join(root,'Homer.app'),resources=join(bundle,'Contents/Resources');t.after(()=>rmSync(root,{recursive:true,force:true}));
@@ -132,8 +133,6 @@ test('Windows resource seal covers the capture panel and the shell archive that 
 
 for(const arch of ['arm64','x64'])test('locked MacUpdater reads packaged config and verifies '+arch+' ZIP before native staging',async t=>{
  const {createRequire}=await import('node:module');
- const {runInNewContext}=await import('node:vm');
- const {EventEmitter}=await import('node:events');
  const {Readable}=await import('node:stream');
  const {pipeline}=await import('node:stream/promises');
  const {createWriteStream}=await import('node:fs');
@@ -148,20 +147,8 @@ for(const arch of ['arm64','x64'])test('locked MacUpdater reads packaged config 
  const path=join(root,'app-update.yml'),config=packaging.desktopUpdateConfig(metadata,distribution);
  assert.ok(forgeConfig({payload:root,metadata,distribution}).packagerConfig.extraResource.includes(path));
  writeFileSync(path,JSON.stringify(config));
- const native=new EventEmitter(),calls=[];
- native.setFeedURL=()=>calls.push('native-feed');
- native.checkForUpdates=()=>calls.push('native-stage');
- const fakeServer=new EventEmitter();
- fakeServer.listen=(_port,_host,callback)=>{callback();return fakeServer;};
- fakeServer.address=()=>({port:43210});fakeServer.close=callback=>callback();
- const module={exports:{}};
- runInNewContext(readFileSync(entry,'utf8'),{exports:module.exports,process:{arch},Buffer,URL,console,require:name=>{
-  if(name==='electron')return {autoUpdater:native};
-  if(name==='http')return {createServer:()=>fakeServer};
-  if(name==='child_process')return {execFileSync:()=>arch==='arm64'?'ARM':''};
-  return locked(name);
- }},{filename:entry});
- const updater=new module.exports.MacUpdater(config,{version:'0.1.0',name:'Homer fixture',baseCachePath:root,appUpdateConfigPath:path});
+ const {MacUpdater,calls}=await fakeMac(arch);
+ const updater=new MacUpdater(config,{version:'0.1.0',name:'Homer fixture',baseCachePath:root,appUpdateConfigPath:path});
  updater.logger=null;updater.autoInstallOnAppQuit=false;
  const filename='Homer-mac-'+arch+'.zip',zip=Buffer.from('synthetic ZIP bytes '+arch);
  const sha512=createHash('sha512').update(zip).digest('base64');
@@ -183,4 +170,100 @@ for(const arch of ['arm64','x64'])test('locked MacUpdater reads packaged config 
  assert.deepEqual(calls,['native-feed']);
  updater.quitAndInstall();
  assert.deepEqual(calls,['native-feed','native-stage']);
+});
+
+async function fakeMac(arch){
+ const {EventEmitter}=await import('node:events');
+ const native=new EventEmitter(),calls=[];
+ native.setFeedURL=()=>calls.push('native-feed');
+ native.checkForUpdates=()=>calls.push('native-stage');
+ const fakeServer=new EventEmitter();
+ fakeServer.listen=(_port,_host,callback)=>{callback();return fakeServer;};
+ fakeServer.address=()=>({port:43210});fakeServer.close=callback=>callback();
+ const module={exports:{}};
+ const {createRequire}=await import('node:module'),{runInNewContext}=await import('node:vm');
+ const entry=createRequire(import.meta.url).resolve('electron-updater/out/MacUpdater.js'),locked=createRequire(entry);
+ runInNewContext(readFileSync(entry,'utf8'),{exports:module.exports,process:{arch},Buffer,URL,console,require:name=>{
+  if(name==='electron')return {autoUpdater:native};
+  if(name==='http')return {createServer:()=>fakeServer};
+  if(name==='child_process')return {execFileSync:()=>arch==='arm64'?'ARM':''};
+  return locked(name);
+ }},{filename:entry});
+ return {MacUpdater:module.exports.MacUpdater,calls};
+}
+
+test('only immutable full installers for the advertised release can interrupt a transfer',()=>{
+ const version='0.2.10',base='https://github.com/wolf3c/homer/releases/download/';
+ const path='/Homer-windows-x64.exe',sha512=createHash('sha512').update('A').digest('base64');
+ const select=(url,extra={})=>{
+  const info={version,files:[{url,size:1,sha512,...extra}]};
+  return packageOffer({updateInfoAndProvider:{info}},{updateInfo:info,isUpdateAvailable:true},'win32','x64');
+ };
+ assert.ok(newer(version,'0.2.9'));assert.equal(newer('0.2.9',version),false);
+ for(const tag of [version,'v'+version])assert.equal(select(base+tag+path).version,version);
+ for(const tag of ['latest','v0.2.9','v0.2.10-beta'])assert.throws(()=>select(base+tag+path),/update_check_failed/);
+ for(const file of [{size:0},{sha512:'bad'},{isAdminRightsRequired:true}])assert.throws(()=>select(base+version+path,file),/update_check_failed/);
+});
+
+for(const platform of ['darwin','win32'])test('locked '+platform+' updater stages only A during and after a later check, including cache hits',async t=>{
+ const mac=platform==='darwin',arch=mac?'arm64':'x64';
+ const {MacUpdater,calls}=await fakeMac(arch);
+ const {NsisUpdater}=await import('electron-updater');
+ const root=mkdtempSync(join((await import('node:os')).tmpdir(),'homer-stage-'));
+ t.after(()=>rmSync(root,{recursive:true,force:true}));
+ const config={provider:'generic',channel:mac?'latest-arm64':'latest',url:'https://github.com/wolf3c/homer/releases/latest/download/',updaterCacheDirName:'isolated'};
+ const app={version:'1.0.0',name:'test',isPackaged:true,whenReady:async()=>{},userDataPath:root,appUpdateConfigPath:join(root,'app-update.yml'),baseCachePath:root};
+ writeFileSync(app.appUpdateConfigPath,JSON.stringify(config));
+ const digest=bytes=>createHash('sha512').update(bytes).digest('base64');
+ const name=mac?'Homer-mac-arm64.zip':'Homer-windows-x64.exe';
+ const manifest=(version,bytes)=>JSON.stringify({version,minimumSystemVersion:'1.0.0',files:[{
+  url:'https://github.com/wolf3c/homer/releases/download/v'+version+'/'+name,sha512:digest(bytes),size:bytes.length,
+ }]});
+ class Adapter extends (mac?MacUpdater:NsisUpdater){constructor(){super(null,app);}}
+ const updater=packageUpdater(Adapter,config,(file,offer)=>digest(readFileSync(file))!==offer.sha512);
+ const b=Promise.withResolvers(),pending=Promise.withResolvers();
+ let checks=0;
+ updater.logger=null;updater.autoDownload=false;updater.autoInstallOnAppQuit=false;
+ updater.httpExecutor={request:async()=>{
+  if(++checks===1)return manifest('1.0.1','A');
+  pending.resolve();return b.promise;
+ }};
+ updater.setFeedURL(config);
+ const result=await updater.checkForUpdates();
+ const offer=packageOffer(updater,result,platform,arch,'27.0.0');
+ offer.path=join(root,'saved-A');writeFileSync(offer.path,'A');
+ const check=updater.checkForUpdates();await pending.promise;
+ const file=await updater.stage(offer);
+ assert.equal(readFileSync(file,'utf8'),'A');
+ b.resolve(manifest('1.0.2','B'));await check;
+ assert.equal(updater.updateInfoAndProvider.info.version,'1.0.2');
+ assert.equal(await updater.stage(offer),file);
+ assert.equal(readFileSync(file,'utf8'),'A');
+ if(!mac)assert.equal(updater.installerPath,file);
+ writeFileSync(file,'B');
+ await assert.rejects(updater.stage(offer),/update_integrity_failed/);
+ assert.deepEqual(calls,mac?['native-feed','native-feed']:[]);
+ assert.equal(readFileSync(await updater.stage(offer),'utf8'),'A');
+ assert.equal(checks,2);
+});
+
+test('aborting a redirected transfer closes the stream and removes only its own file',async t=>{
+ const {PassThrough}=await import('node:stream'),{EventEmitter,once}=await import('node:events');
+ const {readdirSync}=await import('node:fs');
+ const root=mkdtempSync(join((await import('node:os')).tmpdir(),'homer-download-'));
+ t.after(()=>rmSync(root,{recursive:true,force:true}));
+ const offer={name:'Homer.zip',url:'https://example.invalid/A',size:2};
+ const response=new PassThrough();response.statusCode=200;
+ const controller=new AbortController();
+ let aborts=0;
+ const request=Object.assign(new EventEmitter(),{
+  end(){this.emit('redirect',302,'GET','https://example.invalid/asset');},
+  followRedirect(){this.emit('response',response);},
+  abort(){aborts++;},
+ });
+ const net={request:()=>request};
+ const pending=downloadPackage(net,null,root,offer,controller.signal);
+ const read=once(response,'data');response.write('A');await read;
+ controller.abort();await assert.rejects(pending);
+ assert.ok(response.destroyed);assert.equal(aborts,1);assert.deepEqual(readdirSync(root),[]);
 });

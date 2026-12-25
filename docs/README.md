@@ -78,7 +78,7 @@
 
 [正式产品自动更新要求](20-product-update-requirements.md)：用户已确认必须后续完成的版本兼容清单、固定迁移程序、本机副本预演、启动验证与九项验收要求；完整机制尚未实现，与本次日常启用分开验收。
 
-[桌面 App 自动更新实施方案](desktop-app-update.md)：已确认 Electron 内置 autoUpdater＋现有 Forge、官网静态发行清单；覆盖 Apple Silicon、Intel Mac 和 Windows x64，只有重启更新轻提示，包含与 Yezi2 的合同分工和分阶段验收。方案待实施，未构建、安装或发布。
+[桌面 App 自动更新](desktop-app-update.md)记录发行合同与历史实施。[下载中和待安装时发现新版](superpowers/plans/2026-12-25-desktop-update-supersession.md)说明如何取消未完成的下载、保留已验证的包及锁定安装版本。2026-12-25 已在源码实现并完成隔离验证，真实平台安装与重开待验，尚未发布。
 
 ## 文档维护约定
 

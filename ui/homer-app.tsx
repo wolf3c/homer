@@ -110,7 +110,7 @@ type CaptureResult={kind:'image';png:Uint8Array<ArrayBuffer>;width:number;height
   draft?:{id:string;action:'add'|'send';annotations:PreviewImageAnnotation[]}}|{kind:'too-large'|'unavailable'};
 type ScreenshotEdit={scope:CaptureScope;file:File;width:number;height:number;ax?:WindowAXNode[];attachment?:HomerAttachment;reference?:DraftImageReference;focusAnnotation?:string;returnFocusTo?:HTMLElement;upload?:HomerAttachment;cancelled?:boolean;committing?:boolean;joining?:boolean;annotations?:PreviewImageAnnotation[];error?:string};
 declare global{interface Window{homerDesktopFiles?:{select(input:{threadId:string;requestId:string}):Promise<MediaView[]>;addPreview?(input:{threadId:string;requestId:string;reuse:string[];pdf?:{sha256:string;annotations:import('../src/preview-reference').PreviewTextAnnotation[];attachment?:AttachmentRef}},page:import('../src/browser-preview').PreviewDocument):Promise<{asset:MediaView;sha256:string}>;drop?(files:File[],input:{threadId:string;requestId:string}):Promise<MediaView[]>|undefined};homerDesktopUpdate?:{
-  state():Promise<DesktopUpdateState>;check?():Promise<DesktopUpdateState>;dismiss():Promise<DesktopUpdateState>;restart():Promise<DesktopUpdateState>;
+  state():Promise<DesktopUpdateState>;check?():Promise<DesktopUpdateState>;dismiss(version:string):Promise<DesktopUpdateState>;restart(version:string):Promise<DesktopUpdateState>;
   onChange(callback:()=>void):()=>void;
 };homerDesktopCapture?:{setReady(scope:CaptureScope|null,panel?:true):Promise<boolean>;acceptDraft?(id:string):Promise<boolean>;onResult(callback:(scope:CaptureScope,result:CaptureResult)=>void):()=>void}&Partial<CaptureShortcutBridge>;}}
 
@@ -3481,7 +3481,7 @@ function HomerApp() {
   function desktopUpdateIntent(action:'check'|'dismiss'|'restart',returnFocus=false){
     const bridge=window.homerDesktopUpdate;if(!bridge?.[action])return;
     // Main emits the authoritative snapshot; action responses must not overwrite newer events.
-    void bridge[action]().then(value=>{if(returnFocus&&value?.noticeHidden)focusEditor.current?.();}).catch(()=>{
+    void (action==='check'?bridge.check!():bridge[action](desktopUpdate?.version??'')).then(value=>{if(returnFocus&&value?.noticeHidden)focusEditor.current?.();}).catch(()=>{
       captureAnchor();setDesktopUpdate(value=>value&&value===desktopUpdate?{...value,error:'update_action_unconfirmed'}:value);
     });
   }

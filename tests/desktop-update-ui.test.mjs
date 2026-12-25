@@ -35,6 +35,19 @@ test('ready notice uses existing strip and only restart and close; preserves rea
  await dom.click(button(dom,'重启并更新'));assert.deepEqual(b.actions,['restart']);await dom.click(button(dom,'关闭更新提示'));assert.equal(dom.container.textContent,'');assert.deepEqual(b.actions,['restart','dismiss']);assert.ok(captures>=2&&restores>=2);
  await dom.remount();await dom.render(React.createElement(Notice));assert.equal(dom.container.textContent,'');assert.equal(b.unsubscribed,true);
 }));
+test('update actions carry the displayed version when a newer notice replaces a hidden one',async()=>withDom(async dom=>{
+ const b=bridge(),versions=[];
+ window.homerDesktopUpdate=b.api;
+ b.api.dismiss=async version=>{versions.push(version);return ready;};
+ b.api.restart=async version=>{versions.push(version);return ready;};
+ await dom.render(React.createElement(component()));
+ await dom.click(button(dom,'关闭更新提示'));
+ await b.change({...ready,noticeHidden:true});
+ await b.change({...ready,version:'0.3.0'});
+ assert.match(dom.container.textContent,/新版本 0.3.0 已准备好/);
+ await dom.click(button(dom,'重启并更新'));
+ assert.deepEqual(versions,['0.2.0','0.3.0']);
+}));
 test('a Sparkle candidate offers download from the existing update action',async()=>withDom(async dom=>{
  const b=bridge({...ready,downloadPending:true});
  window.homerDesktopUpdate=b.api;
