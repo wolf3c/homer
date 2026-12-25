@@ -33,7 +33,7 @@
 
 | 原生请求 | 当前 Homer | 本次实现目标和响应 |
 | --- | --- | --- |
-| `item/commandExecution/requestApproval` | Main 和 Worker 已接。当前支持单次接受和拒绝，Worker 可在既有委托内由 Main 审核。 | 复用审批卡，核对命令或实际输入、目录、网络及附加权限。当前入口按固定版选择回传 `{decision}`。批准需要 `accept` 可用，原生请求如显式列出决定还须提供 `decline`。会话允许和策略变更保持不可用。审阅不足时明确显示不可批准，尤其是 `writeStdin` 缺少可核对的实际输入或目标。实验性 `humanCommand` 需要 `requiredHumanApproval`，现有初始化未声明，维持条件未满足。 |
+| `item/commandExecution/requestApproval` | Main 和 Worker 已接。当前支持单次接受和拒绝，Worker 可在既有委托内由 Main 审核。 | 复用审批卡，核对命令或实际输入、目录、网络及附加权限。当前入口按固定版选择回传 `{decision}`。批准只使用单次 `accept`。拒绝优先使用 `decline`，未列出选项时也沿用该值。明确列出选项却没有 `decline` 时，须同时提供 `accept` 与 `cancel`，卡片提示拒绝可能中断当前轮次。会话允许和策略变更保持不可用。审阅不足时明确显示不可批准，尤其是 `writeStdin` 缺少可核对的实际输入或目标。实验性 `humanCommand` 需要 `requiredHumanApproval`，现有初始化未声明，维持条件未满足。 |
 | `item/fileChange/requestApproval` | 已接单次决定。现行路径不批准 `grantRoot`。 | 复用审批卡，完整展示目标、移动及补丁，回传 `{decision}`。扩大根目录的决定要有单独、可审阅的授权语义。 |
 | `item/permissions/requestApproval` | 已接临时权限。宿主核对所选文件系统和网络权限是原请求子集，限定本轮。 | 继续回传 `{permissions, scope:"turn"}`，拒绝回传空授权。卡面解释所请求和最终授予的范围。 |
 | `item/tool/requestUserInput` | 已接当前普通输入，支持题目 ID、选项和自由文本。秘密输入被明确拒绝。 | 复用原题目与答案链路，使用 `{answers:{[id]:{answers:[...]}}}`。保留选项及自由输入语义。秘密输入走下方条件。 |
@@ -160,6 +160,8 @@
 
 
 ### 0.180.0 隔离候选（2026-12-25）
+
+命令审批补验覆盖 0.177.3 和 0.180.0。两版在 Main、Worker 的显式人工和模拟受管模式下，各通过 8 项合成回环。允许只执行一次，拒绝回传 `cancel`，原生轮次中断且命令未执行，重连未重复审批或执行。Main 仅在本次生成、本轮命令的用户拒绝已收到原生回执，且引擎无错误地返回中断时，按用户中断处理。Worker 已转交本人时，这种拒绝必须匹配用户拒绝回执。命令决定发送前重新校验原请求是否仍有效。请求过期、归属不符或缺少处理器时，宿主返回错误，避免代用户取消。0.180.0 另通过 24 项自动审批等对照。未验真实组织策略和安装包。
 
 随包引擎拒绝命令行传入每个工具的 `enabled`。宿主继续限定 `enabled_tools`，默认 prompt，仅清单内的业务工具配置 approve。合成测试验证 Main 和 Worker 的清单隔离及越界调用拒绝，真实引擎在隔离 HOME 验证连接和调用。
 

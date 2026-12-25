@@ -25,6 +25,7 @@ import {validateContextTuning} from './model-context.js';
 import {memberCatalogPath} from './member-models.js';
 import type {NativeThreadBindings} from './native-thread-bindings.js';
 import {readNativeMemoryMode,confirmNativeMemoryMode} from './native-thread-memory.js';
+import { rejectionDecision } from "./worker-interaction-protocol.js";
 import { WorkerNativeRequests, type NativeRequest } from "./worker-native-requests.js";
 import type { InteractionResolution } from "./worker-interactions.js";
 import { HOST_MCP_TOOLS } from "./worker-interaction-mcp.js";
@@ -453,7 +454,7 @@ export class CodexEngine extends EventEmitter implements EngineLike {
       current: () => ({ active: !!this.active && !this.active.settling && !this.closing && !this.exited && (!this.batchesInput || this.available), threadId: this.nativeThreadId??this.threadId, turnId: this.turnId }),
       forward: request => {
         if (this.options.onInteraction) return this.options.onInteraction({...request,...this.projectRoot(request)});
-        if (request.method === "mcpServer/elicitation/request") throw Error("interaction_handler_unavailable");
+        if (request.method === "mcpServer/elicitation/request" || rejectionDecision(request.method, request.details.availableDecisions) === "cancel") throw Error("interaction_handler_unavailable");
         return Promise.resolve({status: "denied", decision: {action: "deny", reason: "interaction_capability_denied"}});
       },
       send: message => this.send(message),

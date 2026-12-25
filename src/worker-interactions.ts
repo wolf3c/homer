@@ -271,8 +271,9 @@ export class WorkerInteractions {
     if (decision.action === "answer" && row.source === "ask_main" && !text(decision.answer, 16000)) throw new Error("interaction_answer_required");
     if (decision.action === "answer" && row.source === "native" && (!decision.answers || !Object.keys(decision.answers).length)) throw new Error("interaction_answer_required");
     if (decision.action === "approve" && !JSON.parse(row.authority).nativeApprovals) throw new Error("interaction_capability_denied");
-    if (details.review && (row.userQuestion !== null || details.requiresUserDecision === true) && (decision.action === 'approve' || decision.action === 'cancel')) {
-      const expected = decision.action === 'cancel' ? '取消本次请求' : decision.rememberLocation ? '记住此站点' : '允许本次操作';
+    const interrupt = decision.action === 'deny' && details.rejectCancelsTurn === true;
+    if (details.review && (row.userQuestion !== null || details.requiresUserDecision === true) && (decision.action === 'approve' || decision.action === 'cancel' || interrupt)) {
+      const expected = interrupt ? '拒绝本次操作' : decision.action === 'cancel' ? '取消本次请求' : decision.rememberLocation ? '记住此站点' : '允许本次操作';
       if (!row.userQuestion || !row.responseUserMessageId || row.responseUserMessageId !== context.userMessageId || row.responseUserText !== expected)
         throw Error('interaction_user_decision_required');
     }
@@ -290,7 +291,7 @@ export class WorkerInteractions {
     const original = live?.elicitation && !elicitation && decision.action !== 'deny' ? live.userElicitation : decision;
     if (!original || original.action !== decision.action) throw Error('interaction_user_decision_required');
     live?.validate?.(original);
-    return { duplicate: false, live, row, serialized, original };
+    return { duplicate: false, live, row, serialized, original, details };
   }
   validateResponse(id: string, decision: InteractionDecision, context: { userMessageId?: string; userText?: string } = {}) {
     this.prepareResponse(id, decision, context);
@@ -305,7 +306,7 @@ export class WorkerInteractions {
     if (!JSON.parse(row.details).standardElicitation) this.validateResponse(id,decision,{userMessageId:requestId,userText});
   }
   respond(id: string, decision: InteractionDecision, context: { userMessageId?: string; userText?: string } = {}, elicitation = false) {
-    const { duplicate, live, row, serialized, original } = this.prepareResponse(id, decision, context, elicitation);
+    const { duplicate, live, row, serialized, original, details } = this.prepareResponse(id, decision, context, elicitation);
     if (duplicate) return { duplicate: true };
     const state = decision.action === "approve" ? "approved" : decision.action === "deny" ? "denied" : decision.action === "cancel" ? "cancelled" : "answered";
     const requestId=row.responseUserMessageId ?? (elicitation || row.source === "ask_main" ? null : context.userMessageId) ?? null;
@@ -318,7 +319,8 @@ export class WorkerInteractions {
       live.userElicitation = undefined;
     }
     // The transport may wait before sending. Recheck the same live approval at delivery.
-    const assertApprovalCurrent = state === 'approved' && row.source === 'native' && !row.runId.startsWith('main-native:')
+    const assertApprovalCurrent = row.source === 'native' &&
+      (details.method === 'item/commandExecution/requestApproval' || state === 'approved' && !row.runId.startsWith('main-native:'))
       ? () => { this.current(id); } : undefined;
     this.pendingApprovals.delete(id);
     live?.resolve({ status: state, decision: original, ...(assertApprovalCurrent ? {assertApprovalCurrent} : {}) });

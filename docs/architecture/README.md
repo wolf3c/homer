@@ -20,7 +20,7 @@
 
 2026-12-12 [任务中的主动联系](multi-channel-architecture.md#任务中的主动联系)已通过正常启动路径接入两项工具、外发授权、发件箱和[气泡下方发消息展示](multi-channel-architecture.md#发消息的气泡下方展示)。分页、短等待和不重投通过合成验证，实际安装版和实网收件待验。[原交互方案](multi-channel-architecture.md#主动联系已绑定目标)保留供对照。
 
-2026-12-25 [Codex 0.180.0 升级](../superpowers/plans/2026-12-25-codex-0.180.0-upgrade.md)已进入隔离源码候选。原生启动、工具重载、压缩和旧线程续接已定向验证。[MCP 交互](codex-user-interactions.md)保持缺少标识的 URL 请求拒绝。人工审批、传输及平台成品仍有待验项。
+2026-12-25 [Codex 0.180.0 升级](../superpowers/plans/2026-12-25-codex-0.180.0-upgrade.md)已进入隔离源码候选。原生启动、工具重载、压缩和旧线程续接已定向验证。[MCP 交互](codex-user-interactions.md)保持缺少标识的 URL 请求拒绝。命令审批兼容缺少 `decline` 的单次决定，0.177.3 和 0.180.0 的人工及模拟受管回环通过。宿主合成测试覆盖中断归因和发送前失效。真实组织策略、传输及平台成品仍有待验项。
 
 2026-12-12 [Codex 0.177.3 升级](../superpowers/plans/2026-12-12-codex-0.177.3-upgrade.md)已进入隔离源码候选。ChatGPT 模型选型、精确旧网关绑定和真实原生压缩期间的宿主续派已完成定向验证。真实账号、审批现存缺口及平台成品状态见升级记录。
 

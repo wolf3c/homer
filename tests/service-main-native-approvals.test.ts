@@ -12,7 +12,8 @@ const until = async (check: () => boolean) => { for (let i = 0; i < 300; i++) {
         return;
     await new Promise(r => setTimeout(r, 5));
 } throw Error('synthetic_native_approval_timeout'); };
-test('main native permission stays on the original turn and accepts user decision without a second model turn', async () => {
+for (const mode of ['decline', 'cancel', 'unconfirmed', 'failure'])
+test('main native refusal stays on the original turn and requires a confirmed cancellation for interruption: ' + mode, async () => {
     const scratch = resolve('.codex/scratch');
     mkdirSync(scratch, { recursive: true });
     const dir = mkdtempSync(join(scratch, 'main-native-'));
@@ -29,7 +30,21 @@ test('main native permission stays on the original turn and accepts user decisio
         async start() { return this.threadId; }
         async turn(_text: string, opts?: {
             onStarted?: (id: string) => void;
-        }): Promise<TurnResult> { turns++; this.turnId = 'synthetic-turn'; opts?.onStarted?.(this.turnId); assert.equal(options?.nativeTools, 'main'); const result = await options!.onInteraction!({ method: 'item/commandExecution/requestApproval', threadId: this.threadId, turnId: this.turnId, itemId: 'synthetic-command', requestId: 123, kind: 'authorization', details: { command: 'synthetic project operation', availableDecisions: ['accept', 'decline'] } }); return { status: 'completed', text: 'Synthetic result: ' + result.status }; }
+        }): Promise<TurnResult> {
+            turns++;
+            this.turnId = 'synthetic-turn';
+            opts?.onStarted?.(this.turnId);
+            assert.equal(options?.nativeTools, 'main');
+            const result = await options!.onInteraction!({
+                method: 'item/commandExecution/requestApproval', threadId: this.threadId, turnId: this.turnId,
+                itemId: 'synthetic-command', requestId: 123, kind: 'authorization',
+                details: { command: 'synthetic project operation', availableDecisions: ['accept', mode === 'decline' ? 'decline' : 'cancel'] },
+            });
+            result.assertApprovalCurrent?.();
+            if (mode !== 'unconfirmed') this.emit('interactionDelivered', 123);
+            if (mode === 'failure') return { status: 'failed', errorCode: 'engine_rpc_failed', text: '' };
+            return { status: mode === 'decline' ? 'completed' : 'interrupted', text: 'Synthetic result: ' + result.status };
+        }
         async close() { return true; }
         async interrupt() { return false; }
     }
@@ -38,7 +53,7 @@ test('main native permission stays on the original turn and accepts user decisio
         await app.start();
         const checks:string[]=[];app.onStateChange(reason=>{if(reason==='user-input')checks.push(reason);});
         const bridge = homerWebBridge(app);
-        app.submitMessage({ requestId: 'original-user', text: 'Synthetic authorized project operation' });
+        const original = app.submitMessage({ requestId: 'original-user', text: 'Synthetic authorized project operation' });
         await until(() => app.interactions.list().some(i => i.state === 'pending_user'));
         const state = await bridge.history!.state();
         const pending = state.interactions[0]!;
@@ -61,6 +76,9 @@ test('main native permission stays on the original turn and accepts user decisio
         assert.equal(checks.length,2,'original user send and the real approval answer both check config');
         await app.idle();
         assert.equal(turns, 1);
+        const status = mode === 'decline' ? 'completed' : mode === 'cancel' ? 'interrupted' : 'failed';
+        assert.equal(app.history.message(original.replyId)?.status, status);
+        assert.equal(!!app.conversationControlState().modelFailure, status === 'failed');
         assert.equal(app.store.meta('mainThread'), 'synthetic-main-thread');
         assert.equal(app.interactions.inspect(pending.id).decision?.action, 'deny');
         assert.equal(app.inputs.list().length, 1);

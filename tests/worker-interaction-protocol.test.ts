@@ -140,3 +140,17 @@ test('unreviewable stdin and an unoffered command decision are never allowed',()
  assert.throws(()=>nativeInteraction(method,{...command,kind:'humanCommand'}),/interaction_approval_unavailable/);
  assert.throws(()=>nativeInteraction(method,{...command,kind:'command',availableDecisions:['acceptForSession','cancel']}),/interaction_approval_unavailable/);
 });
+
+test("command approval prefers decline and only falls back to cancel with a one-shot choice", () => {
+  const method = "item/commandExecution/requestApproval";
+  const parse = (availableDecisions: unknown) => nativeInteraction(method, { ...command()!.details, availableDecisions })!;
+  const amendment = { acceptWithExecpolicyAmendment: { execpolicy_amendment: ["node"] } };
+  const request = parse(["accept", amendment, "cancel"]);
+  const deny = { action: "deny", reason: "outside task" } as const;
+  assert.deepEqual(nativeResponse(request, { action: "approve", reason: "once" }), { decision: "accept" });
+  assert.deepEqual(nativeResponse(request, deny), { decision: "cancel" });
+  assert.deepEqual(nativeResponse(parse(["accept", "cancel", "decline"]), deny), { decision: "decline" });
+  assert.deepEqual(nativeResponse(parse(undefined), deny), { decision: "decline" });
+  for (const choices of [["accept"], [amendment, "cancel"], ["cancel"], []])
+    assert.throws(() => parse(choices), /interaction_approval_unavailable/);
+});

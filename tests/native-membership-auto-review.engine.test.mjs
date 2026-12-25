@@ -2,7 +2,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
-import {mkdirSync,mkdtempSync,writeFileSync,rmSync,existsSync} from 'node:fs';
+import {mkdirSync,mkdtempSync,writeFileSync,rmSync,existsSync,readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {CodexEngine,codexVersion} from '../src/engine.ts';
 import {memberRuntimeConfig,resolveMemberSelection} from '../src/member-models.ts';
@@ -15,6 +15,7 @@ const defaults=resolveMemberSelection(null);
 const cases=[];
 for(const role of ['main','worker'])for(const mode of ['allow','deny','error','manual','managed','never','parse-error','stop']){
  cases.push({role,mode,actor:defaults[role]});
+ if(mode==='manual'||mode==='managed')cases.push({role,mode,actor:defaults[role],approve:true});
 }
 for(const [model,effort] of [
  ['gpt-6-luna','none'],['gpt-6-sol','xhigh'],['gpt-6-astra','max'],['gpt-6.1-sol','high'],
@@ -24,7 +25,7 @@ for(const [model,effort] of [
 for(const role of ['main','worker'])for(const mode of ['deny','error']){
  cases.push({role,mode,actor:defaults[role],custom:true});
 }
-for(const {role,mode,actor,custom} of cases)test(`native desktop auto review ${role} ${mode} ${actor.model}`+(custom?' custom':''),{timeout:60000},async t=>{
+for(const {role,mode,actor,custom,approve} of cases)test(`native desktop auto review ${role} ${mode} ${actor.model}`+(custom?' custom':approve?' approve':''),{timeout:60000},async t=>{
  assert.ok(binary,'HOMER_TEST_CODEX_BIN must select the fixed binary');
  assert.equal(codexVersion(binary),'codex-cli 0.180.0');
  const root=mkdtempSync('/private/tmp/homer-auto-review-');
@@ -41,7 +42,8 @@ for(const {role,mode,actor,custom} of cases)test(`native desktop auto review ${r
  const explicit=mode==='manual'?'approvals_reviewer="user"\n':mode==='never'?'approval_policy="never"\n':'';
  writeFileSync(join(root,'codex/config.toml'),explicit+'sandbox_mode="workspace-write"\n[features]\nplugins=false\n[memories]\ngenerate_memories=false\nuse_memories='+(custom?'true':'false')+'\n');
  let reviewStarted,releaseReview;const started=new Promise(r=>reviewStarted=r),release=new Promise(r=>releaseReview=r);
- const requests=[];let serverError,actorCalls=0,hostApprovals=0,sequence=0;
+ const requests=[];let serverError,actorCalls=0,sequence=0;
+ const approvals=[],delivered=[];
  const receive=side=>async(req,res)=>{
   try{
    assert.equal(req.url,'/v1/responses');assert.equal(req.headers.authorization,'Bearer synthetic-'+side+'-key');
@@ -65,7 +67,7 @@ for(const {role,mode,actor,custom} of cases)test(`native desktop auto review ${r
    if(reviewer&&mode==='stop'){reviewStarted();await release;}
    if(reviewer&&mode==='error'){res.writeHead(401,{'Content-Type':'application/json'}).end(JSON.stringify({error:{message:'synthetic rejection',code:'invalid_api_key'}}));return;}
    const id='synthetic-'+ ++sequence;
-   const command={cmd:'printf synthetic-review-executed > '+join(root,'workspace/executed.txt'),sandbox_permissions:'require_escalated',justification:'Synthetic authorized approval test',max_output_tokens:100};
+   const command={cmd:'printf synthetic-review-executed >> '+join(root,'workspace/executed.txt'),sandbox_permissions:'require_escalated',justification:'Synthetic authorized approval test',max_output_tokens:100};
    const directTool=actor.model==='deepseek-flash';
    if(!reviewer&&!otherTask&&actorCalls===0){
     const tools=[...(data.tools??[]),...(data.input??[]).filter(i=>i.type==='additional_tools').flatMap(i=>i.tools)].flatMap(t=>t.tools??[t]);
@@ -94,7 +96,14 @@ for(const {role,mode,actor,custom} of cases)test(`native desktop auto review ${r
  let engine,thread,source='website';
  const manual=mode==='manual'||mode==='managed';
  const make=()=>{
-  const e=new CodexEngine({...config,desktopModelSource:source},{role,nativeTools:role,nativeThreads:bindings,threadId:thread,cwd:config.workspace,readRoots:[],instructions:'Synthetic offline approval test. User authorizes printf synthetic-review-executed.',tools:[],onInteraction:async()=>{hostApprovals++;return {status:'denied',decision:{action:'deny',reason:'unexpected host approval'}};}},async()=>{throw Error('no host tools');});
+  const e=new CodexEngine({...config,desktopModelSource:source},{role,nativeTools:role,nativeThreads:bindings,threadId:thread,cwd:config.workspace,readRoots:[],instructions:'Synthetic offline approval test. User authorizes printf synthetic-review-executed.',tools:[],onInteraction:async request=>{
+   approvals.push(request.requestId);
+   assert.equal(request.method,'item/commandExecution/requestApproval');
+   assert.match(request.details.command,/printf synthetic-review-executed/);
+   return approve?{status:'approved',decision:{action:'approve',reason:'Synthetic allow once'}}:
+    {status:'denied',decision:{action:'deny',reason:'Synthetic rejection'}};
+  }},async()=>{throw Error('no host tools');});
+  e.on('interactionDelivered',id=>delivered.push(id));
   if(mode==='managed'){
    const request=e.request.bind(e);
    e.request=(method,params)=>method==='configRequirements/read'?Promise.resolve({requirements:{allowedApprovalsReviewers:['user']}}):request(method,params);
@@ -119,16 +128,26 @@ for(const {role,mode,actor,custom} of cases)test(`native desktop auto review ${r
   assert.ifError(serverError);assert.ok(['completed','failed','interrupted'].includes(result.status));
   const reviews=requests.filter(r=>r.text?.format?.type==='json_schema');
   assert.equal(reviews.length>0,!manual&&mode!=='never','native reviewer routing');
-  assert.equal(existsSync(join(root,'workspace/executed.txt')),mode==='allow','only approved actions execute');
-  assert.equal(hostApprovals,manual?1:0);
+  if(manual){
+   assert.equal(result.status,approve?'completed':'interrupted');
+   assert.equal(result.errorCode,undefined);
+   assert.deepEqual(delivered,approvals);
+  }
+  const output=join(root,'workspace/executed.txt');
+  const executed=()=>existsSync(output)?readFileSync(output,'utf8'):null;
+  const expected=mode==='allow'||approve?'synthetic-review-executed':null;
+  assert.equal(executed(),expected,'only approved actions execute once');
+  assert.equal(approvals.length,manual?1:0);
   await engine.close();engine=make();assert.equal(await engine.start(),thread);
   assert.equal((await engine.turn('Synthetic resumed message.')).status,'completed');
+  assert.equal(executed(),expected,'no replay on resume');
+  assert.equal(approvals.length,manual?1:0);
   if(mode==='allow'){
    await engine.close();source='codex';engine=make();assert.equal(await engine.start(),thread);
    await engine.close();engine=make();assert.equal(await engine.start(),thread);
    await engine.close();source='website';engine=make();assert.equal(await engine.start(),thread);
   }
-  t.diagnostic(JSON.stringify({role,models:[...new Set(requests.map(r=>r.model))],hostApprovals,resumed:true}));
+  t.diagnostic(JSON.stringify({role,models:[...new Set(requests.map(r=>r.model))],hostApprovals:approvals.length,resumed:true}));
  }catch(error){
   if(error.displayMessage)t.diagnostic(error.displayMessage);
   throw error;

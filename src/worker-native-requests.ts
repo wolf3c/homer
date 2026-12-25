@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { nativeInteraction, nativeResponse, NATIVE_INTERACTION_METHODS, type NativeInteraction } from "./worker-interaction-protocol.js";
+import { rejectionDecision, nativeInteraction, nativeResponse, NATIVE_INTERACTION_METHODS, type NativeInteraction } from "./worker-interaction-protocol.js";
 import type { InteractionResolution } from "./worker-interactions.js";
 
 export type NativeRequest = NativeInteraction & { requestId: string | number; isCurrent?: () => boolean };
@@ -66,9 +66,11 @@ export class WorkerNativeRequests {
     try { parsed = nativeInteraction(method, params, this.hooks.worker); }
     catch (error) { const code = classification(error); this.hooks.invalidated(id, code); this.error(id, code); return true; }
     const request: NativeRequest = { ...parsed!, requestId: id };
+    // Only a real decision may interrupt the turn.
+    const errorOnRefusal = method === "mcpServer/elicitation/request" || rejectionDecision(method, request.details.availableDecisions) === "cancel";
     if (!this.bound(request)) {
       this.hooks.invalidated(id, "interaction_scope_denied");
-      if (request.kind === "question" || method === "mcpServer/elicitation/request") this.error(id, "interaction_scope_denied");
+      if (request.kind === "question" || errorOnRefusal) this.error(id, "interaction_scope_denied");
       else this.hooks.send({ id, result: nativeResponse(request, { action: "deny", reason: "interaction_scope_denied" }) });
       return true;
     }
@@ -93,7 +95,7 @@ export class WorkerNativeRequests {
           }
           this.invalidate(entry, resolution.code ?? "worker_not_live");
           // A still-running server receives an explicit refusal, never an empty answer.
-          if (request.method === "mcpServer/elicitation/request" || resolution.code === "native_approval_inspection_too_large" || resolution.code === "native_approval_review_incomplete") { sending = true; this.error(id, resolution.code ?? "interaction_cancelled"); }
+          if (errorOnRefusal || resolution.code === "native_approval_inspection_too_large" || resolution.code === "native_approval_review_incomplete") { sending = true; this.error(id, resolution.code ?? "interaction_cancelled"); }
           else if (request.kind === "authorization") { sending = true; this.hooks.send({ id, result: nativeResponse(request, { action: "deny", reason: "worker_not_live" }) }); }
           else this.error(id, "interaction_cancelled");
           return;

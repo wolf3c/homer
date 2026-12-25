@@ -345,3 +345,42 @@ test('the original Main decision survives a restart between accepting it and rel
         f.close();
     }
 });
+
+test('command cards warn about interruption and escalated Worker rejection requires the matching user receipt', async () => {
+    const f = fixture();
+    try {
+        const request = { ...f.native, details: { ...f.native.details, cwd: '/fixture', availableDecisions: ['accept', 'cancel'] } };
+        const main = f.approvals.open(request, f.scope);
+        const worker = { runId: 'synthetic-worker', runEpoch: 1, taskVersion: 1 };
+        const opened = f.approvals.open({ ...request, requestId: 2 }, { ...f.scope, worker });
+        for (const {id} of [main, opened])
+            assert.match((f.interactions.inspect(id).details.approval as any).scope, /拒绝可能中断当前轮次/);
+        f.approvals.respond(main.id, { requestId: 'user-main', text: '拒绝本次操作' });
+        assert.equal((await main.response).status, 'denied');
+        f.approvals.delivered(request.requestId);
+        assert.equal(f.approvals.hasDeliveredCancellation(f.scope.generationId, 'other-turn'), false);
+        assert.equal(f.approvals.hasDeliveredCancellation('other-owner', f.scope.turnId), false);
+        f.interactions.escalate(opened.id, 'Review operation', 'User decision required');
+        const deny = { action: 'deny', reason: 'outside task' } as const;
+        assert.throws(() => f.interactions.respond(opened.id, deny), /interaction_user_decision_required/);
+        f.interactions.recordUserDecision(opened.id, deny, 'user-worker', '拒绝本次操作');
+        const receipt = { userMessageId: 'user-worker' };
+        assert.throws(() => f.interactions.respond(opened.id, {action:'approve', reason:'forged'}, receipt), /interaction_user_decision_required/);
+        f.interactions.respond(opened.id, deny, receipt);
+        assert.equal((await opened.response).status, 'denied');
+    } finally { f.close(); }
+});
+
+test('expired Main command decisions cannot be sent after waiting for power', async () => {
+    for (const text of ['允许本次操作', '拒绝本次操作']) {
+        const f = fixture();
+        try {
+            f.native.details.availableDecisions = ['accept', 'cancel'];
+            const opened = f.approvals.open(f.native, f.scope);
+            f.approvals.respond(opened.id, { requestId: 'user-command', text });
+            const result = await opened.response;
+            f.approvals.invalidated(f.native.requestId, 'server_request_cleared');
+            assert.throws(() => result.assertApprovalCurrent?.(), /interaction_not_live/);
+        } finally { f.close(); }
+    }
+});

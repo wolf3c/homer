@@ -38,6 +38,14 @@ function nonempty(value: unknown, max = 16000): value is string {
 }
 function fail(code = "interaction_invalid_request"): never { throw new Error(code); }
 
+export function rejectionDecision(method: string, available: unknown) {
+  if (method !== "item/commandExecution/requestApproval" || available == null) return "decline";
+  if (!Array.isArray(available)) fail();
+  if (available.includes("decline")) return "decline";
+  if (available.includes("accept") && available.includes("cancel")) return "cancel";
+  fail("interaction_approval_unavailable");
+}
+
 export function nativeInteraction(method: string, params: unknown, worker = false): NativeInteraction | undefined {
   if (!(NATIVE_INTERACTION_METHODS as readonly string[]).includes(method)) return;
   const p = record(params);
@@ -93,8 +101,7 @@ export function nativeInteraction(method: string, params: unknown, worker = fals
     if (p.kind !== undefined && p.kind !== "command" && p.kind !== "writeStdin") fail();
     if (workerApproval && typeof p.command === "string" && p.command.length > 64000) fail("native_approval_command_too_large");
     if (p.command != null && !nonempty(p.command, 64000)) fail();
-    if (p.availableDecisions != null && !Array.isArray(p.availableDecisions)) fail();
-    if (Array.isArray(p.availableDecisions) && !p.availableDecisions.includes('decline')) fail('interaction_approval_unavailable');
+    rejectionDecision(method, p.availableDecisions);
   }
   return {
     method, threadId: p.threadId as string, turnId: p.turnId as string,
@@ -195,5 +202,5 @@ export function nativeResponse(request: NativeInteraction, decision: Interaction
     if (Array.isArray(available) && !available.includes("accept")) fail("interaction_approval_unavailable");
     if (request.method === "item/commandExecution/requestApproval" && (request.details.kind === "writeStdin" || !request.details.command && !request.details.networkApprovalContext)) fail("interaction_approval_unavailable");
   }
-  return { decision: decision.action === "approve" ? "accept" : "decline" };
+  return { decision: decision.action === "approve" ? "accept" : rejectionDecision(request.method, request.details.availableDecisions) };
 }

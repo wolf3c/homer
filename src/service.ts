@@ -2605,6 +2605,9 @@ export class Homer {
       context.terminalConfirmed = true;
       context.processEndEventId='turn:'+this.main.turnId+':terminal:'+result.status;
       if(this.mainPauseOwner!==context||result.status!=='completed')this.checkMainStop(context);
+      if (result.status === 'interrupted' && !result.errorCode &&
+          this.mainApprovals.hasDeliveredCancellation(context.generation?.generationId ?? processId, this.main.turnId))
+        throw Error('main_user_interrupted');
       if (result.status !== "completed" || isExecutionGuardStop(result.errorCode))throw new Error(result.errorCode ?? "main_turn_failed");
       if(this.mainContext!==context||this.closing)throw Error('tool_scope_denied');
       this.store.setMeta("mainUsage", JSON.stringify(result.usage ?? null));

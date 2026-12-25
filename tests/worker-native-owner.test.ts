@@ -28,7 +28,7 @@ function setup(){
   return interactions.respond(id,decision,{userMessageId:input.requestId,userText:input.text});
  };
  const receive=(m:unknown)=>engine['receive'](JSON.stringify(m));
- const request=(id:number,threadId='native-child-'+id,turnId='child-turn-'+id)=>receive({id,method:'item/commandExecution/requestApproval',params:{threadId,turnId,itemId:'cmd-'+id,command:'node --version',cwd:f.dir,availableDecisions:['accept','decline']}});
+ const request=(id:number,threadId='native-child-'+id,turnId='child-turn-'+id,refusal='decline')=>receive({id,method:'item/commandExecution/requestApproval',params:{threadId,turnId,itemId:'cmd-'+id,command:'node --version',cwd:f.dir,availableDecisions:['accept',refusal]}});
  return {...f,actor,engine,sent,host,slot,interactions,approvals,request,receive,respond};
 }
 test('same connection child approvals resolve allow/deny once; first-in last-out rpc wait',async()=>{
@@ -199,7 +199,7 @@ test('writeStdin without reviewable input cannot approve the running command thr
  }finally{f.engine['active']=undefined;await f.engine.close();f.close();}
 });
 
-for(const scenario of ['command revoked','form revoked','form cancelled'])test('Worker does not return an approval after waiting for power: '+scenario,async()=>{
+for(const scenario of ['command revoked','denial revoked','form revoked','form cancelled'])test('Worker does not send a stale decision after waiting for power: '+scenario,async()=>{
  const f=setup();
  let entered!:()=>void,release!:()=>void;
  const waiting=new Promise<void>(resolve=>{entered=resolve;});
@@ -211,14 +211,16 @@ for(const scenario of ['command revoked','form revoked','form cancelled'])test('
   f.engine.options.onInteraction=request=>f.host.nativeInteractionPower(f.engine,request,()=>forward(request));
   const form=scenario.startsWith('form');
   const {threadId,turnId}=f.actor;
-  const pending=form?f.receive({id:1,method:'mcpServer/elicitation/request',params:{threadId,turnId,serverName:'synthetic',mode:'form',message:'Synthetic form',requestedSchema:{type:'object',properties:{note:{type:'string'}}}}}):f.request(1);
+  const deny=scenario==='denial revoked';
+  const pending=form?f.receive({id:1,method:'mcpServer/elicitation/request',params:{threadId,turnId,serverName:'synthetic',mode:'form',message:'Synthetic form',requestedSchema:{type:'object',properties:{note:{type:'string'}}}}}):
+    f.request(1,threadId,turnId,deny?'cancel':'decline');
   const item=f.interactions.list()[0]!;
   if(form){
    f.interactions.escalate(item.id,'Review synthetic form','Personal response');
    f.host.respondMcpElicitation(item.id,{action:'accept',content:{note:'TRANSIENT_SYNTHETIC_FORM_VALUE'}});
   }
   const accepted=f.interactions.inspect(item.id);
-  f.interactions.respond(item.id,{action:'approve',reason:'Verified the decision'},{
+  f.interactions.respond(item.id,{action:deny?'deny':'approve',reason:'Verified the decision'},{
    ...(accepted.responseUserMessageId?{userMessageId:accepted.responseUserMessageId}:{}),
   });
   await waiting;

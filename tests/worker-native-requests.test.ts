@@ -167,3 +167,25 @@ test('still-live standard timeout sends exactly one cancel and tracks callback c
  assert.deepEqual(messages,[{id:'1',result:{action:'cancel',content:null,_meta:null}}]);
  assert.deepEqual(closed,['1']);
 });
+
+test("an unavailable command review never sends a turn cancellation and an unconfirmed denial is not replayed", async () => {
+  const method = "item/commandExecution/requestApproval";
+  const command = { ...params, availableDecisions: ["accept", "cancel"] };
+  const sent: unknown[] = [];
+  const bridge = new WorkerNativeRequests({
+    current: () => ({ active: true, threadId: params.threadId, turnId: params.turnId }),
+    forward: async request => request.requestId === 2 ? {status:"expired", code:"interaction_expired"} :
+      {status:"denied", decision:{action:"deny", reason:"outside task"}},
+    send: message => sent.push(message), invalidated: () => {}, delivered: () => assert.fail("no receipt"),
+  });
+  await bridge.receive(1, method, {...command, turnId:"old"});
+  await bridge.receive(2, method, command);
+  await bridge.receive(3, method, command);
+  bridge.endTurn(params.turnId);
+  await bridge.receive(3, method, command);
+  assert.deepEqual(sent, [
+    {id:1, error:{code:-32001, message:"interaction_scope_denied"}},
+    {id:2, error:{code:-32001, message:"interaction_expired"}},
+    {id:3, result:{decision:"cancel"}},
+  ]);
+});

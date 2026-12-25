@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { WorkerInteractions, type InteractionInput, type InteractionResolution } from './worker-interactions.js';
 import { ConversationHistory, conversationInput, type ConversationInput, type ConversationAcceptance } from './web-history.js';
-import { nativeResponse, type InteractionDecision } from './worker-interaction-protocol.js';
+import { nativeResponse, rejectionDecision, type InteractionDecision } from './worker-interaction-protocol.js';
 import type { NativeRequest } from './worker-native-requests.js';
 import type { WebApproval } from './web-contract.js';
 export type MainApprovalScope = {
@@ -337,6 +337,11 @@ export class MainNativeApprovals {
     constructor(private interactions: WorkerInteractions, private history: ConversationHistory) { }
     owns(id: string) { return this.interactions.inspect(id).runId.startsWith(ownerPrefix); }
     pending(generationId: string) { return this.interactions.hasPending(ownerPrefix + generationId); }
+    hasDeliveredCancellation(generationId: string, turnId: string | undefined) {
+        return this.interactions.list(ownerPrefix + generationId).some(item =>
+            item.turnId === turnId && item.state === 'denied' && item.responseUserMessageId && item.deliveredAt !== null &&
+            this.interactions.inspect(item.id).details.rejectCancelsTurn === true);
+    }
     private openReview(requestId: string | number, kind: InteractionInput['kind'], details: InteractionInput['details'], question: string, reason: string, scope: MainApprovalScope, validate?: (decision: InteractionDecision) => void) {
         let ownerId: string | undefined;
         const opened = this.interactions.open({
@@ -404,6 +409,8 @@ export class MainNativeApprovals {
         const projected = worker ? workerReview(request) : undefined;
         const review = projected ?? (request.kind === 'authorization' ? authorizationReview(request) : undefined);
         const question = review?.question ?? (questions?.length === 1 ? questions[0]!.question + (questions[0]!.options?.length ? '\n可选：' + questions[0]!.options!.map(o => o.label).join('、') : '') : '请补充本轮所需的信息。');
+        const rejectCancelsTurn = rejectionDecision(request.method, request.details.availableDecisions) === 'cancel';
+        if (review && rejectCancelsTurn) review.approval.scope += '拒绝可能中断当前轮次。';
         if (!question.trim() || question.length > 4000) throw Error('native_approval_review_too_large');
         // The full command is already in the review, and the live callback holds its native request.
         const params = projected?.params ?? (command ? undefined : ordinary ? {
@@ -412,7 +419,7 @@ export class MainNativeApprovals {
             _meta: {codex_approval_kind: 'mcp_tool_call'},
         } : request.details);
         const reason = request.kind==='question'?'答复交给荷马继续处理，不授予操作权限。':request.method === 'item/permissions/requestApproval' ? ((request.details.permissions as any)?.network?.enabled === true ? '网络许可覆盖当前回复轮次的网络访问，不限单一站点；本轮结束即失效。' : '文件许可仅当前回复轮次有效，本轮结束即失效。') : '仅授权当前请求；不授予永久权限或自动重试。';
-        return this.openReview(request.requestId,request.kind,{method:request.method,params,...(worker&&plugin?{requiresUserDecision:true}:{}),...(review ? {approval:review.approval} : {})},question,reason,scope,
+        return this.openReview(request.requestId,request.kind,{method:request.method,params,...(rejectCancelsTurn?{rejectCancelsTurn}:{}),...(worker&&plugin?{requiresUserDecision:true}:{}),...(review ? {approval:review.approval} : {})},question,reason,scope,
             decision=>{
                 if (decision.action === 'approve' && projected?.approval.canApprove === false) throw Error('interaction_approval_unavailable');
                 validateNativeDecision(request,decision);
