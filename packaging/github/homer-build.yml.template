@@ -28,7 +28,7 @@ name: Homer build
         required: false
         type: string
       upload_release_draft:
-        description: Upload desktop packages to a private Release draft; never publish
+        description: Transfer via 1-day Actions artifacts and upload to draft after all builds succeed
         required: true
         type: boolean
         default: true
@@ -93,8 +93,6 @@ jobs:
     name: ${{ inputs.kind }} (${{ matrix.target }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
-    permissions:
-      contents: write # Direct upload uses only the temporary GITHUB_TOKEN.
     strategy:
       fail-fast: false
       max-parallel: ${{ inputs.target == 'desktop-three' && 3 || 1 }}
@@ -232,18 +230,25 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 1
-      - name: Upload desktop package directly to Release draft
+      - name: Stage verified desktop files
         if: inputs.kind == 'desktop' && inputs.upload_release_draft
         env:
-          GH_TOKEN: ${{ github.token }}
-          HOMER_RELEASE_ID: ${{ needs.plan.outputs.release_id }}
-          HOMER_RELEASE_ATTEMPT: ${{ needs.plan.outputs.release_attempt }}
           HOMER_BUILD_TARGET: ${{ matrix.target }}
           HOMER_RELEASE_TAG: ${{ inputs.release_tag }}
           HOMER_BUILD_NUMBER: ${{ inputs.build_number }}
           HOMER_RELEASE_DIRECTORY: ${{ github.workspace }}/.codex/scratch/github-build/desktop
           HOMER_RELEASE_RECEIPT: ${{ github.workspace }}/.codex/scratch/github-build/desktop/desktop-build-result.json
-        run: node scripts/github-release-draft.mjs upload
+          HOMER_RELEASE_STAGE: ${{ runner.temp }}/release-stage
+        run: node scripts/github-release-draft.mjs stage
+      - name: Transfer verified desktop files
+        if: inputs.kind == 'desktop' && inputs.upload_release_draft
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: desktop-stage-${{ matrix.target }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release-stage/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
       - name: Upload desktop build receipt
         if: inputs.kind == 'desktop'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -257,7 +262,7 @@ jobs:
     if: inputs.kind == 'desktop' && inputs.upload_release_draft
     needs: [plan, build]
     runs-on: ubuntu-22.04
-    timeout-minutes: 15
+    timeout-minutes: 30
     permissions:
       contents: write
     steps:
@@ -268,7 +273,12 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version-file: .nvmrc
-      - name: Verify all draft downloads and generate release checksums
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: desktop-stage-*-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release-stage
+          digest-mismatch: error
+      - name: Upload all platforms and verify draft downloads
         env:
           GH_TOKEN: ${{ github.token }}
           HOMER_RELEASE_ID: ${{ needs.plan.outputs.release_id }}
@@ -277,4 +287,7 @@ jobs:
           HOMER_RELEASE_TAG: ${{ inputs.release_tag }}
           HOMER_BUILD_NUMBER: ${{ inputs.build_number }}
           HOMER_SPARKLE_UPDATES: ${{ inputs.sparkle_updates }}
-        run: node scripts/github-release-draft.mjs finalize
+          HOMER_RELEASE_STAGE: ${{ runner.temp }}/release-stage
+        run: |
+          node scripts/github-release-draft.mjs upload
+          node scripts/github-release-draft.mjs finalize

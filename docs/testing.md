@@ -581,7 +581,7 @@ Telegram 群背景的离线验收可用 `node --import tsx --test tests/telegram
 
 GitHub 构建规划的离线契约可单独运行 `node --test tests/github-build-plan.test.mjs`：只使用 Node 标准库，验证指定平台、未适配桌面目标阻止和完整 SHA 匹配，不执行依赖安装、产品编译或 GitHub 请求。该文件由默认核心自动收集，不属于真实构建专项。
 
-Release 草稿直传的离线契约运行 `node --test tests/github-release-draft.test.mjs`：使用合成包、内存 GitHub 协议及回环 HTTP，验证标签来源、固定附件名、Mac 更新 URL、脱敏清单、完整下载摘要、缺平台及拒绝覆盖已发布版本，不访问 GitHub、不打包或签名。由默认核心自动收集；首次真实云端构建及设备验收分别记录，离线通过不替代它们。
+Release 草稿汇总上传的离线契约运行 `node --test tests/github-release-draft.test.mjs`：使用合成包、内存 GitHub 协议及回环 HTTP，验证矩阵只读、单平台和三平台暂存、同 SHA / run / attempt、缺平台或文件损坏时零写入、空草稿同源码同 build 整轮重试、部分上传与冲突保护、远端安装包和平台清单同时替换或仅改清单空白时拒绝汇总、标签来源、固定附件名、Mac 更新 URL、脱敏清单、完整下载摘要及拒绝覆盖已发布版本，不访问 GitHub、不打包或签名。由默认核心自动收集；首次真实云端构建及设备验收分别记录，离线通过不替代它们。
 
 ### Windows 截图批注
 

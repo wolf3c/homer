@@ -5,7 +5,7 @@ description: 准备或执行 Homer 的 GitHub Actions 构建、Mac ARM 本机测
 
 # Homer GitHub 构建
 
-**当前流程：**桌面正式发行采用云端构建、草稿直传、完整下载校验和指定平台验收，再公开同一 Release。Mac 使用 Developer ID 签名及公证，Windows 使用未签名安装包。官网和桌面自动更新使用 GitHub Latest，常规发版无需部署官网。
+**当前流程：**桌面正式发行采用云端构建、汇总上传草稿、完整下载校验和指定平台验收，再公开同一 Release。Mac 使用 Developer ID 签名及公证，Windows 使用未签名安装包。官网和桌面自动更新使用 GitHub Latest，常规发版无需部署官网。
 
 在 Homer 仓库根目录工作。复用[构建准备说明](../../../docs/github-build-preparation.md)、[工作流维护模板](../../../packaging/github/homer-build.yml.template)和[平台规划入口](../../../scripts/github-build-plan.mjs)。`.github/workflows/homer-build.yml` 与模板同步。以 GitHub 与本地共用的 `main` 为源码主线，完整推送已提交内容，不按目录导出白名单或另建公开源码副本。隐私、凭据和内部运营材料保存在 Git 忽略的 `.codex/private/`，公开边界与历史整合记录见 [仓库公开与同步](../../../docs/repository-publication.md)。
 
@@ -19,7 +19,7 @@ description: 准备或执行 Homer 的 GitHub Actions 构建、Mac ARM 本机测
 
 ## 默认入口与阶段推进
 
-- 未指定其他范围而单独调用本 Skill 时，按正式桌面发行流程完成本地准备。默认 `kind=desktop`、`target=desktop-three`、草稿直传，仅 Apple 芯片 Mac 做实机验收，沿用已确认的服务地址和系统基线。用户明确要求 Mac ARM 本机测试包时走上节。用户明确要求只读咨询、检查、准备、维护 Skill 或其他构建范围时，以该请求为准，不执行未授权的构建或远端写操作。
+- 未指定其他范围而单独调用本 Skill 时，按正式桌面发行流程完成本地准备。默认 `kind=desktop`、`target=desktop-three`、汇总上传草稿，仅 Apple 芯片 Mac 做实机验收，沿用已确认的服务地址和系统基线。用户明确要求 Mac ARM 本机测试包时走上节。用户明确要求只读咨询、检查、准备、维护 Skill 或其他构建范围时，以该请求为准，不执行未授权的构建或远端写操作。
 - 未指定源码时，以本地最新已提交的 `main` 为候选，核对上版以来的完整发行差异并保留其他任务的未提交工作，不假设其他优化已经完成。没有指定版本时，已有未发行的产品版本优先作为候选，否则从上一桌面正式版推导下一补丁版本；build 核对已发行和可核对的已安装值后，取已核对最大值加一。检查标签占用与版本一致性后更新本地版本元数据和准备记录；存在冲突或缺少关键输入时先完成独立准备，再集中澄清，不猜测。
 - 准备完成即给出可审阅的源码差异、版本/build、平台、服务地址、签名、验收范围及检查结果，并一次性确认尚缺授权的执行动作：提交、推送、创建标签、Mac 正式签名、公证、构建、草稿上传及相应验收。默认参数本身不构成这些动作的授权。本轮已明确授权的动作直接连续完成，不再要求用户重复说“开始构建”；不自动监控其他聊天或安排延时构建。
 - 桌面发版止于分发验收。安装、替换、退出或重启日常 Homer 需用户本轮另行授权。未获授权时仅用独立资料验收，不等待日常实例空闲。
@@ -67,7 +67,7 @@ description: 准备或执行 Homer 的 GitHub Actions 构建、Mac ARM 本机测
 
 桌面构建必须显式同时传入 `--website-origin`、`--gateway-origin`，沿用本次确认的服务地址；缺少任一项应由构建入口拒绝，不省略参数或绕过校验。
 
-工作流保持手动触发、固定源码及 Actions SHA。同标签运行排队，不取消进行中的上传。草稿查询与上传 job 使用临时 `GITHUB_TOKEN` 的 `contents: write`，无需新增长期 Token；不自动公开、切换 Latest 或覆盖附件。构建运行不注入日常账户、生产模型凭据或本机 runtime。
+工作流保持手动触发、固定源码及 Actions SHA。同标签默认只保留一个等待中的运行，新请求会替换先前的等待项，不取消进行中的运行。构建矩阵仅有仓库读取权限，只有规划和汇总 job 使用临时 `GITHUB_TOKEN` 的 `contents: write`，无需新增长期 Token；不自动公开、切换 Latest 或覆盖附件。构建运行不注入日常账户、生产模型凭据或本机 runtime。
 
 ## 执行、跟踪与取回
 
@@ -84,11 +84,11 @@ gh release download TAG --repo OWNER/REPO --pattern Homer-mac-arm64.zip --patter
 
 两个触发命令是不同请求的示例，只执行符合本次请求的一条。所跟踪运行的 `headSha` 必须等于 `expected_sha`；优先记录 dispatch 返回的运行 URL / ID，再核对工作流、输入目标、触发时间、操作者及 attempt。若需操作者信息，用运行详情 API，不从展示标题猜测。若 ref 漂移、运行 ID 不确定或触发请求结果不明，先核对已有运行，不盲目再次触发。长任务使用有界等待，保持进度更新。
 
-草稿模式先核对远端标签和 SHA。规划 job 创建或核定唯一空草稿，向矩阵和汇总传同一 Release ID 与 attempt。仅 `desktop-three` 允许三个平台并行，单次触发，任一平台失败不取消其他上传。记录各 job 的排队、开始、结束和结论，以最晚开始至最早结束的交集判断是否实际并行。公开仓库核对 [标准 runner](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) 和[计费规则](https://docs.github.com/en/billing/concepts/product-billing/github-actions)，分别记录计算和存储。
+草稿模式先核对远端标签和 SHA。规划 job 创建或核定唯一空草稿，核对正文中的源码 SHA 和 build 后，把 Release ID 和 attempt 交给汇总任务。仅 `desktop-three` 允许三个平台并行，单次触发，任一平台失败不取消其他平台构建，汇总任务跳过，工作流不写草稿附件。记录各 job 的排队、开始、结束和结论，以最晚开始至最早结束的交集判断是否实际并行。公开仓库核对 [标准 runner](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) 和[计费规则](https://docs.github.com/en/billing/concepts/product-billing/github-actions)，分别记录计算和存储。
 
-三平台分别直传安装包、更新清单和脱敏平台清单。全部成功后 `verify-draft` 完整回下载核对大小及 SHA-256，再上传并复核 `SHA256SUMS` 和 `release-manifest.json`。默认非 Sparkle 三平台共 13 个附件。按 [草稿流程](references/releases.md#云端直接上传草稿) 验收。
+各平台将固定名安装包、更新清单和脱敏平台清单暂存为 Actions artifact，保留 1 天。公开仓库中，已登录且有读取权限者可在 Release 公开前下载临时包，失败时也可能留存。准备时说明可见性和存储量，要求保密时先协调。全部请求平台成功后，`verify-draft` 先核对同一 SHA / run / attempt 的全部文件，再统一上传草稿。汇总前逐字节比对回下载的平台清单与本轮暂存原件，完整回下载核对各文件大小及 SHA-256，最后上传并复核 `SHA256SUMS` 和 `release-manifest.json`。默认非 Sparkle 三平台共 13 个附件。按 [草稿流程](references/releases.md#云端汇总上传草稿) 验收。
 
-按 run ID / attempt 隔离下载目录。草稿模式用 `gh run download RUN_ID --repo OWNER/REPO --pattern "desktop-receipt-*-SHA-ATTEMPT" --dir DIR/receipts` 取各平台原始回执（保留 1 天），每平台须唯一。只从该草稿下载指定验收平台的包及所需清单，保留原签名 ZIP，验收在副本中解压。源码或关闭草稿直传时从 Actions 取产物。所有平台必须同一 SHA / run / attempt。公开前复核附件基线，发布同一草稿，不重新上传。仅另获安装授权时保留验收包供安装复用。
+按 run ID / attempt 隔离下载目录。草稿模式用 `gh run download RUN_ID --repo OWNER/REPO --pattern "desktop-receipt-*-SHA-ATTEMPT" --dir DIR/receipts` 取各平台原始回执（保留 1 天），每平台须唯一。只从该草稿下载指定验收平台的包及所需清单，保留原签名 ZIP，验收在副本中解压。源码或关闭草稿上传时从 Actions 取产物。所有平台必须同一 SHA / run / attempt。公开前复核附件基线，发布同一草稿，不重新上传。仅另获安装授权时保留验收包供安装复用。
 
 桌面回执中的 `gitSha`、`preparation`、签名类型须符合本次请求。草稿模式按合并清单 `release-manifest.json` 的 `assets[].originalName` 匹配原始回执 `artifacts[].path` 的文件名，按同一项的 `name` 匹配下载包。仅构建模式直接按回执文件名匹配下载包。逐项核对字节数和 SHA-256，缺包、重名或不一致即失败，不将 runner 的绝对路径当作本地路径。记录运行 URL、源码 SHA、平台、文件名、大小和 SHA-256；非敏感且供后续发布使用的验证结论保存到正常 docs，凭据与原始敏感日志不进入文档。
 
@@ -110,7 +110,7 @@ gh release download TAG --repo OWNER/REPO --pattern Homer-mac-arm64.zip --patter
 
 有任何附件（含 `starter`）时不新开 attempt。同名同摘要仅在原计划内可复用。缺件、异轮、冲突或汇总失败时先定位，保留原件，不用 `--clobber`、删包或移动标签绕过。清理失败草稿或换版本须明确范围和授权。
 
-尚未上传草稿附件时，重试采用本次请求的整轮工作流，不采用仅失败 job 或指定 job 重跑，也不自动重试。
+构建或暂存失败时先确认所有 job 已结束、标签与唯一空草稿未变。若报 `release_draft_metadata_mismatch`，先核对正文中的 `Source` 和 `Build`，不自动改写或重跑。Actions 临时包不算草稿附件，新 attempt 不复用。尚未上传草稿附件时，重试采用本次请求的整轮工作流，不采用仅失败 job 或指定 job 重跑，也不自动重试。
 
 源码与工作流未变、原因允许重试时，待运行结束后使用下面的整轮命令。它重用原始 SHA / ref，不传 `--failed`、`--job` 或 `-j`：
 

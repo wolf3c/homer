@@ -1,6 +1,6 @@
 # Homer GitHub Releases 分发
 
-准备分发、管理版本或获准发布时读取。默认发行路径是云端直传草稿，验收后公开同一份附件、设为 Latest 并核验。用户明确限制发布范围时执行对应分支。下面命令按当前场景选用。
+准备分发、管理版本或获准发布时读取。默认发行路径是云端汇总上传草稿，验收后公开同一份附件、设为 Latest 并核验。用户明确限制发布范围时执行对应分支。下面命令按当前场景选用。
 
 ## 仓库、版本与文件名
 
@@ -10,7 +10,7 @@
 - 从目标源码提交的根 `package.json.version` 读取产品版本，与打包回执 `version`、安装包内部版本核对。正式标签采用 `vVERSION`；预发布采用如 `v1.2.0-rc.1`，对应产品版本也须一致。构建号是独立字段；正式构建必须以 `--build-number` 明确指定正整数，并事先核对已发行及已安装版本，确保递增。三平台同版使用同一构建号；同一 SHA 重跑保持原构建号，attempt 不是产品版本。候选包继续按提交历史计数。需要改版本时，先在授权范围内更新源码并重新构建、验收，不能只给旧包换标签。
 - 同源码仓库发布时，远端标签解析到的实际 commit 必须等于构建 `gitSha`（annotated tag 要解引用到 commit）。创建或推送标签需在授权范围内；缺少标签时停止，不让 `gh release create` 自动从默认分支创建。禁止移动已发布标签或用不同字节覆盖已发布同版本附件；修复使用新版本，保留旧版固定链接供回退。
 - 稳定附件名为 `Homer-mac-arm64.zip`、`Homer-mac-x64.zip`、`Homer-windows-x64.exe`；版本位于标签中，不在附件名重复。每个 Mac 架构同时提供 `latest-{arch}-mac.yml` 和 `RELEASES-darwin-{arch}.json`。新版通过 `files[0].url` 读取固定标签下的对应 ZIP，清单记录该 ZIP 的大小和用于下载校验的 SHA-512。旧客户端继续从 Forge JSON 的 `updateTo.url` 获取同一 ZIP。Windows 原生清单名为 `latest.yml`，指向同标签的 `Homer-windows-x64.exe`，保留真实 SHA-512 和大小。
-- 草稿直传由 `scripts/github-release-draft.mjs` 核对原始回执、流式计算包摘要，使用固定名上传原字节，不解包、重打包或修改签名包。平台脱敏清单保留来源与摘要供合并；最终生成 `SHA256SUMS` 和 `release-manifest.json`，记录版本、build、源码 SHA、run / attempt、包名映射、字节数、SHA-256、签名及最低系统。不上传含绝对路径的原始回执、凭据、用户数据或日志。
+- 草稿上传由 `scripts/github-release-draft.mjs` 核对原始回执、流式计算包摘要，使用固定名上传原字节，不解包、重打包或修改签名包。平台脱敏清单保留来源与摘要供合并；最终生成 `SHA256SUMS` 和 `release-manifest.json`，记录版本、build、源码 SHA、run / attempt、包名映射、字节数、SHA-256、签名及最低系统。Release 不上传含绝对路径的原始回执、凭据、用户数据或日志。
 
 ## 固定下载链接
 
@@ -94,22 +94,24 @@
 
 草稿阶段拟好并核对双语正文，公开前确认它与固定标签、附件、实际验收一致；公开后读取该固定标签 Release，核对正文、状态和附件集合。仅获准构建时只在本地准备，不创建或更新草稿；获准草稿时可更新该草稿。编辑已公开 Release 必须有相应授权。不得因补写说明而更改标签、附件或 Latest。
 
-## 云端直接上传草稿
+## 云端汇总上传草稿
 
 获准创建草稿及上传后，调用桌面工作流并传 `upload_release_draft=true`（默认）。仅构建时显式设为 `false`，避免将默认值当作额外授权。创建标签属于单独的远端写操作；工作流只接受已经存在且解析到 `expected_sha` 的标签，不自动创建或移动。
 
-1. 规划阶段在安装依赖前校验版本、build、源码 SHA、远端标签及同标签 Release 的唯一性。创建或核定唯一空草稿，将 Release ID 和当前 attempt 交给构建与汇总。已有任何附件或已公开时停止。
-2. `desktop-three` 三个平台并行，各自按签名策略构建，直接将安装包、修正过 URL 的原生更新清单及脱敏平台清单上传草稿。默认非 Sparkle 的三平台完整草稿为 13 个附件。Windows latest.yml 与四份 Mac 清单均进入摘要和流式下载验证。大包不再存入 Actions artifact；原始小回执保留 1 天。不需要额外 PAT，使用临时 `GITHUB_TOKEN`。
-3. 全部构建成功后，`verify-draft` 在云端完整流式下载所有请求平台的附件，对照同一 SHA / run / attempt 的清单校验大小和 SHA-256，生成合并分发清单及 `SHA256SUMS` 并上传、回下载核对。不在本机中转，也不保存第二份大包。
+1. 规划阶段在安装依赖前校验版本、build、源码 SHA、远端标签及同标签 Release 的唯一性。创建或核定唯一空草稿，按 ID 回读正文，要求 `Source: SHA`、`Build: BUILD` 各一行、依次出现且与本次一致。确认后将 Release ID 和当前 attempt 交给汇总任务。已有任何附件或已公开时停止。
+2. `desktop-three` 三个平台并行，各自按签名策略构建。`stage` 在原生 runner 核对回执、原包及更新清单，只暂存固定名原包、修正过 URL 的原生更新清单及脱敏平台清单。`desktop-stage-TARGET-SHA-RUN_ID-ATTEMPT` 和独立的 `desktop-receipt-TARGET-SHA-ATTEMPT` 各保留 1 天。构建 job 仅有仓库读取权限。任何平台构建、暂存或回执上传失败均跳过汇总，不写草稿附件。
+3. 仅当全部请求平台成功，`verify-draft` 才从当前 run 下载本次 SHA / attempt 的暂存文件，在写入前核对计划、全部平台和文件集合、来源、字节数及 SHA-256。统一上传至同一草稿后，逐字节比对远端平台清单和本轮暂存原件，缺失或不一致即停止。对照清单完整流式回下载并核验大小和 SHA-256，再生成并复核 `SHA256SUMS` 和 `release-manifest.json`。默认三平台 13 个附件，双架构 Sparkle 为 15 个。Windows latest.yml 与四份 Mac 清单均进入摘要和下载验证。仅规划和汇总 job 使用临时 `GITHUB_TOKEN` 写草稿。
 4. 只为指定平台从草稿下载并完成本次产品验收。补齐发行说明后公开同一 Release，并按正式发版或本次明确限制核验固定标签和 Latest。
 
-同标签工作流排队；失败或缺平台时保留草稿，不自动公开。仅原计划内字节数及摘要完全一致的同名附件可复用，不覆盖或删除。换 SHA、build 或 attempt 不能混入原草稿；先核对已有结果，再按授权处理失败草稿或使用新版本，不能盲目整轮重跑。
+公开仓库的 [Actions artifact](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/download-workflow-artifacts) 可被已登录且有读权限的人下载，哪怕草稿未公开或其他平台失败。准备时说明这项可见性，并按各平台实际包大小评估单轮临时存储和重试的重叠占用。只从草稿取验收包。
+
+同标签工作流按 [GitHub 默认并发规则](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency) 只保留一个等待项。新请求替换旧等待项，不取消进行中的运行。失败或缺平台时保留草稿，不自动公开。构建失败后须确认运行结束、标签未变、草稿唯一且无附件，再按授权整轮重试。汇总上传逐件写入，失败可能留下部分附件。已有附件（含 starter）时保留现场，不重跑、不覆盖、不删除。仅原计划内完整且字节数和摘要一致的平台附件集合可复用。换 SHA、build 或 attempt 不能混入原草稿；先核对已有结果，再按授权处理失败草稿或使用新版本，不能盲目整轮重跑。
 
 ## 手工上传备用路径与公开发布
 
 先核对发布授权涵盖的仓库、标签、附件和发行类型。正式发版包含 Latest，无需单独确认。确认远端标签及 Release 状态。已有草稿时复用已验收附件，已有正式 Release 时只处理本次明确要求的状态。请求结果不明时先查询，确认缺失才补传。草稿不完整时保留草稿并报告。
 
-只有已有包、旧工作流或关闭草稿直传时才使用下面的手工上传备用路径。将已核验原包仅重命名外层文件放入 `.codex/scratch/github-build/releases/TAG/`，准备脱敏分发清单和摘要；禁止解包重打包。示例针对 Mac ARM；实际平台清单以本次请求为准，显式列出文件，不上传整个 scratch。
+只有已有包、旧工作流或关闭草稿上传时才使用下面的手工上传备用路径。将已核验原包仅重命名外层文件放入 `.codex/scratch/github-build/releases/TAG/`，准备脱敏分发清单和摘要；禁止解包重打包。示例针对 Mac ARM；实际平台清单以本次请求为准，显式列出文件，不上传整个 scratch。
 
 ```sh
 gh release create TAG --repo OWNER/REPO --verify-tag --draft --latest=false --title "Homer VERSION" --notes-file .codex/scratch/github-build/releases/TAG/release-notes.md
@@ -118,7 +120,7 @@ gh release view TAG --repo OWNER/REPO --json tagName,isDraft,isPrerelease,assets
 gh release download TAG --repo OWNER/REPO --dir .codex/scratch/github-build/releases/TAG/draft-verification --pattern Homer-mac-arm64.zip --pattern SHA256SUMS --pattern release-manifest.json
 ```
 
-手工上传须回下载比较字节数及 SHA-256；草稿直传已由 `verify-draft` 完成这一步，无需全平台重复下载到本机。两条路径都要确认附件集合、说明、标签及产品验收记录。发布前保留本次已完整校验的 Release ID / 标签、附件 ID、大小及 SHA-256。另在未登录状态记录原 Latest 的 Release ID / 标签及各附件的同类元数据，作为保留原 Latest 时的比较基线。紧邻发布前复核，发生变化先核对原因。
+手工上传须回下载比较字节数及 SHA-256；汇总上传已由 `verify-draft` 完成这一步，无需全平台重复下载到本机。两条路径都要确认附件集合、说明、标签及产品验收记录。发布前保留本次已完整校验的 Release ID / 标签、附件 ID、大小及 SHA-256。另在未登录状态记录原 Latest 的 Release ID / 标签及各附件的同类元数据，作为保留原 Latest 时的比较基线。紧邻发布前复核，发生变化先核对原因。
 
 若原 Latest 不存在，从公开版本列表确认仓库可访问且没有已发布的正式版。单个 404、鉴权失败、限流或网络错误不足以证明原 Latest 不存在。发布检查通过后，桌面正式版使用：
 
