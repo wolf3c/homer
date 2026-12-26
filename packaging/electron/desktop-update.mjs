@@ -45,6 +45,7 @@ export async function downloadPackage(net,session,directory,offer,signal){
  const stop=new AbortController();
  const transfer=AbortSignal.any([signal,stop.signal]);
  let redirects=0,timer;
+ let output,closed,created=false;
  const reset=()=>{clearTimeout(timer);timer=setTimeout(()=>stop.abort(),60_000);};
  const abort=()=>request.abort();
  transfer.addEventListener('abort',abort,{once:true});
@@ -61,6 +62,10 @@ export async function downloadPackage(net,session,directory,offer,signal){
    request.end();
   });
   if(response.statusCode!==200)throw Error('update_download_failed');
+  output=createWriteStream(path,{flags:'wx',mode:0o600});
+  output.once('open',()=>{created=true;});
+  // Abort can reject pipeline before the exclusive open completes.
+  closed=new Promise(resolve=>output.once('close',resolve));
   let bytes=0;
   await pipeline(response,async function*(chunks){
    for await(const chunk of chunks){
@@ -70,11 +75,13 @@ export async function downloadPackage(net,session,directory,offer,signal){
     yield chunk;
    }
    if(bytes!==offer.size)throw Error('update_integrity_failed');
-  },createWriteStream(path,{flags:'wx',mode:0o600}),{signal:transfer});
+  },output,{signal:transfer});
   return path;
  }catch(error){
   stop.abort();
-  await discardPackage(path);
+  output?.destroy();
+  await closed;
+  if(created)await discardPackage(path);
   throw error;
  }finally{
   clearTimeout(timer);

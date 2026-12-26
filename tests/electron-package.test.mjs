@@ -1,6 +1,9 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdirSync,mkdtempSync,writeFileSync,readFileSync,existsSync,rmSync} from 'node:fs';
+import {PassThrough} from 'node:stream';
+import {EventEmitter,once} from 'node:events';
+import {tmpdir} from 'node:os';
+import fs,{open,readdirSync,mkdirSync,mkdtempSync,writeFileSync,readFileSync,existsSync,rmSync} from 'node:fs';
 import {resolve,join} from 'node:path';
 import forgeConfig,* as packaging from '../packaging/electron/forge.config.mjs';
 import {DESKTOP_CANDIDATE_PATHS} from '../scripts/desktop-source.mjs';
@@ -247,10 +250,8 @@ for(const platform of ['darwin','win32'])test('locked '+platform+' updater stage
  assert.equal(checks,2);
 });
 
-test('aborting a redirected transfer closes the stream and removes only its own file',async t=>{
- const {PassThrough}=await import('node:stream'),{EventEmitter,once}=await import('node:events');
- const {readdirSync}=await import('node:fs');
- const root=mkdtempSync(join((await import('node:os')).tmpdir(),'homer-download-'));
+function redirectedDownload(t){
+ const root=mkdtempSync(join(tmpdir(),'homer-download-'));
  t.after(()=>rmSync(root,{recursive:true,force:true}));
  const offer={name:'Homer.zip',url:'https://example.invalid/A',size:2};
  const response=new PassThrough();response.statusCode=200;
@@ -263,7 +264,63 @@ test('aborting a redirected transfer closes the stream and removes only its own 
  });
  const net={request:()=>request};
  const pending=downloadPackage(net,null,root,offer,controller.signal);
+ return {root,response,controller,pending,assertClean(){
+  assert.ok(response.destroyed);assert.equal(aborts,1);assert.deepEqual(readdirSync(root),[]);
+ }};
+}
+
+test('aborting a redirected transfer waits for a delayed exclusive open before cleanup',async t=>{
+ const opened=Promise.withResolvers();
+ t.mock.method(fs,'open',(path,flags,mode,callback)=>{
+  setTimeout(()=>open(path,flags,mode,(error,fd)=>{callback(error,fd);opened.resolve();}),20);
+ });
+ const {response,controller,pending,assertClean}=redirectedDownload(t);
  const read=once(response,'data');response.write('A');await read;
- controller.abort();await assert.rejects(pending);
- assert.ok(response.destroyed);assert.equal(aborts,1);assert.deepEqual(readdirSync(root),[]);
+ controller.abort();
+ await assert.rejects(pending,{name:'AbortError'});
+ await opened.promise;
+ assertClean();
+});
+
+test('aborting a redirected transfer removes its partially written file',async t=>{
+ const {root,response,controller,pending,assertClean}=redirectedDownload(t);
+ response.write('A');
+ await t.waitFor(()=>assert.equal(readFileSync(join(root,readdirSync(root)[0]),'utf8'),'A'));
+ controller.abort();
+ await assert.rejects(pending,{name:'AbortError'});
+ assertClean();
+});
+
+test('a failed exclusive open preserves the existing file',async t=>{
+ t.mock.method(fs,'open',(path,...args)=>{
+  writeFileSync(path,'existing');
+  open(path,...args);
+ });
+ const {root,response,pending}=redirectedDownload(t);
+ response.end('AB');
+ await assert.rejects(pending,{code:'EEXIST'});
+ const [file]=readdirSync(root);
+ assert.ok(file,'pre-existing file was removed');
+ assert.equal(readFileSync(join(root,file),'utf8'),'existing');
+});
+
+test('a truncated redirected transfer fails integrity and removes the partial file',async t=>{
+ const {response,pending,assertClean}=redirectedDownload(t);
+ response.end('A');
+ await assert.rejects(pending,/update_integrity_failed/);
+ assertClean();
+});
+
+test('a redirected transfer cleans up after a response error',async t=>{
+ const {response,pending,assertClean}=redirectedDownload(t);
+ await new Promise(resolve=>setImmediate(resolve));
+ response.destroy(Error('connection lost'));
+ await assert.rejects(pending,/connection lost/);
+ assertClean();
+});
+
+test('a complete redirected transfer keeps the downloaded bytes',async t=>{
+ const {response,pending}=redirectedDownload(t);
+ response.end('AB');
+ assert.equal(readFileSync(await pending,'utf8'),'AB');
 });
