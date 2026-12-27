@@ -15,11 +15,12 @@ let releaseOwner;
 let hostStarted=false,refusalConfirmed=false;
 try{
  const homer=realpathSync(resolve(dirname(fileURLToPath(import.meta.url)),'..'));
- const resources=resolve(homer,'..'),windows=process.platform==='win32',bundle=windows?resolve(resources,'..'):resolve(resources,'../..');
- if(realpathSync(process.execPath)!==(windows?join(resources,'node.exe'):join(bundle,'Contents/MacOS/node'))||process.version!=='v22.22.0'||!['arm64','x64'].includes(process.arch))throw Error('desktop_runtime_incompatible');
+ const resources=resolve(homer,'..'),windows=process.platform==='win32',linux=process.platform==='linux',bundle=resolve(resources,windows||linux?'..':'../..');
+ const node=windows?join(resources,'node.exe'):linux?join(resources,'node'):join(bundle,'Contents/MacOS/node');
+ if(realpathSync(process.execPath)!==node||process.version!=='v22.22.0'||!['arm64','x64'].includes(process.arch))throw Error('desktop_runtime_incompatible');
  const manifestBytes=readFileSync(join(resources,'desktop-manifest.json')),manifest=JSON.parse(manifestBytes);
  const preparation=manifest.preparation&&!(manifest.localWorkingTree===true&&manifest.publishable===false);
- if(manifest.format!==2||manifest.node!=='22.22.0'||manifest.codex!=='0.180.0'||manifest.arch!==undefined&&manifest.arch!==process.arch)throw Error('desktop_runtime_incompatible');
+ if(linux&&(process.arch!=='x64'||manifest.platform!=='linux')||manifest.format!==2||manifest.node!=='22.22.0'||manifest.codex!=='0.180.0'||manifest.arch!==undefined&&manifest.arch!==process.arch)throw Error('desktop_runtime_incompatible');
  const observed=[];
  function inventory(directory,prefix=''){
    for(const name of readdirSync(directory).sort()){
@@ -29,7 +30,7 @@ try{
      if(stat.isDirectory())inventory(path,rel);else if(stat.isFile())observed.push({path:rel,sha256:sha(readFileSync(path))});else throw Error('desktop_resource_changed');
    }
  }
- const codeFiles=(windows?['Homer.exe']:['Contents/MacOS/homer-image-decoder','Contents/MacOS/homer-window-capture','Contents/MacOS/node',...(manifest.powerWake===1?['Contents/MacOS/homer-power-client','Contents/MacOS/homer-power-helper','Contents/Library/LaunchDaemons/app.homer.desktop.power.plist']:[]),...(manifest.sparkleUpdate===1?['Contents/Helpers/HomerUpdate.app/Contents/MacOS/homer-update']:[])]).map(path=>{
+ const codeFiles=(windows?['Homer.exe']:linux?['homer-desktop','chrome-sandbox']:['Contents/MacOS/homer-image-decoder','Contents/MacOS/homer-window-capture','Contents/MacOS/node',...(manifest.powerWake===1?['Contents/MacOS/homer-power-client','Contents/MacOS/homer-power-helper','Contents/Library/LaunchDaemons/app.homer.desktop.power.plist']:[]),...(manifest.sparkleUpdate===1?['Contents/Helpers/HomerUpdate.app/Contents/MacOS/homer-update']:[])]).map(path=>{
    const file=join(bundle,path);if(realpathSync(file)!==file)throw Error('desktop_resource_changed');
    return {path,sha256:sha(readFileSync(file))};
  });
@@ -40,11 +41,12 @@ try{
  if(at<0||!args[at+1]||args.some((arg,index)=>index!==at+1&&!['--profile','--test-profile','--deepseek-daily'].includes(arg))||args.filter(arg=>arg==='--profile').length!==1||args.filter(arg=>arg==='--deepseek-daily').length>1)throw Error('desktop_explicit_profile_required');
  const profile=resolve(args[at+1]),test=args.includes('--test-profile'),daily=args.includes('--deepseek-daily');
  const userHome=test?join(profile,'host-home'):userInfo().homedir;
- if(daily&&!test&&profile!==(windows?join(process.env.APPDATA??'','Homer Desktop'):join(userInfo().homedir,'Library/Application Support/Homer Desktop')))throw Error('deepseek_profile_invalid');
+ const installedProfile=windows?join(process.env.APPDATA??'','Homer Desktop'):linux?join(process.env.XDG_CONFIG_HOME??join(userHome,'.config'),'Homer Desktop'):join(userHome,'Library/Application Support/Homer Desktop');
+ if(daily&&!test&&profile!==installedProfile)throw Error('deepseek_profile_invalid');
  if(preparation&&!test)throw Error('desktop_preparation_profile_required');
  if(process.cwd()!==profile||process.env.HOME!==userHome||windows&&process.env.USERPROFILE!==userHome||process.env.TMPDIR!==join(profile,'tmp'))throw Error('desktop_environment_isolation_required');
  // No inherited provider/account/config environment reaches the host.
- const env={...(windows?{SystemRoot:process.env.SystemRoot,TEMP:join(profile,'tmp'),TMP:join(profile,'tmp'),APPDATA:process.env.APPDATA,LOCALAPPDATA:process.env.LOCALAPPDATA,USERPROFILE:userHome}:{ }),PATH:windows?resources+';'+join(process.env.SystemRoot,'System32'):join(bundle,'Contents/MacOS')+':/usr/bin:/bin:/usr/sbin:/sbin',HOME:userHome,TMPDIR:join(profile,'tmp'),LANG:'zh_CN.UTF-8'};
+ const env={...(windows?{SystemRoot:process.env.SystemRoot,TEMP:join(profile,'tmp'),TMP:join(profile,'tmp'),APPDATA:process.env.APPDATA,LOCALAPPDATA:process.env.LOCALAPPDATA,USERPROFILE:userHome}:{ }),PATH:windows?resources+';'+join(process.env.SystemRoot,'System32'):dirname(node)+':/usr/bin:/bin:/usr/sbin:/sbin',HOME:userHome,TMPDIR:join(profile,'tmp'),LANG:linux?'C.UTF-8':'zh_CN.UTF-8'};
  for(const key of Object.keys(process.env))delete process.env[key];Object.assign(process.env,env);
  let connection;
  if(daily){
@@ -66,7 +68,7 @@ try{
 
  if(existsSync(join(paths.codexHome,'desktop-owner.json')))throw Error('desktop_owner_conflict');
  const {processIdentity,leaseOwnerGone}=await import(pathToFileURL(join(homer,'dist/processes.js')).href);
- let codexBin=join(resources,'runtime/codex/vendor',windows?'x86_64-pc-windows-msvc':process.arch==='arm64'?'aarch64-apple-darwin':'x86_64-apple-darwin',windows?'bin/codex.exe':'bin/codex');
+ let codexBin=join(resources,'runtime/codex/vendor',windows?'x86_64-pc-windows-msvc':linux?'x86_64-unknown-linux-musl':process.arch==='arm64'?'aarch64-apple-darwin':'x86_64-apple-darwin',windows?'bin/codex.exe':'bin/codex');
  if(test){
    const fake=join(profile,'fixture-codex.mjs');
    if(!existsSync(fake)||realpathSync(fake)!==fake||JSON.parse(readFileSync(join(profile,'.homer-desktop-test-profile'),'utf8')).format!==1)throw Error('desktop_test_fixture_required');
@@ -143,14 +145,13 @@ try{
    const {migrateDesktopBaseline}=await import(pathToFileURL(join(homer,'dist/desktop-baseline-migration.js')).href);
    await migrateDesktopBaseline(paths.runtime,paths.codexHome);
  }
- if((windows||process.arch==='arm64')&&observed.some(file=>file.path.replaceAll('\\','/').startsWith('runtime/cua/'))){
+ if((windows||!linux&&process.arch==='arm64')&&observed.some(file=>file.path.replaceAll('\\','/').startsWith('runtime/cua/'))){
    const {recoverCuaSessions,WINDOWS_CUA_HELPER}=await import(pathToFileURL(join(homer,'dist/cua-processes.js')).href);
    if(observed.some(file=>file.path.replaceAll('\\','/')===(windows?WINDOWS_CUA_HELPER:'runtime/cua/cua-driver')))
      await recoverCuaSessions(paths.runtime,windows?join(resources,WINDOWS_CUA_HELPER):undefined);
  }
  const {runDev}=await import('./dev.mjs');
- const {readMobileConfig}=await import(pathToFileURL(join(homer,'dist/mobile-gateway.js')).href);
- const mobileConfig=readMobileConfig(join(profile,'mobile.json'));
+ const mobileConfig=linux?{}:(await import(pathToFileURL(join(homer,'dist/mobile-gateway.js')).href)).readMobileConfig(join(profile,'mobile.json'));
  const input=new PassThrough(),output=new Writable({write(_chunk,_encoding,done){done();}});
  let quitting=false,nativeAccount,updateStop,power,browserReply,performanceSample;
  const quit=()=>{if(quitting)return;quitting=true;input.write('/quit\n');};
@@ -182,7 +183,7 @@ try{
   }catch{}
  });
  reader.on('close',quit);
- const result=await runDev({root:homer,input,output,...mobileConfig,mobileTurnAccount,json:false,webPort:0,fixedBuild:build,desktop:{bindBrowserReply:callback=>{browserReply=callback;},bindAccount:callback=>{nativeAccount=callback;},bindPower:callback=>{power=callback;},bindUpdateStop:callback=>{updateStop=callback;},bindPerformanceSample:callback=>{performanceSample=callback;},onHostSpawn:()=>{hostStarted=true;},onEvent:value=>{const sent=send(value);if(['desktop_work','desktop_notification','native-account-changed','native-account-disconnected','member-models-changed','performance_sample_result'].includes(value.kind))void sent.catch(()=>{});}}});
+ const result=await runDev({root:homer,input,output,...mobileConfig,mobileTurnAccount:linux?undefined:mobileTurnAccount,json:false,webPort:0,fixedBuild:build,desktop:{bindBrowserReply:callback=>{browserReply=callback;},bindAccount:callback=>{nativeAccount=callback;},bindPower:callback=>{power=callback;},bindUpdateStop:callback=>{updateStop=callback;},bindPerformanceSample:callback=>{performanceSample=callback;},onHostSpawn:()=>{hostStarted=true;},onEvent:value=>{const sent=send(value);if(['desktop_work','desktop_notification','native-account-changed','native-account-disconnected','member-models-changed','performance_sample_result'].includes(value.kind))void sent.catch(()=>{});}}});
  reader.close();input.destroy();process.stdin.pause();
  if(!result?.stoppedConfirmed&&!result?.noHostStarted)throw Error('desktop_stop_unconfirmed');
  // A successful host close includes all main/control/Worker/MCP owner evidence.

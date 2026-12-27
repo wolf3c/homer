@@ -217,7 +217,7 @@ export function prepareDesktopProfile(root,version,{test=false,initialize=false}
    if(!adoption&&(!existsSync(permission)||JSON.parse(readFileSync(permission,'utf8')).format!==1))throw Error('desktop_data_unrecognized');
    // Even a new-marker cannot authorize adopting pre-existing business/account data.
    if(['runtime','codex','workspace'].some(name=>existsSync(join(root,name))))throw Error('desktop_data_unrecognized');
-   writeFileSync(marker,JSON.stringify({...acceptedVersion,test,...(!test&&!adoption?{operationMode:'full-access'}:{})})+'\n',{flag:'wx',mode:0o600});
+   writeFileSync(marker,JSON.stringify({...acceptedVersion,test,...(!test&&!adoption?{operationMode:process.platform==='linux'?'approve-for-me':'full-access'}:{})})+'\n',{flag:'wx',mode:0o600});
    if(!test&&!adoption)unlinkSync(fresh);
  }
  if(adoption){

@@ -3,7 +3,7 @@ import {customEditor,customVersion,unlockModels,expiredBatch} from '../homer/dis
 import {net,safeStorage,app,BrowserWindow,Menu,Tray,nativeImage,dialog,shell,ipcMain,systemPreferences,globalShortcut,screen,desktopCapturer,powerSaveBlocker,powerMonitor,Notification,nativeTheme,contentTracing} from 'electron';
 import {readFileSync,existsSync,mkdirSync,createReadStream} from 'node:fs';
 import {lstat,writeFile} from 'node:fs/promises';
-import {isAbsolute,join,resolve,win32} from 'node:path';
+import {dirname,isAbsolute,join,resolve,win32} from 'node:path';
 import {userInfo} from 'node:os';
 import {execFileSync,execFile,spawn} from 'node:child_process';
 import {fileURLToPath,pathToFileURL} from 'node:url';
@@ -30,7 +30,12 @@ import {parseWindowAX,previewImageAnnotations} from '../homer/dist/preview-refer
 
 import {WELCOME_NOTICE,validateHomerOrigins,readHomerConnection,authorizeHomerConnection,disconnectHomerConnection,queryHomerWallet,queryHomerMemberSelection} from '../homer/dist/homer-account.js';
 
-const resources=process.resourcesPath,bundle=process.platform==='win32'?resolve(resources,'..'):resolve(resources,'../..');
+const linux=process.platform==='linux',mac=process.platform==='darwin',windows=process.platform==='win32';
+const resources=process.resourcesPath,bundle=resolve(resources,mac?'../..':'..');
+const modelStorage=linux?{
+ isEncryptionAvailable:()=>safeStorage.isEncryptionAvailable()&&safeStorage.getSelectedStorageBackend()==='gnome_libsecret',
+ encryptString:value=>safeStorage.encryptString(value),decryptString:value=>safeStorage.decryptString(value),
+}:safeStorage;
 let window,child,origin,acknowledged=false,startupRefused=false,closed=false,exitCode,exitSignal,quitPending=false,quitAuthorized=false,quitSent=false,allowQuit=false,stopTimer,permissionNavigation=0,browserPreview;
 let performanceTrace, tracePrompt=false, traceExiting=false;
 let nodeSample, nodeSampleId=0;
@@ -226,7 +231,7 @@ function accountChanged(reason){
  }
 }
 const readCustom=subject=>readDesktopCustomModels(desktopProfile,subject);
-const editor=customEditor(safeStorage,readCustom,async(rows,signal)=>{
+const editor=customEditor(modelStorage,readCustom,async(rows,signal)=>{
  const subject=activeConnection.subject;
  const send=probe=>nativeAccount('apply-member-model',{subject,custom:{probe}});
  // Both probes share the editor's signal. Cancel the host once for the whole batch.
@@ -279,7 +284,7 @@ async function customModel(input,validCaller){
  finally{customSaving=false;}
 }
 function commitCustom({subject,rows,expected}){
- const usable=value=>!Object.keys(value).length||!!unlockModels(safeStorage,subject,value).key;
+ const usable=value=>!Object.keys(value).length||!!unlockModels(modelStorage,subject,value).key;
  if(!usable(rows))return '密钥无法解密。未保存，将按原配置重新打开。';
  try{saveDesktopCustomModels(desktopProfile,subject,rows,prior=>customVersion(prior,customInvalid)===expected);}
  catch{/* An atomic replace may have succeeded. Read the profile before reporting. */}
@@ -1181,7 +1186,7 @@ function registerDesktopNotifications(profile,appId){
    saveDesktopNotificationPreferences(profile,next);
    return notificationPreferences=next;
   }
-  if(action==='system-settings'){
+  if(action==='system-settings'&&!linux){
    await shell.openExternal(process.platform==='win32'?'ms-settings:notifications':'x-apple.systempreferences:com.apple.Notifications-Settings.extension');
    return;
   }
@@ -1688,7 +1693,7 @@ function createWindow(){
   const y=window.getContentBounds().width<=800?19:15,position=window.getWindowButtonPosition();
   if(position?.x!==12||position?.y!==y)window.setWindowButtonPosition({x:12,y});
  });
- window.on('close',event=>{if(!allowQuit){event.preventDefault();if(process.platform==='win32'){if(windowsRecovery())void recoverUpdateExit();else app.quit();}else window.hide();}});
+ window.on('close',event=>{if(!allowQuit){event.preventDefault();if(!nativeMac){if(windowsRecovery())void recoverUpdateExit();else app.quit();}else window.hide();}});
  const contents=window.webContents;
  registerOfficePreview(contents.session,join(resources,'homer/dist/office-preview'),join(resources,'homer/dist/pdf-preview'));
  if(!browserPreview)browserPreview=createBrowserPreview({window:()=>window,runtimeDirectory:join(resources,'homer/dist/browser-preview'),preload:join(fileURLToPath(new URL('.',import.meta.url)),'preview-content-preload.cjs'),ipcMain,uiCaller:event=>permissionCaller(event,event.senderFrame),
@@ -1852,6 +1857,7 @@ function canCloseFromMenu(){
   !window.webContents.isDestroyed()&&!window.webContents.isLoadingMainFrame();
 }
 function closeFromMenu(){
+ if(linux)return app.quit();
  if(process.platform!=='darwin')return window.hide();
  if(!canCloseFromMenu())return;
  const contents=window.webContents;
@@ -1862,7 +1868,7 @@ function closeFromMenu(){
 function refreshMenu(){
  const version=updateState?.version;
  Menu.setApplicationMenu(Menu.buildFromTemplate([
-  {label:'荷马',submenu:[{role:'about'},...(updateState?[{id:'update',label:(windowsRecovery()||macInstallAttempted&&updateState.error)?'退出后重新打开以核对更新…':updateState.status==='ready'?(updateState.downloadPending?'下载并更新…':'重启并更新…'):updateState.status==='downloading'?'正在后台下载…':updateState.status==='checking'?'正在检查更新…':'检查更新…',enabled:!['checking','downloading'].includes(updateState.status)&&!quitPending&&!(updateState.status==='ready'&&!updateState.version),click:()=>windowsRecovery()?void recoverUpdateExit():version?requestUpdate(version):checkUpdate(true)}]:[]), {type:'separator'},{label:'设置…',accelerator:'CmdOrCtrl+,',click:openSettings},{type:'separator'},{label:'关闭窗口',accelerator:'Command+W',click:closeFromMenu},{role:'hide'},{type:'separator'},{id:'quit',label:'退出荷马',accelerator:'Command+Q',click:()=>windowsRecovery()?void recoverUpdateExit():app.quit()}]},
+  {label:'荷马',submenu:[{role:'about'},...(updateState?[{id:'update',label:(windowsRecovery()||macInstallAttempted&&updateState.error)?'退出后重新打开以核对更新…':updateState.status==='ready'?(updateState.downloadPending?'下载并更新…':'重启并更新…'):updateState.status==='downloading'?'正在后台下载…':updateState.status==='checking'?'正在检查更新…':'检查更新…',enabled:!['checking','downloading'].includes(updateState.status)&&!quitPending&&!(updateState.status==='ready'&&!updateState.version),click:()=>windowsRecovery()?void recoverUpdateExit():version?requestUpdate(version):checkUpdate(true)}]:[]), {type:'separator'},{label:'设置…',accelerator:'CmdOrCtrl+,',click:openSettings},{type:'separator'},{label:'关闭窗口',accelerator:linux?'Ctrl+W':'Command+W',click:closeFromMenu},...(!linux?[{role:'hide'}]:[]),{type:'separator'},{id:'quit',label:'退出荷马',accelerator:linux?'Ctrl+Q':'Command+Q',click:()=>windowsRecovery()?void recoverUpdateExit():app.quit()}]},
   {label:'编辑',submenu:[{role:'undo'},{role:'redo'},{type:'separator'},{role:'cut'},{role:'copy'},{role:'paste'},{role:'selectAll'}]},
   {label:'显示',submenu:[{role:'zoomIn'},{role:'zoomOut'},{role:'resetZoom'},{label:'显示主窗口',accelerator:'Command+1',click:showWindow},
    ...(['darwin','win32'].includes(process.platform)?[{type:'separator'},{id:'capture-selection',label:'选取窗口或区域…',click:()=>captureDesktop(true)}]:[])]},
@@ -1872,7 +1878,8 @@ function refreshMenu(){
  ]));
 }
 try{
- if(!app.isPackaged||!['darwin','win32'].includes(process.platform))throw Error('desktop_packaged_macos_required');
+ if(!app.isPackaged||!mac&&!windows&&!linux)throw Error('desktop_packaged_macos_required');
+ if(linux&&(process.arch!=='x64'||process.getuid()===0||app.commandLine.hasSwitch('no-sandbox')))throw Error('desktop_runtime_incompatible');
  if(process.platform==='darwin')execFileSync('/usr/bin/codesign',['--verify','--deep','--strict',bundle],{stdio:'ignore',timeout:30000});
  const manifest=JSON.parse(readFileSync(join(resources,'desktop-manifest.json'),'utf8'));
  const preparation=manifest.preparation&&!(manifest.localWorkingTree===true&&manifest.publishable===false);
@@ -1882,7 +1889,7 @@ try{
  const native=args.includes('--native'),daily=args.includes('--deepseek-daily')||!test&&!native;
  if(args.includes('--deepseek-profile')||args.includes('--deepseek')||args.filter(arg=>arg==='--deepseek-daily').length>1||args.filter(arg=>arg==='--native').length>1||native&&args.includes('--deepseek-daily'))throw Error('desktop_explicit_profile_required');
  if(preparation&&!test)throw Error('desktop_preparation_profile_required');
- const profile=test?resolve(args[at+1]):process.platform==='win32'?join(app.getPath('appData'),'Homer Desktop'):join(userInfo().homedir,'Library/Application Support/Homer Desktop');
+ const profile=test?resolve(args[at+1]):!mac?join(app.getPath('appData'),'Homer Desktop'):join(userInfo().homedir,'Library/Application Support/Homer Desktop');
  const userHome=test?join(profile,'host-home'):userInfo().homedir;
  if(!test&&!daily&&!existsSync(join(profile,'desktop-adoption.json')))throw Error('desktop_existing_account_required');
  const paths=prepareDesktopProfile(profile,manifest,{test,initialize:daily});
@@ -1909,10 +1916,10 @@ try{
   registerDesktopNotifications(profile,test?'app.homer.desktop.candidate':manifest.appId??'app.homer.desktop');
   registerDesktopFeatureTour(profile);
   registerDesktopCapture(profile);
-  registerDesktopPower(profile,manifest.build);
+  if(!linux)registerDesktopPower(profile,manifest.build);
   registerDesktopChannels();
-  registerDesktopUpdate();
-  const updateReady=setupDesktopUpdate(manifest,test);
+  if(!linux)registerDesktopUpdate();
+  const updateReady=linux?Promise.resolve(false):setupDesktopUpdate(manifest,test);
   if(process.platform!=='win32')await updateReady;
   const accountActions=registerDesktopAccount();
   registerMainDraft(profile);
@@ -1925,12 +1932,13 @@ try{
   registerWorkIndicator();
   if(dailyTokenFile){try{await loadWebsiteConnection();}catch(error){connectionError=accountCode(error);}activeConnection=connectionReady(connection)?connection:null;}
   if(daily&&modelSource==='website'&&activeConnection&&accountOrigins)void accountActions.refresh();
-  const runtime=spawn(process.platform==='win32'?join(resources,'node.exe'):join(bundle,'Contents/MacOS/node'),['--disable-warning=ExperimentalWarning',join(resources,'homer/scripts/desktop-runtime.mjs'),'--profile',profile,...(test?['--test-profile']:[]),...(deepseek?['--deepseek-daily']:[])],{cwd:profile,env:{...(process.platform==='win32'?{SystemRoot:process.env.SystemRoot,LOCALAPPDATA:process.env.LOCALAPPDATA,APPDATA:app.getPath('appData'),USERPROFILE:userHome,TEMP:join(profile,'tmp'),TMP:join(profile,'tmp')}:{ }),PATH:process.platform==='win32'?resources+';'+join(process.env.SystemRoot,'System32'):join(bundle,'Contents/MacOS')+':/usr/bin:/bin:/usr/sbin:/sbin',HOME:userHome,TMPDIR:join(profile,'tmp'),LANG:'zh_CN.UTF-8'},stdio:['pipe','pipe','ignore',...(deepseek?['pipe']:[])]});
+  const node=windows?join(resources,'node.exe'):linux?join(resources,'node'):join(bundle,'Contents/MacOS/node');
+  const runtime=spawn(node,['--disable-warning=ExperimentalWarning',join(resources,'homer/scripts/desktop-runtime.mjs'),'--profile',profile,...(test?['--test-profile']:[]),...(deepseek?['--deepseek-daily']:[])],{cwd:profile,env:{...(windows?{SystemRoot:process.env.SystemRoot,LOCALAPPDATA:process.env.LOCALAPPDATA,APPDATA:app.getPath('appData'),USERPROFILE:userHome,TEMP:join(profile,'tmp'),TMP:join(profile,'tmp')}:linux?{XDG_CONFIG_HOME:app.getPath('appData')}:{ }),PATH:windows?resources+';'+join(process.env.SystemRoot,'System32'):dirname(node)+':/usr/bin:/bin:/usr/sbin:/sbin',HOME:userHome,TMPDIR:join(profile,'tmp'),LANG:linux?'C.UTF-8':'zh_CN.UTF-8'},stdio:['pipe','pipe','ignore',...(deepseek?['pipe']:[])]});
   if(deepseek){runtime.stdio[3].on('error',()=>{});let payload=activeConnection;
    if(modelSource==='website'&&activeConnection){
     const subject=activeConnection.subject,stored=readCustom(subject);
     if(Object.keys(stored).length){
-     const customModels=unlockModels(safeStorage,subject,stored);
+     const customModels=unlockModels(modelStorage,subject,stored);
      customInvalid=!!customModels.invalid;
      activeCustomVersion=customModels.version;
      payload={...activeConnection,customModels};
@@ -1960,8 +1968,8 @@ try{
     else if(value.kind==='performance_sample_result')reportNodeSample(value);
     else if(value.kind==='power_state'||value.kind==='power_acquire'){
      try{
-      if(!power||closed)continue;
-      void power.updateFacts(value.facts);
+      if(closed||!power&&!linux)continue;
+      void power?.updateFacts(value.facts);
       // Only blocker acquisition is on the start path; native wake I/O is independent.
       if(value.kind==='power_acquire'&&Number.isSafeInteger(value.id)&&value.id>0)runtime.stdin.write(JSON.stringify({kind:'power_ack',id:value.id})+'\n');
      }catch{void showError('电源状态未能确认，当前任务会沿原流程继续。');}

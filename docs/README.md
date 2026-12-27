@@ -2,6 +2,8 @@
 
 [待办事项](todo.md)简要记录待验证或后续处理的事项。
 
+[Linux 桌面支持方案](linux-desktop-support-plan.md)已接入 Ubuntu 24.04 GNOME x86_64 的 amd64 .deb 候选构建。Rocky Docker 为可选运行时验证。公开发行门槛和实测范围见正文。
+
 更新日期：2026-12-25
 
 维护入口：[UI 视觉与交互](../ui/DESIGN.md) · [测试边界与命令](testing.md)。

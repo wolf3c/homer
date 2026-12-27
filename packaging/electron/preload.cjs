@@ -87,7 +87,7 @@ if(process.isMainFrame===true){
  const invoke=(channel,args)=>args.length
   ?Promise.reject(new Error('desktop_permissions_arguments'))
   :ipcRenderer.invoke(channel);
- contextBridge.exposeInMainWorld('homerDesktopPower',{
+ if(process.platform!=='linux')contextBridge.exposeInMainWorld('homerDesktopPower',{
   state:(...args)=>invoke('homer:power:state',args),
   update:(...args)=>args.length===1?ipcRenderer.invoke('homer:power:update',args[0]):Promise.reject(new Error('desktop_power_arguments')),
   authorize:(...args)=>invoke('homer:power:authorize',args),
@@ -126,7 +126,7 @@ if(process.isMainFrame===true){
    let active=true;return()=>{if(!active)return;active=false;ipcRenderer.removeListener('homer:account:changed',listener);};
   },
  });
- contextBridge.exposeInMainWorld('homerDesktopUpdate',{
+ if(process.platform!=='linux')contextBridge.exposeInMainWorld('homerDesktopUpdate',{
   ...Object.fromEntries(['state','check'].map(name=>[name,(...args)=>invoke('homer:update:'+name,args)])),
   ...Object.fromEntries(['dismiss','restart'].map(name=>[name,(...args)=>args.length===1&&typeof args[0]==='string'&&/^\d+\.\d+\.\d+$/.test(args[0])
    ?ipcRenderer.invoke('homer:update:'+name,args[0]):Promise.reject(new Error('desktop_permissions_arguments'))])),
@@ -147,7 +147,7 @@ if(process.isMainFrame===true){
  contextBridge.exposeInMainWorld('homerDesktopNotifications',{
   preferences:()=>ipcRenderer.invoke('homer:notification','preferences'),
   set:(key,value)=>ipcRenderer.invoke('homer:notification','set',key,value),
-  openSystemSettings:()=>ipcRenderer.invoke('homer:notification','system-settings'),
+  ...(process.platform!=='linux'?{openSystemSettings:()=>ipcRenderer.invoke('homer:notification','system-settings')}:{}),
   ...(process.platform==='darwin'?{openFocusSettings:()=>ipcRenderer.invoke('homer:notification','focus-settings')}:{}),
   subscribe:(check,open)=>{
    const onCheck=(_event,id,notice)=>check(id,notice);
@@ -164,6 +164,7 @@ if(process.isMainFrame===true){
   visibility:(id,visible)=>ipcRenderer.invoke('homer:notification','visibility',id,visible),
  });
  contextBridge.exposeInMainWorld('homerDesktopSettings',{
+  ...(process.platform==='linux'?{mobilePairing:false}:{}),
   getAppearance:(...args)=>invoke('homer:settings:appearance',args),
   saveAppearance:(...args)=>ipcRenderer.invoke('homer:settings:appearance-save',...args),
   onAppearance:callback=>{

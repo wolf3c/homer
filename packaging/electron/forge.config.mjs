@@ -10,7 +10,7 @@ const powerPlist='Contents/Library/LaunchDaemons/app.homer.desktop.power.plist';
 const updateHelper='Contents/Helpers/HomerUpdate.app';
 const macFiles=metadata=>[...macCode,...(metadata.powerWake===1?[...powerCode,powerPlist]:[])];
 function desktopManifest(bundle,metadata){
- const windows=metadata.platform==='win32',resources=windows?join(bundle,'resources'):join(bundle,'Contents/Resources'),files=[];
+ const windows=metadata.platform==='win32',linux=metadata.platform==='linux',resources=join(bundle,windows||linux?'resources':'Contents/Resources'),files=[];
  if(windows&&lstatSync(join(resources,'elevate.exe'),{throwIfNoEntry:false}))throw Error('desktop_elevation_helper_denied');
  function visit(directory,prefix=''){
   for(const name of readdirSync(directory).sort()){
@@ -21,22 +21,30 @@ function desktopManifest(bundle,metadata){
   }
  }
  visit(resources);
- const codeFiles=(windows?['Homer.exe']:[...macFiles(metadata),...(metadata.sparkleUpdate===1?[updateHelper+'/Contents/MacOS/homer-update']:[])]).map(path=>({path,sha256:sha(readFileSync(join(bundle,path)))}));
+ const codeFiles=(windows?['Homer.exe']:linux?['homer-desktop','chrome-sandbox']:[...macFiles(metadata),...(metadata.sparkleUpdate===1?[updateHelper+'/Contents/MacOS/homer-update']:[])]).map(path=>({path,sha256:sha(readFileSync(join(bundle,path)))}));
  return {...metadata,codeFiles,files};
 }
 export function writeDesktopManifest(bundle,metadata){
- const resources=join(bundle,metadata.platform==='win32'?'resources':'Contents/Resources');
+ const resources=join(bundle,['win32','linux'].includes(metadata.platform)?'resources':'Contents/Resources');
  writeFileSync(join(resources,'desktop-manifest.json'),JSON.stringify(desktopManifest(bundle,metadata),null,2)+'\n');
 }
 export function desktopUpdateConfig(metadata,distribution){
- if(!distribution)return;
+ if(!distribution||metadata.platform==='linux')return;
  const common={provider:'generic',url:'https://github.com/wolf3c/homer/releases/latest/download/'};
  if(metadata.platform==='win32')return {...common,channel:'latest',...(distribution.unsignedWindows?{verifyUpdateCodeSignature:false}:{publisherName:[distribution.publisher]})};
  return {...common,channel:'latest-'+metadata.arch,updaterCacheDirName:'homer-updater-'+metadata.arch};
 }
 
 // Build configuration only; the generated shell carries its own runtime dependencies.
-export default function forgeConfig({payload,metadata,icon,distribution}){
+export default function forgeConfig({payload,metadata,icon,distribution,electronZipDir}){
+ if(metadata.platform==='linux'){
+  if(distribution||metadata.arch!=='x64'||metadata.releaseChannel==='stable')throw Error('desktop_linux_distribution_unverified');
+  return {packagerConfig:{
+   name:'Homer',executableName:'homer-desktop',appVersion:metadata.version,asar:true,prune:false,
+   tmpdir:join(payload,'../packager-tmp'),...(electronZipDir?{electronZipDir}:{}),
+   extraResource:['homer','runtime','licenses','node','homer-image-decoder.mjs'].map(name=>join(payload,name)),
+  },makers:[]};
+ }
  if(metadata.platform==='win32'){
   windowsInstallerConfig({metadata,distribution});
   const signed=distribution&&!distribution.unsignedWindows;

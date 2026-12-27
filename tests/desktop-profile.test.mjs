@@ -39,11 +39,11 @@ test('member notices and model preferences use independent atomic writes',t=>{
  assert.equal(readFileSync(profile,'utf8'),'model');
  assert.equal(desktopProfile.readDesktopMemberConfig(root,'user_a').main.model,'synthetic');
 });
-test('new desktop defaults to full access while an upgraded profile keeps its own permission configuration',t=>{
+test('new desktops use their platform default while upgraded profiles keep their permission configuration',t=>{
  const fresh=make(),upgraded=make(),fixture=make();
  for(const root of [fresh,upgraded,fixture])t.after(()=>rmSync(root,{recursive:true,force:true}));
  prepareDesktopProfile(fresh,version,{initialize:true});
- assert.equal(desktopProfile.readDesktopOperationMode(fresh),'full-access');
+ assert.equal(desktopProfile.readDesktopOperationMode(fresh),process.platform==='linux'?'approve-for-me':'full-access');
  const previous={...version,test:false,modelSource:'website'};
  writeFileSync(join(upgraded,'desktop-profile.json'),JSON.stringify(previous),{mode:0o600});
  const original=prepareDesktopProfile(upgraded,version);

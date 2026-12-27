@@ -198,6 +198,8 @@ async function fixture(args=['Homer','--test-profile','/synthetic/profile'],open
   Math:Object.assign(Object.create(Math),{random:()=>0.5}),
   setTimeout:(callback,ms)=>{timer=callback;timers.set(++timerId,{at:clock+ms,callback});return timerId;},clearTimeout:id=>timers.delete(id)});
  context.process.argv=args;context.process.platform=platform;context.process.hrtime=process.hrtime;
+ context.process.getuid=()=>501;
+ app.commandLine={hasSwitch:name=>args.includes('--'+name)};
  context.process.getSystemVersion=()=>native.systemVersion??'27.0.0';
  const path=resolve('packaging/electron/main.mjs');
  // Lifecycle controls exist only in this VM copy, never in the product entry.
@@ -2526,7 +2528,8 @@ test('preload exposes fixed Promise methods and allowlisted settings tokens in t
  for(const isMainFrame of [true,false,undefined]){
   const exposed=[],calls=[],userActivation={isActive:false};vm.runInNewContext(source,{document:{addEventListener(){}},process:{isMainFrame,platform:'linux'},navigator:{userActivation},require:name=>{assert.equal(name,'electron');return {contextBridge:{exposeInMainWorld:(...args)=>exposed.push(args)},ipcRenderer:{invoke:async(...args)=>{calls.push(args);return {synthetic:true};}}};}});
   if(isMainFrame!==true){assert.equal(exposed.length,0);continue;}
-  assert.equal(exposed.length,12);
+  assert.equal(exposed.length,10);
+  assert.equal(exposed.some(([name])=>['homerDesktopPower','homerDesktopUpdate','homerDesktopCapture'].includes(name)),false);
   const nativeLink=exposed.find(([name])=>name==='homerElicitationLink')[1];
   const address='https://example.invalid/verify';
   assert.deepEqual(Object.keys(nativeLink),['confirm','open']);
@@ -2543,7 +2546,7 @@ test('preload exposes fixed Promise methods and allowlisted settings tokens in t
   await draft.read('thread');assert.deepEqual(calls.at(-1),['homer:main-draft:read','thread']);
   await draft.write('thread',[['main',{text:'body'}]]);assert.deepEqual(calls.at(-1),['homer:main-draft:write','thread',[['main',{text:'body'}]]]);
   const notifications=exposed.find(([name])=>name==='homerDesktopNotifications')[1];
-  assert.deepEqual(Object.keys(notifications),['preferences','set','openSystemSettings','subscribe','visibility']);
+  assert.deepEqual(Object.keys(notifications),['preferences','set','subscribe','visibility']);
   await notifications.set('attention',false);
   assert.deepEqual(calls.at(-1),['homer:notification','set','attention',false]);
   const browser=exposed.find(([name])=>name==='homerBrowserPreview')[1];
@@ -2657,9 +2660,17 @@ test('macOS keeps real window controls aligned with the original 44/52px toolbar
  w.contentWidth=801;w.emit('resize');assert.equal(w.buttonPosition.y,15);assert.equal(w.buttonMoves,2);
  assert.equal(w.listenerCount('resize'),1);
 });
-for(const platform of ['linux'])test(`${platform} retains the packaged macOS guard without invoking window controls`,async()=>{
- const f=await fixture(undefined,undefined,platform);assert.equal(f.windows.length,0);assert.equal(f.spawnCount(),0);
- assert.ok(f.messages.some(m=>m.detail?.includes('desktop_packaged_macos_required')));
+test('Linux starts the sandboxed shell without a native wake adapter or updater',async()=>{
+ const f=await fixture(undefined,undefined,'linux',{arch:'x64'});
+ assert.equal(f.windows.length,1);assert.equal(f.spawnCount(),1);
+ assert.equal(f.windows[0].options.webPreferences.sandbox,true);
+ assert.equal(f.windows[0].options.titleBarStyle,undefined);
+ assert.ok(f.launches[0].bin.endsWith('/Resources/node'));
+ assert.equal(f.handlers.has('homer:power:state'),false);
+ assert.equal(f.handlers.has('homer:update:check'),false);
+ const denied=await fixture(['Homer','--test-profile','/synthetic/profile','--no-sandbox'],undefined,'linux',{arch:'x64'});
+ assert.equal(denied.spawnCount(),0);
+ assert.ok(denied.messages.some(m=>m.detail?.includes('desktop_runtime_incompatible')));
 });
 test('primary window title stays 荷马 across desktop startup modes and model sources',async()=>{
  for(const [args,modelSource]of [[['Homer'],'website'],[['Homer'],'codex'],[['Homer','--deepseek-daily'],'website'],[['Homer','--native'],'codex']]){

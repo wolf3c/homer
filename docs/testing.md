@@ -8,6 +8,19 @@
 
 检查提示缺失或版本不匹配时，在独立 checkout 的仓库根目录用项目 Node 版本执行 `npm ci --no-audit --no-fund`，再复跑预检和 `./node_modules/.bin/tsc --noEmit -p ui/tsconfig.json`。共享工作区有并行任务时，不在原目录重建依赖。手机原生依赖独立安装，不能用来替代仓库根目录的 Web UI 依赖。
 
+## Linux 桌面候选
+
+使用项目 Node 22.22.0。平台接线的离线检查复用已有测试文件。
+
+```sh
+node --import tsx --experimental-vm-modules --test \
+  --test-name-pattern='Linux|preload exposes fixed|workflow entry' \
+  tests/electron-shell.test.mjs tests/electron-package.test.mjs \
+  tests/desktop-update-runtime.test.mjs tests/github-build-plan.test.mjs
+```
+
+安装验收需要 [Linux 候选包和隔离环境](linux-desktop-support-plan.md)。容器或仿真环境的真实进程冒烟须记录内核、沙箱和会话，Ubuntu 原生 GNOME 的 Wayland、Xorg、默认 AppArmor、密钥环和升级回退各自核对。
+
 ## 配对文件通道验收
 
 使用项目 Node 22.22.0 和隔离配置。`tests/paired-file-transfer.test.ts`、`tests/mobile-paired-file.test.mjs`、`tests/mobile-session.test.ts` 与 `tests/mobile-request.test.mjs` 覆盖可见来源、固定修订、路径边界、撤权、连接归属、分段读写、完成回包丢失及启动对账。`tests/desktop-gateway-access.test.mjs` 核对网关鉴权与适配，`tests/dev-gateway.test.mjs` 用隔离进程核对稳定网关交接。配置 `HOMER_YEZI2_ROOT` 和 `HOMER_MOBILE_CHAT_FIXTURE` 后，以 `bundled chat pairs` 定向运行 `tests/mobile-app-chat.integration.mjs`，核对真实 RTC 回环上的双向 13 MiB SHA-256、并行状态更新、重连和撤权。

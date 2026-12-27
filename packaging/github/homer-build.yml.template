@@ -60,6 +60,7 @@ jobs:
         env:
           HOMER_BUILD_KIND: ${{ inputs.kind }}
           HOMER_BUILD_TARGET: ${{ inputs.target }}
+          HOMER_UPLOAD_DRAFT: ${{ inputs.upload_release_draft }}
           HOMER_EXPECTED_SHA: ${{ inputs.expected_sha }}
           HOMER_RELEASE_TAG: ${{ inputs.release_tag }}
           HOMER_BUILD_NUMBER: ${{ inputs.build_number }}
@@ -68,7 +69,9 @@ jobs:
           if [[ "$HOMER_SPARKLE_UPDATES" == true ]]; then
             [[ "$HOMER_BUILD_KIND" == desktop && "$HOMER_BUILD_TARGET" == desktop-three ]] || exit 1
           fi
-          if [[ "$HOMER_BUILD_KIND" == desktop ]]; then
+          if [[ "$HOMER_BUILD_KIND" == desktop && "$HOMER_BUILD_TARGET" == linux-x64 ]]; then
+            [[ "$HOMER_UPLOAD_DRAFT" == false ]] || exit 1
+          elif [[ "$HOMER_BUILD_KIND" == desktop ]]; then
             [[ "$HOMER_RELEASE_TAG" =~ ^v?[0-9][A-Za-z0-9._-]*$ ]] || exit 1
             [[ "$HOMER_BUILD_NUMBER" =~ ^[1-9][0-9]*$ ]] || exit 1
             node -e "const p=require('./package.json');if(process.env.HOMER_RELEASE_TAG.replace(/^v/,'')!==p.version)process.exit(1)"
@@ -168,6 +171,9 @@ jobs:
             brew install openssl@3
           fi
       - run: npm ci --no-audit --no-fund
+        if: inputs.kind != 'desktop' || matrix.platform != 'linux'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+        if: inputs.kind == 'desktop' && matrix.platform == 'linux'
       - name: Verify Windows update manifest contract
         if: inputs.kind == 'desktop' && matrix.platform == 'win32'
         run: node --test --test-name-pattern='real electron-builder' tests/electron-package.development.test.mjs
@@ -191,7 +197,10 @@ jobs:
           HOMER_SPARKLE_PUBLIC_KEY: ${{ vars.HOMER_SPARKLE_PUBLIC_KEY }}
           HOMER_SPARKLE_SIGNING_KEY: ${{ inputs.sparkle_updates && matrix.platform == 'darwin' && secrets.HOMER_SPARKLE_SIGNING_KEY || '' }}
         run: |
-          args=(--source-sha "$HOMER_BUILD_SHA" --maintenance "$GITHUB_WORKSPACE" --scratch "$GITHUB_WORKSPACE/.codex/scratch/github-build/desktop" --website-origin https://super-tree.com --gateway-origin https://models.super-tree.com --distribution --release-tag "$HOMER_RELEASE_TAG" --build-number "$HOMER_BUILD_NUMBER")
+          args=(--source-sha "$HOMER_BUILD_SHA" --maintenance "$GITHUB_WORKSPACE" --scratch "$GITHUB_WORKSPACE/.codex/scratch/github-build/desktop" --website-origin https://super-tree.com --gateway-origin https://models.super-tree.com)
+          if [[ "$HOMER_BUILD_PLATFORM" != linux ]]; then
+            args+=(--distribution --release-tag "$HOMER_RELEASE_TAG" --build-number "$HOMER_BUILD_NUMBER")
+          fi
           if [[ "$HOMER_BUILD_PLATFORM" == win32 ]]; then args+=(--unsigned-windows); fi
           if [[ "$HOMER_BUILD_PLATFORM" == darwin && "$HOMER_BUILD_ARCH" == x64 ]]; then args+=(--minimum-macos 13.0); fi
           if [[ "$HOMER_BUILD_PLATFORM" == darwin && "$HOMER_BUILD_ARCH" == arm64 ]]; then args+=(--rtc-openssl-root "$(brew --prefix openssl@3)"); fi
@@ -227,6 +236,8 @@ jobs:
             .codex/scratch/github-build/desktop/forge/make/**/RELEASES.json
             .codex/scratch/github-build/desktop/nsis/*.exe
             .codex/scratch/github-build/desktop/nsis/latest.yml
+            .codex/scratch/github-build/desktop/deb/*.deb
+            .codex/scratch/github-build/desktop/deb/*.deb.sha256
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 1

@@ -35,10 +35,10 @@ test('desktop three schedules both Macs and Windows on native runners',()=>{
  assert.throws(()=>planBuild({...version,kind:'source',target:'desktop-three'}),/github_build_target_invalid/);
 });
 
-test('unsupported desktop targets fail rather than run or fall back to source compilation',()=>{
- for(const target of ['linux-x64','all']){
-  assert.throws(()=>planBuild({...version,kind:'desktop',target}),/github_desktop_target_not_ready/);
- }
+test('Linux desktop requires its own Ubuntu 24.04 x64 target',()=>{
+ assert.deepEqual(planBuild({...version,kind:'desktop',target:'linux-x64'}).include,
+  [{target:'linux-x64',runner:'ubuntu-24.04',platform:'linux',arch:'x64'}]);
+ assert.throws(()=>planBuild({...version,kind:'desktop',target:'all'}),/github_desktop_target_not_ready/);
 });
 
 test('the scheduled source must match the reviewed full commit',()=>{
@@ -64,7 +64,7 @@ test('workflow entry emits one matrix for the requested source target',()=>{
 });
 
 test('workflow entry fails without emitting a runnable matrix for unsupported desktop or changed source',()=>{
- for(const changes of [{HOMER_BUILD_TARGET:'linux-x64'},{GITHUB_SHA:'b'.repeat(40)}]){
+ for(const changes of [{HOMER_BUILD_TARGET:'all'},{GITHUB_SHA:'b'.repeat(40)}]){
   const result=spawnSync(process.execPath,[fileURLToPath(new URL('../scripts/github-build-plan.mjs',import.meta.url))],{
    encoding:'utf8',env:{HOMER_BUILD_KIND:'desktop',HOMER_BUILD_TARGET:'macos-arm64',HOMER_EXPECTED_SHA:version.expectedSha,GITHUB_SHA:version.actualSha,...changes},
   });

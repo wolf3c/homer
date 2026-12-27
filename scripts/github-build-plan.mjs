@@ -14,9 +14,9 @@ export function planBuild({kind,target,expectedSha,actualSha}){
  if(typeof expectedSha!=='string'||expectedSha.length!==40||!/^[a-f0-9]{40}$/.test(expectedSha))throw Error('github_build_full_sha_required');
  if(actualSha!==expectedSha)throw Error('github_build_source_changed');
  const selected=target==='all'?Object.keys(targets):target==='desktop-three'?['macos-arm64','macos-x64','windows-x64']:[target];
- const unsupported=kind==='desktop'?selected.filter(name=>name==='linux-x64'):[];
+ const unsupported=kind==='desktop'&&target==='all'?['linux-x64']:[];
  if(unsupported.length)throw Error('github_desktop_target_not_ready: '+unsupported.join(', '));
- return {include:selected.map(name=>({target:name,...targets[name],...(kind==='desktop'&&name==='macos-arm64'?{runner:'xcode-27'}:{})}))};
+ return {include:selected.map(name=>({target:name,...targets[name],...(kind==='desktop'&&name==='macos-arm64'?{runner:'xcode-27'}:kind==='desktop'&&name==='linux-x64'?{runner:'ubuntu-24.04'}:{})}))};
 }
 
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){

@@ -1,25 +1,26 @@
 // Prepare the existing backend, then let Forge own the app and ZIP lifecycle.
 import {readFileSync,writeFileSync,readdirSync,mkdirSync,cpSync,lstatSync,symlinkSync,statSync,realpathSync} from 'node:fs';
-import {resolve,join,dirname,relative} from 'node:path';
+import {resolve,join,dirname,relative,basename} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {execFileSync} from 'node:child_process';
 import {createHash,createPublicKey,verify} from 'node:crypto';
 import {prepareDependencies,CODEX_VERSION} from './prepare-desktop-dependencies.mjs';
 import {prepareDesktopSource} from './desktop-source.mjs';
 const root=resolve(dirname(fileURLToPath(import.meta.url)),'..');
-if(process.version!=='v22.22.0'||!(process.platform==='darwin'&&['arm64','x64'].includes(process.arch)||process.platform==='win32'&&process.arch==='x64'))throw Error('desktop_build_runtime_required');
+if(process.version!=='v22.22.0'||!(process.platform==='darwin'&&['arm64','x64'].includes(process.arch)||['win32','linux'].includes(process.platform)&&process.arch==='x64'))throw Error('desktop_build_runtime_required');
 const option=name=>{const at=process.argv.indexOf(name);if(at<0)return;if(!process.argv[at+1]||process.argv[at+1].startsWith('--'))throw Error('desktop_build_option_missing');return process.argv[at+1];};
 const websiteOrigin=option('--website-origin'),gatewayOrigin=option('--gateway-origin');
-const windows=process.platform==='win32',git=windows?'git.exe':'/usr/bin/git';
+const windows=process.platform==='win32',linux=process.platform==='linux',mac=process.platform==='darwin',git=windows?'git.exe':'/usr/bin/git';
 const arch=process.arch,minimumMacOS=option('--minimum-macos')??(arch==='arm64'?'27.0':undefined);
-if(!windows&&!/^\d+\.\d+$/.test(minimumMacOS??''))throw Error('desktop_explicit_minimum_macos_required');
+if(mac&&!/^\d+\.\d+$/.test(minimumMacOS??''))throw Error('desktop_explicit_minimum_macos_required');
 if(!websiteOrigin||!gatewayOrigin)throw Error('desktop_account_origins_required');
+if(linux&&process.argv.includes('--distribution'))throw Error('desktop_linux_distribution_unverified');
 const unsignedWindows=process.argv.includes('--unsigned-windows');
 const distribution=process.argv.includes('--distribution')?{identity:windows?process.env.HOMER_WINDOWS_CERT_SHA1:process.env.HOMER_MAC_SIGNING_IDENTITY,publisher:windows?process.env.HOMER_WINDOWS_PUBLISHER:undefined,keychainProfile:process.env.HOMER_NOTARY_KEYCHAIN_PROFILE,releaseTag:option('--release-tag'),...(unsignedWindows?{unsignedWindows:true}:{})}:undefined;
-const appleSilicon=process.platform==='darwin'&&arch==='arm64';
+const appleSilicon=mac&&arch==='arm64';
 const rtcCandidate=process.argv.includes('--with-mobile-rtc');
-if(rtcCandidate&&windows)throw Error('desktop_mobile_rtc_platform_invalid');
-const buildMobileRtc=!windows&&Boolean(distribution||rtcCandidate||!appleSilicon&&minimumMacOS==='13.0');
+if(rtcCandidate&&!mac)throw Error('desktop_mobile_rtc_platform_invalid');
+const buildMobileRtc=mac&&Boolean(distribution||rtcCandidate||!appleSilicon&&minimumMacOS==='13.0');
 if(buildMobileRtc&&Number(minimumMacOS.split('.')[0])<(appleSilicon?27:13))throw Error('desktop_mobile_rtc_minimum_macos_required');
 if(unsignedWindows&&(!windows||!distribution))throw Error('desktop_unsigned_windows_invalid');
 if(distribution&&(!unsignedWindows&&(!/^[0-9A-Fa-f]{40}$/.test(distribution.identity??'')||(!windows&&!distribution.keychainProfile)||(windows&&!/^CN=.+,/.test(distribution.publisher??'')))||!/^v?[0-9][A-Za-z0-9._-]*$/.test(distribution.releaseTag??'')||process.argv.includes('--prepare-candidate')||process.argv.includes('--local-working-tree')))throw Error('desktop_distribution_inputs_required');
@@ -29,7 +30,7 @@ if(!distribution&&requestedBuild!==undefined)throw Error('desktop_candidate_buil
 if(distribution)distribution.build=Number(requestedBuild);
 const sparklePublicKey=option('--sparkle-public-key'),sparkleSigningKey=option('--sparkle-signing-key-file');
 if(sparklePublicKey||sparkleSigningKey){
- if(windows||!distribution||!/^[A-Za-z0-9+/]{43}=$/.test(sparklePublicKey??'')||!sparkleSigningKey)throw Error('desktop_sparkle_distribution_inputs_required');
+ if(!mac||!distribution||!/^[A-Za-z0-9+/]{43}=$/.test(sparklePublicKey??'')||!sparkleSigningKey)throw Error('desktop_sparkle_distribution_inputs_required');
  distribution.sparklePublicKey=sparklePublicKey;
 }
 const sourceSha=option('--source-sha'),scratch=resolve(option('--scratch')??join(root,'.codex/scratch/electron-desktop')),maintenance=option('--maintenance');
@@ -42,7 +43,7 @@ const provenance=prepareDesktopSource({root,sourceSha,stage,prepareCandidate:pro
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex'),digest=value=>hash(JSON.stringify(value));
 const modules=realpathSync(join(resolve(maintenance),'node_modules'));
 const lock=JSON.parse(readFileSync(join(stage,'package-lock.json')));
-for(const name of ['typescript','vite','electron','@electron-forge/core','@electron-forge/maker-zip','electron-updater',...(windows?['electron-builder','js-yaml','sharp']:[])]){
+for(const name of ['typescript','vite','electron','@electron-forge/core','@electron-forge/maker-zip','electron-updater',...(mac?[]:['electron-builder','sharp']),...(windows?['js-yaml']:[])]){
  const version=JSON.parse(readFileSync(join(modules,name,'package.json'))).version;
  if(version!==lock.packages?.['node_modules/'+name]?.version)throw Error('desktop_toolchain_lock_mismatch:'+name);
 }
@@ -64,13 +65,15 @@ run(process.execPath,[join(stage,'scripts/build-preview-annotation.mjs')]);
 const uiHash=digest(sources.filter(x=>x.path.replaceAll('\\','/').startsWith('ui/')||x.path.replaceAll('\\','/').startsWith('assets/branding/')));
 run(process.execPath,[join(modules,'vite/bin/vite.js'),'build','--configLoader','runner','--base',`/ui/${uiHash}/`,'--config',join(stage,'ui/vite.config.ts')],join(stage,'ui'));
 run(process.execPath,[join(modules,'vite/bin/vite.js'),'build','--config',join(stage,'ui/capture-panel-vite.config.mjs')],join(stage,'ui'));
-const dependencies=prepareDependencies(scratch,option('--archive-source')?{archiveSource:resolve(option('--archive-source'))}:undefined);
+const archiveSource=option('--archive-source')?resolve(option('--archive-source')):undefined;
+const dependencies=prepareDependencies(scratch,{archiveSource});
 const homer=join(payload,'homer');
 for(const part of ['dist','prompts','assets','package.json','package-lock.json','.codex/skills'])cpSync(join(stage,part),join(homer,part),{recursive:true,filter:path=>path!==join(stage,'dist/update-review-page.js')});
 for(const name of ['dev.mjs','trusted-build.mjs','pinned-build.mjs','dev-ingress.mjs','state-refresh-timings.mjs','desktop-runtime.mjs','desktop-profile.mjs','windows-security.mjs','macos-power.mjs','windows-power.mjs','desktop-wake.mjs']){mkdirSync(join(homer,'scripts'),{recursive:true});cpSync(join(stage,'scripts',name),join(homer,'scripts',name));}
 mkdirSync(join(homer,'packaging/windows'),{recursive:true});cpSync(join(stage,'packaging/windows/power-task.ps1'),join(homer,'packaging/windows/power-task.ps1'));
 const {dependencyIdentity,dependencyFilesHash,pinnedInventory}=await import(pathToFileURL(join(stage,'scripts/pinned-build.mjs')).href);
 const identity=dependencyIdentity(stage),notices=[];
+if(linux&&['@img/sharp-linux-x64','@img/sharp-libvips-linux-x64'].some(name=>!identity.packages.some(pkg=>pkg.name===name)))throw Error('desktop_linux_image_dependency_missing');
 if(windows&&!identity.packages.some(pkg=>pkg.name==='@img/sharp-win32-x64'&&pkg.version==='0.35.5'))throw Error('desktop_windows_image_dependency_missing');
 for(const pkg of identity.packages){
  const rel=relative(modules,pkg.path);if(rel.startsWith('..'))throw Error('desktop_external_dependency');
@@ -91,7 +94,7 @@ if(mobileRtc){
  nativePackage.contentsHash=dependencyFilesHash(dirname(addon));
 }
 cpSync(join(dependencies.node,windows?'node.exe':'bin/node'),join(payload,windows?'node.exe':'node'));
-if(distribution&&!windows){
+if(distribution&&mac){
  console.log('Signing bundled Node.js');
  execFileSync('/usr/bin/codesign',['--force','--sign',distribution.identity,'--timestamp=http://timestamp.apple.com/ts01','--options','runtime','--entitlements',join(stage,'packaging/electron/node-entitlements.plist'),join(payload,'node')],{stdio:'inherit',timeout:180000,killSignal:'SIGKILL'});
  console.log('Bundled Node.js signed');
@@ -114,7 +117,7 @@ cpSync(join(modules,'electron/LICENSE'),join(payload,'licenses/Electron-LICENSE'
 cpSync(join(stage,'dist/office-preview/NOTICES.txt'),join(payload,'licenses/Office-Preview-NOTICES.txt'));
 cpSync(join(modules,'electron/dist/LICENSES.chromium.html'),join(payload,'licenses/Chromium-LICENSES.html'));
 let macUpdateSdk;
-if(windows){
+if(!mac){
  cpSync(join(stage,'packaging/windows/image-decoder.mjs'),join(payload,'homer-image-decoder.mjs'));
 }else{
  const {buildMacPower}=await import(pathToFileURL(join(stage,'scripts/build-macos-power.mjs')).href);
@@ -140,17 +143,22 @@ const product=JSON.parse(readFileSync(join(stage,'package.json'))),electron=prod
 const build=distribution?.build??Number(execFileSync(git,['rev-list','--count',sourceSha],{cwd:root,encoding:'utf8'}));
 const {validateHomerOrigins}=await import(pathToFileURL(join(homer,'dist/homer-account.js')).href);
 const account=validateHomerOrigins({websiteOrigin,gatewayOrigin},provenance.preparation);
-const metadata={account,arch,minimumMacOS,powerWake:1,...(sparklePublicKey?{sparkleUpdate:1}:{}),...(windows?{platform:'win32'}:{}),...(distribution?{appId:'app.homer.desktop',releaseChannel:'stable'}:{}),...(provenance.localWorkingTree?{localWorkingTree:true}:{}),format:2,version:product.version,build,gitSha:sourceSha,preparation:provenance.preparation,publishable:provenance.publishable,sourceHash,manifest,uiHash,schema:schemaHash(sourceSnapshot(stage)),toolsHash:MAIN_TOOLS_HASH,node:'22.22.0',codex:CODEX_VERSION,electron};
+const metadata={account,arch,...(mac?{minimumMacOS}:{}),...(!linux?{powerWake:1}:{}),...(sparklePublicKey?{sparkleUpdate:1}:{}),...(mac?{}:{platform:process.platform}),...(distribution?{appId:'app.homer.desktop',releaseChannel:'stable'}:{}),...(provenance.localWorkingTree?{localWorkingTree:true}:{}),format:2,version:product.version,build,gitSha:sourceSha,preparation:provenance.preparation,publishable:!linux&&provenance.publishable,sourceHash,manifest,uiHash,schema:schemaHash(sourceSnapshot(stage)),toolsHash:MAIN_TOOLS_HASH,node:'22.22.0',codex:CODEX_VERSION,electron};
 cpSync(join(stage,'packaging/electron/main.mjs'),join(shell,'main.mjs'));
 cpSync(join(stage,'packaging/electron/preload.cjs'),join(shell,'preload.cjs'));
 cpSync(join(stage,'packaging/electron/capture-panel-preload.cjs'),join(shell,'capture-panel-preload.cjs'));
 for(const name of ['preview-pages.mjs','office-preview.mjs','preview-automation.mjs','preview-content-preload.cjs','performance-trace.mjs','desktop-update.mjs'])cpSync(join(stage,'packaging/electron',name),join(shell,name));
-writeFileSync(join(shell,'package.json'),JSON.stringify({dependencies:{'electron-updater':product.devDependencies['electron-updater'],...(windows?{'js-yaml':product.devDependencies['js-yaml']}:{})},name:'homer-desktop',author:'Homer',version:product.version,private:true,type:'module',main:'main.mjs',devDependencies:{electron}})+'\n');
+if(linux&&archiveSource){
+ const zip=`electron-v${electron}-linux-x64.zip`;
+ const expected=JSON.parse(readFileSync(join(modules,'electron/checksums.json'),'utf8'))[zip];
+ if(!expected||hash(readFileSync(join(archiveSource,zip)))!==expected)throw Error('desktop_electron_integrity_failed');
+}
+writeFileSync(join(shell,'package.json'),JSON.stringify({...(linux?{desktopName:'homer-desktop.desktop'}:{}),dependencies:{'electron-updater':product.devDependencies['electron-updater'],...(windows?{'js-yaml':product.devDependencies['js-yaml']}:{})},name:'homer-desktop',author:'Homer',version:product.version,private:true,type:'module',main:'main.mjs',devDependencies:{electron}})+'\n');
 const {createDesktopIcon}=await import(pathToFileURL(join(stage,'scripts/desktop-icon.mjs')).href);
-const icon=windows?undefined:createDesktopIcon({source:join(stage,'assets/branding/odysseus-20261030/homer-odysseus-1024.png'),directory:join(scratch,'icons'),run});
-const {default:config,windowsInstallerConfig,windowsRelease,assertWindowsPayload,desktopUpdateConfig}=await import(pathToFileURL(join(stage,'packaging/electron/forge.config.mjs')).href);
+const icon=windows?undefined:linux?join(stage,'assets/branding/odysseus-20261030/homer-odysseus-1024.png'):createDesktopIcon({source:join(stage,'assets/branding/odysseus-20261030/homer-odysseus-1024.png'),directory:join(scratch,'icons'),run});
+const {default:config,windowsInstallerConfig,windowsRelease,assertWindowsPayload,desktopUpdateConfig,writeDesktopManifest}=await import(pathToFileURL(join(stage,'packaging/electron/forge.config.mjs')).href);
 const {api,utils}=await import(pathToFileURL(join(modules,'@electron-forge/core/dist/api/index.js')).href);
-utils.registerForgeConfigForDirectory(shell,config({payload,metadata,icon,distribution}));
+utils.registerForgeConfigForDirectory(shell,config({payload,metadata,icon,distribution,electronZipDir:archiveSource}));
 {
  // Carry runtime dependencies into the generated shell before ASAR sealing.
  const shellInputs=join(scratch,'shell-dependencies');mkdirSync(shellInputs);writeFileSync(join(shellInputs,'package.json'),readFileSync(join(shell,'package.json')));cpSync(join(stage,'package-lock.json'),join(shellInputs,'package-lock.json'));symlinkSync(modules,join(shellInputs,'node_modules'),windows?'junction':'dir');
@@ -161,9 +169,13 @@ const updateConfig=desktopUpdateConfig(metadata,distribution);
 if(updateConfig)writeFileSync(join(payload,'app-update.yml'),JSON.stringify(updateConfig)+'\n');
 writeFileSync(join(payload,'licenses/Homer-runtime-notices.json'),JSON.stringify({dependencies:notices,official:dependencies.components},null,2)+'\n');
 let result;
-try{result=windows?await api.package({dir:shell,outDir:join(scratch,'forge'),platform:'win32',arch}):await api.make({dir:shell,outDir:join(scratch,'forge'),platform:'darwin',arch});}
+try{
+ const input={dir:shell,outDir:join(scratch,'forge'),platform:process.platform,arch};
+ result=mac?await api.make(input):await api.package(input);
+}
 finally{utils.unregisterForgeConfigForDirectory(shell);}
-let artifacts=windows?[]:result.flatMap(item=>item.artifacts);const bundle=windows?join(scratch,'forge/Homer-win32-x64'):join(scratch,`forge/Homer-darwin-${arch}/Homer.app`);
+let artifacts=mac?result.flatMap(item=>item.artifacts):[];
+const bundle=join(scratch,`forge/Homer-${process.platform}-${arch}`,mac?'Homer.app':'');
 if(macUpdateSdk){
  const zip=artifacts.find(path=>path.endsWith('.zip'));
  if(!zip)throw Error('desktop_sparkle_archive_missing');
@@ -185,13 +197,37 @@ if(windows){
  assertWindowsPayload(bundle);
  if(distribution){const {load,dump}=(await import(pathToFileURL(join(modules,'js-yaml/index.js')).href)).default;const feed=join(output,'latest.yml'),native=load(readFileSync(feed,'utf8')),installer=artifacts.find(path=>path.endsWith('.exe'));writeFileSync(feed,dump(windowsRelease(native,installer,metadata,distribution.releaseTag)));artifacts.push(feed);}
 }
-if(JSON.stringify(JSON.parse(readFileSync(join(bundle,windows?'resources/desktop-manifest.json':'Contents/Resources/desktop-manifest.json'),'utf8')).account)!==JSON.stringify(account))throw Error('desktop_account_manifest_mismatch');
+if(linux){
+ const {build}=await import(pathToFileURL(join(modules,'electron-builder/out/index.js')).href);
+ const output=join(scratch,'deb');
+ artifacts=await build({
+  projectDir:shell,prepackaged:bundle,publish:'never',
+  config:{
+   appId:'app.homer.desktop.candidate',productName:'Homer',electronVersion:electron,
+   extraMetadata:{description:'Homer desktop',homepage:'https://github.com/wolf3c/homer'},
+   directories:{output},linux:{target:[{target:'deb',arch:['x64']}],executableName:'homer-desktop',icon,category:'Utility'},
+   deb:{artifactName:'Homer-linux-amd64-${version}.deb',maintainer:'Homer',
+    depends:['libgtk-3-0t64','libnotify4','libnss3','libxss1','libxtst6','xdg-utils','libatspi2.0-0t64','libuuid1','libsecret-1-0','libasound2t64','libgbm1','libdrm2','libxkbcommon0','procps','apparmor','bubblewrap']},
+  },
+  // FPM has added resources/apparmor-profile when it calls this hook.
+  effectiveOptionComputed:async()=>{
+   if(!lstatSync(join(bundle,'resources/apparmor-profile')).isFile())throw Error('desktop_linux_apparmor_profile_missing');
+   writeDesktopManifest(bundle,metadata);
+   return false;
+  },
+ });
+ if(artifacts.length!==1||!artifacts[0].endsWith('.deb'))throw Error('desktop_linux_artifact_missing');
+ const deb=artifacts[0],checksum=deb+'.sha256';
+ writeFileSync(checksum,hash(readFileSync(deb))+'  '+basename(deb)+'\n');
+ artifacts.push(checksum);
+}
+if(JSON.stringify(JSON.parse(readFileSync(join(bundle,mac?'Contents/Resources/desktop-manifest.json':'resources/desktop-manifest.json'),'utf8')).account)!==JSON.stringify(account))throw Error('desktop_account_manifest_mismatch');
 let mobileRtcProof;
 if(mobileRtc){
  const zip=artifacts.find(path=>path.endsWith('.zip'));
  if(!zip)throw Error('desktop_mobile_rtc_archive_missing');
  mobileRtcProof=mobileRtc.verifyDesktopMobileRtcArchive(zip,scratch,{arch,notarized:Boolean(distribution)});
 }
-const receipt={...metadata,provenance,bundle,signature:distribution?(windows?(unsignedWindows?'unsigned Windows; native acceptance unverified':'Authenticode NSIS; native acceptance unverified'):'Developer ID; notarized and stapled'):'ad-hoc local candidate; not Developer ID or notarized',artifacts:artifacts.map(path=>({path,bytes:statSync(path).size,sha256:hash(readFileSync(path))})),runtimePackages:identity.packages.length,...(mobileRtcProof?{mobileRtc:mobileRtcProof}:{})};
+const receipt={...metadata,provenance,bundle,signature:linux?'unsigned Linux candidate':distribution?(windows?(unsignedWindows?'unsigned Windows; native acceptance unverified':'Authenticode NSIS; native acceptance unverified'):'Developer ID; notarized and stapled'):'ad-hoc local candidate; not Developer ID or notarized',artifacts:artifacts.map(path=>({path,bytes:statSync(path).size,sha256:hash(readFileSync(path))})),runtimePackages:identity.packages.length,...(mobileRtcProof?{mobileRtc:mobileRtcProof}:{})};
 writeFileSync(join(scratch,'desktop-build-result.json'),JSON.stringify(receipt,null,2)+'\n');
 console.log(JSON.stringify(receipt,null,2));

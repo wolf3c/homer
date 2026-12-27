@@ -46,7 +46,7 @@ async function dependencyFixture(arch,corrupt=false,platform='darwin'){
  const sha=bytes=>createHash('sha256').update(bytes).digest('hex'),sri=bytes=>'sha512-'+createHash('sha512').update(bytes).digest('base64');
  const pin=bytes=>({sha256:sha(bytes),integrity:sri(bytes)});
  const licenses={LICENSE:Buffer.from('synthetic-license'),NOTICE:Buffer.from('synthetic-notice')};
- const locks={node:pin(nodeBytes),nodeDarwinX64:pin(nodeBytes),nodeWin32X64:pin(nodeBytes),codexWin32X64:pin(native),codex:pin(cli),codexDarwinArm64:pin(native),codexDarwinX64:{integrity:sri(native)},codexLicenseTag:'rust-v'+version,codexLicenseSha256:{LICENSE:sha(licenses.LICENSE),NOTICE:sha(licenses.NOTICE)}};
+ const locks={node:pin(nodeBytes),nodeDarwinX64:pin(nodeBytes),nodeWin32X64:pin(nodeBytes),nodeLinuxX64:pin(nodeBytes),codexWin32X64:pin(native),codexLinuxX64:pin(native),codex:pin(cli),codexDarwinArm64:pin(native),codexDarwinX64:{integrity:sri(native)},codexLicenseTag:'rust-v'+version,codexLicenseSha256:{LICENSE:sha(licenses.LICENSE),NOTICE:sha(licenses.NOTICE)}};
  const put=(name,bytes)=>files.set('/archives/'+name,Buffer.from(bytes));
  const cua=Buffer.from('synthetic-driver'),sdk=Buffer.from('synthetic-sdk'),notice=Buffer.from('synthetic-notice');
  const nativeSdk=Buffer.from('synthetic-platform-sdk');
@@ -81,6 +81,15 @@ if(!vm.SourceTextModule){
   assert.match(output,/# tests [1-9]\d*/);
  });
 }else{
+ test('Linux dependency preparation pins the musl archive without macOS or Windows helpers',async()=>{
+  const fixture=await dependencyFixture('x64',false,'linux');
+  const prepared=fixture.prepare();
+  assert.equal(prepared.vendor,'x86_64-unknown-linux-musl');
+  assert.equal(prepared.cua,undefined);
+  assert.equal(prepared.components.length,3);
+  const changed=await dependencyFixture('x64',true,'linux');
+  assert.throws(()=>changed.prepare(),/desktop_codex_integrity_failed/);
+ });
  for(const previous of ['0.171.0-alpha.7','0.177.0','0.177.3','other-workspace'])test('desktop runtime authorizes only exact legacy gateway bindings: '+previous,async t=>{
   const parent=resolve('.codex/scratch/desktop-profile-upgrade');mkdirSync(parent,{recursive:true});
   const root=mkdtempSync(join(parent,'gateway-'));t.after(()=>rmSync(root,{recursive:true,force:true}));

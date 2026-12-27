@@ -22,6 +22,23 @@ test('final resource inventory includes bytes changed by native addon signing',t
  assert.deepEqual(manifest.files,[{path:'synthetic.node',sha256:createHash('sha256').update('synthetic-signed-bytes').digest('hex')}]);
 });
 
+test('Linux x64 candidate seals Chromium and resources supplied by FPM',t=>{
+ const root=mkdtempSync(join(tmpdir(),'homer-linux-package-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
+ const metadata={platform:'linux',arch:'x64',format:2,publishable:false},resources=join(root,'resources');
+ const config=forgeConfig({payload:root,metadata});
+ assert.equal(config.packagerConfig.executableName,'homer-desktop');
+ assert.equal(config.makers.length,0);
+ assert.equal(packaging.desktopUpdateConfig(metadata,{}),undefined);
+ assert.throws(()=>forgeConfig({payload:root,metadata,distribution:{}}),/desktop_linux_distribution_unverified/);
+ mkdirSync(resources);
+ for(const name of ['homer-desktop','chrome-sandbox','resources/app.asar','resources/apparmor-profile','resources/node'])
+  writeFileSync(join(root,name),name);
+ packaging.writeDesktopManifest(root,metadata);
+ const manifest=JSON.parse(readFileSync(join(resources,'desktop-manifest.json'),'utf8'));
+ assert.deepEqual(manifest.codeFiles.map(file=>file.path),['homer-desktop','chrome-sandbox']);
+ assert.deepEqual(manifest.files.map(file=>file.path),['app.asar','apparmor-profile','node']);
+});
+
 test('Forge places existing helpers in the app and inventories its finalized ASAR before signing',async(t)=>{
  const parent=resolve('.codex/scratch/electron-package-tests');mkdirSync(parent,{recursive:true});
  const root=mkdtempSync(join(parent,'synthetic-')),payload=join(root,'payload'),bundle=join(root,'packager/Homer.app');t.after(()=>rmSync(root,{recursive:true,force:true}));

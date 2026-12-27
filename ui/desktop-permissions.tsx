@@ -30,21 +30,21 @@ type OperationMode='full-access'|'approve-for-me';
 type OperationModeBridge={getOperationMode:()=>Promise<OperationMode>;applyOperationMode:(mode:OperationMode)=>Promise<void>};
 type CaptureShortcutState={shortcut:string;defaultShortcut:string;active:boolean;error?:'invalid'|'reserved'|'unavailable'|'save_failed'};
 export type CaptureShortcutBridge={platform?:'win32';getShortcut:()=>Promise<CaptureShortcutState>;setShortcut:(shortcut:string|null)=>Promise<CaptureShortcutState>};
-declare global{interface Window{homerDesktopPermissions?:PermissionsBridge;homerDesktopSettings?:Partial<DesktopAppearance&OperationModeBridge>&{onOpen:(callback:(target?:'permissions'|'power')=>void)=>()=>void;getVersion?:()=>Promise<string>;openAboutLink?:(link:AboutLink)=>Promise<void>};}}
+declare global{interface Window{homerDesktopPermissions?:PermissionsBridge;homerDesktopSettings?:Partial<DesktopAppearance&OperationModeBridge>&{mobilePairing?:false;onOpen:(callback:(target?:'permissions'|'power')=>void)=>()=>void;getVersion?:()=>Promise<string>;openAboutLink?:(link:AboutLink)=>Promise<void>};}}
 
 export type DesktopNotice={kind:'message'|'interaction'|'pairing';id:string;threadId:string};
 type NotificationPreferences={message:boolean;attention:boolean};
 declare global{interface Window{homerDesktopNotifications?:{
  preferences:()=>Promise<NotificationPreferences>;
  set:(key:keyof NotificationPreferences,value:boolean)=>Promise<NotificationPreferences>;
- openSystemSettings:()=>Promise<void>;
+ openSystemSettings?:()=>Promise<void>;
  openFocusSettings?:()=>Promise<void>;
  subscribe:(check:(id:string,notice:DesktopNotice)=>void,open:(notice:DesktopNotice)=>void)=>()=>void;
  visibility:(id:string,visible:boolean)=>Promise<void>;
 };}}
 function DesktopNotificationSettings(){
  const bridge=window.homerDesktopNotifications!;
- const {openFocusSettings}=bridge;
+ const {openFocusSettings,openSystemSettings}=bridge;
  const [value,setValue]=useState<NotificationPreferences>(),[busy,setBusy]=useState(false),[error,setError]=useState('');
  useEffect(()=>{let active=true;void bridge.preferences().then(next=>{if(active)setValue(next);},()=>{if(active)setError('暂时无法读取提醒设置。');});return()=>{active=false;};},[bridge]);
  async function update(key:keyof NotificationPreferences,checked:boolean){
@@ -58,7 +58,7 @@ function DesktopNotificationSettings(){
     <span className="settings-row-label">{label}</span><Button type="button" role="switch" aria-label={label} aria-checked={value?.[key]??false}
      className="desktop-power-switch" disabled={!value||busy} focusableWhenDisabled onClick={()=>void update(key,!value?.[key])}><span aria-hidden="true"/></Button>
    </div>)}
-   <Button className="settings-row" type="button" onClick={()=>void bridge.openSystemSettings().catch(()=>setError('未能打开系统通知设置，请重试。'))}><span className="settings-row-label">打开系统通知设置</span><ExternalLink size={16} aria-hidden/></Button>
+   {openSystemSettings&&<Button className="settings-row" type="button" onClick={()=>void openSystemSettings().catch(()=>setError('未能打开系统通知设置，请重试。'))}><span className="settings-row-label">打开系统通知设置</span><ExternalLink size={16} aria-hidden/></Button>}
   </div>
   {error&&<p role="status">{error}</p>}
   {openFocusSettings&&<aside className="desktop-notification-focus-note" role="note" aria-label="专注模式说明">
@@ -90,6 +90,7 @@ export function DesktopSettings({ref,customInvalid,onCustomLater,onVisibilityCha
  const opener=useRef<HTMLElement|null>(null),feedbackClose=useRef(false);
  const currentView=useRef(view);currentView.current=view;
  const captureAvailable=!!window.homerDesktopCapture?.getShortcut&&!!window.homerDesktopCapture.setShortcut;
+ const mobileAvailable=window.homerDesktopSettings?.mobilePairing!==false;
  const appearanceAvailable=!!window.homerDesktopSettings?.saveAppearance;
  const operationModeAvailable=!!window.homerDesktopSettings?.getOperationMode&&!!window.homerDesktopSettings.applyOperationMode;
  const aboutLink=window.homerDesktopSettings?.openAboutLink;
@@ -103,7 +104,7 @@ export function DesktopSettings({ref,customInvalid,onCustomLater,onVisibilityCha
  },[]);
  useEffect(()=>window.homerDesktopSettings?.onOpen(openSettings),[openSettings]);
  useEffect(()=>{const q=window.matchMedia?.('(max-width:600px)');if(!q)return;const changed=()=>setNarrow(q.matches);changed();q.addEventListener('change',changed);return()=>q.removeEventListener('change',changed);},[]);
- useImperativeHandle(ref,()=>({close:()=>setView('closed'),openMobile:id=>{feedbackClose.current=false;setPairingTarget(id);setPanel('mobile');setView('settings');},openAccount:(edit=false)=>{
+ useImperativeHandle(ref,()=>({close:()=>setView('closed'),openMobile:id=>{if(!mobileAvailable)return;feedbackClose.current=false;setPairingTarget(id);setPanel('mobile');setView('settings');},openAccount:(edit=false)=>{
   if(currentView.current!=='closed'&&currentView.current!=='settings')return;
   setEditCustom(edit);feedbackClose.current=false;opener.current=document.activeElement as HTMLElement;setPanel('account');setView('settings');
  }}));
@@ -116,7 +117,7 @@ export function DesktopSettings({ref,customInvalid,onCustomLater,onVisibilityCha
    <Dialog.Popup className="desktop-settings-popup" initialFocus={()=>panel==='about'?tourEntry.current??tab.current:tab.current}
     finalFocus={()=>feedbackClose.current||currentView.current==='opening-tour'?false:opener.current?.isConnected?opener.current:entry.current}>
     <header className="desktop-settings-heading"><div><Settings size={19}/><Dialog.Title>设置</Dialog.Title></div><Dialog.Close aria-label="关闭设置"><X size={19}/></Dialog.Close></header>
-    <Dialog.Description className="desktop-settings-description">管理账号、本机权限{captureAvailable?'、快捷批注':''}{window.homerDesktopPower?'、电源与唤醒':''}、移动设备与聊天应用。</Dialog.Description>
+    <Dialog.Description className="desktop-settings-description">管理账号、本机权限{captureAvailable?'、快捷批注':''}{window.homerDesktopPower?'、电源与唤醒':''}{mobileAvailable?'、移动设备':''}与聊天应用。</Dialog.Description>
     <Tabs.Root className="desktop-settings-layout" value={panel} orientation={narrow?'horizontal':'vertical'} onValueChange={setPanel}>
      <Tabs.List className="desktop-settings-nav" aria-label="设置分类" activateOnFocus={false}>
       {window.homerDesktopAccount&&<Tabs.Tab value="account" ref={panel==='account'?tab:undefined}><UserRound size={18}/>账号{customInvalid&&<TriangleAlert className="desktop-settings-warning" size={15} aria-hidden/>}</Tabs.Tab>}
@@ -129,7 +130,7 @@ export function DesktopSettings({ref,customInvalid,onCustomLater,onVisibilityCha
       </Tabs.Tab>}
       {window.homerDesktopNotifications&&<Tabs.Tab value="notifications" ref={panel==='notifications'?tab:undefined}><Bell size={18} aria-hidden/>通知</Tabs.Tab>}
       {appearanceAvailable&&<Tabs.Tab value="appearance" ref={panel==='appearance'?tab:undefined}><Palette size={18} aria-hidden/>外观</Tabs.Tab>}
-      <Tabs.Tab value="mobile" ref={panel==='mobile'?tab:undefined}><Smartphone size={18}/>移动设备</Tabs.Tab>
+      {mobileAvailable&&<Tabs.Tab value="mobile" ref={panel==='mobile'?tab:undefined}><Smartphone size={18}/>移动设备</Tabs.Tab>}
       {window.homerDesktopChatApps&&<Tabs.Tab value="chat-apps" ref={panel==='chat-apps'?tab:undefined}><Link2 size={18}/>连接聊天应用</Tabs.Tab>}
       {aboutLink&&<Tabs.Tab value="about" ref={panel==='about'?tab:undefined}><Info size={18} aria-hidden/>关于</Tabs.Tab>}
      </Tabs.List>
@@ -141,7 +142,7 @@ export function DesktopSettings({ref,customInvalid,onCustomLater,onVisibilityCha
       {window.homerDesktopPower&&<Tabs.Panel value="power" keepMounted={macPower}>{open&&(macPower||panel==='power')&&<DesktopPowerSettings macOS={macPower} onWarning={setPowerWarning}/>}</Tabs.Panel>}
       {window.homerDesktopNotifications&&<Tabs.Panel value="notifications">{open&&panel==='notifications'&&<DesktopNotificationSettings/>}</Tabs.Panel>}
       {appearanceAvailable&&<Tabs.Panel value="appearance">{open&&panel==='appearance'&&<AppearanceSettings/>}</Tabs.Panel>}
-      <Tabs.Panel value="mobile">{open&&panel==='mobile'&&<MobileDeviceSettings pairingTarget={pairingTarget}/>}</Tabs.Panel>
+      {mobileAvailable&&<Tabs.Panel value="mobile">{open&&panel==='mobile'&&<MobileDeviceSettings pairingTarget={pairingTarget}/>}</Tabs.Panel>}
       {window.homerDesktopChatApps&&<Tabs.Panel value="chat-apps">{open&&panel==='chat-apps'&&<DesktopChatApps/>}</Tabs.Panel>}
       {aboutLink&&<Tabs.Panel value="about">{open&&panel==='about'&&<DesktopAbout openLink={aboutLink}
        startFeedback={startFeedback} closeSettings={()=>{feedbackClose.current=true;setPairingTarget(undefined);setView('closed');}}

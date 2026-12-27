@@ -9,9 +9,9 @@ export const NODE_VERSION='22.22.0',CODEX_VERSION='0.180.0';
 const sha=(data,algorithm='sha256')=>createHash(algorithm).update(data).digest('hex');
 export function prepareDependencies(scratch,{archiveSource,arch=process.arch,platform=process.platform}={}){
   if(!['arm64','x64'].includes(arch))throw Error('desktop_dependency_target_invalid');
-  const windows=platform==='win32';
-  if(!['darwin','win32'].includes(platform)||windows&&arch!=='x64')throw Error('desktop_dependency_target_invalid');
-  const target=platform+'-'+arch,nodePin=windows?lock.nodeWin32X64:arch==='arm64'?lock.node:lock.nodeDarwinX64,codexPin=windows?lock.codexWin32X64:arch==='arm64'?lock.codexDarwinArm64:lock.codexDarwinX64;
+  const windows=platform==='win32',linux=platform==='linux';
+  if(!['darwin','win32','linux'].includes(platform)||platform!=='darwin'&&arch!=='x64')throw Error('desktop_dependency_target_invalid');
+  const target=platform+'-'+arch,nodePin=windows?lock.nodeWin32X64:linux?lock.nodeLinuxX64:arch==='arm64'?lock.node:lock.nodeDarwinX64,codexPin=windows?lock.codexWin32X64:linux?lock.codexLinuxX64:arch==='arm64'?lock.codexDarwinArm64:lock.codexDarwinX64;
   const curl=windows?join(process.env.SystemRoot,'System32/curl.exe'):'/usr/bin/curl',tar=windows?join(process.env.SystemRoot,'System32/tar.exe'):'/usr/bin/tar';
   if(!nodePin||!codexPin)throw Error('desktop_dependency_target_invalid');
   scratch=resolve(scratch);mkdirSync(scratch,{recursive:true});
@@ -89,6 +89,6 @@ export function prepareDependencies(scratch,{archiveSource,arch=process.arch,pla
     for(const {file}of lock.cuaDriver.licenses)writeFileSync(join(directory,file),readFileSync(archives.get(file)));
   }
   writeFileSync(join(scratch,'official-dependencies.json'),JSON.stringify({format:1,components},null,2)+'\n');
-  return {...paths,components,vendor:windows?'x86_64-pc-windows-msvc':arch==='arm64'?'aarch64-apple-darwin':'x86_64-apple-darwin'};
+  return {...paths,components,vendor:windows?'x86_64-pc-windows-msvc':linux?'x86_64-unknown-linux-musl':arch==='arm64'?'aarch64-apple-darwin':'x86_64-apple-darwin'};
 }
 if(process.argv[1]&&resolve(process.argv[1])===new URL(import.meta.url).pathname){const paths=prepareDependencies(process.argv[2]??'.codex/scratch/macos-desktop-application');console.log(JSON.stringify(paths));}

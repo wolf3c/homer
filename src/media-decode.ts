@@ -12,14 +12,14 @@ export function configureDesktopImageDecoder(identity:DesktopResourceIdentity){
 }
 export async function mediaProcess(bin:string,args:string[],input:Buffer,maxBytes:number,signal?:AbortSignal,timeoutMs=20000):Promise<Buffer>{
  if(desktopIdentity){
-  const trusted=verifiedDesktopResources(desktopIdentity),resources=join(trusted.bundleRoot,process.platform==='win32'?'resources':'Contents/Resources');
+  const trusted=verifiedDesktopResources(desktopIdentity),resources=trusted.resources;
   // Optional Homebrew/Python/ASR installations never become implicit desktop
   // dependencies. Keep only the verified ImageIO helper and bundled SILK codec.
   const crop=(parts:string[])=>parts.length===5&&parts[0]==='crop'&&parts.slice(1).every(value=>/^[0-9]{1,8}$/.test(value));
-  const image=process.platform==='win32'?bin===process.execPath&&args[0]===trusted.imageDecoder&&
+  const image=process.platform!=='darwin'?bin===process.execPath&&args[0]===trusted.imageDecoder&&
    (args.length===2&&['0','320'].includes(args[1]!)||args.length===7&&crop(args.slice(1,-1))&&['0','600','1100'].includes(args[6]!)):
    bin===trusted.imageDecoder&&(args.length===1&&['0','320'].includes(args[0]!)||crop(args));
-  const silk=bin===process.execPath&&realpathSync(bin)===join(trusted.bundleRoot,process.platform==='win32'?'resources/node.exe':'Contents/MacOS/node')&&args.length===2&&args[0]===join(resources,'homer/dist/media-silk.js')&&args[1]==='decode';
+  const silk=bin===process.execPath&&realpathSync(bin)===(process.platform==='win32'?join(resources,'node.exe'):process.platform==='linux'?join(resources,'node'):join(trusted.bundleRoot,'Contents/MacOS/node'))&&args.length===2&&args[0]===join(resources,'homer/dist/media-silk.js')&&args[1]==='decode';
   if(!image&&!silk)throw Error('media_decoder_unavailable');
  }
  if(signal?.aborted)throw Error('media_decode_cancelled');
