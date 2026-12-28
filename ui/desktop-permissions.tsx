@@ -29,8 +29,10 @@ type PermissionsBridge={check:()=>Promise<PermissionState>;openSystemSettings:(t
 type OperationMode='full-access'|'approve-for-me';
 type OperationModeBridge={getOperationMode:()=>Promise<OperationMode>;applyOperationMode:(mode:OperationMode)=>Promise<void>};
 type CaptureShortcutState={shortcut:string;defaultShortcut:string;active:boolean;error?:'invalid'|'reserved'|'unavailable'|'save_failed'};
+type WorkDisplay={menuBar:boolean;notch:boolean};
+type WorkDisplayBridge={get:()=>Promise<WorkDisplay>;set:(key:keyof WorkDisplay,enabled:boolean)=>Promise<WorkDisplay>};
 export type CaptureShortcutBridge={platform?:'win32';getShortcut:()=>Promise<CaptureShortcutState>;setShortcut:(shortcut:string|null)=>Promise<CaptureShortcutState>};
-declare global{interface Window{homerDesktopPermissions?:PermissionsBridge;homerDesktopSettings?:Partial<DesktopAppearance&OperationModeBridge>&{mobilePairing?:false;onOpen:(callback:(target?:'permissions'|'power')=>void)=>()=>void;getVersion?:()=>Promise<string>;openAboutLink?:(link:AboutLink)=>Promise<void>};}}
+declare global{interface Window{homerDesktopPermissions?:PermissionsBridge;homerDesktopSettings?:Partial<DesktopAppearance&OperationModeBridge>&{mobilePairing?:false;workDisplay?:WorkDisplayBridge;onOpen:(callback:(target?:'permissions'|'power')=>void)=>()=>void;getVersion?:()=>Promise<string>;openAboutLink?:(link:AboutLink)=>Promise<void>};}}
 
 export type DesktopNotice={kind:'message'|'interaction'|'pairing';id:string;threadId:string};
 type NotificationPreferences={message:boolean;attention:boolean};
@@ -72,6 +74,31 @@ function DesktopNotificationSettings(){
  </div>;
 }
 
+function WorkDisplaySettings({bridge}:{bridge:WorkDisplayBridge}){
+ const [value,setValue]=useState<WorkDisplay>(),[busy,setBusy]=useState(false),[error,setError]=useState('');
+ const heading=useId();
+ useEffect(()=>{
+  let active=true;
+  void bridge.get().then(next=>{if(active)setValue(next);},()=>{if(active)setError('暂时无法读取工作提示设置。');});
+  return()=>{active=false;};
+ },[bridge]);
+ async function update(key:keyof WorkDisplay,enabled:boolean){
+  setBusy(true);setError('');
+  try{setValue(await bridge.set(key,enabled));}
+  catch{setError('未能保存工作提示设置，请重试。');}
+  finally{setBusy(false);}
+ }
+ return <section className="desktop-work-display" aria-labelledby={heading} aria-busy={busy}>
+  <h3 id={heading}>菜单栏与刘海</h3>
+  <div className="settings-list">
+   {([['menuBar','显示菜单栏入口'],['notch','显示刘海工作提示']] as const).map(([key,label])=><div className="settings-row notification-setting" key={key}>
+    <span className="settings-row-label">{label}</span><Button type="button" role="switch" aria-label={label} aria-checked={value?.[key]??false}
+     className="desktop-power-switch" disabled={!value||busy} focusableWhenDisabled onClick={()=>void update(key,!value?.[key])}><span aria-hidden="true"/></Button>
+   </div>)}
+  </div>
+  {error&&<p role="status">{error}</p>}
+ </section>;
+}
 type SettingsView='closed'|'settings'|'opening-tour'|'tour'|'returning-to-about';
 export type DesktopUpdateState={status:'idle'|'checking'|'downloading'|'ready'|'error';version?:string;noticeHidden:boolean;error?:string;latest?:true;downloadPending?:true}|null;
 type AboutUpdateProps={desktopUpdate?:DesktopUpdateState;onDesktopUpdate?:(action:'check'|'restart')=>void};
@@ -92,6 +119,7 @@ export function DesktopSettings({ref,customInvalid,onCustomLater,onVisibilityCha
  const captureAvailable=!!window.homerDesktopCapture?.getShortcut&&!!window.homerDesktopCapture.setShortcut;
  const mobileAvailable=window.homerDesktopSettings?.mobilePairing!==false;
  const appearanceAvailable=!!window.homerDesktopSettings?.saveAppearance;
+ const workDisplay=window.homerDesktopSettings?.workDisplay;
  const operationModeAvailable=!!window.homerDesktopSettings?.getOperationMode&&!!window.homerDesktopSettings.applyOperationMode;
  const aboutLink=window.homerDesktopSettings?.openAboutLink;
  const tourAvailable=!!window.homerDesktopFeatureTour;
@@ -141,7 +169,7 @@ export function DesktopSettings({ref,customInvalid,onCustomLater,onVisibilityCha
       {captureAvailable&&<Tabs.Panel value="capture">{open&&panel==='capture'&&<DesktopCaptureSettings onRecordingChange={onCaptureRecordingChange}/>}</Tabs.Panel>}
       {window.homerDesktopPower&&<Tabs.Panel value="power" keepMounted={macPower}>{open&&(macPower||panel==='power')&&<DesktopPowerSettings macOS={macPower} onWarning={setPowerWarning}/>}</Tabs.Panel>}
       {window.homerDesktopNotifications&&<Tabs.Panel value="notifications">{open&&panel==='notifications'&&<DesktopNotificationSettings/>}</Tabs.Panel>}
-      {appearanceAvailable&&<Tabs.Panel value="appearance">{open&&panel==='appearance'&&<AppearanceSettings/>}</Tabs.Panel>}
+      {appearanceAvailable&&<Tabs.Panel value="appearance">{open&&panel==='appearance'&&<><AppearanceSettings/>{workDisplay&&<WorkDisplaySettings bridge={workDisplay}/>}</>}</Tabs.Panel>}
       {mobileAvailable&&<Tabs.Panel value="mobile">{open&&panel==='mobile'&&<MobileDeviceSettings pairingTarget={pairingTarget}/>}</Tabs.Panel>}
       {window.homerDesktopChatApps&&<Tabs.Panel value="chat-apps">{open&&panel==='chat-apps'&&<DesktopChatApps/>}</Tabs.Panel>}
       {aboutLink&&<Tabs.Panel value="about">{open&&panel==='about'&&<DesktopAbout openLink={aboutLink}

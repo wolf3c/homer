@@ -1,4 +1,4 @@
-import {desktopMemberNotice} from '../scripts/desktop-profile.mjs';
+import {desktopMemberNotice,readDesktopWorkDisplay,saveDesktopWorkDisplay} from '../scripts/desktop-profile.mjs';
 import {WELCOME_NOTICE} from '../src/homer-account.ts';
 import {resolveChatGPTModels} from '../src/model-config.ts';
 import {test} from 'node:test';
@@ -162,6 +162,8 @@ async function fixture(args=['Homer','--test-profile','/synthetic/profile'],open
   saveDesktopNotificationPreferences:(_root,prefs)=>{native.notifications=prefs;},
   readDesktopAppearance:()=>{if(native.appearanceReadError)throw Error('private_read_failure');return native.appearance;},
   saveDesktopAppearance:(_root,preference)=>{if(native.appearanceWriteError)throw Error('private_write_failure');native.appearance=preference;},
+  readDesktopWorkDisplay:()=>native.workDisplayProfile?readDesktopWorkDisplay(native.workDisplayProfile):undefined,
+  saveDesktopWorkDisplay:(_root,prefs)=>saveDesktopWorkDisplay(native.workDisplayProfile,prefs),
   isDesktopOperationMode:mode=>['full-access','approve-for-me'].includes(mode),
   readDesktopOperationMode:()=>native.operationMode,
   saveDesktopOperationMode:(_root,mode)=>{native.operationMode=mode;nativeCalls.push(['operation-mode',mode]);},
@@ -223,6 +225,7 @@ if(!vm.SourceTextModule){
 for(const platform of ['darwin','win32'])test(platform+' Tray uses the existing window, settings and quit confirmation',async()=>{
  const f=await fixture(undefined,undefined,platform,{response:0});
  const [tray]=f.trays,[window]=f.windows;
+ assert.equal(f.handlers.has('homer:settings:work-display'),platform==='darwin');
  assert.equal(f.trays.length,1);
  assert.equal(tray.icon.width,platform==='darwin'?18:32);
  assert.equal(tray.menu[0].label,'状态待确认');
@@ -1763,6 +1766,97 @@ test('startup and replacement navigation cancellation remain in the full audit w
 });
 const settingsItem=f=>f.handlers.get('menu')[0].submenu.find(item=>item.label==='设置…');
 const settingsReady=(f,w=f.windows.at(-1),...args)=>f.handlers.get('homer:settings:ready')({sender:w.webContents,senderFrame:w.webContents.mainFrame},...args);
+test('desktop preload exposes work display settings on macOS only',async()=>{
+ const source=readFileSync('packaging/electron/preload.cjs','utf8');
+ for(const platform of ['darwin','win32','linux']){
+  const exposed={},calls=[];
+  vm.runInNewContext(source,{document:{addEventListener(){}},process:{platform,isMainFrame:true},require:()=>({
+   contextBridge:{exposeInMainWorld:(name,api)=>exposed[name]=api},
+   ipcRenderer:{invoke:async(...args)=>{calls.push(args);}},
+  })});
+  const bridge=exposed.homerDesktopSettings.workDisplay;
+  assert.equal(!!bridge,platform==='darwin');
+  if(bridge){
+   await bridge.get();await bridge.set('notch',false);
+   assert.deepEqual(calls,[['homer:settings:work-display'],['homer:settings:work-display-set','notch',false]]);
+  }
+ }
+});
+test('Mac work display switches apply independently and load from disk in a fresh shell',async t=>{
+ const profile=mkdtempSync(join(realpathSync(tmpdir()),'homer-work-display-'));
+ t.after(()=>rmSync(profile,{recursive:true,force:true}));
+ const marker=join(profile,'desktop-profile.json');
+ writeFileSync(marker,JSON.stringify({appearance:'dark'}),{mode:0o600});
+ const start=()=>permissionFixture({workDisplayProfile:profile});
+ const f=await start(),event=permissionEvent(f),[tray]=f.trays,[window]=f.windows;
+ const read=f.handlers.get('homer:settings:work-display'),set=f.handlers.get('homer:settings:work-display-set');
+ assert.equal(read(event).menuBar,true);assert.equal(read(event).notch,true);
+ assert.throws(()=>read(event,true),/desktop_settings_forbidden/);
+ assert.throws(()=>read({...event,senderFrame:{...event.senderFrame}}),/desktop_settings_forbidden/);
+ assert.throws(()=>set({...event,senderFrame:{...event.senderFrame}},'menuBar',false),/desktop_settings_forbidden/);
+ assert.throws(()=>set(event,'other',false),/desktop_settings_forbidden/);
+ assert.throws(()=>set(event,'menuBar','false'),/desktop_settings_forbidden/);
+ f.event({kind:'desktop_work',state:'working'});const [avatar]=f.indicators;
+ set(event,'menuBar',false);
+ assert.ok(tray.destroyed);assert.equal(avatar.stdin.writableEnded,false);
+ await settingsReady(f,window,true);
+ assert.equal(settingsItem(f).accelerator,'CmdOrCtrl+,');
+ window.hide();settingsItem(f).click();
+ assert.ok(window.isVisible());assert.deepEqual(window.settingsMessages,[['homer:settings:open']]);
+ set(event,'menuBar',true);
+ assert.equal(f.trays.length,2);assert.equal(f.trays[1].menu[0].label,'工作中');
+ assert.equal(f.indicators.length,1);
+ writeFileSync(marker+'.pending','busy',{mode:0o600});
+ assert.throws(()=>set(event,'notch',false),/desktop_work_display_save_failed/);
+ assert.equal(read(event).notch,true);assert.equal(avatar.stdin.writableEnded,false);
+ rmSync(marker+'.pending');
+ set(event,'notch',false);assert.ok(avatar.stdin.writableEnded);
+ assert.equal(f.trays[1].destroyed,undefined);
+ set(event,'notch',true);assert.equal(f.indicators.length,1);
+ avatar.emit('close');assert.equal(f.indicators.length,2);
+ set(event,'notch',false);f.indicators[1].emit('close');assert.equal(f.indicators.length,2);
+ f.event({kind:'desktop_work',state:'idle'});f.event({kind:'desktop_work',state:'working'});
+ assert.equal(f.indicators.length,2);assert.equal(f.trays[1].menu[0].label,'工作中');
+ set(event,'menuBar',false);f.app.emit('will-quit');
+ assert.deepEqual(JSON.parse(readFileSync(marker,'utf8')),{appearance:'dark',workDisplay:{menuBar:false,notch:false}});
+ const fresh=await start(),freshEvent=permissionEvent(fresh);
+ const restored=fresh.handlers.get('homer:settings:work-display')(freshEvent);
+ assert.equal(restored.menuBar,false);assert.equal(restored.notch,false);
+ fresh.event({kind:'desktop_work',state:'working'});
+ assert.equal(fresh.trays.length,0);assert.equal(fresh.indicators.length,0);
+ const setFresh=(key,enabled)=>fresh.handlers.get('homer:settings:work-display-set')(freshEvent,key,enabled);
+ const listenerCounts=()=>[
+  ...['display-added','display-removed','display-metrics-changed'].map(event=>fresh.screen.listenerCount(event)),
+  ...['lock-screen','unlock-screen','suspend','resume'].map(event=>fresh.powerMonitor.listenerCount(event)),
+ ];
+ const listeners=listenerCounts();
+ for(let pass=0;pass<3;pass++){
+  setFresh('menuBar',true);
+  assert.equal(fresh.trays.filter(tray=>!tray.destroyed).length,1);
+  setFresh('menuBar',false);
+  assert.ok(fresh.trays.every(tray=>tray.destroyed));
+ }
+ assert.equal(fresh.indicators.length,0);
+ fresh.powerMonitor.emit('suspend');
+ setFresh('notch',true);
+ fresh.event({kind:'desktop_work',state:'working'});
+ assert.equal(fresh.indicators.length,0);
+ fresh.powerMonitor.emit('resume');
+ fresh.options.internal=false;fresh.screen.emit('display-removed');
+ fresh.event({kind:'desktop_work',state:'working'});
+ assert.equal(fresh.indicators.length,0);
+ fresh.options.internal=true;fresh.screen.emit('display-added');
+ const [woken]=fresh.indicators;assert.ok(woken);
+ fresh.screen.emit('display-metrics-changed');
+ for(let pass=0;pass<3;pass++){setFresh('notch',false);setFresh('notch',true);}
+ assert.equal(fresh.indicators.length,1);assert.ok(woken.stdin.writableEnded);
+ woken.emit('close');
+ assert.equal(fresh.indicators.length,2);
+ assert.deepEqual(listenerCounts(),listeners);
+ fresh.app.emit('will-quit');
+ assert.ok(fresh.indicators[1].stdin.writableEnded);
+ fresh.indicators[1].emit('close');assert.equal(fresh.indicators.length,2);
+});
 test('native diagnostics menu sends one selected Node sample and no renderer IPC',async()=>{
  const f=await permissionFixture();
  const menu=()=>f.handlers.get('menu').find(item=>item.label==='性能诊断').submenu;
@@ -2668,6 +2762,9 @@ test('Linux starts the sandboxed shell without a native wake adapter or updater'
  assert.ok(f.launches[0].bin.endsWith('/Resources/node'));
  assert.equal(f.handlers.has('homer:power:state'),false);
  assert.equal(f.handlers.has('homer:update:check'),false);
+ assert.equal(f.handlers.has('homer:settings:work-display'),false);
+ assert.equal(f.handlers.has('homer:settings:work-display-set'),false);
+ assert.equal(f.trays.length,1);assert.equal(f.trays[0].icon.width,32);
  const denied=await fixture(['Homer','--test-profile','/synthetic/profile','--no-sandbox'],undefined,'linux',{arch:'x64'});
  assert.equal(denied.spawnCount(),0);
  assert.ok(denied.messages.some(m=>m.detail?.includes('desktop_runtime_incompatible')));

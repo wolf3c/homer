@@ -164,6 +164,10 @@ if(process.isMainFrame===true){
   visibility:(id,visible)=>ipcRenderer.invoke('homer:notification','visibility',id,visible),
  });
  contextBridge.exposeInMainWorld('homerDesktopSettings',{
+  ...(process.platform==='darwin'?{workDisplay:{
+   get:(...args)=>invoke('homer:settings:work-display',args),
+   set:(...args)=>ipcRenderer.invoke('homer:settings:work-display-set',...args),
+  }}:{}),
   ...(process.platform==='linux'?{mobilePairing:false}:{}),
   getAppearance:(...args)=>invoke('homer:settings:appearance',args),
   saveAppearance:(...args)=>ipcRenderer.invoke('homer:settings:appearance-save',...args),

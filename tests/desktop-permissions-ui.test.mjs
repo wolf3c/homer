@@ -103,6 +103,32 @@ test('notification settings explain previews and open the system controls',async
  await d.click(button(d,'打开系统通知设置'));
  assert.equal(opened,1);
 }));
+test('appearance shows both independent work display switches when the Mac bridge is available',async()=>withDom(async d=>{
+ let value={menuBar:true,notch:true},fail=false;
+ window.homerDesktopSettings={onOpen:()=>()=>{},saveAppearance:async()=>{},workDisplay:{
+  get:async()=>value,set:async(key,enabled)=>{
+   if(fail)throw Error('save_failed');
+   return value={...value,[key]:enabled};
+  },
+ }};
+ await d.render(React.createElement(get().DesktopSettings));await d.click(button(d,'设置'));
+ await d.click(d.find(n=>n.getAttribute('role')==='tab'&&n.textContent==='外观'));
+ const menu=()=>button(d,'显示菜单栏入口'),notch=()=>button(d,'显示刘海工作提示');
+ assert.equal(menu().getAttribute('aria-checked'),'true');
+ assert.equal(notch().getAttribute('aria-checked'),'true');
+ await d.click(menu());assert.equal(menu().getAttribute('aria-checked'),'false');
+ assert.equal(notch().getAttribute('aria-checked'),'true');
+ fail=true;await d.click(notch());assert.equal(notch().getAttribute('aria-checked'),'true');
+ assert.match(d.find(n=>n.getAttribute('role')==='status').textContent,/未能保存/);
+ fail=false;await d.click(notch());assert.deepEqual(value,{menuBar:false,notch:false});
+ assert.equal(notch().getAttribute('aria-checked'),'false');
+ await d.click(button(d,'关闭设置'));await d.click(button(d,'设置'));
+ await d.click(d.find(n=>n.getAttribute('role')==='tab'&&n.textContent==='外观'));
+ assert.equal(menu().getAttribute('aria-checked'),'false');
+ assert.equal(notch().getAttribute('aria-checked'),'false');
+ delete window.homerDesktopSettings.workDisplay;
+ await d.render(React.createElement(get().DesktopSettings));assert.equal(menu(),undefined);assert.equal(notch(),undefined);
+}));
 test('macOS focus guidance follows the reminder switches and keeps the manual path when opening fails',async()=>withDom(async d=>{
  let opened=0;
  window.homerDesktopNotifications={

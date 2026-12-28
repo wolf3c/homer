@@ -516,6 +516,7 @@ button.schedule-source>span{text-decoration:underline;text-underline-offset:3px}
 .appearance-settings input{flex:none;margin:0;accent-color:var(--focus)}
 .appearance-settings:disabled label{cursor:wait}
 .appearance-settings [role=alert]{margin:12px 0 0;color:var(--error);font-size:13px}
+.desktop-work-display{margin-block-start:24px}.desktop-work-display h3{margin:0 0 10px;font-size:15px;font-weight:600}
 
 .mcp-elicitation [data-slot="elicitation-form"]{max-width:30rem}
 .mcp-elicitation [data-slot="elicitation-form"]>div:last-child{height:auto;flex-wrap:wrap}

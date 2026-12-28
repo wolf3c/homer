@@ -84,6 +84,8 @@ export function readDesktopNotificationPreferences(root){return JSON.parse(priva
 export function saveDesktopNotificationPreferences(root,notifications){writeDesktopProfile(root,{notifications});}
 export function readDesktopAppearance(root){return JSON.parse(privateFile(join(root,markerName))).appearance;}
 export function saveDesktopAppearance(root,appearance){writeDesktopProfile(root,{appearance});}
+export function readDesktopWorkDisplay(root){return JSON.parse(privateFile(join(root,markerName))).workDisplay;}
+export function saveDesktopWorkDisplay(root,workDisplay){writeDesktopProfile(root,{workDisplay});}
 // Keep the build outside power: older releases validate its keys strictly.
 export function recordDesktopPowerBuild(root,build){
  const {powerBuild}=JSON.parse(privateFile(join(root,markerName)));

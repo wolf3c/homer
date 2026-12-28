@@ -15,7 +15,7 @@ import {createDesktopPerformanceTrace} from './performance-trace.mjs';
 import {packageUpdater,packageOffer,validVersion,newer,downloadPackage,discardPackage,updateCache} from './desktop-update.mjs';
 registerPreviewScheme();
 // This entry is copied to Resources/app.asar/main.mjs by Forge.
-import {desktopMemberNotice,readDesktopMemberConfig,readDesktopCustomModels,saveDesktopCustomModels,prepareDesktopProfile,recoverDesktopOwner,assertDesktopControlPaths,readDesktopModelSource,saveDesktopModelSource,readDesktopChatGPTConfig,readDesktopCaptureShortcut,saveDesktopCaptureShortcut,recordDesktopPowerBuild,readDesktopPowerConfig,saveDesktopPowerConfig,readDesktopNotificationPreferences,saveDesktopNotificationPreferences,readMainComposerDraft,saveMainComposerDraft,readDesktopAppearance,saveDesktopAppearance,isDesktopOperationMode,readDesktopOperationMode,saveDesktopOperationMode} from '../homer/scripts/desktop-profile.mjs';
+import {desktopMemberNotice,readDesktopMemberConfig,readDesktopCustomModels,saveDesktopCustomModels,prepareDesktopProfile,recoverDesktopOwner,assertDesktopControlPaths,readDesktopModelSource,saveDesktopModelSource,readDesktopChatGPTConfig,readDesktopCaptureShortcut,saveDesktopCaptureShortcut,recordDesktopPowerBuild,readDesktopPowerConfig,saveDesktopPowerConfig,readDesktopNotificationPreferences,saveDesktopNotificationPreferences,readMainComposerDraft,saveMainComposerDraft,readDesktopAppearance,saveDesktopAppearance,readDesktopWorkDisplay,saveDesktopWorkDisplay,isDesktopOperationMode,readDesktopOperationMode,saveDesktopOperationMode} from '../homer/scripts/desktop-profile.mjs';
 import {DesktopPowerCoordinator,POWER_DEFAULTS,validatePowerPreferences} from '../homer/dist/desktop-power.js';
 import {createMacWakeAdapter} from '../homer/scripts/macos-power.mjs';
 import {createWindowsWakeAdapter} from '../homer/scripts/windows-power.mjs';
@@ -462,10 +462,11 @@ function permissionCaller(event,frame){
  }catch{return false;}
 }
 const workLabels={working:'工作中',idle:'当前无执行',unknown:'状态待确认'};
+let workDisplay={menuBar:true,notch:true};
 let tray,workState='unknown',indicator,indicatorClosing,displayChanged=false,locked=false,suspended=false;
 function syncIndicator(){
- if(process.platform!=='darwin')return;
- const visible=workState==='working'&&!closed&&!locked&&!suspended&&!captureAbort&&!capturePanel
+ if(!mac)return;
+ const visible=workDisplay.notch&&workState==='working'&&!closed&&!locked&&!suspended&&!captureAbort&&!capturePanel
   &&screen.getAllDisplays().some(display=>display.internal);
  if(!visible){
   if(indicator&&!indicatorClosing){
@@ -493,6 +494,9 @@ function syncIndicator(){
 function updateWork(state){
  workState=state==='working'||state==='idle'?state:'unknown';
  syncIndicator();
+ updateTrayMenu();
+}
+function updateTrayMenu(){
  if(!tray)return;
  const label=workLabels[workState];
  tray.setToolTip('荷马 · '+label);
@@ -502,8 +506,42 @@ function updateWork(state){
   {type:'separator'},{label:'退出荷马',click:requestQuit},
  ]));
 }
-function registerWorkIndicator(){
- if(process.platform==='darwin'){
+function syncTray(){
+ if(mac&&!workDisplay.menuBar){
+  tray?.destroy();tray=undefined;
+  return;
+ }
+ if(tray)return;
+ try{
+  const logo=nativeImage.createFromPath(join(resources,'homer/assets/branding/odysseus-20261030/homer-odysseus-64.png'));
+  if(logo.isEmpty())return;
+  const icon=logo.resize({width:mac?18:32});
+  if(mac)icon.addRepresentation({scaleFactor:2,buffer:logo.resize({width:36}).toPNG()});
+  tray=new Tray(icon);
+  if(!mac)tray.on('click',showWindow);
+  updateTrayMenu();
+ }catch{tray?.destroy();tray=undefined;}
+}
+function registerWorkIndicator(profile){
+ if(mac){
+  try{
+   const saved=readDesktopWorkDisplay(profile);
+   workDisplay={menuBar:saved?.menuBar!==false,notch:saved?.notch!==false};
+  }catch{/* Keep both entries enabled when the preference cannot be read. */}
+  ipcMain.handle('homer:settings:work-display',(event,...args)=>{
+   if(args.length||!permissionCaller(event,event.senderFrame))throw Error('desktop_settings_forbidden');
+   return workDisplay;
+  });
+  ipcMain.handle('homer:settings:work-display-set',(event,...args)=>{
+   const [key,enabled]=args;
+   if(args.length!==2||(key!=='menuBar'&&key!=='notch')||typeof enabled!=='boolean'||!permissionCaller(event,event.senderFrame))throw Error('desktop_settings_forbidden');
+   const next={...workDisplay,[key]:enabled};
+   try{saveDesktopWorkDisplay(profile,next);}catch{throw Error('desktop_work_display_save_failed');}
+   workDisplay=next;
+   if(key==='menuBar')syncTray();
+   else syncIndicator();
+   return workDisplay;
+  });
   for(const event of ['display-added','display-removed','display-metrics-changed'])screen.on(event,()=>{
    displayChanged=!!indicator;
    syncIndicator();
@@ -514,16 +552,7 @@ function registerWorkIndicator(){
   powerMonitor.on('resume',()=>{suspended=false;});
  }
  app.once('will-quit',()=>{tray?.destroy();tray=undefined;updateWork('unknown');});
- try{
-  const logo=nativeImage.createFromPath(join(resources,'homer/assets/branding/odysseus-20261030/homer-odysseus-64.png'));
-  if(logo.isEmpty())return;
-  const mac=process.platform==='darwin';
-  const icon=logo.resize({width:mac?18:32});
-  if(mac)icon.addRepresentation({scaleFactor:2,buffer:logo.resize({width:36}).toPNG()});
-  tray=new Tray(icon);
-  if(!mac)tray.on('click',showWindow);
-  updateWork(workState);
- }catch{tray?.destroy();tray=undefined;}
+ syncTray();
 }
 let captureSubscriber,captureAbort,capturePanel;
 const capturePanelPage=join(resources,'homer/dist/capture-panel/capture-panel.html');
@@ -1929,7 +1958,7 @@ try{
    changed:()=>{if(!traceExiting)refreshMenu();},report:reportPerformanceTrace
   });
   createWindow();
-  registerWorkIndicator();
+  registerWorkIndicator(profile);
   if(dailyTokenFile){try{await loadWebsiteConnection();}catch(error){connectionError=accountCode(error);}activeConnection=connectionReady(connection)?connection:null;}
   if(daily&&modelSource==='website'&&activeConnection&&accountOrigins)void accountActions.refresh();
   const node=windows?join(resources,'node.exe'):linux?join(resources,'node'):join(bundle,'Contents/MacOS/node');
