@@ -1,6 +1,6 @@
 ---
 name: homer-github-build
-description: 准备或执行 Homer 的 GitHub Actions 构建、Mac ARM 本机测试包验收及 GitHub Releases 正式分发，核对源码、平台、签名、版本及产物。不用于普通开发编译或开源许可评估。
+description: 准备或执行 Homer 的 GitHub Actions 构建、Mac ARM 本机测试包验收、Linux amd64 .deb 候选打包及 GitHub Releases 正式分发，核对源码、平台、签名、版本及产物。不用于普通开发编译或开源许可评估。
 ---
 
 # Homer GitHub 构建
@@ -19,14 +19,20 @@ description: 准备或执行 Homer 的 GitHub Actions 构建、Mac ARM 本机测
 
 ## 默认入口与阶段推进
 
-- 未指定其他范围而单独调用本 Skill 时，按正式桌面发行流程完成本地准备。默认 `kind=desktop`、`target=desktop-three`、汇总上传草稿，仅 Apple 芯片 Mac 做实机验收，沿用已确认的服务地址和系统基线。用户明确要求 Mac ARM 本机测试包时走上节。用户明确要求只读咨询、检查、准备、维护 Skill 或其他构建范围时，以该请求为准，不执行未授权的构建或远端写操作。
+- 未指定其他范围而单独调用本 Skill 时，按正式桌面发行流程完成本地准备。默认 `kind=desktop`、`target=desktop-three`、汇总上传草稿，仅 Apple 芯片 Mac 做实机验收，沿用已确认的服务地址和系统基线。明确指定 Mac ARM 本机测试包或 Linux 桌面候选时，走对应的候选流程。用户明确要求只读咨询、检查、准备、维护 Skill 或其他构建范围时，以该请求为准，不执行未授权的构建或远端写操作。
 - 未指定源码时，以本地最新已提交的 `main` 为候选，核对上版以来的完整发行差异并保留其他任务的未提交工作，不假设其他优化已经完成。没有指定版本时，已有未发行的产品版本优先作为候选，否则从上一桌面正式版推导下一补丁版本；build 核对已发行和可核对的已安装值后，取已核对最大值加一。检查标签占用与版本一致性后更新本地版本元数据和准备记录；存在冲突或缺少关键输入时先完成独立准备，再集中澄清，不猜测。
 - 准备完成即给出可审阅的源码差异、版本/build、平台、服务地址、签名、验收范围及检查结果，并一次性确认尚缺授权的执行动作：提交、推送、创建标签、Mac 正式签名、公证、构建、草稿上传及相应验收。默认参数本身不构成这些动作的授权。本轮已明确授权的动作直接连续完成，不再要求用户重复说“开始构建”；不自动监控其他聊天或安排延时构建。
 - 桌面发版止于分发验收。安装、替换、退出或重启日常 Homer 需用户本轮另行授权。未获授权时仅用独立资料验收，不等待日常实例空闲。
 - 用户明确要求桌面正式发版时，授权包含公开同一 Release、将 Latest 指向本次新版本及分发验证，无需再次确认 Latest。满足本次构建、完整性校验和指定平台验收后连续推进。用户明确要求只到草稿、仅发布固定标签或保留原 Latest 时，按该范围执行。宿主审批继续有效。
 - 将请求明确映射为 `kind=source`（源码编译）或 `kind=desktop`（桌面候选包）。源码 `dist/` 不是可安装桌面产品；用户要安装包时不能以源码编译产物替代。
 - 平台范围优先沿用用户要求。系统最低版本、安装器格式或签名要求会改变交付而又未知时，先完成可独立进行的准备，再集中澄清。
-- 仅构建时显式传 `upload_release_draft=false`。获准准备 Release 草稿或执行发行流程时传 `true`（工作流默认值），包含创建草稿和上传，不等于公开发布。commit、push、创建标签、正式签名、购买资源、公开发布及 Latest 变更仍须在当前授权范围内。
+- 仅构建时显式传 `upload_release_draft=false`。支持草稿上传的目标获准准备 Release 草稿或执行发行流程时传 `true`（工作流默认值），包含创建草稿和上传，不等于公开发布。commit、push、创建标签、正式签名、购买资源、公开发布及 Latest 变更仍须在当前授权范围内。
+
+## Linux 桌面候选
+
+- 用户明确要求打包 Linux 时，复用 `homer-build.yml`，选择 `kind=desktop`、`target=linux-x64`、`upload_release_draft=false` 和已核对的完整 `expected_sha`。构建矩阵使用 `ubuntu-24.04`。省略 `release_tag` 和 `build_number`，保留 `sparkle_updates=false`。版本取目标提交的 `package.json.version`，构建号取提交历史计数。获准构建时通过 Actions artifact 取包。Release 草稿、Latest 和 Linux 自动更新尚未接入。
+- 从同一 run / attempt 下载 `desktop-linux-x64-<SHA>-<attempt>` 中的 `Homer-linux-amd64-VERSION.deb` 及对应 `.deb.sha256`，另取 `desktop-receipt-linux-x64-<SHA>-<attempt>` 中的 `desktop-build-result.json`。两个 artifact 均保留 1 天。按下文核对回执来源、文件名、大小与 SHA-256，再从 `.deb` 所在目录用 `sha256sum -c` 验证随包摘要。确认回执为 Linux x64，`preparation=false`、`publishable=false`，签名类型为 `unsigned Linux candidate`。
+- 在隔离 Ubuntu 环境用 `dpkg-deb` 核对包内版本和 `Architecture: amd64`，完整解包后按解包目录中的 `opt/Homer/resources/desktop-manifest.json` 校验资源与可执行文件摘要，包含包内 AppArmor 配置。比对清单与回执中的 `gitSha`、版本、build 和服务地址，两处的服务地址均须与已确认的工作流构建参数一致。隔离安装与运行按 [Linux 方案的验收门槛](../../../docs/linux-desktop-support-plan.md#4-实施顺序和验收门槛) 执行，保留 Ubuntu 默认 AppArmor，分别记录 Chromium 沙箱和 Codex 受限命令结果。原生 GNOME Wayland 全链路、Xorg 基础回归、系统密钥环和数据升级回退仍是发行前验收项。
 
 ## 正式发版时并行判断移动端
 
@@ -41,13 +47,13 @@ description: 准备或执行 Homer 的 GitHub Actions 构建、Mac ARM 本机测
 
 只读核对远端分支 SHA 与目标提交，并确保工作流固定 checkout 本次提交。记录仓库、ref、完整 SHA、目标平台及构建类型；提交标题或聊天中的“已 push”不能代替远端核对。
 
-按本次目标读取准备说明中的适配表，再核对实际文件，不能把历史缺口当成永久事实：
+按本次目标核对平台规划入口、实际工作流和构建文件。准备说明中的历史适配表用于回查沿革。
 
 - 源码编译：`.nvmrc`、根目录与 UI 的 `package.json` / 锁文件、构建脚本及工作流。Node 版本以仓库为准，不在 Skill 写死副本。
 - 桌面包：额外检查 `scripts/build-desktop.mjs`、`scripts/prepare-desktop-dependencies.mjs`、`scripts/desktop-runtime.mjs`、`scripts/desktop-source.mjs`、Electron 配置及目标平台资源。核对 Node / Codex 归档、哈希、原生依赖、图片解码、凭据保存和子进程路径。
 - Intel Mac：核对最低系统版本和 Swift 编译目标。现有 macOS 27 门槛不能直接用于 Intel；必须确定并验证可用的系统基线。
 
-平台与 runner 只维护在规划入口。桌面支持 `desktop-three`（两个 Mac 与 Windows）或单个平台；Linux 桌面与包含 Linux 的 `all` 在规划阶段失败，不缩减请求或降级为源码编译。源码编译可选择单个平台或 `all`。
+平台与 runner 以规划入口为准。桌面支持 `desktop-three`（两个 Mac 与 Windows）或单个平台，Linux 桌面单选 `linux-x64` 构建候选。桌面 `all` 和 Linux 草稿模式会在规划阶段失败。源码编译可选择单个平台或 `all`。
 
 若目标平台尚不受支持，给出具体文件、失败路径及所需改动，不删除平台、完整性或权限校验来绕过。仅在用户已授权相应适配时实施；未就绪的平台保留未构建状态。
 
@@ -77,12 +83,13 @@ description: 准备或执行 Homer 的 GitHub Actions 构建、Mac ARM 本机测
 gh workflow list --repo OWNER/REPO
 gh workflow run homer-build.yml --repo OWNER/REPO --ref REVIEWED_REF -f kind=source -f target=windows-x64 -f expected_sha=REVIEWED_FULL_SHA -f upload_release_draft=false
 gh workflow run homer-build.yml --repo OWNER/REPO --ref REVIEWED_REF -f kind=desktop -f target=desktop-three -f expected_sha=REVIEWED_FULL_SHA -f release_tag=TAG -f build_number=BUILD -f upload_release_draft=true
+gh workflow run homer-build.yml --repo OWNER/REPO --ref REVIEWED_REF -f kind=desktop -f target=linux-x64 -f expected_sha=REVIEWED_FULL_SHA -f upload_release_draft=false
 gh run list --repo OWNER/REPO --workflow homer-build.yml --event workflow_dispatch --limit 10 --json databaseId,headSha,status,conclusion,url,createdAt,attempt
 gh run view RUN_ID --repo OWNER/REPO --attempt ATTEMPT --json headSha,status,conclusion,jobs,url,attempt
 gh release download TAG --repo OWNER/REPO --pattern Homer-mac-arm64.zip --pattern release-manifest.json --pattern SHA256SUMS --dir .codex/scratch/github-build/RUN_ID/ATTEMPT
 ```
 
-两个触发命令是不同请求的示例，只执行符合本次请求的一条。所跟踪运行的 `headSha` 必须等于 `expected_sha`；优先记录 dispatch 返回的运行 URL / ID，再核对工作流、输入目标、触发时间、操作者及 attempt。若需操作者信息，用运行详情 API，不从展示标题猜测。若 ref 漂移、运行 ID 不确定或触发请求结果不明，先核对已有运行，不盲目再次触发。长任务使用有界等待，保持进度更新。
+按本次请求选择对应的触发命令。所跟踪运行的 `headSha` 必须等于 `expected_sha`；优先记录 dispatch 返回的运行 URL / ID，再核对工作流、输入目标、触发时间、操作者及 attempt。若需操作者信息，用运行详情 API，不从展示标题猜测。若 ref 漂移、运行 ID 不确定或触发请求结果不明，先核对已有运行，不盲目再次触发。长任务使用有界等待，保持进度更新。
 
 草稿模式先核对远端标签和 SHA。规划 job 创建或核定唯一空草稿，核对正文中的源码 SHA 和 build 后，把 Release ID 和 attempt 交给汇总任务。仅 `desktop-three` 允许三个平台并行，单次触发，任一平台失败不取消其他平台构建，汇总任务跳过，工作流不写草稿附件。记录各 job 的排队、开始、结束和结论，以最晚开始至最早结束的交集判断是否实际并行。公开仓库核对 [标准 runner](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) 和[计费规则](https://docs.github.com/en/billing/concepts/product-billing/github-actions)，分别记录计算和存储。
 
@@ -92,7 +99,7 @@ gh release download TAG --repo OWNER/REPO --pattern Homer-mac-arm64.zip --patter
 
 桌面回执中的 `gitSha`、`preparation`、签名类型须符合本次请求。草稿模式按合并清单 `release-manifest.json` 的 `assets[].originalName` 匹配原始回执 `artifacts[].path` 的文件名，按同一项的 `name` 匹配下载包。仅构建模式直接按回执文件名匹配下载包。逐项核对字节数和 SHA-256，缺包、重名或不一致即失败，不将 runner 的绝对路径当作本地路径。记录运行 URL、源码 SHA、平台、文件名、大小和 SHA-256；非敏感且供后续发布使用的验证结论保存到正常 docs，凭据与原始敏感日志不进入文档。
 
-核对下载 ZIP 内目标应用的 `Contents/Resources/desktop-manifest.json` 和构建回执 `desktop-build-result.json` 中的 `account.websiteOrigin`、`account.gatewayOrigin`，两处均须与本次确认的构建输入一致；任一缺失或不一致即验收失败，不交付，不能仅凭构建成功判定配置完整。
+核对 Mac ZIP 内目标应用的 `Contents/Resources/desktop-manifest.json` 和构建回执 `desktop-build-result.json` 中的 `account.websiteOrigin`、`account.gatewayOrigin`，两处均须与本次确认的构建输入一致；任一缺失或不一致即验收失败，不交付，不能仅凭构建成功判定配置完整。
 
 ## 另行获准的本机安装
 

@@ -41,7 +41,7 @@
 - 官网 `https://super-tree.com/homer` 沿用现有“下载桌面版”和系统识别，提供手动选择其他平台的入口；macOS 区分 Apple 芯片与 Intel，不能仅凭识别为 macOS 就默认下载 ARM 包。无法确定架构时让用户选择；手机或未知系统保留通用桌面下载入口。
 - `README.md`、`README.zh-CN.md` 及官网下载入口固定使用桌面 Latest；详情跳到 Latest 页面，去掉写死的版本/build。保留旧 Latest 时，这些入口继续交付旧版，新测试版只用固定标签链接，不为每版改 README 或官网。
 - 首次接入 Latest 入口需获准部署官网一次；之后常规发版仅核验 GitHub，无需交接 Yezi2、复制 feed 或再次部署。只有官网自身确需改动或旧客户端过渡时使用后文交接流程。
-- Intel Mac 和 Windows 使用本节列出的固定附件名；Linux 桌面尚未接通，不提供下载链接。既有本地包不能代替最新已审查源码的发行候选。
+- Intel Mac 和 Windows 使用本节列出的固定附件名。Linux amd64 `.deb` 当前通过 Actions artifact 交付候选，Release 草稿、Latest、官网及 README 的 Linux 下载入口与 Linux 自动更新均待接入。候选构建与验收见 [Linux 桌面候选](../SKILL.md#linux-桌面候选)。既有本地包不能代替最新已审查源码的发行候选。
 
 ### 移动端
 
